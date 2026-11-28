@@ -13,7 +13,16 @@ enum TerminalTyping {
         case ghostty
     }
 
-    struct Failure: Error, Equatable { let message: String }
+    struct Failure: Error, Equatable {
+        let message: String
+        /// Trying again here can work once the session is ready or its question is answered. Otherwise a retry meets the
+        /// same thing, or would type the text a second time.
+        var retries = false
+
+        static let asking = Failure(message: "The session is asking something; answer it first.", retries: true)
+        static let notReady = Failure(message: "That session isn't ready for a message yet.", retries: true)
+        static let held = Failure(message: "The session's message field already holds a draft.")
+    }
 
     /// The first Ghostty whose scripting names each terminal's tty and takes typed text.
     static let ghostty = [1, 4]
@@ -72,8 +81,8 @@ enum TerminalTyping {
         next.resume()
     }
 
-    /// As a hosted reply goes: refused over a dialog or someone's draft, pasted, and Enter only once the composer
-    /// shows what was pasted.
+    /// As a hosted reply goes: refused over a dialog or a draft nothing can set aside, pasted, and Enter only once the
+    /// composer shows what was pasted.
     @MainActor private static func tmux(_ text: String, pid: Int, agent: Hosting.Agent) async throws(Failure) {
         guard let pane = await TerminalFocus.tmuxPane(of: pid) else { throw Failure(message: "The session's tmux pane could not be found.") }
         await lock(pane)
@@ -82,22 +91,18 @@ enum TerminalTyping {
             await HostedSessions.process(pane.tmux, ["-u", "-S", pane.socket] + args, input: input, timeout: 5)
         }
         let screen = { await run(["capture-pane", "-p", "-e", "-J", "-t", pane.pane], nil).output }
-        let before = await screen()
-        if Hosting.dialog(agent, screen: before) { throw Failure(message: "The session is asking something; answer it first.") }
-        var aside: String?
-        var typed = false
-        // The placeholder reads as text here, so text that isn't the message is no sign it stayed unsent.
-        var undimmed = false
-        switch Hosting.composer(agent, screen: before) {
-        case .none: throw Failure(message: "That session isn't ready for a message yet.")
-        case .empty: break
-        case .text(let draft):
-            // A send that pasted and never got its Enter in: the same message again only needs the Enter.
-            if Hosting.owned(sent: text, agent: agent, screen: before) != nil { typed = true; break }
-            guard agent == .claude else { throw Failure(message: "The session's message field already holds a draft.") }
-            if try await setAside(draft, press: { await run(["send-keys", "-t", pane.pane, $0], nil).status == 0 }, screen: screen) { aside = draft } else { undimmed = true }
+        let shown = await screen()
+        let way = Hosting.way(agent, sending: text, screen: shown)
+        switch way {
+        case .asking: throw .asking
+        case .notReady: throw .notReady
+        case .held: throw .held
+        case .clear, .leftover, .draft: break
         }
-        if !typed {
+        let press = { (key: String) in await run(["send-keys", "-t", pane.pane, key], nil).status == 0 }
+        guard let before = await ComposerWay.clear(way, shown: shown, press: press, screen: screen) else { throw .held }
+        // A send that pasted and never got its Enter in: the same message again only needs the Enter.
+        if way != .leftover {
             let buffer = "sidea-type-\(getpid())-\(pid)"
             let pasted = await run(HostedSessions.paste(buffer: buffer, into: pane.pane), Data(text.utf8))
             guard pasted.status == 0 else {
@@ -105,20 +110,13 @@ enum TerminalTyping {
                 throw Failure(message: "The text could not be typed into that session.")
             }
         }
-        var owned: String?
-        for attempt in 0..<25 where owned == nil {
-            if attempt > 0 || !typed { try? await Task.sleep(for: .milliseconds(60)) }
-            owned = Hosting.owned(sent: text, agent: agent, screen: await screen())
-        }
         // Not its own text in the composer: Enter could send someone else's words or answer a dialog that just opened.
-        guard let expected = owned else { throw Failure(message: "It's typed in but wasn't sent.") }
+        guard let expected = await ComposerWay.owned(text, agent: agent, pasted: way != .leftover, screen: screen) else {
+            throw Failure(message: "It's typed in but wasn't sent.")
+        }
         // Claude Code can swallow an Enter that comes right after a paste: pressed again only while the composer
         // still shows exactly what was pasted, and never over a dialog.
-        let verdict = { () async -> Hosting.Verdict in
-            let now = await screen()
-            let verdict = Hosting.verdict(agent, expected: expected, aside: aside, screen: now)
-            return verdict == .unsent && undimmed && !Hosting.dialog(agent, screen: now) ? .taken : verdict
-        }
+        let verdict = { Hosting.verdict(agent, expected: expected, before: before, screen: await screen()) }
         var waited = 0.0
         for at in [0.0, 0.7, 2, 5] {
             try? await Task.sleep(for: .seconds(at - waited))
@@ -131,35 +129,6 @@ enum TerminalTyping {
             }
         }
         if await verdict() == .pressEnter { throw Failure(message: "It's typed in but wasn't sent.") }
-    }
-
-    /// Clears the way past what the composer shows, with Claude Code's own stash (Ctrl+S, checked on 2.1.332): a draft
-    /// goes aside and Claude puts it back once the message is in. True when a draft was stashed. False when the key
-    /// changed nothing, so what shows is a placeholder drawn like text, as with colours off.
-    @MainActor private static func setAside(_ draft: String, press: (String) async -> Bool, screen: () async -> String) async throws(Failure) -> Bool {
-        let held = Failure(message: "The session's message field already holds a draft.")
-        func settled() async -> Hosting.Composer {
-            var shown = Hosting.Composer.text(draft)
-            for _ in 0..<10 where shown == .text(draft) {
-                try? await Task.sleep(for: .milliseconds(60))
-                shown = Hosting.composer(.claude, screen: await screen())
-            }
-            return shown
-        }
-        guard await press("C-s") else { throw held }
-        switch await settled() {
-        case .empty: return true
-        case .text(draft): return false
-        case .none: throw held
-        case .text:
-            // Nothing was typed and the key brought back a draft stashed earlier: it goes back where it was.
-            guard await press("C-s") else { throw held }
-            for _ in 0..<10 {
-                try? await Task.sleep(for: .milliseconds(60))
-                if Hosting.composer(.claude, screen: await screen()) == .text(draft) { return false }
-            }
-            throw held
-        }
     }
 
 
@@ -219,6 +188,8 @@ enum TerminalTyping {
     /// Tests: these pids count as reachable, and what's typed to one is kept here instead.
     var staged: [Int: TerminalTyping.Reach]?
     private(set) var typed: [(pid: Int, text: String)] = []
+    /// Tests: typing into a staged pid fails with this.
+    var refusing: TerminalTyping.Failure?
     #endif
 
     func reach(_ live: LiveSession) -> TerminalTyping.Reach? {
@@ -235,7 +206,11 @@ enum TerminalTyping {
 
     func type(_ text: String, into live: LiveSession, transcript: URL? = nil) async throws(TerminalTyping.Failure) {
         #if DEBUG
-        if staged != nil { typed.append((live.pid, text)); return }
+        if staged != nil {
+            if let refusing { throw refusing }
+            typed.append((live.pid, text))
+            return
+        }
         #endif
         try await TerminalTyping.type(text, into: live.pid, agent: live.provider == .codex ? .codex : .claude, transcript: transcript)
     }

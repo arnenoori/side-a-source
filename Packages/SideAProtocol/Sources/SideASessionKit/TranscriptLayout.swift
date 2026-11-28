@@ -6,7 +6,8 @@ import SideAProtocol
 public protocol OutgoingTurn: Hashable, Identifiable where ID == String {
     var at: Date { get }
     var isPendingNote: Bool { get }
-    /// Queued, held or left as a note: it waits for the running turn, where any other sent message starts the next one.
+    /// Queued, held or left as a note: it waits for the running turn, below its steps, where any other sent message starts the
+    /// next one.
     var waits: Bool { get }
 }
 
@@ -50,10 +51,35 @@ public enum TranscriptItem<Answered: Hashable & Identifiable, Outgoing: Outgoing
         case .turnEnd(let end): "end-\(end.seq)"
         case .answered(let a): "a-\(a.id)"
         case .request(let r), .question(let r): "r-\(r.id)"
-        case .outgoing(let turn): "o-\(turn.id)"
+        case .outgoing(let turn): sentID(turn.id)
         case .mail: "mail"
         case .turn(let fold): fold.id
         }
+    }
+}
+
+private func sentID(_ id: String) -> String { "o-\(id)" }
+
+/// User rows that are the app's own sent messages, each under its message's id: the bubble and the row that takes its place
+/// when the session's copy arrives are one row on screen, and the turn it opened keeps its fold.
+public struct Echoes: Hashable, Sendable {
+    private var ids: [Int: String] = [:]
+
+    public init() {}
+
+    /// `sent`: by a user row's uuid, the id of the sent message that row turned out to be.
+    public init(_ messages: [TranscriptMessage], sent: [String: String]) {
+        guard !sent.isEmpty else { return }
+        var carried = Set<String>()
+        // One entry can be several messages, and one sent message is one row.
+        for message in messages where message.role == .user {
+            guard let turn = sent[message.uuid], carried.insert(turn).inserted else { continue }
+            ids[message.seq] = sentID(turn)
+        }
+    }
+
+    public func id<Answered, Outgoing>(of item: TranscriptItem<Answered, Outgoing>) -> String {
+        if case .user(let message) = item, let id = ids[message.seq] { id } else { item.id }
     }
 }
 
@@ -77,11 +103,13 @@ public struct StepGroup: Hashable, Identifiable, Sendable {
 }
 
 public struct TranscriptRow<Answered: Hashable & Identifiable, Outgoing: OutgoingTurn>: Identifiable, Hashable {
+    /// Its first item's.
+    public let id: String
     public var items: [TranscriptItem<Answered, Outgoing>]
 
-    public init(items: [TranscriptItem<Answered, Outgoing>]) { self.items = items }
+    public init(items: [TranscriptItem<Answered, Outgoing>]) { self.init(id: items[0].id, items: items) }
 
-    public var id: String { items[0].id }
+    public init(id: String, items: [TranscriptItem<Answered, Outgoing>]) { self.id = id; self.items = items }
 }
 
 extension TranscriptItem {
@@ -171,7 +199,10 @@ public enum TranscriptLayout<Answered: Hashable & Identifiable, Outgoing: Outgoi
             lastAssistant = nil
         }
 
-        var sent = outgoing.sorted { $0.at < $1.at }[...]
+        let byTime = outgoing.sorted { $0.at < $1.at }
+        var sent = byTime.filter { !$0.waits }[...]
+        // The agent reads these after the steps it takes meanwhile, so they stay below them, whenever they were sent.
+        let waiting = byTime.filter(\.waits)
 
         for (index, message) in messages.enumerated() {
             let at = message.at.map(Date.init(timeIntervalSince1970:))
@@ -213,13 +244,14 @@ public enum TranscriptLayout<Answered: Hashable & Identifiable, Outgoing: Outgoi
         flushRun()
         // A message sent after the last reply starts the next turn before the session's own copy of it arrives: the turn
         // before it is over, and keeps its closing line while this one starts.
-        if !working || sent.contains(where: { !$0.waits }) { endTurn(nil) }
+        if !working || !sent.isEmpty { endTurn(nil) }
 
         items += answered.map(Item.answered)
         for request in open {
             if case .question = request.action { items.append(.question(request)) } else { items.append(.request(request)) }
         }
         items += sent.map(Item.outgoing)
+        items += waiting.map(Item.outgoing)
         // A note this phone left already says it waits, on its own bubble.
         if let mail, !(mail.kind == .note && outgoing.contains(where: \.isPendingNote)) { items.append(.mail(mail)) }
         return items
@@ -228,13 +260,13 @@ public enum TranscriptLayout<Answered: Hashable & Identifiable, Outgoing: Outgoi
     /// The lazy stack's rows: each message with the steps, cards and requests that follow it, up to the next message.
     /// With a lazy row per 44 pt step, the stack's guess at the rows it hadn't built swung with which steps it had just
     /// prefetched, and each new content height ran the prefetch again: a layout loop at 100% CPU, a page up the transcript.
-    public static func rows(_ items: [Item]) -> [TranscriptRow<Answered, Outgoing>] {
+    public static func rows(_ items: [Item], echoes: Echoes = Echoes()) -> [TranscriptRow<Answered, Outgoing>] {
         var rows: [TranscriptRow<Answered, Outgoing>] = []
         for item in items {
             if !item.startsRow, let last = rows.last, last.id != "earlier" {
                 rows[rows.count - 1].items.append(item)
             } else {
-                rows.append(TranscriptRow(items: [item]))
+                rows.append(TranscriptRow(id: echoes.id(of: item), items: [item]))
             }
         }
         return rows

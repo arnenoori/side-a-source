@@ -6,11 +6,13 @@ extension TranscriptStore {
     struct Outgoing: Hashable, Identifiable {
         let id: String
         var text: String
-        let at: Date
+        /// Where it falls among the session's messages: when it was sent, or for one that waited, when it stopped waiting.
+        fileprivate(set) var at: Date
         fileprivate(set) var bubble: ReplyBubble
         var item: String?
         var since: Date?
         var photos: [String] = []
+        fileprivate var waited = false
 
         typealias State = ReplyProgress.Stage
 
@@ -21,7 +23,10 @@ extension TranscriptStore {
         var state: State { bubble.stage }
         var unchecked: Bool { bubble.unchecked }
         var isPendingNote: Bool { state == .note || state == .takingBack }
-        var waits: Bool { [.queued, .held, .note, .takingBack].contains(state) }
+        /// A note sent again with a second one joined still waits.
+        var waits: Bool { Self.waiting.contains(state) || state == .sending && waited }
+
+        fileprivate static let waiting: Set<State> = [.queued, .held, .note, .takingBack]
     }
 
     struct Unsent: Hashable {
@@ -29,13 +34,16 @@ extension TranscriptStore {
         let reason: String
         /// The reply's flight, by its outbox item, for a Retry with what it carried; nil sends the text fresh.
         let item: String?
+        /// Why the Mac refused it, so its line offers what can still work.
+        var refusal: ReplyRefusal?
     }
 
     func notice(_ text: String?, in session: SessionKey) { if notices[session] != text { notices[session] = text } }
 
-    @discardableResult func send(_ text: String, to session: SessionKey, at: Date = .now) -> Outgoing {
+    @discardableResult func send(_ text: String, to session: SessionKey, at: Date = .now, waits: Bool = false) -> Outgoing {
         unsent[session] = nil
-        let turn = Outgoing(id: UUID().uuidString.lowercased(), text: text, at: at, state: .sending)
+        var turn = Outgoing(id: UUID().uuidString.lowercased(), text: text, at: at, state: .sending)
+        turn.waited = waits
         outgoing[session, default: []].append(turn)
         return turn
     }
@@ -50,10 +58,20 @@ extension TranscriptStore {
             var away = turn
             away.bubble = bubble
             keepShownAway(away, in: session)
-        case .stays(let bubble): outgoing[session]?[index].bubble = bubble
+        case .stays(let bubble):
+            outgoing[session]?[index].bubble = bubble
+            if Outgoing.waiting.contains(bubble.stage) { outgoing[session]?[index].waited = true }
+            // Placed where it was queued, it would jump back up among the steps it waited below.
+            if turn.waits, outgoing[session]?[index].waits == false { outgoing[session]?[index].at = afterEverything(in: session) }
         case .returns, .leaves: outgoing[session]?.remove(at: index)
         }
         return (turn, next)
+    }
+
+    /// Now, or after the last message held when the Mac's clock runs ahead of this one.
+    private func afterEverything(in session: SessionKey) -> Date {
+        let last = messages[session]?.compactMap(\.at).max().map(Date.init(timeIntervalSince1970:))
+        return max(.now, last ?? .distantPast)
     }
 
     /// Only along `ReplyProgress`'s table, so a late answer never undoes what a receipt already said.
@@ -189,10 +207,10 @@ extension TranscriptStore {
 
     /// `earlier`: replies that failed before this one and are folded into it, since a session shows one unsent reply. Their
     /// words lead, and replace the field when the field still holds just them.
-    @discardableResult func fail(_ id: String, in session: SessionKey, reason: String, item: String?, joining earlier: [String] = []) -> Bool {
+    @discardableResult func fail(_ id: String, in session: SessionKey, reason: String, item: String?, refusal: ReplyRefusal? = nil, joining earlier: [String] = []) -> Bool {
         guard let turn = move(id, in: session, .gaveBack)?.turn else { return false }
         let text = (earlier + [turn.text]).joined(separator: "\n\n")
-        unsent[session] = Unsent(text: text, reason: reason, item: item)
+        unsent[session] = Unsent(text: text, reason: reason, item: item, refusal: refusal)
         let typed = drafts[session, default: ""].trimmingCharacters(in: .whitespacesAndNewlines)
         if earlier.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines) == typed }) { drafts[session] = "" }
         restore(text, in: session)
@@ -288,33 +306,43 @@ extension TranscriptStore {
         // A row the Mac says came from a reply (`replyID`) is that reply's and no look-alike's.
         var users = (messages[session] ?? []).filter { $0.role == .user && $0.replyID == nil && settledBy[session]?.contains($0.uuid) != true }
         var shown: [Outgoing] = []
+        var echoes: [String: String] = [:]
         for turn in turns.sorted(by: { $0.at < $1.at }) where ReplyBubble.showable.contains(turn.state) {
             guard let index = users.firstIndex(where: { user in
                 user.text?.trimmingCharacters(in: .whitespacesAndNewlines) == turn.text
                     && (user.at ?? .infinity) >= turn.at.timeIntervalSince1970 - Self.aboutThen
             }) else { continue }
-            settledBy[session, default: []].insert(users.remove(at: index).uuid)
+            let user = users.remove(at: index)
+            settledBy[session, default: []].insert(user.uuid)
+            echoes[user.uuid] = turn.id
             shown.append(turn)
         }
         // Interrupt and Send types the replies its stop took back and the new one as one prompt, so one user turn holds
         // them all. Only a turn the Mac already says was read goes on that: a look-alike line can't settle a waiting one,
         // nor can a user turn that already settled another reply on its own.
-        var holders = Set<String>()
+        var holders: [String: Outgoing] = [:]
         let joined = turns.filter { turn in
             guard turn.state == .read, !shown.contains(where: { $0.id == turn.id }), let user = users.first(where: { user in
                 (user.at ?? .infinity) >= turn.at.timeIntervalSince1970 - Self.aboutThen && Self.holds(user.text ?? "", turn.text)
             }) else { return false }
-            holders.insert(user.uuid)
+            // The new reply, sent last, is the bubble the prompt stands in for: the turn under it is the one it started.
+            if holders[user.uuid].map({ $0.at <= turn.at }) ?? true { holders[user.uuid] = turn }
             return true
         }
-        settledBy[session, default: []].formUnion(holders)
+        settledBy[session, default: []].formUnion(holders.keys)
+        for (user, turn) in holders { echoes[user] = turn.id }
         shown += joined
         // A first prompt the agent rewrote (a slash command is logged as its expansion) goes once any user turn follows it.
         let rewritten = carried.filter { $0.value == session }.compactMap { firstPrompts[$0.key] }.filter { turn in
             users.contains { ($0.at ?? 0) >= turn.at.timeIntervalSince1970 - Self.aboutThen }
         }
+        for turn in rewritten where !shown.contains(where: { $0.id == turn.id }) {
+            let user = users.first { echoes[$0.uuid] == nil && ($0.at ?? 0) >= turn.at.timeIntervalSince1970 - Self.aboutThen }
+            if let user { echoes[user.uuid] = turn.id }
+        }
         for turn in shown { move(turn.id, in: session, .shown(bound: turn.item != nil)) }
         for turn in rewritten { move(turn.id, in: session, .shown(bound: false)) }
+        echo(echoes, in: session)
         let gone = Set((shown + rewritten).map(\.id))
         for (name, turn) in firstPrompts where gone.contains(turn.id) {
             firstPrompts[name] = nil

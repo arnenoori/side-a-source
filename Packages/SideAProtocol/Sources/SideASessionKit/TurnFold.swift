@@ -20,7 +20,7 @@ public struct TurnFold<Answered: Hashable & Identifiable, Outgoing: OutgoingTurn
 }
 
 extension TranscriptLayout {
-    public static func folded(_ items: [Item], working: Bool, since: Date?) -> [Item] {
+    public static func folded(_ items: [Item], working: Bool, since: Date?, echoes: Echoes = Echoes()) -> [Item] {
         var result: [Item] = []
         var segment: [Item] = []
         var opener: Item?
@@ -37,7 +37,7 @@ extension TranscriptLayout {
             var worked: TimeInterval?
             for case .turnEnd(let end) in segment { worked = end.duration }
             let start = opener?.sentAt ?? (live ? since : nil)
-            result.append(.turn(TurnFold(id: "fold-\(opener?.id ?? work.first?.id ?? "live")", items: work, started: start,
+            result.append(.turn(TurnFold(id: "fold-\(opener.map(echoes.id(of:)) ?? work.first?.id ?? "live")", items: work, started: start,
                                          duration: live ? nil : worked, live: live)))
             if let answer { result.append(segment[answer]) }
             for item in segment where !item.folds {
@@ -51,6 +51,9 @@ extension TranscriptLayout {
 
         for item in items {
             switch item {
+            // It waits for this turn to end, so it neither ends it nor starts the next.
+            case .outgoing(let turn) where turn.waits:
+                segment.append(item)
             case .user, .outgoing:
                 flush(last: false)
                 result.append(item)

@@ -46,6 +46,7 @@ struct SessionsView: View {
             if showsNotificationsOff {
                 NotificationsOffSection { withAnimation(Motion.smooth(reduceMotion)) { notificationsOffDone = true } }
             }
+            IncidentBanner(macs: root.visible)
             if everyMac {
                 ForEach(root.macs, id: \.macID) { mac in
                     MacSessions(query: query, header: true) { showsMac = MacPick(id: mac.macID) }
@@ -66,9 +67,6 @@ struct SessionsView: View {
         .task(id: scenePhase) {
             notificationsUndetermined = await NotificationsCard.undetermined()
             notificationsDenied = await NotificationsCard.denied()
-        }
-        .task(id: root.macs.map { "\($0.macID):\($0.tools.can(.history))" }) {
-            for mac in root.macs { await mac.tools.loadPast() }
         }
         .navigationTitle("Sessions")
         .overlay {
@@ -130,7 +128,10 @@ struct SessionsView: View {
                     }
                 }
             }
-            for mac in root.visible { await mac.tools.loadMoves() }
+            for mac in root.visible {
+                await mac.tools.loadMoves()
+                await mac.tools.loadPast()
+            }
         }
         .sheet(item: $showsMac) { pick in
             if let mac = root.model(for: pick.id) { MacSheet().environment(mac) }
@@ -205,7 +206,6 @@ private struct MacSessions: View {
             }
             .headerProminence(.increased)
         }
-        IncidentBanner()
         ConnectionBanners()
         UpdateMacBanner()
         pinnedSection

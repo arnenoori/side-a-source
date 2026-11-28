@@ -1,24 +1,58 @@
 import Foundation
 import SideAProtocol
 
+/// The New Session sheet's last start on one computer, with the model and effort last started with each agent. No
+/// account: a pin brought back into a new sheet would override the account in use, which may have been swapped since.
 struct NewSessionPrefs: Codable, Equatable {
-    var agent: AgentProvider?
-    var modelID: String?
-    var effort: Effort?
-    var accountID: String?
-    var worktree = false
+    struct PerAgent: Codable, Equatable {
+        var modelID: String?
+        var effort: Effort?
 
-    init(agent: AgentProvider? = nil, modelID: String? = nil, effort: Effort? = nil, accountID: String? = nil, worktree: Bool = false) {
-        self.agent = agent; self.modelID = modelID; self.effort = effort; self.accountID = accountID; self.worktree = worktree
+        init(modelID: String? = nil, effort: Effort? = nil) { self.modelID = modelID; self.effort = effort }
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            modelID = try? values.decode(String.self, forKey: .modelID)
+            effort = try? values.decode(Effort.self, forKey: .effort)
+        }
     }
+
+    var agent: AgentProvider?
+    var worktree = false
+    /// Keyed by the agent's raw value, so an agent this build doesn't know can't fail the whole record.
+    var agents: [String: PerAgent] = [:]
+
+    init(agent: AgentProvider? = nil, worktree: Bool = false, agents: [String: PerAgent] = [:]) {
+        self.agent = agent; self.worktree = worktree; self.agents = agents
+    }
+
+    /// A start just made: its agent and worktree choice lead, and its model and effort become that agent's. The other
+    /// agent's stay as they were.
+    mutating func record(agent: AgentProvider, modelID: String?, effort: Effort?, worktree: Bool) {
+        self.agent = agent
+        self.worktree = worktree
+        agents[agent.rawValue] = PerAgent(modelID: modelID, effort: effort)
+    }
+
+    private enum CodingKeys: String, CodingKey { case agent, worktree, agents, modelID, effort }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         agent = try? values.decode(AgentProvider.self, forKey: .agent)
-        modelID = try? values.decode(String.self, forKey: .modelID)
-        effort = try? values.decode(Effort.self, forKey: .effort)
-        accountID = try? values.decode(String.self, forKey: .accountID)
         worktree = (try? values.decode(Bool.self, forKey: .worktree)) ?? false
+        agents = (try? values.decode([String: PerAgent].self, forKey: .agents)) ?? [:]
+        // A record from before choices were kept per agent holds one model and effort, the ones of the agent it names.
+        if !values.contains(.agents), let agent {
+            agents[agent.rawValue] = PerAgent(modelID: try? values.decode(String.self, forKey: .modelID),
+                                              effort: try? values.decode(Effort.self, forKey: .effort))
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encodeIfPresent(agent, forKey: .agent)
+        try values.encode(worktree, forKey: .worktree)
+        try values.encode(agents, forKey: .agents)
     }
 }
 
@@ -92,6 +126,13 @@ enum ListPrefsStore {
     static func setNewSession(_ prefs: NewSessionPrefs, mac: String, in defaults: UserDefaults = .standard) {
         guard let data = try? JSONEncoder().encode(prefs) else { return }
         defaults.set(data, forKey: newSessionKey(mac: mac))
+    }
+
+    static func recordNewSession(agent: AgentProvider, modelID: String?, effort: Effort?, worktree: Bool, mac: String,
+                                 in defaults: UserDefaults = .standard) {
+        var prefs = newSession(mac: mac, in: defaults) ?? NewSessionPrefs()
+        prefs.record(agent: agent, modelID: modelID, effort: effort, worktree: worktree)
+        setNewSession(prefs, mac: mac, in: defaults)
     }
 
     static let lastHostKey = "newSession.lastHost"

@@ -54,6 +54,53 @@ private func message(_ seq: Int, _ role: TranscriptRole, _ text: String = "", at
     #expect(Layout.items(messages: [], earlier: 0, answered: [Answer(id: "r1")]).map(\.id) == ["a-r1"])
 }
 
+private func shown(_ messages: [TranscriptMessage], _ outgoing: [Sent], working: Bool = true, echoes: Echoes = Echoes()) -> [Layout.Item] {
+    Layout.folded(Layout.items(messages: messages, earlier: 0, working: working, outgoing: outgoing), working: working, since: nil, echoes: echoes)
+}
+
+@Test func theSessionsCopyOfASentMessageKeepsTheBubblesRowAndTheTurnItOpened() {
+    let before = [message(1, .user, "go", at: 100), message(2, .assistant, "done", at: 110)]
+    let sending = shown(before, [Sent(id: "x", at: Date(timeIntervalSince1970: 200))])
+    #expect(sending.map(\.id) == ["m-1", "m-2", "end-2", "o-x", "fold-o-x"])
+    // The copy arrives with the turn's first step.
+    let after = before + [message(3, .user, "go on", at: 201), message(4, .tools, at: 202, tools: [tool("a", status: .running)])]
+    let echoes = Echoes(after, sent: ["u3": "x"])
+    let echoed = shown(after, [], echoes: echoes)
+    #expect(echoed.map { echoes.id(of: $0) } == sending.map(\.id))
+    #expect(Layout.rows(echoed, echoes: echoes).map(\.id) == Layout.rows(sending).map(\.id))
+    guard case .turn(let fold) = echoed.last else { return #expect(Bool(false)) }
+    #expect(fold.live && fold.items.map(\.id) == ["t-a"])
+    // Without the pair, as on the Mac, the row is the copy's own.
+    #expect(shown(after, []).map(\.id) == ["m-1", "m-2", "end-2", "m-3", "fold-m-3"])
+    // One entry read as two messages is still one sent message.
+    let twice = [message(5, .user, "look", at: 300), TranscriptMessage(seq: 6, uuid: "u5", role: .user, at: 300, text: "and this")]
+    let split = Echoes(twice, sent: ["u5": "y"])
+    #expect(twice.map { split.id(of: Layout.Item.user($0)) } == ["o-y", "m-6"])
+}
+
+@Test func aQueuedMessageWaitsBelowTheRunningTurnAndOpensTheNextOneWhereItWaited() {
+    let running = [message(1, .user, "go", at: 100), message(2, .tools, at: 150, tools: [tool("a")]),
+                   message(3, .tools, at: 250, tools: [tool("b", status: .running)])]
+    let queued = Sent(id: "q", at: Date(timeIntervalSince1970: 200), waits: true)
+    // Queued between two steps, it stays below the later one, and the turn goes on under one fold.
+    let waiting = shown(running, [queued])
+    #expect(waiting.map(\.id) == ["m-1", "fold-m-1", "o-q"])
+    guard case .turn(let fold) = waiting[1] else { return #expect(Bool(false)) }
+    #expect(fold.live && fold.started == Date(timeIntervalSince1970: 100) && fold.items.map(\.id) == ["t-a", "t-b"])
+    let answered = running + [message(4, .assistant, "done", at: 260)]
+    #expect(shown(answered, [queued]).map(\.id) == ["m-1", "fold-m-1", "m-4", "o-q"])
+
+    // Sent once the turn is over, it ends that turn and opens the next from where it waited.
+    let next = shown(answered, [Sent(id: "q", at: Date(timeIntervalSince1970: 270))])
+    #expect(next.map(\.id) == ["m-1", "fold-m-1", "m-4", "end-4", "o-q", "fold-o-q"])
+    guard case .turn(let ended) = next[1], case .turn(let started) = next[5] else { return #expect(Bool(false)) }
+    #expect(!ended.live && ended.duration == 160 && started.live && started.started == Date(timeIntervalSince1970: 270))
+    // Then the session's copy of it takes its place.
+    let echoed = answered + [message(5, .user, "and then", at: 271)]
+    let echoes = Echoes(echoed, sent: ["u5": "q"])
+    #expect(shown(echoed, [], echoes: echoes).map { echoes.id(of: $0) } == next.map(\.id))
+}
+
 @Test func rowsKeepEachMessageWithTheStepsThatFollowIt() {
     let items = Layout.items(messages: [message(1, .user, "go"), message(2, .tools, tools: [tool("a"), tool("b")]), message(3, .assistant, "done")], earlier: 0)
     let rows = Layout.rows(items)

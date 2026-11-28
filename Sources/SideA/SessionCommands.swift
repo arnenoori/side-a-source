@@ -33,7 +33,7 @@ import SideAProtocol
             let message = switch (refusal.code, refusal.hint) {
             case ("session_waiting", _): "This session is waiting for an answer. Answer its request first."
             case ("not_hosted", _): "Keys only go to sessions Side A hosts."
-            case (_, "continueOnPhone"?): "This session isn't running. Continue it in Side A Remote to reply."
+            case (_, "continueOnPhone"?): continueHere
             case (_, "queueFull"?): "Five replies are already waiting for this session."
             case (_, "setup"?): "Turn on the agent's hooks in Side A's Remote settings to reach this session."
             default: "Side A can't get this to the session right now."
@@ -64,7 +64,8 @@ import SideAProtocol
 
         var macMessage: String {
             switch hint {
-            case "continueOnPhone"?: "This session isn't running where Side A can reach it. Resume it to reply."
+            // Not a typing failure that also points the phone at Continue: those say what went wrong.
+            case "continueOnPhone"? where message == Self.continueHere: "This session isn't running where Side A can reach it. Resume it to reply."
             case "setup"?: "Turn on the Dynamic Island or Remote in Settings to reach this session."
             default: message
             }
@@ -301,7 +302,7 @@ import SideAProtocol
                 receipts.expect(message.idempotencyKey, text: text, live: live)
                 do throws(TerminalTyping.Failure) { try await store.remote.typer.type(text, into: live, transcript: transcript) } catch {
                     receipts.forget(message.idempotencyKey)
-                    throw Failure(status: 409, code: .cannotDeliver, message: error.message)
+                    throw typing(error, live: live)
                 }
                 return ReplyResult(delivery: .typed, sessionID: key)
             }
@@ -314,11 +315,12 @@ import SideAProtocol
         }
     }
 
-    func decide(_ message: Message, text: String, target: Target, current: Bool) -> Plan {
+    /// `state`: the session's, when it is known to differ from what `target` reads now.
+    func decide(_ message: Message, text: String, target: Target, current: Bool, state known: RemoteDelivery.State? = nil) -> Plan {
         let island = store.island
         let agent = target.live?.provider ?? .claude
         let hosted = target.live?.hosted
-        let state = target.state(island)
+        let state = known ?? target.state(island)
         if let live = target.live, message.mode != .keys, store.remote.codex.reach(live) == .attached {
             switch state {
             case .waiting: return .failed(.cannotDeliver(message.mode == .note ? .cannot : .waiting))
@@ -359,7 +361,8 @@ import SideAProtocol
             case .sent: return .done(ReplyResult(delivery: .followUp, sessionID: target.key))
             case .turnChanged:
                 return .failed(Failure(status: 409, code: .turnChanged, message: "The session moved on since you read it. Look again before replying."))
-            case .noWaiter: return inbox(text, target: target) ?? .failed(.cannotDeliver(.cannot))
+            // Its Stop hook stopped waiting since the phone looked: delivered as to a finished session nothing waits on.
+            case .noWaiter: return decide(message, text: text, target: target, current: current, state: .idle)
             }
         case .typed:
             guard let hosted else { return .failed(.cannotDeliver(.notHosted)) }
@@ -382,7 +385,7 @@ import SideAProtocol
             if state == .idle, message.mode == .auto || message.mode == .followUp, let live = target.live, store.remote.typer.reach(live) != nil {
                 return .terminal(live, key: target.key, text: text)
             }
-            return .failed(.cannotDeliver(refusal))
+            return .failed(refused(refusal, target: target))
         }
     }
 

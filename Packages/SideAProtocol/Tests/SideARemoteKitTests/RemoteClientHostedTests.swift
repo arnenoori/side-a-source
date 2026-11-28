@@ -51,6 +51,18 @@ private func aChangeIsKeyedAndSignedAsItsRouteAsks(_ row: SignedCall) async thro
     #expect(try canonical(request.httpBody) == canonical(row.body.map { Data($0.utf8) }))
 }
 
+@Test func aContinueWaitsOutTheMacsMoveAndNothingElseWaitsLonger() async throws {
+    let mac = FakeMac()
+    let hosted = try Fixtures.data("HostedSession.alive")
+    mac.respond { _ in .init(body: hosted) }
+    let client = RemoteClient(endpoint: endpoint, credentials: Keys(token: "sa1_token"), transport: mac)
+    _ = try await client.continueOnPhone("s1")
+    // Quit 5 s, settle 3 s, the tmux start's own 45 s, then 20 s to see the agent back.
+    #expect(try #require(mac.calls.last).timeoutInterval == RemoteClient.continueWaits && RemoteClient.continueWaits > 5 + 3 + 45 + 20)
+    _ = try await client.showOnMac("sa-app-3f9c")
+    #expect(try #require(mac.calls.last).timeoutInterval == 30)
+}
+
 @Test func continueOnPhoneThrowsTheMacsRefusal() async throws {
     let mac = FakeMac()
     let refusal = #"{"error":{"code":"cannot_deliver","message":"It's working. Wait for it to finish.","retryable":false}}"#

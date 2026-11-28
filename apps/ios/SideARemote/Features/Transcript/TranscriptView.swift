@@ -38,13 +38,15 @@ struct TranscriptView: View {
 
     private var approval: RemoteRequest? { openRequests.first { !$0.isQuestion } }
 
+    private var echoes: Echoes { model.transcripts.echoes(in: sessionID) }
+
     /// Questions stay in the transcript, where their options are; an approval sits over the composer instead.
     private func layout() -> [TranscriptItem] {
         let working = session.map { SessionPhase($0) == .working || SessionPhase($0) == .needsYou } ?? false
         let items = TranscriptLayout.items(messages: model.transcripts.messages[sessionID] ?? [], earlier: model.transcripts.earlier[sessionID] ?? 0,
                                            answered: answered, open: openRequests.filter(\.isQuestion), working: working,
                                            outgoing: model.transcripts.outgoing[sessionID] ?? [], mail: session?.mail)
-        return TranscriptLayout.folded(items, working: working, since: session?.statusAt.map { Date(timeIntervalSince1970: $0) })
+        return TranscriptLayout.folded(items, working: working, since: session?.statusAt.map { Date(timeIntervalSince1970: $0) }, echoes: echoes)
     }
 
     var body: some View {
@@ -59,6 +61,7 @@ struct TranscriptView: View {
     }
 
     @ViewBuilder private var transcript: some View {
+        let echoes = self.echoes
         let items = layout()
         let ended = items.endedTurns
         ScrollView {
@@ -68,19 +71,22 @@ struct TranscriptView: View {
                     HandoffHeader(session: session, link: link)
                         .padding(.bottom, Space.s)
                 }
-                ForEach(TranscriptLayout.rows(items)) { lazyRow in
+                ForEach(TranscriptLayout.rows(items, echoes: echoes)) { lazyRow in
                     VStack(alignment: .leading, spacing: 0) {
-                        ForEach(lazyRow.items) { item in
-                            row(item, ended: ended)
+                        ForEach(lazyRow.items.map { Shown(id: echoes.id(of: $0), item: $0) }) { shown in
+                            row(shown.item, ended: ended)
+                                // A sent message's bubble becomes the session's copy of it under the same id. The two look
+                                // alike, so an animation going on at the time would only cross-fade them.
+                                .transaction(value: shown.item.isSessionCopy) { $0.animation = nil }
                                 .background {
-                                    if flashed == item.id {
+                                    if flashed == shown.id {
                                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                                             .fill(Color(.tertiarySystemFill))
                                             .padding(-Space.xs)
                                     }
                                 }
-                                .padding(.top, spacing(before: item))
-                                .id(item.id)
+                                .padding(.top, spacing(before: shown.item))
+                                .id(shown.id)
                                 .transition(.opacity)
                         }
                     }
@@ -96,7 +102,7 @@ struct TranscriptView: View {
             .padding(.top, Space.s)
             .padding(.bottom, Space.xl)
             .readableWidth()
-            .animation(.easeOut(duration: 0.2), value: items.last?.id)
+            .animation(.easeOut(duration: 0.2), value: items.last.map { echoes.id(of: $0) })
         }
         .overlay {
             if model.link != nil, subagent == nil, items.isEmpty, model.transcripts.messages[sessionID] == nil {
@@ -283,7 +289,7 @@ struct TranscriptView: View {
         var earlierAsked = 0
         for _ in 0..<60 {
             if let message = model.transcripts.messages[sessionID]?.first(where: { $0.uuid == match }) {
-                let id = "m-\(message.seq)"
+                let id = message.role == .user ? echoes.id(of: TranscriptItem.user(message)) : "m-\(message.seq)"
                 for case .turn(let fold) in layout() where fold.holds(message: message.seq) { unfolded.insert(fold.id) }
                 try? await Task.sleep(for: .milliseconds(150))
                 withAnimation(Motion.smooth(reduceMotion)) { position.scrollTo(id: id, anchor: .center) }
@@ -509,6 +515,16 @@ struct TranscriptView: View {
             }
         }
     }
+}
+
+/// An item under the id it shows with: a user turn that was this phone's sent message keeps its bubble's.
+private struct Shown: Identifiable {
+    let id: String
+    let item: TranscriptItem
+}
+
+private extension TranscriptItem {
+    var isSessionCopy: Bool { if case .user = self { true } else { false } }
 }
 
 struct HealthCard: View {

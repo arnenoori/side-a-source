@@ -9,6 +9,7 @@ struct AccountsView: View {
         let macs = root.visible
         TimelineView(.periodic(from: .now, by: 60)) { context in
             List {
+                IncidentBanner(macs: macs)
                 if macs.count > 1 {
                     ForEach(macs, id: \.macID) { mac in
                         MacAccounts(now: context.date, header: true).environment(mac)
@@ -95,7 +96,6 @@ private struct MacAccounts: View {
             }
             .headerProminence(.increased)
         }
-        IncidentBanner()
         ConnectionBanners()
         RotationSummarySection(now: now)
         if !attention.isEmpty {

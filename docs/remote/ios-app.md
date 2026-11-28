@@ -669,7 +669,15 @@ others step aside by transform, never by re-layout. With Reduce Motion it cross-
 photo under the finger gets an accent ring instead.
 
 **Send.** Sending: the button shows a progress arc until the server accepts; failure keeps the
-text and shows "Not sent · Retry" under the field. Long press on the stop button (empty field)
+text and shows "Not sent · …" under the field with one action, the one that can work, from the
+refusal's `details.hint` and the session as it is now (`UnsentLine.decide`, tested hint by hint in
+`UnsentLineTests`): Continue on iPhone (no confirmation) for `continueOnPhone`, shown as "Not
+sent" alone since the Mac's sentence names Side A Remote; Open Terminal for `composerBusy` on a
+hosted session; Resume for a session that ended or a 404 `session_not_found`, when its
+conversation can be resumed; nothing for `setup` or `tmux_missing`, which show the Mac's words;
+Retry otherwise. A Continue or Resume that takes the text drops its unsent flight, so a relaunch
+can't offer it again. Continue waits up to 120 s for the Mac (`RemoteClient.continueWaits`); one
+that times out sends nothing and leaves the text unsent. Long press on the stop button (empty field)
 opens a context menu (the tap stays Interrupt): Interrupt Now, Stop Before Next Step, Send a
 Message…. Section 4.14.
 

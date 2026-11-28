@@ -16,6 +16,7 @@ struct SessionComposer: View {
     var onSent: () -> Void = {}
 
     @Environment(AppModel.self) private var model
+    @Environment(SessionActions.self) private var actions: SessionActions?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var bringingBack = false
     @State private var confirmingHandoff = false
@@ -44,7 +45,7 @@ struct SessionComposer: View {
                  focused: $focused, onSend: { send(as: model.delivery(sessionID)) }, onInterrupt: { model.interrupt(sessionID) },
                  onFollow: onFollow, session: session, steers: Steer.available(for: session).filter { onNote != nil || $0 != .note },
                  onSteer: { model.steer($0, sessionID) { onNote?() } }, disabledReason: disabledReason,
-                 unsent: model.transcripts.unsent[sessionID], onRetry: retry,
+                 unsent: model.transcripts.unsent[sessionID], unsentLine: unsentLine, onUnsent: act,
                  notice: model.transcripts.notices[sessionID] ?? standingNotice,
                  deliveries: handsOff ? [] : offered, delivery: handsOff ? nil : model.delivery(sessionID),
                  onDeliver: { send(as: $0) },
@@ -126,17 +127,42 @@ struct SessionComposer: View {
         onSent()
     }
 
-    /// Retry goes the way Send would now: a session that has since ended or gone idle out of reach is resumed or moved
-    /// into Side A, where sending the same reply again could only fail again.
-    private func retry() {
-        guard let unsent = model.transcripts.unsent[sessionID] else { return }
-        let moves = model.needsContinue(sessionID)
-        guard !bringingBack, moves || session == nil && resumable, let last = moves ? session : lastSession else { return model.retryUnsent(sessionID) }
-        model.transcripts.clearUnsent(sessionID)
-        if model.transcripts.drafts[sessionID] == unsent.text { model.transcripts.drafts[sessionID] = "" }
-        if moves { continueThenSend(unsent.text) } else { resume(last, with: unsent.text) }
+    private var unsentLine: UnsentLine? {
+        guard let unsent = model.transcripts.unsent[sessionID] else { return nil }
+        let known = session ?? lastSession
+        let now = UnsentLine.Context(listed: session != nil, hosted: session?.hosted != nil,
+                                     idle: session.map { [.idle, .finished].contains($0.status) } ?? false,
+                                     continues: model.canContinue(sessionID), sendContinues: model.needsContinue(sessionID),
+                                     resumes: model.tools.can(.hosted) && known?.conversationID != nil && known?.cwd != nil,
+                                     terminal: actions != nil && model.tools.can(.terminal) ? session?.hosted : nil, mac: model.mac.name)
+        return UnsentLine.decide(reason: unsent.reason, refusal: unsent.refusal, now)
     }
 
+    /// The Not-sent line's action, as `UnsentLine` named it for the refusal and the session as it is now.
+    private func act(_ action: UnsentLine.Action) {
+        guard let unsent = model.transcripts.unsent[sessionID], !bringingBack else { return }
+        switch action {
+        case .retry: model.retryUnsent(sessionID)
+        case .continueOnPhone:
+            take(unsent)
+            continueThenSend(unsent.text)
+        case .resume:
+            guard let last = session ?? lastSession else { return }
+            take(unsent)
+            resume(last, with: unsent.text)
+        case .openTerminal(let name): actions?.on(model).openTerminal(name)
+        }
+    }
+
+    /// Its words go on another way, so nothing is left to offer them again as unsent.
+    private func take(_ unsent: TranscriptStore.Unsent) {
+        model.transcripts.clearUnsent(sessionID)
+        if model.transcripts.drafts[sessionID] == unsent.text { model.transcripts.drafts[sessionID] = "" }
+        if let item = unsent.item { model.link?.flights.release(item) }
+    }
+
+    /// The reply goes only once the Mac answers the move, so a move that times out here sends nothing: its words stay
+    /// unsent, and their Retry finds the session moved (hosted under the same key) or still where it was.
     private func continueThenSend(_ text: String) {
         let turn = model.transcripts.send(text, to: sessionID)
         bringingBack = true
@@ -149,9 +175,18 @@ struct SessionComposer: View {
                 if openOnMac, model.tools.can(.hostedShow) { try? await model.tools.showOnMac(hosted.name) }
                 replaced = hosted
             } catch {
-                model.transcripts.fail(turn.id, in: sessionID, reason: MacTools.message(error), item: nil)
+                notSent(text, turn: turn.id, error)
             }
         }
+    }
+
+    private func notSent(_ text: String, turn: String, _ error: any Error) {
+        let refusal = ReplyRefusal(thrown: error)
+        let message = MacTools.message(error)
+        let reason = refusal?.said(message) ?? message
+        guard !model.transcripts.fail(turn, in: sessionID, reason: reason, item: nil, refusal: refusal) else { return }
+        model.transcripts.unsent[sessionID] = TranscriptStore.Unsent(text: text, reason: reason, item: nil, refusal: refusal)
+        model.transcripts.restore(text, in: sessionID)
     }
 
     private func handOff(_ session: RemoteSession, _ draft: HandoffDraft, text: String, confirmed: Bool) {
@@ -223,7 +258,7 @@ struct SessionComposer: View {
                 model.transcripts.started(hosted.name, prompt: text, at: turn.at)
                 replaced = hosted
             } catch {
-                model.transcripts.fail(turn.id, in: sessionID, reason: MacTools.message(error), item: nil)
+                notSent(text, turn: turn.id, error)
             }
         }
     }
@@ -242,6 +277,8 @@ struct ComposerSheet: View {
     @State private var attachHeld = false
     @State private var detent = PresentationDetent.medium
     @State private var choosingModel = false
+    @State private var lastTitle: String?
+    @State private var lastSession: RemoteSession?
 
     private var session: RemoteSession? { model.sessions.session(sessionID) }
 
@@ -275,6 +312,9 @@ struct ComposerSheet: View {
                 }
             }
             .liveModelSheet(isPresented: $choosingModel, session: session)
+            // Kept once it ends, so the field says so and Send resumes it rather than answering 404 every time.
+            .onChange(of: session?.title, initial: true) { _, title in if let title { lastTitle = title } }
+            .onChange(of: session, initial: true) { _, session in if let session { lastSession = session } }
             .sessionActions()
             .task {
                 if let delivery, model.deliveries(sessionID).contains(delivery) { model.chooseDelivery(delivery, for: sessionID) }
@@ -297,8 +337,8 @@ struct ComposerSheet: View {
         }
         .safeAreaBar(edge: .bottom) {
             VStack(spacing: Space.xs) {
-                SessionComposer(sessionID: sessionID, focused: $focused, replaced: $started, choosingModel: $choosingModel,
-                                onSent: { if model.handoffs.handedOff(sessionID) == nil { dismiss() } })
+                SessionComposer(sessionID: sessionID, focused: $focused, lastTitle: lastTitle, lastSession: lastSession, replaced: $started,
+                                choosingModel: $choosingModel, onSent: { if model.handoffs.handedOff(sessionID) == nil { dismiss() } })
                 if let session, let draft = model.handoffs[session.id] {
                     HandoffPendingLine(session: session, draft: draft) { reviewingHandoff = true }
                         .transition(.opacity)
@@ -306,7 +346,7 @@ struct ComposerSheet: View {
             }
             .animation(Motion.smooth(reduceMotion), value: model.handoffs[sessionID])
         }
-        .navigationTitle(session.map { model.tools.title(for: $0) } ?? "Reply")
+        .navigationTitle(session.map { model.tools.title(for: $0) } ?? lastTitle ?? "Reply")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

@@ -216,8 +216,9 @@ func hostedSessionsAreRecordedAndInTheSnapshot() async throws {
     (status, body) = try await scene.call("POST", "v1/sessions/s-wait/reply", ["text": "", "mode": "keys", "keys": ["enter"], "attachments": []])
     #expect(status == 409 && code(body) == "not_hosted")
 
+    // Continue would take it, but without tmux it can't: the words say what to install, and nothing points at Continue.
     (status, body) = try await scene.call("POST", "v1/sessions/s-idle/reply", ["text": "hi", "mode": "auto", "attachments": []])
-    #expect(status == 409 && hint(body) == "continueOnPhone")
+    #expect(status == 409 && hint(body) == nil && (body["error"] as? [String: Any])?["message"] as? String == "Install tmux 3.4 or later on the Mac to reply.")
     (status, body) = try await scene.call("POST", "v1/sessions/nope/reply", ["text": "hi", "mode": "auto", "attachments": []])
     #expect(status == 404 && code(body) == "session_not_found")
     (status, body) = try await scene.call("POST", "v1/sessions/s-work/reply", ["text": "  ", "mode": "auto", "attachments": []])

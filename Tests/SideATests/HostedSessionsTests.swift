@@ -11,8 +11,9 @@ import Testing
 /// pick to this session, Enter saves it as the default, noted as DEFAULT), asks before switching a conversation it has
 /// answered in (as a PreModelSwitch hook when started with `hooked`), and cycles its mode with Shift+Tab. Started with
 /// `untrusted` it first asks to trust its folder, "No, exit" selected (with `elsewhere`, for another folder). Ctrl+S
-/// stashes a draft and gives it back after the next message, as 2.1.332; `plain` draws the placeholder undimmed, as
-/// with colours off.
+/// stashes a draft and gives it back after the next message, as 2.1.332, and while one is stashed the row above the
+/// composer's box ends with "draft stashed" (a second Ctrl+S over a draft would replace it); `plain` draws the
+/// placeholder undimmed, as with colours off.
 let fakeClaude = #"""
 #!/usr/bin/env python3
 import os, signal, sys, time, tty
@@ -65,6 +66,7 @@ def draw():
         return
     if buffer.startswith("/") and " " not in buffer:
         w("  ❯ " + buffer + "      Run " + buffer[1:] + "\r\n")
+    if stash: w(" " * 12 + "\x1b[38;5;246m◐ medium · /effort · draft stashed\x1b[0m   \r\n")
     w("─" * 40 + "\r\n")
     w("❯\u00a0" + (shown or buffer) if (shown or buffer) else ("❯\u00a0Try \"refactor <filepath>\"" if "plain" in sys.argv else "❯\u00a0\x1b[2mTry \"refactor <filepath>\"\x1b[0m"))
     w("\r\n" + "─" * 40 + "\r\n  \x1b[2m" + MODES[mode] + ("" if mode == 0 else " (shift+tab to cycle)") + "\x1b[0m")
@@ -256,9 +258,12 @@ private func exercise(_ hosted: HostedSessions, _ fixture: HostedFixture) async 
     #expect(((try? String(contentsOf: stray, encoding: .utf8)) ?? "").isEmpty)
     _ = await HostedSessions.process(fixture.tmux, ["-S", fixture.socket, "kill-pane", "-t", strayPane], timeout: 5)
 
+    // A draft goes into Claude's stash for the reply and comes back after it.
     _ = await HostedSessions.process(fixture.tmux, ["-S", fixture.socket, "send-keys", "-t", hosted.sessions[0].pane, "-l", "my draft"], timeout: 5)
     #expect(await eventually { Hosting.composer(.claude, screen: await hosted.capture(name)) == .text("my draft") })
-    await #expect(throws: HostedError.self) { try await hosted.reply(name, text: "from the phone") }
+    try await hosted.reply(name, text: "from the phone")
+    #expect(await eventually(5) { fixture.lines().last == "'from the phone'" })
+    #expect(await eventually { Hosting.composer(.claude, screen: await hosted.capture(name)) == .text("my draft") })
     _ = await HostedSessions.process(fixture.tmux, ["-S", fixture.socket, "send-keys", "-t", "=\(name):", "C-u"], timeout: 5)
 
     await #expect(throws: HostedError.self) { try await hosted.keys(name, ["C-d"]) }
@@ -271,6 +276,58 @@ private func exercise(_ hosted: HostedSessions, _ fixture: HostedFixture) async 
     #expect(await eventually(8) { await hosted.refresh(); return hosted.sessions.isEmpty && FileManager.default.fileExists(atPath: saved.path) })
     let last = try String(contentsOf: saved, encoding: .utf8)
     #expect(last.contains("Session ended (status 0)."))
+}
+
+@MainActor
+@Test(.enabled(if: ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux"].contains { FileManager.default.isExecutableFile(atPath: $0) }))
+func aHostedReplyGetsPastWhatsInThePromptWhereNothingIsLost() async throws {
+    let fixture = try HostedFixture()
+    let hosted = HostedSessions(root: fixture.root, environment: fixture.environment, bridge: fixture.bridge)
+    await hosted.install()
+    do {
+        try #require(hosted.available)
+        let name = try await hosted.start(.init(agent: .claude, cwd: fixture.project.path, mode: .new(model: nil)))
+        #expect(await eventually { Hosting.ready(.claude, screen: await hosted.capture(name)) })
+        let keys = { (args: [String]) async in
+            _ = await HostedSessions.process(fixture.tmux, ["-S", fixture.socket, "send-keys", "-t", "=\(name):"] + args, timeout: 5)
+        }
+        let composer = { Hosting.composer(.claude, screen: await hosted.capture(name)) }
+
+        // A reply pasted once that never got its Enter: the same reply again only presses it.
+        await keys(["-l", "Please continue"])
+        #expect(await eventually { await composer() == .text("Please continue") })
+        try await hosted.reply(name, text: "Please continue")
+        #expect(await eventually(5) { fixture.lines() == ["'Please continue'"] }, "\(fixture.lines())")
+        #expect(await eventually { await composer() == .empty })
+
+        // A draft stashed earlier and nothing typed: the reply goes, and the stashed one comes back after it.
+        await keys(["-l", "older draft"])
+        #expect(await eventually { await composer() == .text("older draft") })
+        await keys(["C-s"])
+        #expect(await eventually { Hosting.stashed(screen: await hosted.capture(name)) })
+        try await hosted.reply(name, text: "and the next step")
+        #expect(await eventually(5) { fixture.lines().last == "'and the next step'" })
+        #expect(await eventually { await composer() == .text("older draft") })
+
+        // A draft over a stashed one: Ctrl+S would put it in the older one's place, so the reply is refused.
+        await keys(["C-s"])
+        #expect(await eventually { Hosting.stashed(screen: await hosted.capture(name)) })
+        await keys(["-l", "newer draft"])
+        #expect(await eventually { await composer() == .text("newer draft") })
+        await #expect(throws: HostedError.self) { try await hosted.reply(name, text: "one more") }
+        #expect(await composer() == .text("newer draft"))
+        await keys(["C-u"])
+        await keys(["C-s"])
+        #expect(await eventually { await composer() == .text("older draft") })
+        #expect(!fixture.lines().contains("'one more'"))
+
+        // Colours off, the placeholder reads as text and Ctrl+S changes nothing: it is no draft.
+        let plain = try await hosted.start(.init(agent: .claude, cwd: fixture.project.path, mode: .new(model: "plain")))
+        #expect(await eventually { Hosting.ready(.claude, screen: await hosted.capture(plain)) })
+        try await hosted.reply(plain, text: "with colours off")
+        #expect(await eventually(5) { fixture.lines().last == "'with colours off'" }, "\(fixture.lines())")
+    } catch { Issue.record(error) }
+    await fixture.cleanUp()
 }
 
 @MainActor

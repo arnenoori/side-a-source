@@ -116,7 +116,8 @@ final class HostedSessions {
     private(set) var macClients: [String: Client] = [:]
     @ObservationIgnored private(set) var phoneViewers: [String: Int] = [:]
     var available: Bool { tmux != nil }
-    @ObservationIgnored private var verifiers: [String: Task<Void, Never>] = [:]
+    /// Each with the composer text it presses Enter for.
+    @ObservationIgnored private var verifiers: [String: (task: Task<Void, Never>, expected: String)] = [:]
     @ObservationIgnored private var interrupted: [String: Date] = [:]
     @ObservationIgnored private var finishing: Set<String> = []
     @ObservationIgnored private var watcher: Task<Void, Never>?
@@ -374,7 +375,7 @@ final class HostedSessions {
         // The previous reply may still be in the composer, waiting for its verifier's second Enter: give it the time.
         func settled(_ screen: String) -> Bool {
             guard Hosting.ready(agent, screen: screen) || Hosting.dialog(agent, screen: screen) else { return false }
-            if verifiers[name] != nil, case .text = Hosting.composer(agent, screen: screen) { return false }
+            if let pending = verifiers[name]?.expected, Hosting.verdict(agent, expected: pending, screen: screen) == .pressEnter { return false }
             return true
         }
         var screen = await capture(name)
@@ -383,34 +384,36 @@ final class HostedSessions {
             try await Task.sleep(for: .milliseconds(500))
             screen = await capture(name)
         }
-        if Hosting.dialog(agent, screen: screen) { throw HostedError.sessionWaiting }
-        switch Hosting.composer(agent, screen: screen) {
-        case .none: throw HostedError.refused("That session isn't ready for a message yet.")
-        case .text: throw HostedError.composerBusy
-        case .empty: break
+        // A draft goes into Claude's stash and comes back after; a leftover of this same message only needs its Enter.
+        let way = Hosting.way(agent, sending: text, screen: screen)
+        switch way {
+        case .asking: throw HostedError.sessionWaiting
+        case .notReady: throw HostedError.refused("That session isn't ready for a message yet.")
+        case .held: throw HostedError.composerBusy
+        // Side A's own reply, still waiting for its verifier's Enter, isn't a draft to set aside.
+        case .draft where verifiers[name].map({ Hosting.verdict(agent, expected: $0.expected, screen: screen) == .pressEnter }) == true: throw HostedError.composerBusy
+        case .clear, .leftover, .draft: break
         }
         // Only now: refused, the previous reply keeps its verifier.
         cancelVerifier(name)
         let activity = await macActivity(name)
-        for image in images {
+        let press = { (key: String) in await self.run(["send-keys", "-t", self.pane(name), key]).status == 0 }
+        guard let before = await ComposerWay.clear(way, shown: screen, press: press, screen: { await self.capture(name) }) else {
+            throw HostedError.composerBusy
+        }
+        for image in images where way != .leftover {
             try await paste(Hosting.clean(Shell.quote(image)), into: name)
             try? await Task.sleep(for: .milliseconds(200))
             _ = await run(["send-keys", "-t", pane(name), "-l", " "])
         }
-        if text.count == 1 {
+        if text.count == 1, way != .leftover {
             // A lone ';' would end the tmux command.
             _ = await run(["send-keys", "-t", pane(name), "-l", text == ";" ? "\\;" : text])
-        } else if !text.isEmpty {
+        } else if !text.isEmpty, way != .leftover {
             try await paste(text, into: name)
         }
         // Enter goes separately: with the text, Claude reads it as a newline and Codex folds it into the paste.
-        var expected: String?
-        for _ in 0..<8 {
-            try? await Task.sleep(for: .milliseconds(60))
-            expected = Hosting.owned(sent: text, agent: agent, screen: await capture(name))
-            if expected != nil { break }
-        }
-        guard let expected else {
+        guard let expected = await ComposerWay.owned(text, agent: agent, pasted: way != .leftover, screen: { await self.capture(name) }) else {
             // Its own text isn't what the composer shows, so neither Enter nor Tab: either could submit someone else's
             // words or answer a dialog that just opened.
             onAttention?(name, Attention(kind: "unsent", text: "It's typed in but wasn't sent.", reply: reply))
@@ -419,7 +422,7 @@ final class HostedSessions {
         // Tab only queues during a turn; on an idle Codex composer Enter is what submits.
         let key = agent == .codex && working && submit == .queue ? "Tab" : "Enter"
         _ = await run(["send-keys", "-t", pane(name), key])
-        arm(name, agent: agent, expected: expected, activity: activity, key: key, reply: reply)
+        arm(name, agent: agent, expected: expected, activity: activity, key: key, reply: reply, before: before)
     }
 
     private func paste(_ text: String, into name: String) async throws {
@@ -584,22 +587,22 @@ final class HostedSessions {
 
     /// Someone typed into the session another way (the phone's terminal); a pending re-press must not fire.
     func cancelVerifier(_ name: String) {
-        verifiers.removeValue(forKey: name)?.cancel()
+        verifiers.removeValue(forKey: name)?.task.cancel()
     }
 
     /// Port of Codeman's submit verifier, stricter: presses again only while the composer shows
     /// exactly what was recorded after Side A's paste. It stops for good when the prompt is gone,
     /// when anyone else could have typed (a Mac tab, the phone's terminal, another send), and on
     /// anything ambiguous, which it raises as "unsent" for the user to decide.
-    private func arm(_ name: String, agent: Hosting.Agent, expected: String, activity: Double, key: String, reply: String? = nil) {
-        verifiers[name] = Task { [weak self] in
+    private func arm(_ name: String, agent: Hosting.Agent, expected: String, activity: Double, key: String, reply: String? = nil, before: Hosting.Before = .init()) {
+        verifiers[name] = (Task { [weak self] in
             var elapsed = 0.0
             for at in Hosting.verifySchedule {
                 try? await Task.sleep(for: .seconds(at - elapsed))
                 elapsed = at
                 guard !Task.isCancelled, let self else { return }
                 if await self.macActivity(name) > activity { return }
-                let verdict = Hosting.verdict(agent, expected: expected, screen: await self.capture(name))
+                let verdict = Hosting.verdict(agent, expected: expected, before: before, screen: await self.capture(name))
                 guard !Task.isCancelled else { return }
                 switch verdict {
                 case .pressEnter:
@@ -614,7 +617,7 @@ final class HostedSessions {
             }
             guard !Task.isCancelled, let self else { return }
             self.onAttention?(name, Attention(kind: "unsent", text: "It may not have been sent.", reply: reply))
-        }
+        }, expected)
     }
 
     /// Mac tabs and phone viewers attached to a session, most recently active first.

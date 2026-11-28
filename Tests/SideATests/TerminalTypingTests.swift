@@ -30,6 +30,7 @@ private final class OwnTmux {
 
     func screen() async -> String { await HostedSessions.process(tmux, ["-u", "-S", socket, "capture-pane", "-p", "-e", "-J"], timeout: 5).output }
     func keys(_ text: String) async { _ = await HostedSessions.process(tmux, ["-u", "-S", socket, "send-keys", "-l", text], timeout: 5) }
+    func press(_ key: String) async { _ = await HostedSessions.process(tmux, ["-u", "-S", socket, "send-keys", key], timeout: 5) }
     func lines() -> [String] { ((try? String(contentsOf: submitted, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init) }
 
     func stop() async {
@@ -73,7 +74,7 @@ private final class OwnTmux {
     let asking = OwnTmux()
     do {
         let pid = try await asking.start("untrusted")
-        await #expect(throws: TerminalTyping.Failure(message: "The session is asking something; answer it first.")) {
+        await #expect(throws: TerminalTyping.Failure.asking) {
             try await TerminalTyping.type("Please continue", into: pid, agent: .claude)
         }
         #expect(asking.lines().isEmpty)
@@ -92,6 +93,39 @@ private final class OwnTmux {
         await pane.keys("Please continue")
         await eventually { Hosting.composer(.claude, screen: await pane.screen()) == .text("Please continue") }
         try await TerminalTyping.type("Please continue", into: pid, agent: .claude)
+        #expect(pane.lines() == ["'Please continue'"])
+    } catch {
+        await pane.stop()
+        throw error
+    }
+    await pane.stop()
+}
+
+@Test func aDraftStaysWhereClaudesStashAlreadyHoldsOne() async throws {
+    let pane = OwnTmux()
+    guard !pane.tmux.isEmpty else { return }
+    do {
+        let pid = try await pane.start()
+        let composer = { Hosting.composer(.claude, screen: await pane.screen()) }
+        // A draft stashed earlier and nothing typed: the message goes, and the stashed one comes back after it.
+        await pane.keys("older draft")
+        await eventually { await composer() == .text("older draft") }
+        await pane.press("C-s")
+        await eventually { Hosting.stashed(screen: await pane.screen()) }
+        try await TerminalTyping.type("Please continue", into: pid, agent: .claude)
+        #expect(pane.lines() == ["'Please continue'"])
+        #expect(await composer() == .text("older draft"))
+
+        // A draft over a stashed one: Ctrl+S would put it in the older one's place, so nothing is typed.
+        await pane.press("C-s")
+        await eventually { Hosting.stashed(screen: await pane.screen()) }
+        await pane.keys("newer draft")
+        await eventually { await composer() == .text("newer draft") }
+        await #expect(throws: TerminalTyping.Failure.held) { try await TerminalTyping.type("And then stop", into: pid, agent: .claude) }
+        #expect(await composer() == .text("newer draft"))
+        await pane.press("C-u")
+        await pane.press("C-s")
+        #expect(await eventually { await composer() == .text("older draft") })
         #expect(pane.lines() == ["'Please continue'"])
     } catch {
         await pane.stop()

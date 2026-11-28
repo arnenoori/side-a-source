@@ -228,6 +228,7 @@ struct NewSessionSheet: View {
         .scrollIndicators(.hidden)
         .padding(.horizontal, -Space.m)
         .buttonStyle(.plain)
+        .disabled(starting)
         .sensoryFeedback(.selection, trigger: project?.id)
     }
 
@@ -239,12 +240,12 @@ struct NewSessionSheet: View {
                     PickChip(symbol: provider.symbol, text: provider.title, selected: provider == agent)
                 }
                 .disabled(!installed)
-                .opacity(installed ? 1 : 0.4)
                 .accessibilityLabel(installed ? provider.title : "\(provider.title), not installed")
                 .accessibilityAddTraits(provider == agent ? .isSelected : [])
             }
         }
         .buttonStyle(.plain)
+        .disabled(starting)
         .sensoryFeedback(.selection, trigger: agent)
     }
 
@@ -294,6 +295,8 @@ struct NewSessionSheet: View {
                     }
                 }
             }
+            // What was asked for is already on its way; a chip changed now would show what isn't starting.
+            .disabled(starting)
         }
         .padding(.vertical, Space.xs)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
@@ -396,37 +399,33 @@ struct NewSessionSheet: View {
     }
 
     private func load() async {
-        if tools.options != nil { seed() }
+        // Before anything is awaited, so what is picked while the computer answers isn't overwritten when it does.
+        seed()
         async let options: Void = tools.loadOptions()
         loadError = nil
-        do { try await tools.loadProjects() } catch { loadError = MacTools.message(error) }
+        do { try await tools.loadProjects() } catch { if !Task.isCancelled { loadError = MacTools.message(error) } }
         await options
+        // Cancelled when another computer is picked: what follows is that computer's load to do.
+        guard !Task.isCancelled else { return }
         loading = false
-        seed()
         if project == nil { project = recent.first }
-        if tools.agent(agent)?.installed == false, let other = AgentProvider.allCases.first(where: { tools.agent($0)?.installed == true }) {
-            agent = other
-        }
+        let available = NewSessionChoices.available(agent, among: tools.options?.agents ?? [])
+        if available != agent { agent = available }
+        keepOffered()
     }
 
     private func seed() {
         guard form.seeded != model.macID else { return }
-        // Another Mac has its own models and accounts. Cleared here, not in onChange(of: macID), which can run after this.
-        if form.seeded != nil { modelID = nil; effort = nil; accountID = nil; worktree = false }
+        let opening = form.seeded == nil
         form.seeded = model.macID
-        guard let last = ListPrefsStore.newSession(mac: model.macID) else { return }
-        if let remembered = last.agent, tools.agent(remembered)?.installed != false { agent = remembered }
-        if let id = last.modelID, let option = tools.models(for: agent).first(where: { $0.id == id }) {
-            modelID = id
-            if let remembered = last.effort, option.efforts.contains(remembered) { effort = remembered }
-        }
-        worktree = last.worktree
+        form.choices = NewSessionChoices.seeded(ListPrefsStore.newSession(mac: model.macID), opening: opening, agent: agent,
+                                                agents: tools.options?.agents ?? [])
+        keepOffered()
     }
 
     private func keepOffered() {
-        if let modelID, !models.contains(where: { $0.id == modelID }) { self.modelID = nil }
-        if let effort, chosenModel?.efforts.contains(effort) != true { self.effort = nil }
-        if let accountID, !accounts.contains(where: { $0.id == accountID }) { self.accountID = nil }
+        let offered = form.choices.offered(models: tools.options == nil ? nil : models, accounts: accounts.map(\.id))
+        if offered != form.choices { form.choices = offered }
     }
 
     private func leave() {
@@ -466,12 +465,14 @@ struct NewSessionSheet: View {
             return
         case .ready(let ids): photos = ids
         }
-        let request = StartHosted(cwd: project.path, agent: agent, model: modelID, effort: effort?.rawValue, worktree: worktree && project.gitRoot != nil,
-                                  accountID: accountID, prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines),
+        // What the chips show is what starts: a model the computer hasn't listed goes as its default.
+        let choice = form.choices.offered(models: models, accounts: accounts.map(\.id)).current
+        let request = StartHosted(cwd: project.path, agent: agent, model: choice.modelID, effort: choice.effort?.rawValue,
+                                  worktree: worktree && project.gitRoot != nil, accountID: choice.accountID,
+                                  prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines),
                                   attachments: photos, openOnMac: tools.can(.hostedShow) && openOnMac ? true : nil)
-        let choices = NewSessionPrefs(agent: agent, modelID: modelID, effort: effort, accountID: accountID, worktree: worktree)
         // The computer as chosen now: picking another while this waits must not move where it lands.
-        let model = model, tools = tools, attachments = attachments
+        let model = model, tools = tools, attachments = attachments, worktree = worktree
         starting = true
         error = nil
         let tapped = Date.now
@@ -483,7 +484,8 @@ struct NewSessionSheet: View {
                 _ = attachments.take(draft, for: model.transcripts.firstPrompts[hosted.name]?.id)
                 started += 1
                 dictation.cancel(refocus: false)
-                ListPrefsStore.setNewSession(choices, mac: model.macID)
+                ListPrefsStore.recordNewSession(agent: request.agent, modelID: choice.modelID, effort: choice.effort, worktree: worktree,
+                                                mac: model.macID)
                 ListPrefsStore.setLastHost(model.macID)
                 root.newSession = NewSessionForm()
                 dismiss()
@@ -507,6 +509,7 @@ struct PickChip: View {
     let symbol: String?
     let text: String
     let selected: Bool
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         HStack(spacing: 6) {
@@ -518,6 +521,7 @@ struct PickChip: View {
         .frame(minHeight: 36)
         .foregroundStyle(selected ? Color(.systemBackground) : Color(.label))
         .background(selected ? Color(.label) : Color(.tertiarySystemFill), in: .capsule)
+        .opacity(isEnabled ? 1 : 0.4)
         .contentShape(.capsule)
         .hitArea(vertical: 4)
         .hoverEffect(.highlight)
@@ -528,6 +532,7 @@ struct ChipLabel: View {
     let symbol: String?
     let text: String
     var prominent = false
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         HStack(spacing: 6) {
@@ -538,7 +543,8 @@ struct ChipLabel: View {
         .padding(.horizontal, Space.s)
         .padding(.vertical, Space.xs)
         .foregroundStyle(prominent ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
-        .glassEffect(.regular.interactive(), in: .capsule)
+        .opacity(isEnabled ? 1 : 0.4)
+        .glassEffect(.regular.interactive(isEnabled), in: .capsule)
         .contentShape(.capsule)
         .hoverEffect(.highlight)
     }
@@ -597,11 +603,13 @@ final class NewSessionForm {
     var macID: String?
     var prompt = ""
     var project: RemoteProject?
-    var agent: AgentProvider = .claude
-    var modelID: String?
-    var effort: Effort?
-    var worktree = false
-    var accountID: String?
+    var choices = NewSessionChoices()
+    var agent: AgentProvider { get { choices.agent } set { choices.agent = newValue } }
+    var modelID: String? { get { choices.current.modelID } set { choices.current.modelID = newValue } }
+    var effort: Effort? { get { choices.current.effort } set { choices.current.effort = newValue } }
+    var worktree: Bool { get { choices.worktree } set { choices.worktree = newValue } }
+    var accountID: String? { get { choices.current.accountID } set { choices.current.accountID = newValue } }
+    /// The computer whose saved choices the sheet was last given.
     var seeded: String?
     var key = UUID().uuidString.lowercased()
     let draft = "new-session-" + UUID().uuidString.lowercased()

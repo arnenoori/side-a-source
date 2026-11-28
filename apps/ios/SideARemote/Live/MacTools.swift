@@ -22,7 +22,7 @@ final class MacTools {
 
     private(set) var forkedFrom: [String: String] = [:]
 
-    private(set) var past: [String: PastSession] = [:]
+    let past = PinsAndTitles()
     private(set) var snoozing: [SessionKey: (snooze: SessionSnooze?, at: Date)] = [:]
 
     private(set) var changed: [SessionKey: SessionSettings] = [:]
@@ -172,6 +172,7 @@ final class MacTools {
             if left != settings { changed[id] = left }
         }
         noteMoves(state)
+        notePast(state)
     }
 
     func unlisted(in sessions: [RemoteSession]) -> [HostedSession] {
@@ -636,20 +637,21 @@ final class MacTools {
     func search(_ query: String, cursor: Cursor?) async throws -> SearchResults { try await client().search(query, cursor: cursor, limit: 30) }
     func change(_ conversation: String, _ change: HistoryChange) async throws -> PastSession {
         if isDemo {
-            let updated = (past[conversation] ?? PastSession(id: conversation, agent: .claude, title: "", project: "")).applying(change)
-            past[conversation] = updated
+            let updated = (past.rows[conversation] ?? PastSession(id: conversation, agent: .claude, title: "", project: "")).applying(change)
+            past.set(updated, renamed: false)
             return updated
         }
         let updated = try await client().change(conversation, change)
-        past[conversation] = updated
+        past.set(updated, renamed: change.title != nil)
         return updated
     }
 
+    /// The demo has no Mac to carry a rename into its rows.
     func title(for session: RemoteSession) -> String {
-        session.conversationID.flatMap { past[$0]?.customTitle } ?? session.title
+        isDemo ? session.conversationID.flatMap { past.rows[$0]?.customTitle } ?? session.title : past.title(session)
     }
 
-    func isPinned(_ session: RemoteSession) -> Bool { session.conversationID.flatMap { past[$0]?.pinned } ?? false }
+    func isPinned(_ session: RemoteSession) -> Bool { session.conversationID.map(past.isPinned) ?? false }
 
     func snooze(of session: RemoteSession, now: Date = .now) -> SessionSnooze? {
         guard session.openRequests.isEmpty, session.status != .waiting, session.failure == nil else { return nil }
@@ -670,11 +672,6 @@ final class MacTools {
             snoozing[session.id] = before
             throw error
         }
-    }
-
-    func loadPast() async {
-        guard !isDemo, can(.history), past.isEmpty, let page = try? await history(archived: false, cursor: nil) else { return }
-        for row in page.sessions where row.isPinned || row.customTitle != nil { past[row.id] = row }
     }
 
     func upload(_ data: Data, mime: String) async throws -> Upload {

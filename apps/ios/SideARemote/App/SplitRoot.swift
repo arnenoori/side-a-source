@@ -30,11 +30,6 @@ enum SplitPath {
         return root
     }
 
-    static func showsWaiting(for session: SessionKey?, path: [Route]) -> Bool {
-        guard let session, case .session(let open, _)? = path.first else { return true }
-        return open != session
-    }
-
     static func neighbor(of current: Route?, in order: [Route], step: Int) -> Route? {
         guard !order.isEmpty else { return nil }
         guard let current, let index = order.firstIndex(of: current) else { return step > 0 ? order.first : order.last }
@@ -177,11 +172,11 @@ private struct SessionsSplit: View {
                 // New Session sits beside it: in the column's own bar the system folds it into an overflow menu once
                 // the bar runs short, as it does in a narrow window or at the larger text sizes.
                 .safeAreaInset(edge: .bottom) {
-                    let waits = !root.waiting.isEmpty && SplitPath.showsWaiting(for: root.waiting.first?.sessionID, path: path)
-                    if waits || canStart {
+                    let waiting = WaitingCapsule.split(root.waiting, selected: selection.wrappedValue)
+                    if !waiting.isEmpty || canStart {
                         HStack(spacing: Space.s) {
-                            if waits {
-                                WaitingAccessory(open: openWaiting)
+                            if !waiting.isEmpty {
+                                WaitingAccessory(waiting: waiting, open: openWaiting)
                                     .frame(height: 48)
                                     .glassEffect(.regular.interactive(), in: .capsule)
                             } else {

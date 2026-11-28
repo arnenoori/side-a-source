@@ -656,8 +656,23 @@ differ. Every cell is a `ReplyResult.delivery` or an error.
 | finished, Stop hook waiting | either | `.followUp` | `.followUp` | 409 `cannot_deliver` | hosted: sent; unhosted: 409 `not_hosted` |
 | idle (or finished with no waiter), Claude with `replyInbox` | no | `.inbox` | `.inbox` | `.inbox` | 409 `not_hosted` |
 | idle (or finished with no waiter) | yes | `.typed` | `.typed` | 409 `cannot_deliver` | sent |
-| idle (or finished with no waiter), with `replyTyped` | no | `.typed` (typed into its own terminal tab), or 409 `cannot_deliver` when the tab shows a dialog, a draft or another program | same | 409 `cannot_deliver`, `details.hint = "continueOnPhone"` | 409 `not_hosted` |
+| idle (or finished with no waiter), with `replyTyped` | no | `.typed` (typed into its own terminal tab), or 409 `cannot_deliver` when the tab shows a dialog, a draft or another program (see Continue hint) | same | 409 `cannot_deliver`, `details.hint = "continueOnPhone"` | 409 `not_hosted` |
 | idle (or finished with no waiter) | no | 409 `cannot_deliver`, `details.hint = "continueOnPhone"` | same | same | 409 `not_hosted` |
+
+- **Continue hint.** `details.hint = "continueOnPhone"` comes only when Continue on phone can take the session: the Mac
+  has tmux 3.4 or later and `POST /v1/sessions/{id}/continue` wouldn't refuse it. Without tmux the refusal has no
+  hint and says to install it; a session Continue would refuse gets Continue's reason. A reply typed into a session's
+  own tab that fails carries the hint too, under the same condition, when a retry would meet the same thing or could
+  type it twice: a draft nothing can set aside, the tab not showing the session, its pane or tab not found, text
+  typed in but not sent. Its message says what went wrong. A session that is asking something or isn't ready yet gets
+  no hint: a retry is the answer there.
+- **Drafts.** Typing into a Claude session, in Side A's panes and in the user's own tmux, a draft in the prompt is
+  set aside with Claude Code's stash (Ctrl+S) and comes back once the reply is in; a placeholder drawn without
+  colours is no draft, and the same reply left typed but unsent only gets its Enter. Claude's stash holds one draft:
+  while the row above the composer's box ends with "draft stashed" (2.1.332), a draft is never stashed over it, and
+  the reply is refused (hosted: hint `composerBusy`). Codex has no stash, so a Codex draft refuses the reply.
+- A Stop hook that stopped waiting between the phone's look and the reply: the reply goes as to a finished session
+  nothing waits on.
 
 - `.queued` is the island's `queue`: delivered through the Stop waiter when the turn ends, at most
   5 per session (a sixth is 409 `cannot_deliver`, `details.hint = "queueFull"`). It needs a Stop
@@ -1352,7 +1367,7 @@ Core endpoints. The "Only in Side A" endpoints are in [their own section](#only-
 | `DELETE /v1/sessions/{id}/queue/{qid}` | capability `replies.queue` | 204 | 404, 409 `queue_changed` |
 | `GET /v1/sessions/{id}/files` | `?q=`; capability `files` | 200 `FileMatches` `{files: [String]}` | 404 |
 | `GET /v1/sessions/{id}/file` | `?path=` (relative to the session's folder, absolute, or `~/…`); capability `files.read` | 200 the file's bytes, `Content-Type` from its extension, `Cache-Control: private, no-store` | 400, 403 `file_refused` (`details.reason`: `outside`, `secret`, `linked`; `message` words each, and a phone shows it), 404 `file_not_found`, 413 `too_large` (over 20 MiB) |
-| `POST /v1/sessions/{id}/continue` | | 200 `HostedSession` | 409 `cannot_deliver` (working or unknown); 502 `not_resumed` `{hosted, command, hint}` (agent not back within 20 s) |
+| `POST /v1/sessions/{id}/continue` | | 200 `HostedSession`, once the agent is back (up to about 75 s; the phone waits 120) | 409 `cannot_deliver` (working or unknown); 502 `not_resumed` `{hosted, command, hint}` (agent not back within 20 s) |
 | `GET /v1/requests` | | 200 `{requests: [RemoteRequest], seq}` | |
 | `GET /v1/requests/{rid}` | | 200 `RemoteRequest` uncut | 404 (also once resolved) |
 | `POST /v1/requests/{rid}/answer` | `{answer: RemoteAnswer, mode?: PermissionMode}` (`mode` only with `.allow`, on a request listing `.allowMode`, one of its `modes`) | 200 `RequestResolution` | 404, 409 `already_resolved`, 422 (`not_allowed` for a mode the request doesn't list) |

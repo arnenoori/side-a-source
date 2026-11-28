@@ -24,10 +24,12 @@ final class SteeringTests: XCTestCase {
 
     func testNoteStaysAfterTheMacMovesOn() {
         let store = TranscriptStore([:])
-        let turn = store.send("Use the staging DB", to: "s", at: Date(timeIntervalSince1970: 1_000))
+        let now = Date.now.timeIntervalSince1970
+        let turn = store.send("Use the staging DB", to: "s", at: Date(timeIntervalSince1970: now - 50))
         store.mark(turn.id, in: "s", .note)
         store.noteRead(in: "s")
-        store.set([assistant(0, at: 900), assistant(1, at: 1_100)], hasEarlier: false, for: "s")
+        // It falls where it was read, which comes after it was sent.
+        store.set([assistant(0, at: now - 1), assistant(1, at: now + 100)], hasEarlier: false, for: "s")
         XCTAssertEqual(store.outgoing["s"]?.map(\.state), [.read])
         let items = TranscriptLayout.items(messages: store.messages["s"]!, earlier: 0, working: true, outgoing: store.outgoing["s"]!)
         XCTAssertEqual(items.map(\.id), ["m-0", "o-\(turn.id)", "m-1"])
@@ -64,6 +66,7 @@ final class SteeringTests: XCTestCase {
         model.reply("And skip the seed", to: id)
         XCTAssertEqual(model.transcripts.outgoing[id]?.count, 1)
         XCTAssertEqual(model.transcripts.outgoing[id]?.first?.text, "Use port 5433\n\nAnd skip the seed")
+        XCTAssertEqual(model.transcripts.outgoing[id]?.first?.waits, true, "sent again, it still waits for the turn")
     }
 
     func testMailLineOnlyForMailThisPhoneDidntLeave() {

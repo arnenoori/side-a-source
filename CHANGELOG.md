@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.5.63 — 2026-11-28
+
+A reply from your iPhone to a Claude session in Side A no longer stops at a draft in its prompt: the draft goes into Claude's stash and comes back once the reply is in, and a reply left typed but unsent goes in when you retry it.
+A reply from your iPhone never replaces a draft you already stashed in Claude with Ctrl+S: while the prompt holds another draft, it isn't sent.
+When Side A can't type a reply into your own terminal, your iPhone can continue the session in Side A and send it there, and without tmux the reply says to install it.
+
 ## 0.5.62 — 2026-11-27
 
 A reply from your iPhone to a Claude session in your own tmux no longer stops at a draft in its prompt: the draft is set aside with Claude's own stash and comes back once the reply is in. A reply left typed but unsent goes in when you retry it.

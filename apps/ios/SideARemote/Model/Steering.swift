@@ -77,7 +77,7 @@ extension AppModel {
             deliver(combined, turn: waiting.id, to: session, mode: .note)
             return
         }
-        let turn = transcripts.send(text, to: session)
+        let turn = transcripts.send(text, to: session, waits: waitsItsTurn(session, mode: mode, submit: submit))
         // `auto` to a session with an open request is 409 `session_waiting`; only a note gets through (`replyMode`).
         deliver(text, turn: turn.id, to: session, mode: mode ?? replyMode(session), submit: submit)
     }
@@ -236,9 +236,14 @@ extension AppModel {
     }
 
     func needsContinue(_ id: SessionKey) -> Bool {
+        guard canContinue(id), let session = sessions.session(id) else { return false }
+        return session.abilities.isDisjoint(with: [.replyTerminal, .replyInbox, .replyTyped, .followUp])
+    }
+
+    /// Continue on iPhone can move it into Side A now, whether or not a reply reaches it where it is.
+    func canContinue(_ id: SessionKey) -> Bool {
         // Finished with no Stop hook left waiting reads as finished for about an hour, and takes a reply no more than idle does.
         guard let session = sessions.session(id), session.hosted == nil, [.idle, .finished].contains(session.status), !session.headless else { return false }
-        if !session.abilities.isDisjoint(with: [.replyTerminal, .replyInbox, .replyTyped, .followUp]) { return false }
         return session.abilities.contains(.continueOnPhone) && tools.can(.continueOnPhone)
     }
 
@@ -324,6 +329,13 @@ extension AppModel {
         }
     }
 
+    /// Known before the Mac answers "queued", so the bubble sits under the running turn from the first frame.
+    private func waitsItsTurn(_ id: SessionKey, mode: ReplyMode?, submit: ReplySubmit?) -> Bool {
+        guard let status = sessions.session(id)?.status, status == .working || status == .starting else { return false }
+        let mode = mode ?? predictedMode(id)
+        return submit == .queue || mode == .note || mode == .followUp
+    }
+
     func predictedMode(_ id: SessionKey) -> ReplyMode {
         guard let session = sessions.session(id), session.agent == .claude else { return .auto }
         if waiting(id) { return .note }
@@ -388,7 +400,8 @@ extension AppModel {
 
     func sendNowRefused(_ turn: String, in session: SessionKey, _ error: APIError) {
         transcripts.withdraw(turn, in: session, restoring: false)
-        transcripts.notice(error.code == .queueChanged ? error.message : "Not sent now: \(error.message) It's still queued.", in: session)
+        let said = ReplyRefusal(error).said(error.message)
+        transcripts.notice(error.code == .queueChanged ? said : "Not sent now: \(said) It's still queued.", in: session)
         Task { await showMacQueue(session) }
     }
 

@@ -54,7 +54,8 @@ struct Composer: View {
     var onSteer: (Steer) -> Void = { _ in }
     var disabledReason: String?
     var unsent: TranscriptStore.Unsent?
-    var onRetry: () -> Void = {}
+    var unsentLine: UnsentLine?
+    var onUnsent: (UnsentLine.Action) -> Void = { _ in }
     var notice: String?
     var deliveries: [Delivery] = []
     var delivery: Delivery?
@@ -367,16 +368,21 @@ struct Composer: View {
 
     @ViewBuilder private var problem: some View {
         if let unsent {
+            let line = unsentLine ?? UnsentLine(detail: unsent.reason, action: .retry)
             HStack(alignment: .firstTextBaseline, spacing: Space.xxs) {
                 Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Color.destructive)
-                Text("Not sent · \(unsent.reason)").foregroundStyle(.secondary).lineLimit(2)
+                Text(line.detail.map { "Not sent · \($0)" } ?? "Not sent").foregroundStyle(.secondary).lineLimit(2)
                 Spacer(minLength: 0)
-                Button("Retry", action: onRetry).fontWeight(.semibold).buttonStyle(.borderless).disabled(stuck != nil)
+                if let action = line.action {
+                    Button(action.title) { onUnsent(action) }.fontWeight(.semibold).buttonStyle(.borderless).disabled(stuck != nil)
+                }
             }
             .font(.footnote)
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("Not sent. \(unsent.reason)")
-            .accessibilityAction(named: "Retry", onRetry)
+            .accessibilityLabel(line.detail.map { "Not sent. \($0)" } ?? "Not sent")
+            .accessibilityActions {
+                if let action = line.action, stuck == nil { Button(action.title) { onUnsent(action) } }
+            }
         } else if case .offline(let reason) = model.mac.shown {
             VStack(alignment: .leading, spacing: 2) {
                 Label(reason.message(mac: model.mac.name), systemImage: reason.symbol)

@@ -398,9 +398,9 @@ public enum Hosting {
     }
 
     /// A re-press happens only while the composer shows exactly what was recorded after the paste
-    /// and no selection is open. Empty means the prompt went in, and so does `aside`: a draft Claude Code stashed for the
-    /// message and puts back the moment it is taken. Anything else is ambiguous.
-    public static func verdict(_ agent: Agent, expected: String, aside: String? = nil, screen: String) -> Verdict {
+    /// and no selection is open. Empty means the prompt went in, and so does a draft Claude Code gives back from its stash
+    /// (`before`), which it does the moment the message is taken. Anything else is ambiguous.
+    public static func verdict(_ agent: Agent, expected: String, before: Before = Before(), screen: String) -> Verdict {
         // An update or permission prompt can sit below an empty-looking composer (Codex 0.156).
         if dialog(agent, screen: screen) { return .unsent }
         switch composer(agent, screen: screen) {
@@ -408,7 +408,8 @@ public enum Hosting {
         case .empty: return .taken
         case .text(let text):
             if text == expected || withoutAttachments(text) == withoutAttachments(expected) { return .pressEnter }
-            return text == aside ? .taken : .unsent
+            let back = text == before.aside || before.stashed && !stashed(screen: screen)
+            return back || before.undimmed ? .taken : .unsent
         }
     }
 

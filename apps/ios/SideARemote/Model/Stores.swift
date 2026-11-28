@@ -369,6 +369,8 @@ final class TranscriptStore {
     /// User turns that already settled one, by uuid: one user turn is one message, so two "yes" need two. The transcript's
     /// rather than a bubble's, since it outlives the bubble it settled.
     @ObservationIgnored var settledBy: [SessionKey: Set<String>] = [:]
+    /// By session and user turn uuid, the sent message whose bubble that turn took the place of.
+    var echoed: [SessionKey: [String: String]] = [:]
 }
 
 @Observable

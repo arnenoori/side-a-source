@@ -219,8 +219,10 @@ final class ReplyFlights {
         }
     }
 
-    func settleUnsent(_ item: String, reason: String, tell: Bool = true) {
+    func settleUnsent(_ item: String, reason: String, tell: Bool = true, refusal: ReplyRefusal? = nil) {
         guard var flight = flights[item] else { return }
+        let refusal = refusal ?? ReplyRefusal.restored(reason)
+        let reason = refusal?.said(reason) ?? reason
         if tell, !inFront { Self.notifyUnsent(flight, reason: reason, mac: mac.endpoint.macID, title: state.sessions[flight.session]?.title) }
         let earlier = flights.filter { $0.key != item && $0.value.session == flight.session && $0.value.isUnsent }
             .sorted { $0.value.at < $1.value.at }
@@ -232,9 +234,18 @@ final class ReplyFlights {
         flight = Self.joined(flight, after: earlier.map(\.value))
         flight.move(.unsent(reason: said))
         setFlight(flight, item: item)
-        if model?.transcripts.fail(flight.turn, in: flight.session, reason: said, item: item, joining: earlier.map(\.value.body.text)) == false {
+        if model?.transcripts.fail(flight.turn, in: flight.session, reason: said, item: item, refusal: refusal,
+                                   joining: earlier.map(\.value.body.text)) == false {
             setFlight(nil, item: item)
         }
+    }
+
+    /// An unsent reply whose words went on by Continue or Resume instead: its flight goes, so a relaunch can't offer it
+    /// again as unsent, and its photos go back to the tray, where the next reply takes them.
+    func release(_ item: String) {
+        guard let flight = flights[item], flight.isUnsent else { return }
+        model?.tools.attachments.giveBack(flight.body.attachments, of: flight.turn, to: flight.session)
+        setFlight(nil, item: item)
     }
 
     static func joined(_ flight: ReplyFlight, after earlier: [ReplyFlight]) -> ReplyFlight {
@@ -288,7 +299,11 @@ final class ReplyFlights {
             if case .queued = phase, settled[item] == nil { adopted.insert(item) }
             transcripts.adopt(flight.turn, text: flight.body.text, at: Date(timeIntervalSince1970: flight.at), to: flight.session)
             // Written back only when it changed, so a newer phase the other process wrote meanwhile isn't overwritten.
-            if case .unsent(let reason) = phase { settleUnsent(item, reason: reason, tell: false) } else if changed { setFlight(flight, item: item) }
+            if case .unsent(let reason) = phase {
+                settleUnsent(item, reason: reason, tell: false, refusal: ReplyRefusal(settled[item]))
+            } else if changed {
+                setFlight(flight, item: item)
+            }
         }
         track(state)
     }
@@ -345,7 +360,7 @@ final class ReplyFlights {
                     setFlight(nil, item: item)
                     model?.sendNowRefused(flight.turn, in: flight.session, error)
                 } else {
-                    settleUnsent(item, reason: reason)
+                    settleUnsent(item, reason: reason, refusal: ReplyRefusal(outcome))
                 }
             }
         }

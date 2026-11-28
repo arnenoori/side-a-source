@@ -231,7 +231,8 @@ final class StateMachineTests: XCTestCase {
         var state = link.state
         state.outcomes["item"] = .failed(refused)
         link.apply(state)
-        XCTAssertEqual(model.transcripts.unsent["s"], TranscriptStore.Unsent(text: "Before the kill", reason: "No.", item: "item"))
+        XCTAssertEqual(model.transcripts.unsent["s"], TranscriptStore.Unsent(text: "Before the kill", reason: "No.", item: "item",
+                                                                             refusal: ReplyRefusal(refused)))
         XCTAssertEqual(model.transcripts.drafts["s"], "Before the kill")
 
         let retried = model.transcripts.send("Before the kill", to: "s")

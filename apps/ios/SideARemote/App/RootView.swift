@@ -219,7 +219,7 @@ struct MainTabs: View {
             sessionsPath = [route]
         }
         .tabBarMinimizeBehavior(.never)
-        .waitingAccessory(showsAccessory) { show($0) }
+        .waitingAccessory(accessoryRequests) { show($0) }
         .environment(\.zoomNamespace, sessionsZoom)
         .onChange(of: showsAccessory, initial: true) { Pill.shared.aboveAccessory = $1 }
         .environment(approvals)
@@ -347,28 +347,44 @@ struct MainTabs: View {
         return (tab == .sessions ? sessionsPath : accountsPath).isEmpty
     }
 
-    private var showsAccessory: Bool {
-        guard let first = root.waiting.first else { return false }
-        if RootLayout.of(idiom: UIDevice.current.userInterfaceIdiom, width: width) == .split { return false }
-        // At a tab's root the Sessions badge and the list's own row say it, and the bar there has the compose button beside it.
-        guard tab == .sessions else { return false }
-        switch sessionsPath.last {
-        case nil: return false
-        case .session(let id, _)?: return first.sessionID != id
-        default: return false
-        }
+    private var accessoryRequests: [RemoteRequest] {
+        guard tab == .sessions, RootLayout.of(idiom: UIDevice.current.userInterfaceIdiom, width: width) != .split else { return [] }
+        return WaitingCapsule.compact(root.waiting, path: sessionsPath)
+    }
+
+    private var showsAccessory: Bool { !accessoryRequests.isEmpty }
+}
+
+enum WaitingCapsule {
+    /// A session's own page already shows what it asks, so the capsule offers what the others ask.
+    static func requests(_ waiting: [RemoteRequest], besides open: SessionKey?) -> [RemoteRequest] {
+        guard let open else { return waiting }
+        return waiting.filter { $0.sessionID != open }
+    }
+
+    /// Over a session's page only: at a tab's root the Sessions badge and the list's own row say it, and the bar there has the
+    /// compose button beside it.
+    static func compact(_ waiting: [RemoteRequest], path: [Route]) -> [RemoteRequest] {
+        guard case .session(let open, _)? = path.last else { return [] }
+        return requests(waiting, besides: open)
+    }
+
+    /// Under the iPad's list, beside the session open in the detail column.
+    static func split(_ waiting: [RemoteRequest], selected: Route?) -> [RemoteRequest] {
+        guard case .session(let open, _)? = selected else { return waiting }
+        return requests(waiting, besides: open)
     }
 }
 
 private extension View {
     /// 26.1 can hide the accessory when nothing waits; 26.0 gets the same capsule as a bottom inset.
-    @ViewBuilder func waitingAccessory(_ shown: Bool, open: @escaping (RemoteRequest) -> Void) -> some View {
+    @ViewBuilder func waitingAccessory(_ waiting: [RemoteRequest], open: @escaping (RemoteRequest) -> Void) -> some View {
         if #available(iOS 26.1, *) {
-            tabViewBottomAccessory(isEnabled: shown) { WaitingAccessory(open: open) }
+            tabViewBottomAccessory(isEnabled: !waiting.isEmpty) { WaitingAccessory(waiting: waiting, open: open) }
         } else {
             safeAreaInset(edge: .bottom) {
-                if shown {
-                    WaitingAccessory(open: open)
+                if !waiting.isEmpty {
+                    WaitingAccessory(waiting: waiting, open: open)
                         .frame(height: 48)
                         .glassEffect(.regular.interactive(), in: .capsule)
                         .padding(.horizontal, Space.l)
@@ -381,10 +397,10 @@ private extension View {
 struct WaitingAccessory: View {
     @Environment(AppRoot.self) private var root
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let waiting: [RemoteRequest]
     let open: (RemoteRequest) -> Void
 
     var body: some View {
-        let waiting = root.waiting
         if let first = waiting.first {
             Button {
                 open(first)

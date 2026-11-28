@@ -84,14 +84,6 @@ final class SplitLayoutTests: XCTestCase {
         XCTAssertEqual(Readable.margin(in: 700), Space.l)
     }
 
-    func testTheWaitingCapsuleHidesOnlyBesideItsOwnSession() {
-        XCTAssertTrue(SplitPath.showsWaiting(for: "a", path: []))
-        XCTAssertTrue(SplitPath.showsWaiting(for: "a", path: [b]))
-        XCTAssertFalse(SplitPath.showsWaiting(for: "a", path: [a]))
-        XCTAssertFalse(SplitPath.showsWaiting(for: "a", path: [a, code]))
-        XCTAssertTrue(SplitPath.showsWaiting(for: nil, path: [a]))
-    }
-
     func testTheDeviceIsNamedByItsModel() {
         XCTAssertEqual(ThisDevice.kind(model: "iPad16,3"), "iPad")
         XCTAssertEqual(ThisDevice.kind(model: "iPhone17,1"), "iPhone")

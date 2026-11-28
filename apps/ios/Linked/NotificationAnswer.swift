@@ -100,7 +100,7 @@ enum NotificationAnswer {
             await settle(item, in: outbox)
             NotificationDrafts.keep(text, session: session, mac: macID)
             if failure.error.confirmLevel == .biometric { return .kept("This session needs Face ID for a reply. Tap to confirm and send yours.") }
-            return .kept("\(failure.error.message) Your reply is in Side A Remote.")
+            return .kept("\(ReplyRefusal(failure.error).said(failure.error.message)) Your reply is in Side A Remote.")
         } catch {
             // A signature lasts two minutes and the Mac may be back much later, so it waits unsigned, unless the app's
             // engine is already sending it.
