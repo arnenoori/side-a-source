@@ -70,16 +70,30 @@ final class DeliveryChoices {
     func clear(_ session: SessionKey) { picks[session] = nil }
 }
 
+/// Where a reply's words came from, which decides what goes with them.
+enum ReplySource: Hashable {
+    /// The composer: the photos in its tray go too, under the turn this phone has seen.
+    case composer
+    /// A call's proposal: its words alone, under the turn the host proposed them in (`CallProposal.seen`). `tapped`: Send
+    /// was; hands-free, nobody did.
+    case call(seen: String?, tapped: Bool)
+
+    var photos: ReplyFlights.Photos { self == .composer ? .fromTray : .none }
+    var seen: String? { if case .call(let seen, _) = self { seen } else { nil } }
+    /// A reply nobody tapped Send on is never signed with Face ID (`ReplyFlight.ceiling`).
+    var ceiling: ConfirmLevel? { if case .call(_, tapped: false) = self { .unlock } else { nil } }
+}
+
 extension AppModel {
-    func reply(_ text: String, to session: SessionKey, mode: ReplyMode? = nil, submit: ReplySubmit? = nil) {
+    func reply(_ text: String, to session: SessionKey, mode: ReplyMode? = nil, submit: ReplySubmit? = nil, from source: ReplySource = .composer) {
         if (mode ?? predictedMode(session)) == .note, let waiting = transcripts.pendingNote(session), waiting.state == .note,
            let combined = transcripts.merge(text, into: waiting.id, in: session) {
-            deliver(combined, turn: waiting.id, to: session, mode: .note)
+            deliver(combined, turn: waiting.id, to: session, mode: .note, source: source)
             return
         }
         let turn = transcripts.send(text, to: session, waits: waitsItsTurn(session, mode: mode, submit: submit))
         // `auto` to a session with an open request is 409 `session_waiting`; only a note gets through (`replyMode`).
-        deliver(text, turn: turn.id, to: session, mode: mode ?? replyMode(session), submit: submit)
+        deliver(text, turn: turn.id, to: session, mode: mode ?? replyMode(session), submit: submit, source: source)
     }
 
     func deliveries(_ id: SessionKey) -> [Delivery] {
@@ -143,34 +157,35 @@ extension AppModel {
         }
     }
 
-    func send(_ text: String, to id: SessionKey, as delivery: Delivery) {
+    func send(_ text: String, to id: SessionKey, as delivery: Delivery, from source: ReplySource = .composer) {
         switch delivery {
-        case .steer: reply(text, to: id, submit: .steer)
+        case .steer: reply(text, to: id, submit: .steer, from: source)
         case .nextStep:
             // Codex outside a terminal takes only a note; Claude's `auto` already comes to a note, or to typed input.
-            if sessions.session(id)?.agent == .claude { reply(text, to: id) } else { note(text, to: id) }
+            if sessions.session(id)?.agent == .claude { reply(text, to: id, from: source) } else { note(text, to: id, from: source) }
         case .afterTurn:
-            if reachesTerminal(id) { reply(text, to: id, submit: .queue) } else { reply(text, to: id, mode: .followUp) }
-        case .interrupt: interruptAndSend(text, to: id)
+            if reachesTerminal(id) { reply(text, to: id, submit: .queue, from: source) } else { reply(text, to: id, mode: .followUp, from: source) }
+        case .interrupt: interruptAndSend(text, to: id, from: source)
         }
     }
 
     /// Stops the turn, then sends the message as the next prompt. The reply leaves only once the Mac has taken the
     /// interrupt, so it never arrives first; a failed interrupt sends nothing and puts the text back in the field.
-    func interruptAndSend(_ text: String, to id: SessionKey) {
+    func interruptAndSend(_ text: String, to id: SessionKey, from source: ReplySource = .composer) {
         transcripts.notice(nil, in: id)
         stopResends.cancel(id)
         let turn = transcripts.send(text, to: id)
+        let takesTray = source == .composer
         guard let link else {
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(450))
-                _ = tools.attachments.take(id, for: turn.id)
+                if takesTray { _ = tools.attachments.take(id, for: turn.id) }
                 transcripts.mark(turn.id, in: id, .sent)
             }
             return
         }
         // The tray as Send was pressed: by the time the stop is answered it may hold photos for another message.
-        let photos = tools.attachments.take(id, for: turn.id)
+        let photos = takesTray ? tools.attachments.take(id, for: turn.id) : []
         link.flights.interrupt(id, when: .now, send: true) { [weak self, weak link] stopped in
             guard let self else { return }
             guard stopped else {
@@ -181,7 +196,7 @@ extension AppModel {
             transcripts.carry(in: id, with: turn.id)
             Task { @MainActor in
                 await self.turnEnded(id)
-                link?.flights.reply(text, turn: turn.id, to: id, mode: self.replyMode(id), photos: .taken(photos))
+                link?.flights.reply(text, turn: turn.id, to: id, mode: self.replyMode(id), photos: .taken(photos), seen: source.seen, ceiling: source.ceiling)
             }
         }
     }
@@ -227,6 +242,14 @@ extension AppModel {
     }
 
     func replyMode(_ session: SessionKey) -> ReplyMode { waiting(session) ? predictedMode(session) : .auto }
+
+    /// Sending these words now would ask for Face ID, by the rule a reply is signed under: `!` commands, and sessions
+    /// whose permission mode is permissive or unknown. The demo signs nothing, so it reads the rule alone.
+    func replyAsksFaceID(_ text: String, to id: SessionKey) -> Bool {
+        let body = RemoteReply(text: text, mode: replyMode(id))
+        guard let link else { return ConfirmPolicy.reply(body, sessionMode: sessions.session(id)?.settings?.mode) == .biometric }
+        return link.flights.asksFaceID(body, session: id)
+    }
 
     func deliverWaitingReplies() {
         for name in transcripts.waitingReplies.keys {
@@ -286,14 +309,22 @@ extension AppModel {
         }
     }
 
-    func note(_ text: String, to session: SessionKey) {
+    func note(_ text: String, to session: SessionKey, from source: ReplySource = .composer) {
         if let waiting = transcripts.pendingNote(session), waiting.state == .note,
            let combined = transcripts.merge(text, into: waiting.id, in: session) {
-            deliver(combined, turn: waiting.id, to: session, mode: .note)
+            deliver(combined, turn: waiting.id, to: session, mode: .note, source: source)
             return
         }
         let turn = transcripts.send(text, to: session)
-        deliver(text, turn: turn.id, to: session, mode: .note)
+        deliver(text, turn: turn.id, to: session, mode: .note, source: source)
+    }
+
+    /// Its words go on another way, or not at all: nothing is left to offer them again as unsent.
+    func letGoUnsent(_ session: SessionKey) {
+        guard let unsent = transcripts.unsent[session] else { return }
+        transcripts.clearUnsent(session)
+        if transcripts.drafts[session] == unsent.text { transcripts.drafts[session] = "" }
+        if let item = unsent.item { link?.flights.release(item) }
     }
 
     func retryUnsent(_ session: SessionKey) {
@@ -317,15 +348,17 @@ extension AppModel {
         sessions.setMail(MailState(kind: .stop, at: Date.now.timeIntervalSince1970), for: session)
     }
 
-    func takeBack(_ session: SessionKey, keepText: Bool = true) {
+    /// `then` hears whether it was taken back, once the Mac has answered.
+    func takeBack(_ session: SessionKey, keepText: Bool = true, then: ((Bool) -> Void)? = nil) {
         transcripts.notice(nil, in: session)
         let note = transcripts.pendingNote(session)
         if let note { transcripts.mark(note.id, in: session, .takingBack) }
-        if let link { link.flights.takeBack(session, turn: note?.id, keepText: keepText); return }
+        if let link { link.flights.takeBack(session, turn: note?.id, keepText: keepText, then: then); return }
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(350))
             sessions.setMail(nil, for: session)
             if let note { transcripts.withdraw(note.id, in: session, restoring: keepText) }
+            then?(true)
         }
     }
 
@@ -348,8 +381,12 @@ extension AppModel {
         return SessionPhase(session) == .needsYou
     }
 
-    private func deliver(_ text: String, turn: String, to session: SessionKey, mode: ReplyMode, submit: ReplySubmit? = nil) {
-        if let link { link.flights.reply(text, turn: turn, to: session, mode: mode, submit: submit); return }
+    private func deliver(_ text: String, turn: String, to session: SessionKey, mode: ReplyMode, submit: ReplySubmit? = nil,
+                         source: ReplySource = .composer) {
+        if let link {
+            link.flights.reply(text, turn: turn, to: session, mode: mode, submit: submit, photos: source.photos, seen: source.seen, ceiling: source.ceiling)
+            return
+        }
         let delivery: ReplyResult.Delivery
         if mode == .note || mode == .auto && predictedMode(session) == .note {
             delivery = .note

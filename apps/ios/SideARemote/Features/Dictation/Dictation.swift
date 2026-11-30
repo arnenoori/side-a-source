@@ -53,7 +53,7 @@ final class Dictation {
     }
 
     func begin() async {
-        guard phase == .idle || phase == .denied else { return }
+        guard phase == .idle || phase == .denied, Microphone.shared.current != .call else { return }
         switch AVAudioApplication.shared.recordPermission {
         case .undetermined:
             guard await AVAudioApplication.requestRecordPermission() else { return move(.refused) }
@@ -64,11 +64,14 @@ final class Dictation {
             return
         default: break
         }
+        // A call that started while iOS asked holds it now.
+        guard Microphone.shared.take(.dictation, for: self) else { return }
         note = nil
         target?.focused.wrappedValue = false
         do {
             file = try recorder.start()
         } catch {
+            Microphone.shared.release(self)
             failures += 1
             move(.failed("The microphone couldn't start. Try again in a moment."))
             return
@@ -93,6 +96,7 @@ final class Dictation {
         elapsed = max(elapsed, recorder.time)
         meter?.cancel()
         recorder.stop()
+        Microphone.shared.release(self)
         stops += 1
         transcribe()
     }
@@ -101,6 +105,7 @@ final class Dictation {
         meter?.cancel()
         work?.cancel()
         if recorder.isRecording { recorder.stop() }
+        Microphone.shared.release(self)
         discard()
         move(.cancelled)
         if refocus { target?.focused.wrappedValue = true }

@@ -351,6 +351,29 @@ connection that presents another key, so nothing else on the network can stand i
   leaves the phone. The words are never sent by themselves: they land in the message field to edit. Test, on the Mac,
   sends a phrase the Mac speaks itself, encoded through a temporary file deleted at once, only when pressed. What the
   provider keeps is its own policy.
+- **Calls.** Off until you turn on Call sessions from iPhone in Settings > iPhone > Calls, which needs the same OpenAI
+  key as dictation; the key never leaves the Mac. Starting a call needs the phone's unlock key, signed over the session
+  and the exact WebRTC offer. During a call the phone's microphone audio goes straight to OpenAI's Live API over WebRTC,
+  and the voice's audio comes straight back; neither passes through the Mac or the relay. The Mac creates the call with
+  its key and holds OpenAI's control connection for it, which also receives a copy of the call's audio both ways: the
+  Mac drops those messages by their type before reading anything else in them, and never decodes, keeps or logs them.
+  What the call needs to understand you goes to two places. OpenAI's voice model gets the session's title, folder,
+  agent and status and a digest of its recent transcript, and hears what you say. The delegate that decides what to do
+  gets the same digest, the call's transcript so far and the last instruction: that is Claude, run on this Mac by your
+  own `claude` command on the Claude login Side A holds for this Mac, with no tools, no MCP servers, no slash commands,
+  none of your settings, hooks or plugins, no saved session, in a new empty folder that is deleted afterwards and
+  never your project; or, with no usable Claude login or after Claude fails twice, OpenAI's delegated model
+  (`gpt-6-luna`) through the same key. Side A asks OpenAI not to store any of it (`store: false`); what OpenAI and
+  Anthropic keep is their own policy. The relay carries only the encrypted set-up and the call's state when it is the
+  link in use, never audio. The Mac never types for a call: an instruction becomes words the phone signs and sends as
+  an ordinary reply, by itself unless the reply needs Face ID (a `!` command, or a permissive session or one whose
+  mode Side A can't read), which waits for you on the phone. Nothing is approved by voice. Because the session's own
+  output reaches the models, text in it could steer them into an ordinary-looking instruction that the phone sends
+  without a tap; the voice says what it sends, and it lands in the transcript like any message. `remote.log` records a
+  call's start and end, its length and billed seconds, each delegation's action name and timing, and each proposal's
+  id and state; never audio, what was said, or an instruction's words. A call ends when its phone stops renewing it,
+  the phone is removed, the key is removed, Calls or Remote is turned off, the Mac is about to sleep, after 20
+  minutes, or past 60 minutes in an hour.
 - **Answering by itself.** With Autopilot's answers on, a question whose every part has an option
   marked recommended is answered after a minute. The agent writes that mark itself, so plans are
   never approved this way, and the answer tells the agent you haven't seen the question.
@@ -425,6 +448,7 @@ means the confirm key only.
 | Reply starting with `!` | Face ID |
 | Keystrokes (`keys`) | Face ID, always |
 | Start a session | Unlock; Face ID for a permissive mode or a prompt starting with `!` |
+| Start a voice call | Unlock, over the session and the exact offer |
 | Quit, quit idle, end a hosted session, stop a server, open a preview, compact, review, Mac settings, archive, restore, remove a worktree, move now, rekey push | Unlock |
 
 These need only the token, and why:
@@ -455,6 +479,9 @@ index keeps only the link (conversation ids, agents, models, time and the file's
 text, and nothing of a session's content goes into the logs.
 - **Close a preview, push diagnostics, check for an update, remove this device:** each changes only
   the phone's own link, and runs nothing.
+- **Renew, read back or end a voice call, or tell the Mac what became of a proposal:** only from the device that
+  started the call, and none of them sends anything to the session: an instruction reaches it only as that phone's
+  signed reply.
 - **Register push:** the phone sends this on every connection, including background refresh on a locked
   phone, where its unlock key can't sign. So a stolen token can silence that phone's notifications or
   change what it wants to hear about, until you revoke it. It runs nothing and reads nothing.

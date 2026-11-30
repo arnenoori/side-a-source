@@ -13,7 +13,7 @@ settings:
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: complete
     MARKETING_VERSION: "1.4"
-    CURRENT_PROJECT_VERSION: "34"
+    CURRENT_PROJECT_VERSION: "35"
     ENABLE_PREVIEWS: YES
     LOCALIZATION_PREFERS_STRING_CATALOGS: YES
 settingGroups:
@@ -83,7 +83,7 @@ targets:
         NSSupportsLiveActivities: true
         NSSupportsLiveActivitiesFrequentUpdates: true
         NSCameraUsageDescription: Side A Remote uses the camera to scan the pairing code on your Mac and to take photos for a prompt.
-        NSMicrophoneUsageDescription: Side A Remote uses the microphone when you dictate a message. The recording goes to your Mac to be turned into text, and isn't kept.
+        NSMicrophoneUsageDescription: Side A Remote uses the microphone when you dictate a message or call your agent, sending your voice to your Mac or, on a call, to OpenAI, and keeps no recording.
         NSSpeechRecognitionUsageDescription: When your Mac can't transcribe a dictated message, Side A Remote turns it into text on this device.
         NSLocalNetworkUsageDescription: Side A Remote connects to Side A on your Mac over this Wi-Fi when Tailscale isn't on.
         SideAKeychainGroup: $(SHARED_KEYCHAIN_GROUP)

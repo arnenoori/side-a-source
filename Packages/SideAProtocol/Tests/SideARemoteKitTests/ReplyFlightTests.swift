@@ -1,3 +1,4 @@
+import Foundation
 import SideAProtocol
 import SideARemoteKit
 import Testing
@@ -18,6 +19,16 @@ import Testing
     #expect(!flight("f1").movedOn(["t1", "f1"]))
     #expect(flight("t1").movedOn(["t2"]) && flight("t1").movedOn([]))
     #expect(!flight("status 7.0").movedOn(["status 7.0"]) && flight("status 7.0").movedOn(["status 8.0"]))
+}
+
+@Test func aFlightKeepsItsCeilingAndOneWrittenBeforeItHasNone() throws {
+    let flight = ReplyFlight(session: "s", turn: "t", body: RemoteReply(text: "x"), at: 1, phase: .waiting, since: "t1", ceiling: .unlock)
+    let data = try JSONEncoder().encode(flight)
+    #expect(try JSONDecoder().decode(ReplyFlight.self, from: data) == flight)
+    var older = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+    older["ceiling"] = nil
+    let old = try JSONDecoder().decode(ReplyFlight.self, from: try JSONSerialization.data(withJSONObject: older))
+    #expect(old.ceiling == nil && old.since == "t1")
 }
 
 @Test func everyEventFromEveryFlightPhase() {

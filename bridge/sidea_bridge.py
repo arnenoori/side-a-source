@@ -1753,6 +1753,19 @@ def prime(root, config, account):
         raise ValueError(f"{account['name']} could not start its 5-hour window.")
 
 
+def call_delegate(root, config):
+    """How the app runs a call's delegate (docs/remote/call.md): claude as the account new `claude` commands use, from
+    that account's clean profile as `prime` runs it, so the user's hooks, CLAUDE.md and settings stay out and nothing is
+    written to them. The app adds its own arguments and runs it in an empty folder of its own."""
+    account = global_account(config, root)
+    if not account:
+        raise ValueError("No Claude account in Side A holds this Mac's login.")
+    owned_login(root, account, idle_ok=True)
+    env = clean_environment(prepare_profile(root, account["id"]))
+    env["CLAUDE_SECURESTORAGE_CONFIG_DIR"] = selector_for(root, account)
+    return {"binary": claude_binary(), "env": env, "account": account["id"]}
+
+
 def scan_transcript(path, previous=None):
     """Token totals per (local day, project, model) for one transcript, plus responses per
     local hour of each day. Transcripts are append-only, so a grown file is read from where
@@ -2531,6 +2544,7 @@ def build_parser():
     swap_command.add_argument("account")
     swap_command.add_argument("--share", action="store_true")
     commands.add_parser("active")
+    commands.add_parser("call-delegate")
     commands.add_parser("report").add_argument("--sync", type=Path)
     commands.add_parser("hook").add_argument("state", choices=["on", "off", "status"])
     commands.add_parser("shell").add_argument("state", choices=["on", "off", "status"])
@@ -2709,6 +2723,9 @@ def main():
         return
     if args.command == "swap":
         swap(root, config, args.slot, account_by_id(config, args.account), share=args.share)
+        return
+    if args.command == "call-delegate":
+        print(json.dumps(call_delegate(root, config)))
         return
     if args.command == "hosting":
         import codex_bridge

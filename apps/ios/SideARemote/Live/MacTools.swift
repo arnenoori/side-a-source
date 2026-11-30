@@ -101,7 +101,7 @@ final class MacTools {
                                               .quit, .mac, .cleanup, .autopilot, .incidents, .interrupt, .interruptNextStep, .replyNote,
                                               .replyTerminal, .replyInbox, .hostedTrust, .hostedShow, .accountsUse,
                                               .autopilotToggle, .autopilotAnswers, .autopilotContinues, .rotation, .repliesQueue, .files, .fileRead,
-                                              .snooze, .pullRequests, .failures, .repliesPromote, .restartAgent, .moves, .movesWhen, .standby]
+                                              .snooze, .pullRequests, .failures, .repliesPromote, .restartAgent, .moves, .movesWhen, .standby, .call]
 
     func can(_ capability: Capability) -> Bool { capabilities.contains(capability) }
 

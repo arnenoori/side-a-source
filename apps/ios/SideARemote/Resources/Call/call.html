@@ -1,0 +1,159 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Call</title>
+</head>
+<body>
+<audio id="voice" autoplay playsinline></audio>
+<script>
+"use strict";
+// Side A Remote's call audio (docs/remote/call.md). The app loads this page from its own bundle into a hidden web view:
+// it records the microphone, makes the WebRTC offer, plays the answer's audio, and passes the data channel's captions
+// and both sides' levels back. It sends nothing on the data channel but mute and unmute, and never closes the session:
+// hanging up closes this peer connection, and the app tells the Mac.
+(() => {
+  const names = window.sideACallNames;
+  const post = (message) => window.webkit.messageHandlers.call.postMessage(message);
+  let pc = null, channel = null, stream = null, context = null, levelTimer = null, lostTimer = null;
+  let muted = false;
+
+  function meter(source) {
+    const analyser = context.createAnalyser();
+    analyser.fftSize = 512;
+    source.connect(analyser);
+    const samples = new Uint8Array(analyser.fftSize);
+    return () => {
+      analyser.getByteTimeDomainData(samples);
+      let sum = 0;
+      for (const sample of samples) { const centred = (sample - 128) / 128; sum += centred * centred; }
+      return Math.min(1, Math.sqrt(sum / samples.length) * 4);
+    };
+  }
+
+  function listen(remote) {
+    const voice = document.getElementById("voice");
+    voice.srcObject = remote;
+    voice.play().catch((error) => post({ kind: "error", message: "playback: " + error.message }));
+    const you = meter(context.createMediaStreamSource(stream));
+    const them = meter(context.createMediaStreamSource(remote));
+    clearInterval(levelTimer);
+    levelTimer = setInterval(() => post({ kind: "levels", you: muted ? 0 : you(), voice: them() }), 80);
+  }
+
+  function read(event) {
+    let message;
+    try { message = JSON.parse(event.data); } catch { return; }
+    const id = message.item_id || message.response_id || null;
+    if (message.type === names.heard) post({ kind: "caption", speaker: "you", id, delta: message.delta || "" });
+    else if (message.type === names.said) post({ kind: "caption", speaker: "voice", id, delta: message.delta || "" });
+    else if (message.type === names.closed) post({ kind: "closed" });
+    else if (message.type === "error") post({ kind: "error", message: String((message.error && message.error.message) || "error").slice(0, 200) });
+  }
+
+  function gathered(connection, within) {
+    if (connection.iceGatheringState === "complete") return Promise.resolve();
+    return new Promise((done) => {
+      const timer = setTimeout(done, within);
+      connection.addEventListener("icegatheringstatechange", () => {
+        if (connection.iceGatheringState === "complete") { clearTimeout(timer); done(); }
+      });
+    });
+  }
+
+  function watch(connection) {
+    connection.addEventListener("connectionstatechange", () => {
+      const state = connection.connectionState;
+      post({ kind: "state", state });
+      clearTimeout(lostTimer);
+      // A blip on the network comes back by itself; a line still gone after a few seconds has dropped.
+      if (state === "disconnected") lostTimer = setTimeout(() => post({ kind: "state", state: "failed" }), 5000);
+    });
+  }
+
+  window.sideA = {
+    probe() {
+      return { secure: window.isSecureContext, origin: location.origin, protocol: location.protocol,
+               media: !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia), rtc: typeof RTCPeerConnection === "function" };
+    },
+
+    // The offer, with the data channel already in it and every ICE candidate gathered: the Mac posts it to OpenAI once.
+    async offer() {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      context = new AudioContext();
+      await context.resume();
+      pc = new RTCPeerConnection();
+      watch(pc);
+      for (const track of stream.getAudioTracks()) pc.addTrack(track, stream);
+      pc.addEventListener("track", (event) => listen(event.streams[0] || new MediaStream([event.track])));
+      channel = pc.createDataChannel(names.label);
+      channel.addEventListener("message", read);
+      channel.addEventListener("open", () => post({ kind: "channel", state: "open" }));
+      channel.addEventListener("close", () => post({ kind: "channel", state: "closed" }));
+      await pc.setLocalDescription(await pc.createOffer());
+      await gathered(pc, 3000);
+      const track = stream.getAudioTracks()[0];
+      post({ kind: "microphone", label: track ? track.label : "", settings: track ? track.getSettings() : {} });
+      return pc.localDescription.sdp;
+    },
+
+    async answer(sdp) {
+      await pc.setRemoteDescription({ type: "answer", sdp });
+    },
+
+    mute(on) {
+      muted = on;
+      if (stream) for (const track of stream.getAudioTracks()) track.enabled = !on;
+      if (channel && channel.readyState === "open") channel.send(JSON.stringify({ type: on ? names.mute : names.unmute }));
+    },
+
+    end() {
+      clearInterval(levelTimer);
+      clearTimeout(lostTimer);
+      if (channel) channel.close();
+      if (pc) pc.close();
+      if (stream) for (const track of stream.getTracks()) track.stop();
+      if (context) context.close();
+      document.getElementById("voice").srcObject = null;
+      pc = channel = stream = context = null;
+    },
+
+    // Debug builds only, to prove capture and playback with no server: a second peer in this page answers the offer,
+    // sends the microphone straight back as the voice, and speaks a caption over the data channel.
+    async loopbackAnswer(offer) {
+      const peer = new RTCPeerConnection();
+      peer.addEventListener("connectionstatechange", () => post({ kind: "loopback", state: peer.connectionState }));
+      peer.addEventListener("datachannel", (event) => {
+        const back = event.channel;
+        back.addEventListener("open", () => {
+          const deltas = ["Loopback:", " you", " should", " hear", " yourself."];
+          deltas.forEach((delta, index) => setTimeout(() => back.send(JSON.stringify({ type: names.said, item_id: "loop", delta })), 200 * index));
+        });
+        back.addEventListener("message", (message) => post({ kind: "loopback", heard: String(message.data).slice(0, 200) }));
+      });
+      await peer.setRemoteDescription({ type: "offer", sdp: offer });
+      for (const transceiver of peer.getTransceivers()) {
+        if (transceiver.receiver.track.kind !== "audio") continue;
+        transceiver.direction = "sendrecv";
+        await transceiver.sender.replaceTrack(transceiver.receiver.track);
+      }
+      await peer.setLocalDescription(await peer.createAnswer());
+      await gathered(peer, 3000);
+      window.sideALoopback = peer;
+      return peer.localDescription.sdp;
+    },
+
+    async loopbackStats() {
+      const voice = document.getElementById("voice");
+      let inbound = null;
+      if (pc) for (const report of (await pc.getStats()).values()) if (report.type === "inbound-rtp" && report.kind === "audio") inbound = report;
+      return { connection: pc ? pc.connectionState : "none", ice: pc ? pc.iceConnectionState : "none", channel: channel ? channel.readyState : "none",
+               playing: !!voice.srcObject && !voice.paused, context: context ? context.state : "none",
+               packets: inbound ? inbound.packetsReceived : 0, audioLevel: inbound && inbound.audioLevel !== undefined ? inbound.audioLevel : null };
+    },
+  };
+})();
+</script>
+</body>
+</html>

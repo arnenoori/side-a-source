@@ -16,12 +16,15 @@ enum ProcessRunner {
     }
 
     /// `environment` overrides and `removing` drops keys of this app's environment, which the child otherwise gets
-    /// whole. `group` signals the child's process group on timeout, for a child that leads one.
+    /// whole. `group` signals the child's process group on timeout, for a child that leads one. `directory` is where it
+    /// runs; this app's own working folder otherwise.
     static func run(_ executable: String, _ arguments: [String], environment: [String: String] = [:], removing: [String] = [],
-                    input: Data? = nil, timeout: TimeInterval?, priority: QualityOfService = .default, group: Bool = false) async -> Result {
+                    input: Data? = nil, timeout: TimeInterval?, priority: QualityOfService = .default, group: Bool = false,
+                    directory: URL? = nil) async -> Result {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
+        if let directory { process.currentDirectoryURL = directory }
         process.qualityOfService = priority
         if !environment.isEmpty || !removing.isEmpty {
             var merged = ProcessInfo.processInfo.environment

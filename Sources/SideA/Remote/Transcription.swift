@@ -21,6 +21,8 @@ final class RemoteTranscription {
     @ObservationIgnored private let keychain: RemoteKeychain
     @ObservationIgnored private var key: String?
     @ObservationIgnored private var loaded = false
+    /// The key was removed: a call made with it ends.
+    @ObservationIgnored var removed: (@MainActor () -> Void)?
 
     init(keychain: RemoteKeychain) {
         self.keychain = keychain
@@ -67,6 +69,7 @@ final class RemoteTranscription {
         loaded = true
         test = .idle
         shown()
+        removed?()
     }
 
     func setModel(_ name: String) {

@@ -30,4 +30,16 @@ enum FaceIDAllow {
             return .failed
         }
     }
+
+    /// Allow behind Face ID, as every card answers it. False when Face ID failed, for the card's error haptic.
+    @MainActor
+    static func allow(_ request: RemoteRequest, on model: AppModel) async -> Bool {
+        switch await ask(for: request, on: model) {
+        case .granted(let confirm):
+            model.requests.answer(request.id, .allow(confirmDestructive: true), confirm: confirm)
+            return true
+        case .cancelled: return true
+        case .failed: return false
+        }
+    }
 }

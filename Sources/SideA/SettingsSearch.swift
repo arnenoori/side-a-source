@@ -135,6 +135,7 @@ struct SettingsEntry: Hashable {
         .init(title: "Sound effects", tab: .notifications, words: "volume audio click chime"),
         .init(title: "Pair an iPhone", tab: .remote, words: "remote phone mobile qr scan"),
         .init(title: "Reach this Mac from anywhere", tab: .remote, words: "relay remote tailscale connection wifi"),
+        .init(title: "Call sessions from iPhone", tab: .remote, words: "call voice phone talk openai live agent"),
         .init(title: "Switch in Terminal", tab: .setup, words: "shell zshrc sidea use cli"),
         .init(title: "Host terminal sessions", tab: .setup, words: "tmux shell"),
         .init(title: "Live limits from Claude Code", tab: .setup, words: "statusline"),

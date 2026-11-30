@@ -37,6 +37,13 @@ final class SentReplies: @unchecked Sendable {
         }
     }
 
+    /// The key of a reply with exactly these words recorded for the conversation at or after `since`: a call's proposal that
+    /// the phone sent, whether or not its acknowledgement arrived.
+    func key(conversation: String, text: String, since: Double) -> String? {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return lock.withLock { entries[conversation]?.last { $0.text == words && $0.at >= since }?.id }
+    }
+
     /// `messages` (ascending) with `replyID` on each user row a recorded reply became. Oldest reply to oldest row, one row for each.
     func annotate(_ messages: [TranscriptMessage], conversation: String) -> [TranscriptMessage] {
         lock.withLock {

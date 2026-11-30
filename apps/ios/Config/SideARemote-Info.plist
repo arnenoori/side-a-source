@@ -44,7 +44,7 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Side A Remote connects to Side A on your Mac over this Wi-Fi when Tailscale isn't on.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Side A Remote uses the microphone when you dictate a message. The recording goes to your Mac to be turned into text, and isn't kept.</string>
+	<string>Side A Remote uses the microphone when you dictate a message or call your agent, sending your voice to your Mac or, on a call, to OpenAI, and keeps no recording.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>To save images from a session.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

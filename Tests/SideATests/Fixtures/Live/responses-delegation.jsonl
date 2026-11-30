@@ -1,0 +1,94 @@
+{"event_id":"event_001","type":"session.started","session":{"id":"live_example","expires_at":1800000000,"model":"gpt-live-1.1","instructions":"(the voice's instructions)","audio":{"output":{"voice":"marin"}},"delegation":{"type":"responses","responses":{"model":"gpt-6-luna","instructions":"(the delegate's instructions)"}},"status":"active","input":[],"store":false}}
+{"type":"session.input_transcript.delta","start_ms":1200,"end_ms":1400,"delta":" Hey, what","event_id":"event_002"}
+{"type":"session.input_transcript.delta","start_ms":1400,"end_ms":1600,"delta":" is the","event_id":"event_003"}
+{"type":"session.input_transcript.delta","start_ms":1800,"end_ms":2000,"delta":" agent","event_id":"event_004"}
+{"type":"session.input_transcript.delta","start_ms":2000,"end_ms":2200,"delta":" doing","event_id":"event_005"}
+{"type":"session.input_transcript.delta","start_ms":2200,"end_ms":2400,"delta":" right","event_id":"event_006"}
+{"type":"session.input_transcript.delta","start_ms":2600,"end_ms":2800,"delta":" now","event_id":"event_007"}
+{"type":"session.output_transcript.delta","start_ms":2600,"end_ms":2800,"delta":" It's","event_id":"event_008"}
+{"type":"session.output_transcript.delta","start_ms":2800,"end_ms":3000,"delta":" running","event_id":"event_009"}
+{"type":"session.output_transcript.delta","start_ms":3200,"end_ms":3400,"delta":" the test","event_id":"event_010"}
+{"type":"session.output_transcript.delta","start_ms":3600,"end_ms":3800,"delta":" command","event_id":"event_011"}
+{"type":"session.output_transcript.delta","start_ms":4000,"end_ms":4200,"delta":" `pytest","event_id":"event_012"}
+{"type":"session.output_transcript.delta","start_ms":4800,"end_ms":5000,"delta":" -k","event_id":"event_013"}
+{"type":"session.output_transcript.delta","start_ms":5000,"end_ms":5200,"delta":" retry`","event_id":"event_014"}
+{"type":"session.output_transcript.delta","start_ms":6000,"end_ms":6200,"delta":" after","event_id":"event_015"}
+{"type":"session.output_transcript.delta","start_ms":6600,"end_ms":6800,"delta":" updating","event_id":"event_016"}
+{"type":"session.output_transcript.delta","start_ms":7000,"end_ms":7200,"delta":" the retry","event_id":"event_017"}
+{"type":"session.output_transcript.delta","start_ms":7400,"end_ms":7600,"delta":" logic.","event_id":"event_018"}
+{"event_id":"event_019","type":"session.usage.updated","context_window":{"usage_ratio":0.0099609375},"usage":{"active_seconds":15,"paused_seconds":0,"seconds":15}}
+{"type":"session.input_transcript.delta","start_ms":23400,"end_ms":23600,"delta":" Okay","event_id":"event_020"}
+{"type":"session.input_transcript.delta","start_ms":24000,"end_ms":24200,"delta":". Tell it","event_id":"event_021"}
+{"type":"session.input_transcript.delta","start_ms":24200,"end_ms":24400,"delta":" to","event_id":"event_022"}
+{"type":"session.input_transcript.delta","start_ms":24600,"end_ms":24800,"delta":" also","event_id":"event_023"}
+{"type":"session.input_transcript.delta","start_ms":24800,"end_ms":25000,"delta":" add a","event_id":"event_024"}
+{"type":"session.input_transcript.delta","start_ms":25200,"end_ms":25400,"delta":" test for","event_id":"event_025"}
+{"event_id":"event_026","type":"session.usage.updated","context_window":{"usage_ratio":0.012453125},"usage":{"active_seconds":25,"paused_seconds":0,"seconds":25}}
+{"type":"session.input_transcript.delta","start_ms":25400,"end_ms":25600,"delta":" the","event_id":"event_027"}
+{"type":"session.input_transcript.delta","start_ms":25800,"end_ms":26000,"delta":" retry","event_id":"event_028"}
+{"type":"session.input_transcript.delta","start_ms":26200,"end_ms":26400,"delta":" limit","event_id":"event_029"}
+{"type":"session.input_transcript.delta","start_ms":26800,"end_ms":27000,"delta":" after","event_id":"event_030"}
+{"type":"session.input_transcript.delta","start_ms":27000,"end_ms":27200,"delta":" it","event_id":"event_031"}
+{"type":"session.input_transcript.delta","start_ms":27400,"end_ms":27600,"delta":" finishes","event_id":"event_032"}
+{"type":"session.input_transcript.delta","start_ms":27600,"end_ms":27800,"delta":" this","event_id":"event_033"}
+{"type":"session.input_transcript.delta","start_ms":28000,"end_ms":28200,"delta":" turn","event_id":"event_034"}
+{"type":"session.output_transcript.delta","start_ms":28400,"end_ms":28600,"delta":" Sure!","event_id":"event_035"}
+{"type":"session.delegation.created","offset_ms":28200,"delegation":{"id":"item_001","type":"delegation","response_id":"resp_001","target":"responses"},"event_id":"event_036"}
+{"event_id":"event_037","type":"response.event","delegation_id":"item_001","event":{"type":"response.created","sequence_number":0,"response":{"id":"resp_001","object":"response","status":"in_progress","model":"gpt-6-luna","output":[]}}}
+{"type":"session.output_transcript.delta","start_ms":28800,"end_ms":29000,"delta":" I'll","event_id":"event_039"}
+{"type":"session.output_transcript.delta","start_ms":29000,"end_ms":29200,"delta":" pass that","event_id":"event_040"}
+{"type":"session.output_transcript.delta","start_ms":29200,"end_ms":29400,"delta":" along","event_id":"event_041"}
+{"event_id":"event_042","type":"response.event","delegation_id":"item_001","event":{"type":"response.output_item.added","sequence_number":2,"output_index":0,"item":{"type":"reasoning","id":"rs_001","summary":[],"content":[]}}}
+{"event_id":"event_043","type":"response.event","delegation_id":"item_001","event":{"type":"response.output_item.done","sequence_number":3,"output_index":0,"item":{"type":"reasoning","id":"rs_001","summary":[],"content":[]}}}
+{"event_id":"event_044","type":"response.event","delegation_id":"item_001","event":{"type":"response.output_item.added","sequence_number":4,"output_index":1,"item":{"type":"function_call","id":"fc_001","call_id":"call_001","name":"tell_agent","arguments":"","status":"in_progress"}}}
+{"event_id":"event_073","type":"response.event","delegation_id":"item_001","event":{"type":"response.function_call_arguments.done","sequence_number":33,"item_id":"fc_001","output_index":1,"arguments":"{\"message\":\"After the current `pytest -k retry` turn finishes, add a test for the retry limit.\",\"when\":\"after_turn\"}"}}
+{"event_id":"event_074","type":"response.event","delegation_id":"item_001","event":{"type":"response.output_item.done","sequence_number":34,"output_index":1,"item":{"type":"function_call","id":"fc_001","call_id":"call_001","name":"tell_agent","arguments":"{\"message\":\"After the current `pytest -k retry` turn finishes, add a test for the retry limit.\",\"when\":\"after_turn\"}","status":"completed"}}}
+{"type":"session.output_transcript.delta","start_ms":29600,"end_ms":29800,"delta":" to the","event_id":"event_075"}
+{"event_id":"event_076","type":"response.event","delegation_id":"item_001","event":{"type":"response.completed","sequence_number":35,"response":{"id":"resp_001","object":"response","status":"completed","model":"gpt-6-luna","output":[]}}}
+{"type":"session.output_transcript.delta","start_ms":29800,"end_ms":30000,"delta":" agent.","event_id":"event_077"}
+{"event_id":"event_078","type":"session.usage.updated","context_window":{"usage_ratio":0.0155625},"usage":{"active_seconds":40,"paused_seconds":0,"seconds":40}}
+{"event_id":"event_079","type":"response.event","delegation_id":"item_001","event":{"type":"response.created","sequence_number":0,"response":{"id":"resp_002","object":"response","status":"in_progress","model":"gpt-6-luna","output":[]}}}
+{"event_id":"event_081","type":"response.event","delegation_id":"item_001","event":{"type":"response.output_item.added","sequence_number":2,"output_index":0,"item":{"type":"message","id":"msg_001","role":"assistant","status":"in_progress","content":[],"phase":"final_answer"}}}
+{"event_id":"event_103","type":"response.event","delegation_id":"item_001","event":{"type":"response.output_text.done","sequence_number":24,"item_id":"msg_001","output_index":0,"content_index":0,"text":"Queued: after the current test turn finishes, the agent will add a test for the retry limit.","logprobs":[]}}
+{"event_id":"event_105","type":"response.event","delegation_id":"item_001","event":{"type":"response.output_item.done","sequence_number":26,"output_index":0,"item":{"type":"message","id":"msg_001","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Queued: after the current test turn finishes, the agent will add a test for the retry limit.","annotations":[],"logprobs":[]}],"phase":"final_answer"}}}
+{"event_id":"event_106","type":"response.event","delegation_id":"item_001","event":{"type":"response.completed","sequence_number":27,"response":{"id":"resp_002","object":"response","status":"completed","model":"gpt-6-luna","output":[]}}}
+{"type":"session.output_transcript.delta","start_ms":51000,"end_ms":51200,"delta":" Got it","event_id":"event_107"}
+{"type":"session.output_transcript.delta","start_ms":51200,"end_ms":51400,"delta":"!","event_id":"event_108"}
+{"type":"session.output_transcript.delta","start_ms":51400,"end_ms":51600,"delta":" Queued","event_id":"event_109"}
+{"type":"session.output_transcript.delta","start_ms":52000,"end_ms":52200,"delta":" up","event_id":"event_110"}
+{"type":"session.output_transcript.delta","start_ms":52400,"end_ms":52600,"delta":" to","event_id":"event_111"}
+{"type":"session.output_transcript.delta","start_ms":52600,"end_ms":52800,"delta":" add","event_id":"event_112"}
+{"type":"session.output_transcript.delta","start_ms":53000,"end_ms":53200,"delta":" that","event_id":"event_113"}
+{"type":"session.output_transcript.delta","start_ms":53200,"end_ms":53400,"delta":" retry-limit","event_id":"event_114"}
+{"type":"session.output_transcript.delta","start_ms":53800,"end_ms":54000,"delta":" test","event_id":"event_115"}
+{"type":"session.output_transcript.delta","start_ms":54200,"end_ms":54400,"delta":" once","event_id":"event_116"}
+{"type":"session.output_transcript.delta","start_ms":54400,"end_ms":54600,"delta":" this","event_id":"event_117"}
+{"type":"session.output_transcript.delta","start_ms":54600,"end_ms":54800,"delta":" run","event_id":"event_118"}
+{"type":"session.output_transcript.delta","start_ms":54800,"end_ms":55000,"delta":" finishes.","event_id":"event_119"}
+{"event_id":"event_120","type":"session.usage.updated","context_window":{"usage_ratio":0.0191171875},"usage":{"active_seconds":55,"paused_seconds":0,"seconds":55}}
+{"type":"session.thinking.appended","start_ms":58000,"end_ms":58200,"event_id":"event_121","client_event_id":"client_001"}
+{"type":"session.output_transcript.delta","start_ms":59400,"end_ms":59600,"delta":" Oh,","event_id":"event_122"}
+{"type":"session.output_transcript.delta","start_ms":59600,"end_ms":59800,"delta":" nice","event_id":"event_123"}
+{"type":"session.commentary.appended","start_ms":59600,"end_ms":59800,"event_id":"event_124","client_event_id":"client_002"}
+{"type":"session.output_transcript.delta","start_ms":59800,"end_ms":60000,"delta":" —","event_id":"event_125"}
+{"type":"session.output_transcript.delta","start_ms":60000,"end_ms":60200,"delta":" all fourteen","event_id":"event_126"}
+{"type":"session.output_transcript.delta","start_ms":60400,"end_ms":60600,"delta":" retry","event_id":"event_127"}
+{"type":"session.output_transcript.delta","start_ms":60800,"end_ms":61000,"delta":" tests","event_id":"event_128"}
+{"type":"session.output_transcript.delta","start_ms":61200,"end_ms":61400,"delta":" pass.","event_id":"event_129"}
+{"type":"session.output_transcript.delta","start_ms":62000,"end_ms":62200,"delta":" It","event_id":"event_130"}
+{"type":"session.output_transcript.delta","start_ms":62200,"end_ms":62400,"delta":" also","event_id":"event_131"}
+{"type":"session.output_transcript.delta","start_ms":62400,"end_ms":62600,"delta":" added","event_id":"event_132"}
+{"type":"session.output_transcript.delta","start_ms":62800,"end_ms":63000,"delta":" the retry","event_id":"event_133"}
+{"type":"session.output_transcript.delta","start_ms":63000,"end_ms":63200,"delta":"-limit","event_id":"event_134"}
+{"type":"session.output_transcript.delta","start_ms":63600,"end_ms":63800,"delta":" test","event_id":"event_135"}
+{"type":"session.output_transcript.delta","start_ms":63800,"end_ms":64000,"delta":" you","event_id":"event_136"}
+{"type":"session.output_transcript.delta","start_ms":64000,"end_ms":64200,"delta":" asked","event_id":"event_137"}
+{"type":"session.output_transcript.delta","start_ms":64400,"end_ms":64600,"delta":" for.","event_id":"event_138"}
+{"type":"session.input_transcript.delta","start_ms":68400,"end_ms":68600,"delta":" Thanks","event_id":"event_139"}
+{"type":"session.input_transcript.delta","start_ms":68800,"end_ms":69000,"delta":", that","event_id":"event_140"}
+{"type":"session.input_transcript.delta","start_ms":69000,"end_ms":69200,"delta":" is","event_id":"event_141"}
+{"type":"session.input_transcript.delta","start_ms":69200,"end_ms":69400,"delta":" all","event_id":"event_142"}
+{"type":"session.output_transcript.delta","start_ms":69800,"end_ms":70000,"delta":" Bye!","event_id":"event_143"}
+{"type":"session.input_transcript.delta","start_ms":70000,"end_ms":70200,"delta":". Bye","event_id":"event_144"}
+{"event_id":"event_145","type":"session.usage.updated","context_window":{"usage_ratio":0.0235078125},"usage":{"active_seconds":70,"paused_seconds":0,"seconds":70}}
+{"event_id":"event_146","type":"session.closed","reason":"close_requested","session":{"id":"live_example","expires_at":1800000000,"model":"gpt-live-1.1","instructions":"(the voice's instructions)","audio":{"output":{"voice":"marin"}},"delegation":{"type":"responses","responses":{"model":"gpt-6-luna","instructions":"(the delegate's instructions)"}},"status":"active","input":[],"store":false},"usage":{"active_seconds":76,"paused_seconds":0,"seconds":76},"client_event_id":"client_003"}

@@ -6,6 +6,7 @@ import SwiftUI
 struct TranscriptView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var width
     @Environment(ApprovalPresenter.self) private var presenter
     let sessionID: SessionKey
     var past: PastSession?
@@ -463,8 +464,14 @@ struct TranscriptView: View {
         seenCount = count
     }
 
+    /// A phone's bar has room for Call or Terminal beside Screen and More, not both: Call keeps its place.
+    private var terminalInMore: Bool { width == .compact && session != nil && model.tools.can(.call) }
+
     @ToolbarContentBuilder private var toolbarContent: some ToolbarContent {
-        if session?.hosted != nil, model.tools.can(.terminal) {
+        if model.tools.can(.call) {
+            ToolbarItem(placement: .topBarTrailing) { CallButton(session: session) }
+        }
+        if session?.hosted != nil, model.tools.can(.terminal), !terminalInMore {
             ToolbarItem(placement: .topBarTrailing) {
                 TerminalButton(session: session)
             }
@@ -474,6 +481,7 @@ struct TranscriptView: View {
         }
         ToolbarItem(placement: .topBarTrailing) {
             Menu("More", systemImage: "ellipsis") {
+                if terminalInMore { Section { TerminalButton(session: session) } }
                 let steers = Steer.available(for: session)
                 if !steers.isEmpty || session?.mail != nil {
                     Section("Steer") {

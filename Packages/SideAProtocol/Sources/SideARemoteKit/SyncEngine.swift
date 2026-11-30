@@ -92,6 +92,9 @@ public struct RemoteState: Sendable, Equatable {
     /// Where the engine's rotation through the endpoint's addresses stood at the last hello. The routed transport picks
     /// the path each request takes, so the one that answered may be another address or the relay.
     public var address: URL?
+    /// The latest `call.update` this device's events socket carried. The Mac sends it to the calling device alone, with no
+    /// `seq`, and never replays it: after a reconnect the call is read back (`RemoteClient.call(_:)`), not waited for.
+    public var call: CallUpdate?
     public init() {}
 
     /// What a row shows for an item: the outcome of its latest retry, or its own; nil while one is in flight.
@@ -621,7 +624,7 @@ public actor SyncEngine {
                     await skipped(Data(text.utf8))
                     continue
                 }
-                if let next = await handle(envelope) {
+                if let next = await handle(envelope, text) {
                     socket.close(code: 1000, reason: nil)
                     return next
                 }
@@ -647,7 +650,7 @@ public actor SyncEngine {
     }
 
     /// Applies one frame; returns what to do when the socket must be dropped.
-    private func handle(_ envelope: EventEnvelope) async -> Next? {
+    private func handle(_ envelope: EventEnvelope, _ text: String) async -> Next? {
         let event = envelope.event
         switch event {
         case .welcome(let welcome):
@@ -689,8 +692,8 @@ public actor SyncEngine {
         case .transcriptReset(let session, _):
             await feeds[session]?.receive(event)
             return nil
-        default:
-            break
+        case .unknown(type: CallUpdateFrame.type): return direct(text)
+        default: break
         }
         switch recon.receive(seq: envelope.seq, event) {
         case .ignored, .reflected: return nil
@@ -884,7 +887,7 @@ public actor SyncEngine {
         publish()
     }
 
-    private func publish() {
+    func publish() {
         recon.project()
         guard !flushing else { return }
         flushing = true

@@ -9,6 +9,7 @@ struct RemoteSettings: View {
     @AppStorage(RemoteController.lanKey) private var lan = false
     @AppStorage(RemoteController.anywhereKey) private var anywhere = true
     @AppStorage(Island.onKey) private var islandOn = false
+    @FocusState private var keyField: Bool
 
     private var remote: RemoteController { store.remote }
 
@@ -26,7 +27,8 @@ struct RemoteSettings: View {
                 ComputersSection(remote: remote)
                 onPhone
                 ScreenShareSection(share: remote.screen)
-                TranscriptionSection(transcription: remote.transcription)
+                TranscriptionSection(transcription: remote.transcription, keyFocus: $keyField)
+                CallsSection(calls: remote.calls, transcription: remote.transcription) { keyField = true }
                 connection
                 tools
             }

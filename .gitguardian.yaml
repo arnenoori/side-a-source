@@ -1,5 +1,7 @@
 version: 2
+
 secret:
+  # Protocol fixtures hold made-up keys and tokens (counting bytes, repeated letters)
+  # so both sides can test decoding. None of them opens anything.
   ignored_paths:
-    # Known-answer test vectors: fixed keys generated for the protocol tests, never used anywhere real
-    - Packages/SideAProtocol/Sources/SideAProtocolFixtures/Fixtures/**
+    - "Packages/SideAProtocol/Sources/SideAProtocolFixtures/Fixtures/**"

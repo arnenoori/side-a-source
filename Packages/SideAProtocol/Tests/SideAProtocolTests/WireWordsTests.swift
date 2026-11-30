@@ -5,6 +5,7 @@ import Testing
 @Test func wireWordsKeepTheirSpelling() {
     #expect(ScreenControlReason.focus.rawValue == "focus")
     #expect(ErrorCode.transcribeLimited.rawValue == "transcribe_limited")
+    #expect(Capability.call.rawValue == "call")
     #expect(FileRefusal.outside.rawValue == "outside" && FileRefusal.secret.rawValue == "secret" && FileRefusal.linked.rawValue == "linked")
     #expect(ReplyMark.statusPrefix == "status ")
     let categories: [(PushCategory, String)] = [

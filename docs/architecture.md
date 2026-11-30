@@ -58,6 +58,7 @@ Reduce Motion disables the lid and button animations.
 | `login`, `logout`, `status`, `adopt` | Sign an account in or out, check it, add the Mac's own login |
 | `usage`, `renew`, `prime` | Read limits, renew an expired login, start a 5-hour window |
 | `pool-token` | The access token pool mode sends for an account, renewed first if it expired |
+| `call-delegate` | The `claude` binary and clean environment a call's delegate runs with, on the account holding the Mac's login |
 | `active`, `activate`, `swap` | Which login each running session reads; choose an account; trade two logins |
 | `report` | Token totals by day, project and model from transcripts (and iCloud sync) |
 | `shell`, `live`, `hook`, `island` | Turn the `~/.zshrc` line, statusline wrapper, limit hook or island hooks on, off, or report status |

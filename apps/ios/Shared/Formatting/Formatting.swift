@@ -24,6 +24,18 @@ public enum Formatting {
         return "\(whole / 3600)h \((whole % 3600) / 60)m"
     }
 
+    /// "0:42", "12:05", "1:02:03": a call's length, as the Phone app counts it.
+    public static func clock(_ seconds: TimeInterval) -> String {
+        let whole = Duration.seconds(max(0, seconds.isFinite ? seconds.rounded(.down) : 0))
+        return whole.formatted(.time(pattern: whole >= .seconds(3600) ? .hourMinuteSecond : .minuteSecond))
+    }
+
+    /// The same length for VoiceOver: "42 seconds", "12 minutes, 5 seconds".
+    public static func spokenClock(_ seconds: TimeInterval) -> String {
+        let whole = Duration.seconds(max(0, seconds.isFinite ? seconds.rounded(.down) : 0))
+        return whole.formatted(.units(allowed: [.hours, .minutes, .seconds], width: .wide))
+    }
+
     /// "Updated 4 min ago", or nil while a reading is younger than `fresh`.
     public static func age(of date: Date, now: Date = .now, fresh: TimeInterval = 60) -> String? {
         let seconds = now.timeIntervalSince(date)

@@ -179,6 +179,14 @@ final class EventHub: @unchecked Sendable {
         }
     }
 
+    /// A frame for one device's sockets alone, never into the ring: a call's state belongs to its caller.
+    /// From the main actor.
+    func direct(_ frame: Data, to device: String) {
+        queue.async { [self] in
+            for client in clients.values where client.ready && client.peer.device == device { deliver(frame, to: client) }
+        }
+    }
+
     /// Each subscribed socket's cursor for a session, from the main actor.
     func cursors(_ session: SessionKey) -> [UInt64: Cursor?] {
         queue.sync { clients.compactMapValues { $0.ready ? $0.subscriptions[session] : nil } }

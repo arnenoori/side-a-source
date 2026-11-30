@@ -4,6 +4,8 @@ import SwiftUI
 /// model, and a Test that sends a short phrase only when pressed.
 struct TranscriptionSection: View {
     var transcription: RemoteTranscription
+    /// Calls use this key too: their Add OpenAI Key button comes here.
+    var keyFocus: FocusState<Bool>.Binding
     @State private var entered = ""
     @State private var model = ""
 
@@ -19,6 +21,7 @@ struct TranscriptionSection: View {
             } else {
                 HStack {
                     SecureField("OpenAI key", text: $entered, prompt: Text("sk-…"))
+                        .focused(keyFocus)
                         .onSubmit(save)
                     Button("Save", action: save).disabled(entered.trimmingCharacters(in: .whitespaces).isEmpty)
                 }

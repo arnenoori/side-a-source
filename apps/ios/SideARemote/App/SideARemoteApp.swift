@@ -33,6 +33,7 @@ struct SideARemoteApp: App {
                     if let sample = NotificationCardSample(arguments: ProcessInfo.processInfo.arguments) { sample }
                     if let gallery = WidgetGallery(arguments: ProcessInfo.processInfo.arguments) { gallery }
                     if let gallery = ActivityGallery(arguments: ProcessInfo.processInfo.arguments) { gallery }
+                    if let loopback = CallLoopback(arguments: ProcessInfo.processInfo.arguments) { loopback }
                 }
                 #endif
                 .overlay { PillOverlay() }

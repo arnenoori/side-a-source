@@ -25,6 +25,8 @@ final class LiveLink {
     @ObservationIgnored private var routeWatch: Task<Void, Never>?
     @ObservationIgnored private var reconnectingEnds: Task<Void, Never>?
     let flights: ReplyFlights
+    /// The call on this Mac, which hears each state for its `call.update` and the socket coming back.
+    @ObservationIgnored weak var call: MacCallHost?
 
     private struct Sent {
         var attempt: AnswerAttempt
@@ -354,6 +356,7 @@ final class LiveLink {
         model.deliverWaitingReplies()
         applyConnection(state, to: model.mac)
         track(state)
+        call?.observe(state, reconnected: connected)
         if state.connection.isLive {
             WidgetPublisher.shared.refresh()
             prefetch()

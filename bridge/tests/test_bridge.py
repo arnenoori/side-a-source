@@ -149,6 +149,29 @@ class BridgeTests(unittest.TestCase):
             vault[bridge.GLOBAL_SERVICE]=login('beta-new')
             self.assertEqual(bridge.repair_selection(self.root,config),b)
             self.assertEqual(self.selector(),'')
+    def test_a_calls_delegate_runs_as_the_chosen_account_from_its_clean_profile_and_nothing_of_the_apps_environment(self):
+        home,a,b,login=self.setup_pair()
+        vault={bridge.GLOBAL_SERVICE:login('alpha'), bridge.profile_service(self.root,b['id']):login('beta')}
+        config={'accounts':[a,b]}
+        binary=self.root/'bin/claude'; binary.parent.mkdir(); binary.write_text('#!/bin/sh\n'); binary.chmod(0o755)
+        with contextlib.ExitStack() as stack:
+            for item in self.vault_patches(home,vault,{'alpha':a['email'],'beta':b['email']}): stack.enter_context(item)
+            stack.enter_context(patch.object(bridge,'claude_binary',return_value=str(binary)))
+            stack.enter_context(patch.dict(os.environ,{'ANTHROPIC_API_KEY':'secret','ANTHROPIC_BASE_URL':'http://127.0.0.1:1','SIDE_A_POOL':'1'}))
+            mac=bridge.call_delegate(self.root,config)
+            self.assertEqual((mac['binary'],mac['account']),(str(binary),a['id']))
+            # The Mac login, read through the account's own clean profile, never ~/.claude.
+            self.assertEqual(mac['env']['CLAUDE_SECURESTORAGE_CONFIG_DIR'],'')
+            self.assertEqual(mac['env']['CLAUDE_CONFIG_DIR'],str(bridge.profile_dir(self.root,a['id'])))
+            for key in ('ANTHROPIC_API_KEY','ANTHROPIC_BASE_URL','SIDE_A_POOL'): self.assertNotIn(key,mac['env'])
+            bridge.activate(self.root,config,b)
+            chosen=bridge.call_delegate(self.root,config)
+            self.assertEqual(chosen['account'],b['id'])
+            self.assertEqual(chosen['env']['CLAUDE_SECURESTORAGE_CONFIG_DIR'],str(bridge.profile_dir(self.root,b['id'])))
+            # No Claude account holds the Mac's login: there is nothing to run as, so the call goes to OpenAI's model.
+            with self.assertRaises(ValueError):
+                bridge.call_delegate(self.root,{'accounts':[account('Codex',provider='codex')]})
+        self.assertFalse((home/'.claude').exists())
     def test_slots_holding_another_accounts_login_are_refused_everywhere(self):
         home,a,b,login=self.setup_pair()
         vault={bridge.GLOBAL_SERVICE:login('alpha'), bridge.profile_service(self.root,b['id']):login('alpha-copy')}

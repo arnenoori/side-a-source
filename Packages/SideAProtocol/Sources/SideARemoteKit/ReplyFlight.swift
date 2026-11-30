@@ -40,6 +40,9 @@ public struct ReplyFlight: Codable, Sendable, Equatable {
     /// coming back. Sent again, it goes under this key with `body` as it was, and the Mac's record answers it from the
     /// first attempt rather than typing it twice. Nil: it never left the phone under any key.
     public var key: String?
+    /// The most it may be signed with: `.unlock` for one nobody tapped Send on (a call's hands-free reply), so Face ID
+    /// never comes up by itself and a reply that needs it goes unsent instead. Nil: whatever the Mac asks for.
+    public var ceiling: ConfirmLevel?
 
     /// An unsent reply is kept this long for its Retry.
     public static let unsentLifetime: Double = 86_400
@@ -48,9 +51,9 @@ public struct ReplyFlight: Codable, Sendable, Equatable {
     public static let waitingLifetime: Double = 43_200
 
     public init(session: SessionKey, turn: String, body: RemoteReply, at: Timestamp, phase: Phase = .signing, needs: ConfirmLevel? = nil,
-                since: String? = nil, queuedAt: Timestamp? = nil, key: String? = nil) {
+                since: String? = nil, queuedAt: Timestamp? = nil, key: String? = nil, ceiling: ConfirmLevel? = nil) {
         self.session = session; self.turn = turn; self.body = body; self.at = at; self.phase = phase; self.needs = needs; self.since = since
-        self.queuedAt = queuedAt; self.key = key
+        self.queuedAt = queuedAt; self.key = key; self.ceiling = ceiling
     }
 
     public func unanswered(_ outcome: OutboxOutcome, now: Timestamp) -> Bool {

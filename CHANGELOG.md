@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.5.64 — 2026-11-29
+
+Settings > iPhone > Calls lets you call a session from Side A Remote and talk it through: with it on and an OpenAI key added, Claude on your own login works out what you're asking, and an instruction goes to the agent from your iPhone as the voice says it, unless it needs Face ID.
+
 ## 0.5.63 — 2026-11-28
 
 A reply from your iPhone to a Claude session in Side A no longer stops at a draft in its prompt: the draft goes into Claude's stash and comes back once the reply is in, and a reply left typed but unsent goes in when you retry it.

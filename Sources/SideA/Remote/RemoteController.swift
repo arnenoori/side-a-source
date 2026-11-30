@@ -46,6 +46,7 @@ final class RemoteController {
     @ObservationIgnored var cleanupBridge: (@MainActor @Sendable ([String], TimeInterval) async throws -> Data)?
     @ObservationIgnored private(set) lazy var devices = DeviceStore(keychain: keychain)
     @ObservationIgnored private(set) lazy var transcription = RemoteTranscription(keychain: keychain)
+    @ObservationIgnored lazy var calls = CallBroker.forApp(self)
     nonisolated let cache = RemoteCache()
     @ObservationIgnored let keychain: RemoteKeychain
     @ObservationIgnored private let fixed: [String]?
@@ -183,7 +184,7 @@ final class RemoteController {
 
     func handOff() { server?.goodbye("update") }
 
-    func macWillSleep() { server?.goodbye(ServerEvent.byeSleep); tunnel?.goodbye(TunnelControl.Goodbye.sleep) }
+    func macWillSleep() { calls.end(.sleep); server?.goodbye(ServerEvent.byeSleep); tunnel?.goodbye(TunnelControl.Goodbye.sleep) }
 
     private func bringUp() {
         guard available else { return }
@@ -335,16 +336,15 @@ final class RemoteController {
     }
 
     func tearDown() {
+        calls.end(.remoteOff)
         sweeper?.cancel(); sweeper = nil
         stopTunnel()
         codex.stop()
-        events?.stop()
-        events = nil
+        events?.stop(); events = nil
         push.stopScheduling()
         previews.revokeAll()
         hub = nil
-        transcripts?.stop()
-        transcripts = nil
+        transcripts?.stop(); transcripts = nil
         terminals = nil
         if let screens { screens.queue.sync { screens.stopAll() } }
         screens = nil
@@ -574,7 +574,7 @@ final class RemoteController {
     /// closes the phone's socket.
     private func invalidate(_ id: String, keepPush: Bool = false) {
         if !keepPush { server?.revoke(id); push.forget(id) }
-        previews.revoke(device: id)
+        previews.revoke(device: id); calls.revoked(id)
         store?.island.dropQueued(device: id)
     }
 
@@ -671,7 +671,7 @@ final class RemoteController {
         if codex.offered { capabilities.formUnion([.replyTerminal, .sessionSettings]) }
         if inbox.installed { capabilities.insert(.replyInbox) }
         if screen.on { capabilities.insert(.screenOn) }
-        return capabilities
+        return calls.offered ? capabilities.union([.call]) : capabilities
     }
 
     /// Without a token (`paired` nil) or with one the Mac doesn't know (false), only what a phone needs before pairing:

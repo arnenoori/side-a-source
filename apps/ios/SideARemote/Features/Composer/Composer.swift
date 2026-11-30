@@ -76,6 +76,7 @@ struct Composer: View {
     @State private var editing: QueuedReply?
     @State private var stashed = ""
     @State private var dictation = Dictation()
+    @State private var microphone = Microphone.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(AppModel.self) private var model
@@ -255,6 +256,7 @@ struct Composer: View {
                         .frame(width: 44, height: 44)
                         .contentShape(.rect)
                         .buttonStyle(.plain)
+                        .disabled(microphone.current == .call)
                         .transition(.opacity)
                 }
                 trailingControl
@@ -280,7 +282,7 @@ struct Composer: View {
         let mode = mode
         let deferred = mode == .send && model.mac.isAway
         let symbol = deferred ? SendsWhenConnected.symbol : mode == .send ? delivery?.symbol ?? mode.symbol : mode.symbol
-        let idle = mode == .send || mode == .save ? uploading || stuck != nil : mode == .stop && offline
+        let idle = mode == .send || mode == .save ? uploading || stuck != nil : mode == .stop ? offline : microphone.current == .call
         Button {
             switch mode {
             case .send, .save: send()

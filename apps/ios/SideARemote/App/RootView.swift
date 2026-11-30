@@ -145,6 +145,7 @@ struct MainTabs: View {
                 AdaptiveSessions(path: $sessionsPath, openWaiting: { show($0) }) {
                     NavigationStack(path: $sessionsPath) {
                         SessionsView()
+                            .callBar()
                             .routeDestinations(path: sessionsPath)
                     }
                 }
@@ -155,12 +156,14 @@ struct MainTabs: View {
             Tab("Accounts", systemImage: "gauge.with.dots.needle.67percent", value: .accounts) {
                 NavigationStack(path: $accountsPath) {
                     AccountsView()
+                        .callBar()
                         .routeDestinations(path: accountsPath)
                 }
                 .environment(\.zoomNamespace, accountsZoom)
                 .readableColumn()
             }
         }
+        .callCover(root)
         .overlay(alignment: .bottomTrailing) {
             ZStack {
                 if showsCompose {
@@ -246,7 +249,7 @@ struct MainTabs: View {
         .task {
             let arguments = ProcessInfo.processInfo.arguments
             guard let index = arguments.firstIndex(of: "--open-session"), index + 1 < arguments.count else { return }
-            let id = ["cache": DemoData.ID.cache, "ship": DemoData.ID.ship][arguments[index + 1]] ?? DemoData.ID.lan
+            let id = ["cache": DemoData.ID.cache, "ship": DemoData.ID.ship, "postgres": DemoData.ID.postgres][arguments[index + 1]] ?? DemoData.ID.lan
             try? await Task.sleep(for: .milliseconds(400))
             if arguments.contains("--compose-sheet") { approvals.note = NoteTarget(session: id) } else { sessionsPath = [.session(id, mac: root.model.macID)] }
         }

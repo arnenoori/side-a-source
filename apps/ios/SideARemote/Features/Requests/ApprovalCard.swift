@@ -112,11 +112,7 @@ struct ApprovalCard: View {
         asking = true
         Task {
             defer { asking = false }
-            switch await FaceIDAllow.ask(for: request, on: model) {
-            case .granted(let confirm): model.requests.answer(request.id, .allow(confirmDestructive: true), confirm: confirm)
-            case .cancelled: break
-            case .failed: failures += 1
-            }
+            if await !FaceIDAllow.allow(request, on: model) { failures += 1 }
         }
     }
 }

@@ -17,7 +17,7 @@ final class ReplyFlights {
     private var adopted: Set<String> = []
     private let outbox: Outbox
     var flightWrites: Task<Void, Never>?
-    private var takeBacks: [String: (session: SessionKey, turn: String?, keepText: Bool)] = [:]
+    private var takeBacks: [String: (session: SessionKey, turn: String?, keepText: Bool, then: ((Bool) -> Void)?)] = [:]
     private var steers: [String: (session: SessionKey, then: ((Bool) -> Void)?)] = [:]
     private var noteMail: [SessionKey: NoteMail] = [:]
     /// Face ID only asks in front, so replies that waited for the Mac go from here.
@@ -25,11 +25,21 @@ final class ReplyFlights {
     var heldDelivery = HeldDelivery.idle
     var catchingUp: Task<Void, Never>?
     var cachedFinished: [SessionKey: FinishedSession]?
+    /// Each reply once it settles, by its bubble: a call tells its host what its proposal became.
+    var onSettled: ((_ turn: String, _ settled: ReplySettled) -> Void)?
 
     enum ReplySignature {
         case signed(String)
         case notRequired
         case declined
+        /// Face ID, for a reply nobody tapped Send on (`ReplyFlight.ceiling`): it goes unsent as the Mac's
+        /// `confirm_required` would leave it, for the user to send.
+        case needsFaceID
+    }
+
+    /// Unsent for Face ID nobody was asked for, with the reply route's own code for it.
+    func settleNeedingFaceID(_ item: String) {
+        settleUnsent(item, reason: "Needs \(Biometry.current.phrase).", refusal: ReplyRefusal(code: .confirmRequired))
     }
 
     init(engine: SyncEngine, outbox: Outbox, mac: PairedMac) {
@@ -46,8 +56,10 @@ final class ReplyFlights {
         case none
     }
 
+    /// `seen`: the turn the words were meant for, when it isn't the one this phone sees now (a call's proposal).
+    /// `ceiling`: `.unlock` when nobody tapped Send (`ReplyFlight.ceiling`).
     func reply(_ text: String, turn: String, to session: SessionKey, mode: ReplyMode, submit: ReplySubmit? = nil, photos: Photos = .fromTray,
-               key: String? = nil, promotes: String? = nil) {
+               key: String? = nil, promotes: String? = nil, seen given: String? = nil, ceiling: ConfirmLevel? = nil) {
         // An unsent reply's photos ride only on its own words sent again (never its key: the Mac answers a reused key
         // without typing). Under another message they'd go where nobody put them, so they return to the tray instead.
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -71,19 +83,24 @@ final class ReplyFlights {
         let attachments = Array((own + carried).prefix(ComposerAttachments.limit))
         for flight in back { model?.tools.attachments.giveBack(flight.body.attachments, of: flight.turn, to: session) }
         var body = RemoteReply(text: text, mode: mode, attachments: attachments, turnID: state.finished[session]?.turnID, submit: submit)
-        body.seen = seen(session)
+        body.seen = seen(session, given)
         body.promotes = promotes
-        fly(body, turn: turn, session: session, key: key)
+        fly(body, turn: turn, session: session, key: key, ceiling: ceiling)
     }
 
     /// An older Mac would refuse the signature over a field it doesn't decode, so it gets none.
-    private func seen(_ session: SessionKey) -> String? {
-        state.macCan(.repliesSeen) ? mark(session) : nil
+    private func seen(_ session: SessionKey, _ given: String? = nil) -> String? {
+        state.macCan(.repliesSeen) ? given ?? mark(session) : nil
     }
 
 
     func signingLevel(_ body: RemoteReply, session: SessionKey, asked: ConfirmLevel?) -> ConfirmLevel? {
         asked ?? (state.macCan(.confirmActions) ? ConfirmPolicy.reply(body, sessionMode: state.sessions[session]?.settings?.mode) : nil)
+    }
+
+    /// `signature` would ask for Face ID to sign this now.
+    func asksFaceID(_ body: RemoteReply, session: SessionKey) -> Bool {
+        model?.tools.needsKeys != true && signingLevel(body, session: session, asked: nil) == .biometric
     }
 
     private func refused(_ item: String) -> Bool { if case .failed? = state.outcomes[item] { true } else { false } }
@@ -93,20 +110,22 @@ final class ReplyFlights {
     }
 
     /// Behind a held reply to the same session it is held too, so the two arrive in the order they were sent.
-    private func fly(_ body: RemoteReply, turn: String, session: SessionKey, needs: ConfirmLevel? = nil, key: String? = nil, wire: String? = nil) {
+    private func fly(_ body: RemoteReply, turn: String, session: SessionKey, needs: ConfirmLevel? = nil, key: String? = nil, wire: String? = nil,
+                     ceiling: ConfirmLevel? = nil) {
         if Self.holds(state.connection) || flights.values.contains(where: { $0.session == session && $0.phase == .waiting }) {
-            return hold(body, turn: turn, session: session, needs: needs, key: key, wire: wire)
+            return hold(body, turn: turn, session: session, needs: needs, key: key, wire: wire, ceiling: ceiling)
         }
         let item = key ?? UUID().uuidString.lowercased()
         setFlight(ReplyFlight(session: session, turn: turn, body: body, at: Date.now.timeIntervalSince1970, needs: needs, since: mark(session),
-                              key: wire),
+                              key: wire, ceiling: ceiling),
                   item: item)
         Task { [engine] in
-            let signed = await signature(body, session: session, level: needs)
+            let signed = await signature(body, session: session, level: needs, ceiling: ceiling)
             guard flights[item] != nil else { return }
             let confirm: String?
             switch signed {
             case .declined: return settleUnsent(item, reason: "Not confirmed.")
+            case .needsFaceID: return settleNeedingFaceID(item)
             case .notRequired: confirm = nil
             case .signed(let header): confirm = header
             }
@@ -119,9 +138,10 @@ final class ReplyFlights {
         }
     }
 
-    func signature(_ body: RemoteReply, session: SessionKey, level: ConfirmLevel? = nil) async -> ReplySignature {
+    func signature(_ body: RemoteReply, session: SessionKey, level: ConfirmLevel? = nil, ceiling: ConfirmLevel? = nil) async -> ReplySignature {
         if model?.tools.needsKeys == true { return .notRequired }
         let required = signingLevel(body, session: session, asked: level)
+        if required == .biometric, ceiling == .unlock { return .needsFaceID }
         guard let subject = try? ConfirmMessage.subject(action: .reply, target: session, body: body) else {
             return required == nil ? .notRequired : .declined
         }
@@ -137,6 +157,8 @@ final class ReplyFlights {
         }
         model?.tools.attachments.carry(from: flight.turn, to: turn)
         flight.turn = turn
+        // Retry is a tap, so it may ask for Face ID whoever sent it first.
+        flight.ceiling = nil
         // Queued once, it may have been typed with the answer lost: only its own key lets the Mac's record replay that.
         let wire = flight.queuedAt == nil ? nil : flight.key ?? item
         let outcome = state.outcomes[item]
@@ -148,7 +170,7 @@ final class ReplyFlights {
                 let signed = await signature(flight.body, session: session, level: flight.needs)
                 let confirm: String?
                 switch signed {
-                case .declined: return settleUnsent(item, reason: "Not confirmed.")
+                case .declined, .needsFaceID: return settleUnsent(item, reason: "Not confirmed.")
                 case .notRequired: confirm = nil
                 case .signed(let header): confirm = header
                 }
@@ -195,16 +217,17 @@ final class ReplyFlights {
 
     private func resign(_ item: String, _ flight: ReplyFlight, level: ConfirmLevel, refused: APIError) {
         if model?.tools.needsKeys == true { return settleUnsent(item, reason: "Pair this \(ThisDevice.kind) again to do this from it.") }
+        if level == .biometric, flight.ceiling == .unlock { return settleUnsent(item, reason: refused.message, refusal: ReplyRefusal(refused)) }
         if level == .biometric, !inFront {
             setFlight(nil, item: item)
-            return hold(flight.body, turn: flight.turn, session: flight.session, needs: level, wire: flight.key, since: flight.since)
+            return hold(flight.body, turn: flight.turn, session: flight.session, needs: level, wire: flight.key, since: flight.since, ceiling: flight.ceiling)
         }
         var waiting = flight
         waiting.move(.resign)
         waiting.needs = level
         setFlight(waiting, item: item)
         Task { [engine, waiting] in
-            guard case .signed(let confirm) = await signature(flight.body, session: flight.session, level: level) else {
+            guard case .signed(let confirm) = await signature(flight.body, session: flight.session, level: level, ceiling: flight.ceiling) else {
                 return settleUnsent(item, reason: refused.message)
             }
             let again = UUID().uuidString.lowercased()
@@ -238,6 +261,7 @@ final class ReplyFlights {
                                    joining: earlier.map(\.value.body.text)) == false {
             setFlight(nil, item: item)
         }
+        onSettled?(flight.turn, .unsent(reason: said, code: refusal?.code))
     }
 
     /// An unsent reply whose words went on by Continue or Resume instead: its flight goes, so a relaunch can't offer it
@@ -326,10 +350,11 @@ final class ReplyFlights {
         }
     }
 
-    func takeBack(_ session: SessionKey, turn: String?, keepText: Bool = true) {
+    /// `then` hears whether the Mac took it back, once it has answered.
+    func takeBack(_ session: SessionKey, turn: String?, keepText: Bool = true, then: ((Bool) -> Void)? = nil) {
         Task { [engine] in
             let item = await engine.takeBack(sessionID: session)
-            takeBacks[item.id] = (session, turn, keepText)
+            takeBacks[item.id] = (session, turn, keepText, then)
             track(state)
         }
     }
@@ -346,8 +371,10 @@ final class ReplyFlights {
                 setFlight(nil, item: item)
                 transcripts.keepPhotos(flight.body.attachments, on: flight.turn, in: flight.session)
                 if flight.body.promotes != nil { transcripts.dropQueued(flight.body.text, in: flight.session) }
-                let delivery = body.flatMap { try? JSONDecoder().decode(ReplyResult.self, from: $0) }?.delivery ?? .typed
+                let result = body.flatMap { try? JSONDecoder().decode(ReplyResult.self, from: $0) }
+                let delivery = result?.delivery ?? .typed
                 if let stage = delivery.stage { transcripts.mark(flight.turn, in: flight.session, stage) }
+                onSettled?(flight.turn, .delivered(key: flight.key ?? item, result?.delivery))
                 if delivery == .note { noteMail[flight.session] = (noteMail[flight.session] ?? .unwatched).next(.delivered).state }
             case .unsent where flight.unanswered(outcome, now: Date.now.timeIntervalSince1970):
                 // Posted, so perhaps typed: whenever it goes again, it goes under this key.
@@ -372,7 +399,8 @@ final class ReplyFlights {
         for (item, back) in takeBacks {
             guard let outcome = state.outcomes[item] else { continue }
             takeBacks[item] = nil
-            switch ReplyProgress.Event.takeBack(answered: outcome) {
+            let event = ReplyProgress.Event.takeBack(answered: outcome)
+            switch event {
             case .takenBack:
                 if let turn = back.turn { transcripts.withdraw(turn, in: back.session, restoring: back.keepText) }
             case .tooLate:
@@ -384,6 +412,7 @@ final class ReplyFlights {
                 if let turn = back.turn { transcripts.mark(turn, in: back.session, .note) }
                 transcripts.notice("Couldn't take it back. Try again.", in: back.session)
             }
+            back.then?(event == .takenBack)
         }
         for (item, steer) in steers {
             guard let outcome = state.outcomes[item] else { continue }
@@ -407,6 +436,14 @@ final class ReplyFlights {
 
 extension ReplyFlight {
     var isUnsent: Bool { if case .unsent = phase { true } else { false } }
+}
+
+/// Where a reply ended up.
+enum ReplySettled: Hashable {
+    /// The Mac took it under `key`, its Idempotency-Key, which its receipts report under.
+    case delivered(key: String, ReplyResult.Delivery?)
+    /// Not sent: the words the transcript shows, and the reply route's code when it refused it.
+    case unsent(reason: String, code: ErrorCode?)
 }
 
 extension ReplyFlights {

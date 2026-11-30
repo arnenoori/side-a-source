@@ -93,7 +93,7 @@ struct RoutePage: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        page(route).environment(owner(route))
+        page(route).callBar().environment(owner(route))
     }
 
     private func owner(_ route: Route) -> AppModel {

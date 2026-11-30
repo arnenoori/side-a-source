@@ -156,9 +156,7 @@ struct SessionComposer: View {
 
     /// Its words go on another way, so nothing is left to offer them again as unsent.
     private func take(_ unsent: TranscriptStore.Unsent) {
-        model.transcripts.clearUnsent(sessionID)
-        if model.transcripts.drafts[sessionID] == unsent.text { model.transcripts.drafts[sessionID] = "" }
-        if let item = unsent.item { model.link?.flights.release(item) }
+        model.letGoUnsent(sessionID)
     }
 
     /// The reply goes only once the Mac answers the move, so a move that times out here sends nothing: its words stay

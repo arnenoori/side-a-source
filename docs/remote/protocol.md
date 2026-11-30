@@ -1004,7 +1004,7 @@ public struct Capability: OpenEnum { public let rawValue: String }
 //      "terminal", "continueOnPhone", "push", "liveActivity", "search", "options",
 //      "history", "restart", "restart.agent", "restart.agent.images", "ports", "quit", "mac", "cleanup", "autopilot", "worth", "incidents",
 //      "autopilot.toggle", "autopilot.answers", "accounts.use", "rotation", "update.check", "lan", "setup", "reply.terminal",
-//      "reply.inbox", "screen", "screen.on", "transcribe", "moves"
+//      "reply.inbox", "screen", "screen.on", "transcribe", "moves", "call"
 // Another computer running Side A pairs like a phone and names itself with "computer".
 // Phone: the same names for what it can render or use.
 // With "reply.terminal", a Codex session that isn't hosted and lacks .replyTerminal was started
@@ -1206,6 +1206,7 @@ field may hold a newline, and request and session ids may not hold `:`.
 | `autopilot` (answers) | `POST /v1/autopilot/answers`, always, and only by the confirm key, on or off | `answers:enabled:true` or `answers:enabled:false`, so a signature for Autopilot itself never turns this on |
 | `autopilot` (continues) | `POST /v1/autopilot/continues`, always, and only by the confirm key, on or off | `continues:enabled:true` or `continues:enabled:false` |
 | `rotation` | `POST /v1/accounts/{id}/priority`, `POST /v1/accounts/{id}/auto`, `POST /v1/rotation/swap-at`, `POST /v1/rotation/follow-fable`, always, and only by the confirm key | `<accountID>:priority:<level>`, `<accountID>:auto:true` or `:auto:false`, `swapAt:<percent>`, `followFable:true` or `:false`, each from what the Mac decoded |
+| `call` | `POST /v1/sessions/{id}/call`, always, by the unlock key (a call spends the Mac's OpenAI credit) | `<sessionID>:<base64url SHA-256 of the offer SDP's UTF-8>` |
 | `keys` | a `.keys` reply, always, and only by the confirm key | `<sessionID>:<base64url SHA-256 of the keys' raw values joined by "\n">` |
 | `settings` (start) | `POST /v1/hosted`, always | `start:<base64url SHA-256 of the StartHosted as sorted-key JSON>` |
 | `action` | see below | `<action>:<target>:<base64url SHA-256 of the body as sorted-key JSON, or empty>` |
@@ -1271,20 +1272,20 @@ routes and the hosting endpoints return it too.
 |---|---|
 | 400 | `bad_request`, `bad_json`, `missing_idempotency_key` |
 | 401 | `unauthorized` (missing, unknown or revoked token), `bad_code` (pairing), `confirm_required` and `confirm_invalid` (`details.level`: `unlock`, `biometric`; `details.hint`: `pairAgain` when the device has no confirm keys; `details.reason`: `invalid`, `replayed` or `malformed`. Replay is keyed on the signed message and the signature's `r`, so a fresh signature in the same second is accepted and a copy, even a malleated one, is not) |
-| 403 | `declined` (pairing cancelled on the Mac), `sas_mismatch` (Codes Don't Match), `forbidden_origin` |
-| 404 | `not_found`, `session_not_found`, `request_not_found`, `image_not_found`, `port_not_found`, `no_pairing` (no pairing sheet open) |
+| 403 | `declined` (pairing cancelled on the Mac), `sas_mismatch` (Codes Don't Match), `forbidden_origin`, `call_not_owner` |
+| 404 | `not_found`, `session_not_found`, `request_not_found`, `image_not_found`, `port_not_found`, `no_pairing` (no pairing sheet open), `call_not_found` |
 | 408 | `confirm_timeout` (nobody clicked Pair within 60 s) |
-| 409 | `already_resolved` (`details.by`, `details.answer`), `session_waiting`, `cannot_deliver` (`details.hint`), `not_hosted`, `in_progress`, `turn_changed`, `code_busy`, `outcome_unknown` (see Idempotency), `worktree_kept`, `nothing_to_move`, `account_not_ready` (the account is signed out or its login expired), `request_pending` (keys refused while a destructive request is open on the session), `gate_changed` (the gate rose between showing and answering; refetch and review) |
+| 409 | `already_resolved` (`details.by`, `details.answer`), `session_waiting`, `cannot_deliver` (`details.hint`), `not_hosted`, `in_progress`, `turn_changed`, `code_busy`, `outcome_unknown` (see Idempotency), `worktree_kept`, `nothing_to_move`, `account_not_ready` (the account is signed out or its login expired), `request_pending` (keys refused while a destructive request is open on the session), `gate_changed` (the gate rose between showing and answering; refetch and review), `call_busy`, `call_proposal_gone` |
 | 410 | `cursor_expired` (`messages/{seq}` with a stale generation), `code_expired` |
 | 413 | `too_large`, `transcribe_too_long` |
 | 415 | `unsupported_media` |
 | 421 | `bad_host` |
 | 422 | `invalid_answer` (`details.reason`: `not_allowed`, `needs_confirm`, `unknown_suggestion`, `unknown_option`, `incomplete`, `too_long`), `idempotency_mismatch`, `invalid_reply` |
 | 426 | `upgrade_client`, `upgrade_mac` |
-| 429 | `rate_limited` (`Retry-After` header), `transcribe_limited` (dictation's per-phone spend limit, `Retry-After`) |
-| 502 | `transcribe_key_refused` (the provider refused the Mac's key), `transcribe_failed` (the provider's own error, in `message`) |
-| 503 | `remote_off`, `not_ready` (bridge starting), `tmux_missing`, `transcribe_no_key` (no speech-to-text key on the Mac) |
-| 504 | `transcribe_unreachable` (the Mac couldn't reach the provider, or it didn't answer in 90 s) |
+| 429 | `rate_limited` (`Retry-After` header), `transcribe_limited` (dictation's per-phone spend limit, `Retry-After`), `call_limited` (the hour's call minutes, `Retry-After`) |
+| 502 | `transcribe_key_refused` (the provider refused the Mac's key), `transcribe_failed` (the provider's own error, in `message`), `call_key_refused`, `call_failed` |
+| 503 | `remote_off`, `not_ready` (bridge starting), `tmux_missing`, `transcribe_no_key` (no speech-to-text key on the Mac), `call_off` (Calls off, or no key) |
+| 504 | `transcribe_unreachable` (the Mac couldn't reach the provider, or it didn't answer in 90 s), `call_unreachable` |
 
 `retryable` is true only for 429, 503 and `in_progress`; clients retry exactly those (and network
 failures) and nothing else.
@@ -2180,6 +2181,59 @@ with a new conversation id, since the first computer cannot be told and may stil
 | `DELETE /v1/standby/{conversationID}` | | 204: the sender's checkpoints of that conversation are deleted (`all` for every one it sent) |
 | `GET /v1/standby` | | 200 `StandbyList` |
 | `POST /v1/standby/{conversationID}/copy` | none, signed `action` `copyStandby` (target the conversation id), Face ID key only | 201 `MoveState` (`live`, the hosted session and its folder) |
+
+## Calls
+
+Capability `call` (Mac): Calls is on in the Mac's settings (off by default) and the Mac holds an OpenAI key (the one
+dictation uses). The design and its reasons are in [call](call.md). The phone's audio goes to OpenAI's Live API over
+WebRTC; the Mac creates the Live session with its key, holds the session's control socket for the whole call, decides
+what each delegation asks for (Claude on the Mac's own login, or OpenAI's delegated model) and turns an instruction into
+a proposal. The Mac never types into or replies to a session for a call: an instruction reaches the agent only as the
+phone's own signed `POST /v1/sessions/{id}/reply`, which the phone sends as soon as the proposal arrives.
+Types are in `SideAProtocol/Call.swift`.
+
+| Route | Body | Answer |
+| --- | --- | --- |
+| `POST /v1/sessions/{id}/call` | `CallStart` `{sdp, voice?}`: the phone's WebRTC offer (at most 64 KiB) and a built-in voice (omitted: the one picked in the Mac's Settings); signed `call` by the unlock key; `Idempotency-Key` | 201 `CallStarted` `{callID, sdp, leaseSeconds, maxSeconds?}`; 409 `call_busy` (one call per Mac), 429 `call_limited` (`Retry-After`), 502 `call_key_refused` / `call_failed`, 503 `call_off`, 504 `call_unreachable` |
+| `GET /v1/sessions/{id}/call` | | 200 `CallUpdate`: the call on that session, or the last one ended there in the past 10 minutes; 404 `call_not_found` |
+| `POST /v1/sessions/{id}/call/{callID}/lease` | none | 200 `CallLease` `{leaseSeconds, state}` |
+| `DELETE /v1/sessions/{id}/call/{callID}` | | 204; the call ends (`hungUp`) |
+| `POST /v1/sessions/{id}/call/{callID}/proposals/{proposalID}` | `CallProposalAck` `{outcome: sent\|discarded\|failed\|withdrawn, item?: {key, delivery?}, reason?}` | 200 `CallUpdate`; 409 `call_proposal_gone` (not the proposal waiting, an answer it doesn't take, or an outcome this Mac doesn't know; look again) |
+
+Every route but the start answers 403 `call_not_owner` to a device other than the one that started the call.
+
+- **Start.** The signature's subject is `<sessionID>:<base64url SHA-256 of the offer's UTF-8>`
+  (`ConfirmMessage.subject(callSession:offer:)`), so a signature for one offer starts nothing else. The Mac attaches to
+  the Live session's control socket before it answers; a Mac that can't attach hangs the session up and answers
+  `call_failed`, so the phone never connects audio with no broker behind it.
+- **Lease.** `leaseSeconds` is 30. A call whose lease isn't renewed in time ends (`leaseLapsed`). A call also ends at
+  `maxSeconds` (20 minutes, less when the hour's minutes are nearly used: `tooLong`), and when the device is unpaired
+  (`revoked`), the key is removed (`keyRemoved`), Calls is turned off (`callsOff`), Remote is turned off (`remoteOff`),
+  the Mac is about to sleep (`sleep`), the session has ended (`sessionEnded`), OpenAI closed it (`provider`), or the
+  control socket was gone longer than OpenAI's 3-second replay (`lostMac`). Each closes the Live session.
+- **`call.update`.** `{at, type: "call.update", data: CallUpdate}` on the events socket, to the calling device's
+  sockets only. It has no `seq`, is not in the replay ring and isn't a state event: a phone that reconnects reads the
+  call back with `GET`. A phone without the capability decodes it as an unknown event.
+  `CallUpdate` is `{callID, sessionID, state, proposal?, ended?}`; `state` is `live`, `ending` or `ended`, `ended` a
+  `CallEndReason`. All are open strings.
+- **Proposals.** `CallProposal` `{id, text, delivery: now|afterTurn, turnID?, seen?, state, reason?}`. One at a time.
+  Hands-free: the phone sends a `proposed` one at once, with no tap, as its ordinary signed reply with exactly `text`,
+  as `delivery` says, carrying `seen` and `turnID`, so it is refused as `session_moved_on` like any reply when the turn
+  moved on. The exception is words the reply route needs Face ID for in that session (`ConfirmPolicy.reply`: a `!`
+  command, a permissive session, or one whose mode the phone doesn't know): the phone shows those with Send and
+  Discard and sends only once the user confirms. A hands-free send never asks for Face ID by itself; one the Mac
+  refuses with `confirm_required` is acknowledged `{outcome: failed, reason: "confirm_required"}`, and the proposal
+  stays `proposed`, waiting for Send.
+  After sending, the phone acknowledges `sent` with the reply's `key` and `delivery` from its `ReplyResult`. The state
+  then follows the reply's receipt: `sent`, `queued`, `read` or `failed`, forward only. `discarded` (Discard, or
+  `withdrawn` before it went) sent nothing. Later answers the Mac takes: `sent` after the phone's own `failed` for the
+  same proposal (its Retry got the reply through), and `withdrawn` after `sent` or `queued` (Take Back removed it
+  before the agent read it; the state becomes `withdrawn`). A proposal whose turn moved on before it went is `stale`:
+  not sent, and nothing takes its place (the voice asks); the phone never sends a `stale`, `failed`, `withdrawn` or
+  `discarded` one. `withdrawn` is also the voice taking it back before it went. A proposal not sent in 2 minutes is
+  `failed`. When the reply went through but its acknowledgement didn't arrive, the Mac finds the reply in its own
+  record of replies and calls the proposal `sent`; nothing is ever sent twice. The same acknowledgement again gets the
+  same answer; a different one gets `call_proposal_gone`.
 
 ## Push payloads
 

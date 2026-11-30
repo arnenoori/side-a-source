@@ -15,9 +15,9 @@ extension ReplyFlights {
     var catchingUpNotice: String { "Not sent yet: Side A Remote is still catching up with \(mac.endpoint.kind.the(mac.endpoint.name)). It sends once it has." }
 
     func hold(_ body: RemoteReply, turn: String, session: SessionKey, needs: ConfirmLevel?, key: String? = nil, wire: String? = nil,
-                      since: String?? = nil) {
+                      since: String?? = nil, ceiling: ConfirmLevel? = nil) {
         let flight = ReplyFlight(session: session, turn: turn, body: body, at: Date.now.timeIntervalSince1970, phase: .waiting, needs: needs,
-                                 since: since ?? mark(session), key: wire)
+                                 since: since ?? mark(session), key: wire, ceiling: ceiling)
         setFlight(flight, item: key ?? UUID().uuidString.lowercased())
     }
 
@@ -64,14 +64,14 @@ extension ReplyFlights {
                 }
                 // One that was posted goes as it went: the Mac's record checks the body under its key.
                 let body = flight.key == nil ? refreshed(flight) : flight.body
-                if signingLevel(body, session: flight.session, asked: flight.needs) == .biometric, !inFront {
+                if signingLevel(body, session: flight.session, asked: flight.needs) == .biometric, flight.ceiling != .unlock, !inFront {
                     blocked.insert(flight.session)
                     continue
                 }
                 flights[item]?.move(.send)
                 setFlight(flights[item], item: item)
                 let confirm: String?
-                switch await signature(body, session: flight.session, level: flight.needs) {
+                switch await signature(body, session: flight.session, level: flight.needs, ceiling: flight.ceiling) {
                 case .declined where !inFront:
                     flights[item]?.move(.deferred)
                     setFlight(flights[item], item: item)
@@ -79,6 +79,9 @@ extension ReplyFlights {
                     continue
                 case .declined:
                     settleUnsent(item, reason: "Not confirmed.")
+                    continue
+                case .needsFaceID:
+                    settleNeedingFaceID(item)
                     continue
                 case .notRequired: confirm = nil
                 case .signed(let header): confirm = header
@@ -94,7 +97,7 @@ extension ReplyFlights {
                 let key = state.outcomes[item] == nil ? item : Self.retryKey(item)
                 if key != item { setFlight(nil, item: item) }
                 setFlight(ReplyFlight(session: flight.session, turn: turn, body: body, at: flight.at, phase: .queued(resigned: false), needs: flight.needs,
-                                      since: flight.since, queuedAt: Date.now.timeIntervalSince1970, key: flight.key),
+                                      since: flight.since, queuedAt: Date.now.timeIntervalSince1970, key: flight.key, ceiling: flight.ceiling),
                           item: key)
                 await flightWrites?.value
                 await engine.reply(flight.session, body, confirm: confirm, id: key, key: flight.key)

@@ -3,6 +3,7 @@ import SwiftUI
 
 struct DictationButton: View {
     let dictation: Dictation
+    @State private var microphone = Microphone.shared
 
     var body: some View {
         Button { Task { await dictation.begin() } } label: {
@@ -15,6 +16,7 @@ struct DictationButton: View {
                 .hoverEffect(.highlight)
         }
         .buttonStyle(.plain)
+        .disabled(microphone.current == .call)
         .accessibilityLabel("Dictate")
     }
 }
