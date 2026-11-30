@@ -92,7 +92,7 @@ struct ActivityGallery: View {
             PushPayload(t: "request", mac: "demo", sent: 0, rid: "g-safe", title: "Allow Read", subtitle: "docs · Personal",
                         body: "docs/remote/ios-app.md", gate: .lockScreen, agent: .claude),
             PushPayload(t: "request", mac: "demo", sent: 0, rid: "g-bio", title: "Allow Bash", subtitle: "storefront · Team",
-                        body: "rm -rf build/ && git clean -fdx", gate: .biometric, agent: .codex),
+                        body: "git push --force origin main", gate: .biometric, risk: .destructive, riskReason: "Force-pushes", agent: .codex),
             PushPayload(t: "request", mac: "demo", sent: 0, rid: "g-long",
                         title: "Allow WebFetch on a very long hostname that keeps going",
                         subtitle: "an-unusually-long-project-name · Weekend side project",

@@ -20,7 +20,7 @@ struct StandbySection: View {
             Section {
                 ForEach(rows) { StandbyRow(copy: $0) }
             } header: {
-                Text("Checkpoints").foregroundStyle(Color(.secondaryLabel))
+                PhaseHeader(title: "Checkpoints", count: rows.count)
             }
         }
     }
@@ -33,6 +33,8 @@ struct StandbyRow: View {
     @Environment(SessionActions.self) private var actions
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var confirming = false
+    /// The session rows' glyph column, so a checkpoint's title starts where theirs do.
+    @ScaledMetric(relativeTo: .body) private var glyph: CGFloat = 22
 
     private var busy: Bool { actions.isBusy(SessionActions.copyKey(copy)) }
     private var taken: Date { Date(timeIntervalSince1970: copy.at) }
@@ -40,9 +42,9 @@ struct StandbyRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: Space.s) {
             Image(systemName: root.model(for: copy.computer)?.mac.symbol ?? "desktopcomputer")
+                .font(.system(size: glyph * 0.72))
                 .foregroundStyle(.tertiary)
-                .frame(width: 20)
-                .padding(.top, 1)
+                .frame(width: glyph, height: glyph)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(StandbyText.title(copy))

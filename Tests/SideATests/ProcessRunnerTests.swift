@@ -52,3 +52,36 @@ import Testing
     #expect(run.timedOut)
     #expect(run.elapsed < 4)
 }
+
+/// Blocks every thread the global pool will give, as a pile of pipe reads once did; how many it took, and the way out.
+private func fillGlobalPool(_ blockers: Int) -> (filled: Int, release: @Sendable () -> Void) {
+    let gate = DispatchSemaphore(value: 0), started = DispatchSemaphore(value: 0)
+    for _ in 0..<blockers { DispatchQueue.global().async { started.signal(); _ = gate.wait(timeout: .now() + 60) } }
+    var filled = 0
+    while filled < blockers, started.wait(timeout: .now() + 0.5) == .success { filled += 1 }
+    return (filled, { for _ in 0..<blockers { gate.signal() } })
+}
+
+/// With the global pool full, a timeout still fires and an exit is still seen. The pool is given back once both are in.
+@Test func aTimeoutFiresWhileTheGlobalPoolIsFull() async {
+    let blockers = 200
+    let pool = fillGlobalPool(blockers)
+    defer { pool.release() }
+    #expect(pool.filled < blockers, "the pool never filled, so this proves nothing")
+    let stuck = await ProcessRunner.run("/bin/sh", ["-c", "trap '' TERM; while :; do sleep 0.1; done"], timeout: 0.5)
+    #expect(stuck.timedOut && stuck.elapsed < 10)
+    let quick = await ProcessRunner.run("/bin/echo", ["ok"], timeout: 10)
+    #expect(!quick.timedOut && quick.status == 0 && quick.output == Data("ok\n".utf8))
+}
+
+@Test func theTailscaleRunnerReturnsStatusAndOutputButNotASignal() async {
+    let ran = await TailscaleCLI.run("/bin/sh", ["-c", "echo hello; exit 3"])
+    #expect(ran?.status == 3 && ran?.stdout == Data("hello\n".utf8))
+    #expect(await TailscaleCLI.run("/bin/sh", ["-c", "kill -9 $$"]) == nil)
+    #expect(await TailscaleCLI.run("/nonexistent/tailscale", ["version"]) == nil)
+}
+
+@Test func theMacsNamesComeFromConfigdAsHostWouldGiveThem() {
+    #expect(MacNames.computer != nil && MacNames.computer == Host.current().localizedName)
+    #expect(MacNames.local?.hasSuffix(".local") == true && MacNames.local?.count ?? 0 > 6)
+}

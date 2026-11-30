@@ -100,7 +100,13 @@ import SideAProtocol
     /// One pass at a time: two reading the same lines would give one line to two replies.
     private var scanning: Task<Bool, Never>?
 
-    init(store: AccountStore?) { self.store = store }
+    /// Where `.claude` and `.codex` are: the user's home, or a test's own folder.
+    private let home: URL
+
+    init(store: AccountStore?, home: URL = FileManager.default.homeDirectoryForCurrentUser) {
+        self.store = store
+        self.home = home
+    }
 
     /// Before typing, so that only what the transcript records after it counts. False when there is nothing to follow.
     @discardableResult func expect(_ key: String?, text: String, asked: String? = nil, live: LiveSession, delivery: ReplyResult.Delivery = .typed) -> Bool {
@@ -150,7 +156,6 @@ import SideAProtocol
     }
 
     private func transcript(_ live: LiveSession, id: String) -> URL? {
-        let home = FileManager.default.homeDirectoryForCurrentUser
         switch live.provider {
         case .claude: return AgentActivity.transcript(projects: home.appendingPathComponent(".claude/projects"), cwd: live.cwd, id: id)
         case .codex:

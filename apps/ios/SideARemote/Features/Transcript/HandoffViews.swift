@@ -1,5 +1,6 @@
 import SideAProtocol
 import SideARemoteKit
+import SideASessionKit
 import SwiftUI
 
 /// Must match the Mac's HandoffText, which writes these.
@@ -82,7 +83,7 @@ struct HandoffHeader: View {
                 }
                 ForEach(earlier.filter { ($0.role == .user || $0.role == .assistant) && !($0.text ?? "").isEmpty }) { message in
                     if message.role == .user {
-                        Text(message.text ?? "")
+                        Text(message.shownText ?? "")
                             .padding(.horizontal, Space.m)
                             .padding(.vertical, Space.s)
                             .background(Color(.secondarySystemFill), in: .rect(cornerRadius: Radius.userBubble, style: .continuous))

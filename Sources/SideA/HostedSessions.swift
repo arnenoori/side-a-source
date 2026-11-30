@@ -286,7 +286,8 @@ final class HostedSessions {
         switch (session.provider, session.status) {
         case (.claude, "idle"), (.claude, "waiting"), (.codex, "idle"): return nil
         // Ending it would kill a background shell's job, or a Codex turn still running.
-        case (_, "busy"), (_, "shell"), (.codex, "waiting"): return "It's working. Continue it here once it's idle."
+        case (_, "busy"), (.codex, "waiting"): return "It's working. Continue it here once it's idle."
+        case (_, "shell"): return "Its background jobs are still running. Continue it here once they finish."
         default: return "Side A can't tell what that session is doing, so it was left running."
         }
     }

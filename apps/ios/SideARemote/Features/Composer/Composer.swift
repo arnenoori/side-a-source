@@ -5,7 +5,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum FollowBadge: Equatable {
-    case none, newMessages(Int), waiting
+    /// `working`: scrolled up from a running turn, its line out of sight.
+    case none, newMessages(Int), working
 }
 
 enum Steer: Hashable, CaseIterable {
@@ -111,15 +112,8 @@ struct Composer: View {
         GlassEffectContainer(spacing: Space.s) {
             VStack(spacing: Space.s) {
                 if showsFollow {
-                    followButton
-                }
-                if let session {
-                    AttachmentTray(session: session.id)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                if let count = session?.queued?.count, count > 0, suggestion == nil {
-                    QueueChip(count: count) { showsQueue = true }
-                        .transition(.opacity)
+                    // At the side, clear of the agent's words, which run from the leading edge.
+                    followButton.frame(maxWidth: .infinity, alignment: .trailing)
                 }
                 if let suggestion {
                     CommandSuggestionList(options: suggestion.options, highlighted: highlighted, files: suggestion.files) {
@@ -156,7 +150,7 @@ struct Composer: View {
             let found = await model.tools.files(session.id, matching: mention)
             if !Task.isCancelled { files = found }
         }
-        .animation(Motion.snappy(reduceMotion), value: session?.queued?.count)
+        .animation(Motion.snappy(reduceMotion), value: queued)
         .onChange(of: session?.queued) { _, queued in
             if let editing, queued?.contains(where: { $0.id == editing.id }) != true { stopEditing() }
         }
@@ -236,8 +230,29 @@ struct Composer: View {
         focused = true
     }
 
+    /// What waits to go after this turn, inside the field it was written in. A note for the next step shows in the
+    /// conversation instead, where it says whether it was taken.
+    private var queued: Int { session?.queued?.count ?? 0 }
+
+    private var hasTray: Bool { session.map { !model.tools.attachments.items($0.id).isEmpty } ?? false }
+
     private var card: some View {
         VStack(spacing: 0) {
+            if queued > 0 || hasTray {
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    if queued > 0 {
+                        QueuedAccessory(count: queued) { showsQueue = true }
+                            .transition(.opacity)
+                    }
+                    if let session {
+                        AttachmentTray(session: session.id)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Space.xs)
+                .padding(.top, Space.xs)
+                .transition(.opacity)
+            }
             ComposerField(text: $text, selection: $selection, isFocused: $focused, placeholder: placeholder,
                           insets: UIEdgeInsets(top: 12, left: Space.m, bottom: 2, right: Space.m),
                           drawer: surface.drawer, paste: surface.target, onKey: handle, highlights: highlights(in:))
@@ -484,11 +499,10 @@ struct Composer: View {
     private var followButton: some View {
         Button(action: onFollow) {
             HStack(spacing: 6) {
-                if follow == .waiting { Circle().fill(Color.amber).frame(width: 7, height: 7) }
                 Image(systemName: "arrow.down").font(.system(size: 15, weight: .semibold))
                 switch follow {
                 case .newMessages(let count): Text("\(count) new").font(.subheadline.weight(.medium).monospacedDigit())
-                case .waiting: Text("Question").font(.subheadline.weight(.medium))
+                case .working: Text("Working").font(.subheadline.weight(.medium))
                 case .none: EmptyView()
                 }
             }
@@ -498,7 +512,7 @@ struct Composer: View {
         }
         .buttonStyle(.plain)
         .glassEffect(.regular.interactive(), in: .capsule)
-        .accessibilityLabel(follow == .waiting ? "Scroll to the question" : "Scroll to the latest message")
+        .accessibilityLabel(follow == .working ? "Scroll to the running step" : "Scroll to the latest message")
     }
 }
 

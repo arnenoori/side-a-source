@@ -53,6 +53,10 @@ final class CallModel: Identifiable {
 
     var session: RemoteSession? { model?.sessions.session(sessionID) }
 
+    /// Every instruction this call hands over waits on its card for Face ID, by the reply route's rule: the session's
+    /// permission mode is permissive or not known. Read for plain words, so a `!` command alone doesn't make it so.
+    var confirmsEach: Bool { model?.replyAsksFaceID("Go on.", to: sessionID) == true }
+
     /// The permission the session waits on, for Allow and Deny on the call screen. Questions stay in the transcript.
     var request: RemoteRequest? {
         guard let model, let session else { return nil }

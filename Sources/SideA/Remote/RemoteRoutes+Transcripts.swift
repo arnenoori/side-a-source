@@ -61,6 +61,10 @@ extension RemoteRoutes {
             guard IDs.safe(agent) else { return noSession }
             options += ["--agent-id", agent]
         }
+        // Capability `transcript.context`: only the newest page has it, which the bridge also checks.
+        if let prompts = query["context"].flatMap(Int.init), prompts > 0, query["before"] == nil, query["after"] == nil {
+            options += ["--context", String(min(prompts, 4))]
+        }
         do {
             let page = try RemoteTranscript.page(try await bridge(context, "show", conversation, options))
             return json(200, query["agent"] == nil ? SentReplies.shared.annotate(page, conversation: conversation) : page)

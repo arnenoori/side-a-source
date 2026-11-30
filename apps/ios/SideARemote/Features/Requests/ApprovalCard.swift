@@ -2,117 +2,213 @@ import SideAProtocol
 import SideARemoteShared
 import SwiftUI
 
+/// A request, drawn one way wherever it's answered: who asks and what, its risk, the payload, one row of answers. The
+/// sheet is this at a fitted detent; the transcript and a call show it in brief, where Review opens the sheet.
 struct ApprovalCard: View {
+    enum Style {
+        /// Over the transcript's composer.
+        case dock
+        /// On a call's dark screen.
+        case call
+    }
+
     let request: RemoteRequest
-    @Environment(AppModel.self) private var model
-    @Environment(ApprovalPresenter.self) private var approvals
+    var style = Style.dock
+    /// Opens the sheet; the transcript's presenter when nil.
+    var review: (() -> Void)?
+    @Environment(ApprovalPresenter.self) private var approvals: ApprovalPresenter?
     @State private var whole = true
-    @ScaledMetric(relativeTo: .callout) private var limit: CGFloat = 96
-    @State private var failures = 0
-    @State private var asking = false
+    /// A plan's room in brief; a payload's is in lines.
+    @ScaledMetric(relativeTo: .callout) private var planLimit: CGFloat = 112
+
+    static let radius: CGFloat = 26
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s) {
-            Button {
-                approvals.request = request
-            } label: {
-                VStack(alignment: .leading, spacing: Space.xxs) {
-                    HStack(spacing: Space.xs) {
-                        Text(request.plan == nil ? "Approval needed" : "Plan ready")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(Color.amberText)
-                        if request.risk == .destructive { RiskLabel(reason: request.riskReason) }
+            Button(action: open) {
+                VStack(alignment: .leading, spacing: Space.s) {
+                    // A call's own header names the session, so its card says what's asked in a line, and the captions
+                    // and the orb keep their room.
+                    if style == .call {
+                        CallRequestHeader(request: request)
+                    } else {
+                        RequestHeader(request: request)
+                        RiskCallout(request: request)
                     }
-                    if request.plan == nil { payload }
+                    preview
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .accessibilityHint("Opens the request")
-            buttons
-                .controlSize(.large)
-                .needsMac()
+            RequestDecision(request: request, surface: .card(whole: whole), review: open)
         }
-        .padding(Space.s)
-        .background(Color.amber.opacity(0.12), in: .rect(cornerRadius: 20, style: .continuous))
+        .padding(Space.m)
+        .background {
+            let shape = RoundedRectangle(cornerRadius: Self.radius, style: .continuous)
+            if style == .call {
+                shape.fill(Color.white.opacity(0.08))
+            } else {
+                // A touch of amber over the grey: waiting on you, as the row says, apart from the transcript's own cards.
+                shape.fill(Color(.secondarySystemBackground)).overlay { shape.fill(Color.amber.opacity(0.07)) }
+            }
+        }
         .zoomSource("request-\(request.id)")
         .accessibilityElement(children: .contain)
-        .sensoryFeedback(.error, trigger: failures)
     }
 
-    @ViewBuilder private var payload: some View {
-        if case .command(let command) = request.action {
-            Text(RequestText.visible(command))
-                .font(.callout.monospaced())
-                .fixedSize(horizontal: false, vertical: true)
-                .onGeometryChange(for: Bool.self) { $0.size.height <= limit } action: { whole = $0 }
-                .frame(maxHeight: whole ? nil : limit, alignment: .top)
+    private func open() {
+        if let review { review() } else { approvals?.request = request }
+    }
+
+    /// As much as fits; past that it ends in "…" and fades, and Allow gives way to Review, which shows all of it.
+    @ViewBuilder private var preview: some View {
+        if let plan = request.plan {
+            MarkdownView(RequestText.visible(plan), sourceID: "plan-card-\(request.id)")
+                .font(.subheadline)
+                .frame(maxHeight: planLimit, alignment: .top)
                 .clipped()
-                .privacySensitive()
+                .fadesOut(true)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         } else {
-            RequestPayload(request: request)
-                .fixedSize(horizontal: false, vertical: true)
-                .onGeometryChange(for: Bool.self) { $0.size.height <= limit } action: { whole = $0 }
-                .frame(maxHeight: whole ? nil : limit, alignment: .top)
-                .clipped()
+            RequestPayload(request: request, lines: style == .call ? 3 : 4, whole: $whole)
                 .allowsHitTesting(false)
         }
     }
+}
 
-    @ViewBuilder private var buttons: some View {
-        if request.plan != nil {
-            wide("Review Plan", prominent: true) { approvals.request = request }
-        } else {
-            VStack(spacing: Space.xs) {
-                if !request.allowsOnCard(whole: whole) {
-                    wide("Review", prominent: true) { approvals.request = request }
-                        .accessibilityHint("Shows all of it, with Allow")
-                } else if request.allowGate == .biometric {
-                    wide("Allow…", prominent: false, destructive: true) { allowWithFaceID() }
-                        .disabled(asking)
-                        .accessibilityHint("Asks for \(Biometry.current.phrase)")
-                } else {
-                    wide("Allow Once", prominent: true) { model.requests.answer(request.id, .allow(confirmDestructive: false)) }
-                }
-                HStack(spacing: Space.xs) {
-                    if request.allowsOnCard(whole: whole), let mode = request.switchMode {
-                        wide(request.switchTitle, prominent: false) {
-                            model.requests.answer(request.id, .allow(confirmDestructive: false), mode: mode)
-                        }
-                    } else if request.allowsOnCard(whole: whole), let rule = request.sessionRule {
-                        wide("Allow for Session", prominent: false) { model.requests.answer(request.id, .always(suggestionID: rule.id)) }
-                            .accessibilityHint(RequestText.visible(rule.title))
-                    } else if request.allowsOnCard(whole: whole), request.allowGate != .biometric, request.answers.contains(.always),
-                              !request.suggestions.isEmpty {
-                        wide("Always…", prominent: false) { approvals.request = request }
-                            .accessibilityHint("Shows the rule it would always allow")
-                    }
-                    wide("Deny", prominent: false) { model.requests.answer(request.id, .deny(message: nil)) }
-                }
+/// A call card's header: what's asked and its risk, in a line, with no glyph.
+private struct CallRequestHeader: View {
+    let request: RemoteRequest
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Space.xs) {
+                title
+                Spacer(minLength: 0)
+                if let risk = request.riskText { RiskLabel(text: risk) }
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                title
+                if let risk = request.riskText { RiskLabel(text: risk) }
             }
         }
     }
 
-    private func wide(_ title: String, prominent: Bool, destructive: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .fontWeight(prominent ? .semibold : .regular)
-                .foregroundStyle(destructive ? AnyShapeStyle(Color.destructive) : AnyShapeStyle(prominent ? Color(.systemBackground) : Color(.label)))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .background(prominent ? Color(.label) : Color(.secondarySystemGroupedBackground), in: .capsule)
-                .contentShape(.capsule)
-        }
-        .buttonStyle(.plain)
+    private var title: some View {
+        Text(RequestText.visible(request.cardHeadline))
+            .font(.headline)
+            .lineLimit(1)
+            .accessibilityAddTraits(.isHeader)
     }
+}
 
-    private func allowWithFaceID() {
-        asking = true
-        Task {
-            defer { asking = false }
-            if await !FaceIDAllow.allow(request, on: model) { failures += 1 }
+/// Who asks, and what: the agent's glyph on amber, "Allow Bash?", and where.
+struct RequestHeader<Trailing: View>: View {
+    let request: RemoteRequest
+    @ViewBuilder var trailing: Trailing
+
+    var body: some View {
+        DecisionHeader(agent: request.agent, title: RequestText.visible(request.cardHeadline),
+                       subtitle: request.place.isEmpty ? request.agent.title : request.place,
+                       spoken: [request.agent.title, request.project, request.accountName].compactMap { $0 }.joined(separator: ", ")) {
+            trailing
+        }
+    }
+}
+
+extension RequestHeader where Trailing == EmptyView {
+    init(request: RemoteRequest) { self.init(request: request) { EmptyView() } }
+}
+
+/// The top of every card that asks for an answer, a question's too.
+struct DecisionHeader<Trailing: View>: View {
+    let agent: AgentProvider
+    let title: String
+    let subtitle: String?
+    /// The subtitle as VoiceOver says it, with the agent the glyph shows.
+    var spoken: String?
+    @ViewBuilder var trailing: Trailing
+    @ScaledMetric(relativeTo: .headline) private var tile: CGFloat = 36
+
+    var body: some View {
+        HStack(alignment: .center, spacing: Space.s) {
+            Image(systemName: agent.symbol)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(Color.amberText)
+                .frame(width: tile, height: tile)
+                .background(Color.amber.opacity(0.18), in: .rect(cornerRadius: tile * 0.3, style: .continuous))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .accessibilityLabel(spoken ?? subtitle)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            trailing
+        }
+    }
+}
+
+/// What makes this one dangerous, in red, when it's destructive or Allow asks for Face ID.
+struct RiskCallout: View {
+    let request: RemoteRequest
+
+    var body: some View {
+        if let risk = request.riskText {
+            RiskLabel(text: risk)
+                .padding(.horizontal, Space.s)
+                .padding(.vertical, Space.xs)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.riskText.opacity(0.12), in: .rect(cornerRadius: Radius.block, style: .continuous))
+        }
+    }
+}
+
+private struct RiskLabel: View {
+    let text: String
+
+    var body: some View {
+        Label(text, systemImage: "exclamationmark.triangle.fill")
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Color.riskText)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Risk: \(text)")
+    }
+}
+
+extension RemoteRequest {
+    /// Where it asks from: project and account, as the header's second line.
+    var place: String { [project, accountName].compactMap { $0 }.joined(separator: " · ") }
+
+    /// Why it's dangerous, when it's destructive or Allow asks for Face ID.
+    var riskText: String? {
+        guard risky else { return nil }
+        return RequestText.visible(riskReason ?? (risk == .destructive ? "Destructive" : "Needs \(Biometry.current.name)"))
+    }
+}
+
+extension View {
+    /// The bottom of what's cut fades out, so a cut line reads as more to come. `floor`: how far it fades, where the
+    /// last line ends in "…" that should still read.
+    func fadesOut(_ cut: Bool, to floor: Double = 0) -> some View {
+        mask {
+            VStack(spacing: 0) {
+                Rectangle()
+                LinearGradient(colors: [.black, .black.opacity(cut ? floor : 1)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: floor > 0 ? 24 : 36)
+            }
         }
     }
 }

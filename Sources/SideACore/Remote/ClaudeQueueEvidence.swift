@@ -1,4 +1,5 @@
 import Foundation
+import SideAProtocol
 
 /// What Claude Code's transcript says it did with a message typed into its composer. Checked against Claude Code 2.1
 /// transcripts: Enter mid-turn writes `queue-operation` `enqueue` with the text; reading it at the next step writes
@@ -60,9 +61,11 @@ public enum ClaudeQueueEvidence {
             content = (entry["message"] as? [String: Any])?["content"]
         default: return nil
         }
-        let words = (text(content) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let logged = (ReplyText.words(content, blocks: ["text"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let pasted = (content as? [[String: Any]])?.contains { $0["type"] as? String == "image" } == true
-        let injected = ["<local-command", "<system-reminder>", "Caveat:", "<bash-", "[Request interrupted"].contains { words.hasPrefix($0) }
+        // Claude Code's own notes are never a paste, so a paste that starts like one is still the user's.
+        let injected = ["<local-command", "<system-reminder>", "Caveat:", "<bash-", "[Request interrupted"].contains { logged.hasPrefix($0) }
+        let words = PastedContent.unwrapped(logged).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !injected, !words.isEmpty || pasted else { return nil }
         return (id, words, ReplyText.at(entry))
     }
@@ -76,5 +79,6 @@ public enum ClaudeQueueEvidence {
         return !mine.isEmpty && ReplyText.key(theirs) == mine ? .exact : nil
     }
 
-    private static func text(_ content: Any?) -> String? { ReplyText.words(content, blocks: ["text"]) }
+    /// A reply of several lines is typed as a paste, which every one of these lines logs between `<pasted_content>` tags.
+    private static func text(_ content: Any?) -> String? { ReplyText.words(content, blocks: ["text"]).map { PastedContent.unwrapped($0) } }
 }

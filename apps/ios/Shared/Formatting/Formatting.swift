@@ -36,22 +36,24 @@ public enum Formatting {
         return whole.formatted(.units(allowed: [.hours, .minutes, .seconds], width: .wide))
     }
 
-    /// "Updated 4 min ago", or nil while a reading is younger than `fresh`.
+    /// "Updated 4m ago", or nil while a reading is younger than `fresh`.
     public static func age(of date: Date, now: Date = .now, fresh: TimeInterval = 60) -> String? {
         let seconds = now.timeIntervalSince(date)
         guard seconds >= fresh else { return nil }
         let minutes = Int(seconds / 60)
-        if minutes < 60 { return "Updated \(minutes) min ago" }
-        if minutes < 24 * 60 { return "Updated \(minutes / 60) h ago" }
+        // The compact form every duration on the phone takes: "in 2h 14m", "4m ago".
+        if minutes < 60 { return "Updated \(minutes)m ago" }
+        if minutes < 24 * 60 { return "Updated \(minutes / 60)h ago" }
         return "Updated " + date.formatted(.dateTime.month(.abbreviated).day())
     }
 
     /// "82%", rounded the same way as the Mac.
     public static func percent(_ value: Double) -> String { "\(Int(value.rounded()))%" }
 
-    /// A reset time the way rows show it: "2:14" today, "Thu" within a week, "Oct 24" after.
+    /// A reset time the way rows show it: "2:14" today or within 12 hours, "Thu" within a week, "Oct 24" after. A reset
+    /// two hours away past midnight is a time, not tomorrow's weekday.
     public static func reset(_ date: Date, now: Date = .now, calendar: Calendar = .current) -> String {
-        if calendar.isDate(date, inSameDayAs: now) {
+        if calendar.isDate(date, inSameDayAs: now) || date.timeIntervalSince(now) < 12 * 3600 {
             return date.formatted(.dateTime.hour(.defaultDigits(amPM: .omitted)).minute())
         }
         if date.timeIntervalSince(now) < 6 * 86_400 { return date.formatted(.dateTime.weekday(.abbreviated)) }

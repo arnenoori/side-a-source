@@ -24,6 +24,12 @@ struct QuestionCard: View {
     static func advancesOnPick(_ questions: [IslandQuestion]) -> Bool { questions.count > 1 }
     private var finished: Bool { index >= questions.count }
 
+    /// The topic and the count together, "Storage · 1 of 2", so a long question keeps the width.
+    private func subtitle(_ question: IslandQuestion) -> String? {
+        let parts = [question.header ?? request.place, questions.count > 1 ? "\(index + 1) of \(questions.count)" : ""].filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s) {
             ForEach(Array(questions.enumerated()).filter { $0.offset < index }, id: \.offset) { offset, question in
@@ -53,7 +59,7 @@ struct QuestionCard: View {
             }
         }
         .padding(Space.m)
-        .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: Radius.questionCard, style: .continuous))
+        .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: ApprovalCard.radius, style: .continuous))
         .sensoryFeedback(.selection, trigger: selections)
         .onAppear(perform: preselect)
         .task(id: pendingAdvance) {
@@ -71,19 +77,8 @@ struct QuestionCard: View {
 
     @ViewBuilder private func page(_ question: IslandQuestion) -> some View {
         VStack(alignment: .leading, spacing: Space.s) {
-            HStack {
-                if let header = question.header {
-                    Text(header).font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                if questions.count > 1 {
-                    Text("\(index + 1) of \(questions.count)").font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
-                }
-            }
-            Text(question.question)
-                .font(.headline)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityAddTraits(.isHeader)
+            // The count sits with the topic, "Storage · 1 of 2", so a long question keeps the width.
+            DecisionHeader(agent: request.agent, title: question.question, subtitle: subtitle(question)) { EmptyView() }
 
             VStack(spacing: 0) {
                 ForEach(Array(question.options.enumerated()), id: \.offset) { offset, option in
@@ -100,40 +95,23 @@ struct QuestionCard: View {
             .clipShape(.rect(cornerRadius: Radius.inlineCard, style: .continuous))
 
             if single {
-                Button {
-                    send()
-                } label: {
-                    Text("Send Answer").fontWeight(.semibold).frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glassProminent)
-                .tint(.amber)
-                .controlSize(.large)
-                .disabled(picks[index, default: []].isEmpty)
-                .needsMac()
+                Button("Send Answer", action: send)
+                    .buttonStyle(AmberDecisionStyle())
+                    .disabled(picks[index, default: []].isEmpty)
+                    .needsMac()
             } else if question.multiSelect || !trimmedTyped.isEmpty {
-                Button {
-                    next()
-                } label: {
-                    Text("Next").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glass)
-                .controlSize(.large)
-                .disabled(picks[index, default: []].isEmpty && trimmedTyped.isEmpty && written[index] == nil)
+                Button("Next", action: next)
+                    .buttonStyle(QuietDecisionStyle())
+                    .disabled(picks[index, default: []].isEmpty && trimmedTyped.isEmpty && written[index] == nil)
             }
         }
     }
 
     private var sendSection: some View {
-        Button {
-            send()
-        } label: {
-            Text("Send Answers").fontWeight(.semibold).frame(maxWidth: .infinity)
-        }
-        .buttonStyle(.glassProminent)
-        .tint(.amber)
-        .controlSize(.large)
-        .needsMac()
-        .padding(.top, Space.xs)
+        Button("Send Answers", action: send)
+            .buttonStyle(AmberDecisionStyle())
+            .needsMac()
+            .padding(.top, Space.xs)
     }
 
     private func preselect() {
@@ -185,6 +163,7 @@ struct QuestionCard: View {
         let answers = questions.enumerated().map { offset, question in
             QuestionAnswer(question: question.question, picked: picks[offset, default: []], other: written[offset])
         }
+        DecisionHaptics.answered(.answers(answers))
         withAnimation(Motion.smooth(reduceMotion)) {
             model.requests.answer(request.id, .answers(answers))
         }

@@ -79,7 +79,7 @@ extension WidgetSnapshot {
                     destructive: request.risk == .destructive)
         }
         let tightest = model.accounts.inUse.flatMap { account in
-            model.accounts.tightest(account, now: now).map { window in
+            model.accounts.tightest(account, now: now, fableMode: model.tools.autopilot?.fableMode == true).map { window in
                 Limit(account: account.name, window: window.shortLabel, percent: window.used(at: at),
                       resetsAt: window.resetsAt.map(Date.init(timeIntervalSince1970:)))
             }

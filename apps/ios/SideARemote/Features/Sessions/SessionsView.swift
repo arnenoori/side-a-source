@@ -28,9 +28,25 @@ struct SessionsView: View {
     @Environment(KeyRequests.self) private var keys: KeyRequests?
 
     private var canStart: Bool { root.canStartSession }
+    @State private var clock = ListClock()
+    @State private var faded = false
+
+    /// The capsule over a single Mac's list; with every Mac shown, each one's sits under its own header.
+    private var showsCapsule: Bool {
+        guard !everyMac, !model.coversAsleep else { return false }
+        if case .offline(let reason) = model.mac.shown, reason.needsPairing, model.sessions.sessions.isEmpty { return false }
+        guard model.mac.shown == .live || faded else { return false }
+        return ConnectionNotice(model.mac.shown, mac: model.mac.name, needsKeys: model.tools.needsKeys) != nil
+    }
 
     var body: some View {
         List {
+            // A row, not an inset over the list: an inset that grows once the list is laid out (a reconnect shows
+            // only after its blip) pushes the search field up out of sight.
+            if showsCapsule {
+                Section { ConnectionCapsule().capsuleRow() }
+                    .environment(\.rowsFaded, faded)
+            }
             if root.reviewing {
                 // App Review's demo never passes for a real Mac.
                 Label("Demo · nothing is connected", systemImage: "play.rectangle")
@@ -42,9 +58,12 @@ struct SessionsView: View {
             }
             if showsNotificationsCard {
                 NotificationsCard { withAnimation(Motion.smooth(reduceMotion)) { notificationsCardDone = true } }
+                    .modifier(SetupCard())
+                    .rowTypeSize()
             }
             if showsNotificationsOff {
                 NotificationsOffSection { withAnimation(Motion.smooth(reduceMotion)) { notificationsOffDone = true } }
+                    .rowTypeSize()
             }
             IncidentBanner(macs: root.visible)
             if everyMac {
@@ -60,7 +79,10 @@ struct SessionsView: View {
                 Button("Search History", systemImage: "clock.arrow.circlepath") { searchHistory(query) }
             }
         }
-        .listStyle(.insetGrouped)
+        .modifier(SystemTypeSize())
+        .modifier(SessionListStyle())
+        // A hard edge under the bar: a pinned header meets it flush, with no band of rows showing through between them.
+        .scrollEdgeEffectStyle(.hard, for: .top)
         .searchable(text: $query, isPresented: $searching, placement: .navigationBarDrawer, prompt: "Title, project, branch, model")
         .environment(\.defaultMinListRowHeight, 28)
         .animation(Motion.move(reduceMotion), value: layout)
@@ -68,6 +90,13 @@ struct SessionsView: View {
             notificationsUndetermined = await NotificationsCard.undetermined()
             notificationsDenied = await NotificationsCard.denied()
         }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            await clock.run()
+        }
+        .environment(clock)
+        .animation(Motion.smooth(reduceMotion), value: showsCapsule)
+        .modifier(FadeFollower(state: model.mac.shown, faded: $faded))
         .navigationTitle("Sessions")
         .overlay {
             if noMatches {
@@ -84,7 +113,7 @@ struct SessionsView: View {
                         if canStart { Button("New Session") { keys?.newSession += 1 }.buttonStyle(.glassProminent) }
                     }
                 }
-            } else if model.mac.shown == .offline(.macAsleep) {
+            } else if model.coversAsleep {
                 ContentUnavailableView {
                     Label("\(model.mac.name) Is Asleep", systemImage: "moon.zzz")
                 } actions: {
@@ -109,7 +138,7 @@ struct SessionsView: View {
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 if root.macs.count > 1 {
-                    MacsMenu()
+                    MacsMenu(namesState: false) { showsMac = MacPick(id: $0) }
                 } else {
                     MacChip(mac: model.mac) { showsMac = MacPick(id: model.macID) }
                 }
@@ -166,12 +195,21 @@ struct MacPick: Identifiable {
     let id: String
 }
 
+extension AppModel {
+    /// No session, starting session, move or standby copy for the list to show.
+    var listsNothing: Bool { sessions.sessions.isEmpty && tools.unlisted(in: []).isEmpty && movedRows.isEmpty && standbyRows.isEmpty }
+
+    /// Only an empty list gives way to the asleep page: sessions already loaded stay readable under the asleep banner.
+    var coversAsleep: Bool { mac.shown == .offline(.macAsleep) && listsNothing }
+}
+
 private struct MacSessions: View {
     let query: String
     let header: Bool
     let status: () -> Void
     @Environment(AppModel.self) private var model
     @State private var snoozedExpanded = false
+    @State private var faded = false
 
     private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
 
@@ -186,8 +224,16 @@ private struct MacSessions: View {
     }
 
     var body: some View {
+        content
+            .environment(\.rowContext, RowContext(model.sessions.sessions))
+            .environment(\.rowsFaded, faded)
+            .modifier(FadeFollower(state: model.mac.shown, faded: $faded))
+    }
+
+    @ViewBuilder private var content: some View {
         if header {
             Section {
+                ConnectionCapsule().capsuleRow()
                 if model.sessions.sessions.isEmpty, model.tools.unlisted(in: []).isEmpty, model.movedRows.isEmpty, model.standbyRows.isEmpty, model.mac.shown == .live {
                     Text("No sessions running").foregroundStyle(.secondary)
                 }
@@ -203,10 +249,10 @@ private struct MacSessions: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(model.mac.name), \(model.mac.status)")
                 .accessibilityHint("Shows \(model.mac.kind.the(model.mac.name))'s status")
+                .pinnedHeader()
             }
             .headerProminence(.increased)
         }
-        ConnectionBanners()
         UpdateMacBanner()
         pinnedSection
         ForEach([SessionPhase.needsYou, .working, .ready], id: \.self) { phase in
@@ -214,15 +260,15 @@ private struct MacSessions: View {
             if !groups.allSatisfy(\.rows.isEmpty) {
                 Section {
                     ForEach(groups, id: \.title) { group in
-                        if let title = group.title, groups.count > 1 {
+                        let headed = group.title != nil && groups.count > 1
+                        if let title = group.title, headed {
                             ProjectSubheader(title: title, grouping: model.sessions.groupBy)
                         }
-                        ForEach(group.rows, id: \.rowID) { SessionLink(session: $0) }
+                        ForEach(group.rows, id: \.rowID) { SessionLink(session: $0, under: headed ? model.sessions.groupBy : .none) }
                     }
                 } header: {
-                    // Hierarchical .secondary resolves against the header's own grey and fades; name the colour.
-                    Text(phase.title)
-                        .foregroundStyle(phase == .needsYou ? Color.amberText : Color(.secondaryLabel))
+                    PhaseHeader(title: phase.title, count: groups.reduce(0) { $0 + $1.rows.count },
+                                tint: phase == .needsYou && !faded ? Color.amberText : Color(.secondaryLabel))
                 }
             }
         }
@@ -259,7 +305,7 @@ private struct MacSessions: View {
             Section {
                 ForEach(pinned) { SessionLink(session: $0) }
             } header: {
-                Text("Pinned").foregroundStyle(Color(.secondaryLabel))
+                PhaseHeader(title: "Pinned", count: pinned.count)
             }
         }
     }
@@ -271,7 +317,7 @@ private struct MacSessions: View {
                 DisclosureGroup(isExpanded: searching ? .constant(true) : Bindable(model.sessions).idleExpanded) {
                     ForEach(model.sessions.groups(.idle, where: shown), id: \.title) { group in
                         if let title = group.title { ProjectSubheader(title: title, grouping: model.sessions.groupBy) }
-                        ForEach(group.rows) { SessionLink(session: $0) }
+                        ForEach(group.rows) { SessionLink(session: $0, under: group.title == nil ? .none : model.sessions.groupBy) }
                     }
                 } label: {
                     Text("^[\(idle.count) idle session](inflect: true)")
@@ -290,26 +336,27 @@ private struct MacSessions: View {
 private struct StartingRow: View {
     let hosted: HostedSession
     let prompt: String?; @Environment(AppModel.self) private var model
+    @Environment(\.rowsFaded) private var faded
 
     var body: some View {
         HStack(alignment: .top, spacing: Space.s) {
-            StatusGlyph(phase: .working).padding(.top, 1)
+            StatusGlyph(.working, moving: !faded)
             VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(prompt ?? hosted.project).font(.body.weight(.semibold)).lineLimit(1)
+                HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
+                    Text(prompt ?? hosted.project).font(.body.weight(.semibold)).lineLimit(2)
                     Spacer(minLength: Space.xs)
-                    ElapsedText(since: Date(timeIntervalSince1970: hosted.createdAt))
-                        .font(.footnote.monospacedDigit())
+                    RowTimeText(glyph: .working, since: Date(timeIntervalSince1970: hosted.createdAt), live: !faded)
+                        .font(.subheadline.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
-                Text([hosted.agent.title, hosted.project, hosted.macAttached ? "Tab on \(model.mac.kind.isMac ? "Mac" : model.mac.name)" : nil].compactMap { $0 }.joined(separator: " · "))
+                Text(["Starting", hosted.project, hosted.macAttached ? "Tab on \(model.mac.kind.isMac ? "Mac" : model.mac.name)" : nil].compactMap { $0 }.joined(separator: " · "))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
         }
-        .padding(.vertical, 6)
-        .frame(minHeight: 52)
+        .padding(.vertical, 4)
+        .frame(minHeight: 44)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Starting, \(prompt ?? hosted.project), \(hosted.agent.title) in \(hosted.project)")
     }
@@ -317,18 +364,24 @@ private struct StartingRow: View {
 
 private struct SessionLink: View {
     let session: RemoteSession
+    var under: GroupBy = .none
     @Environment(AppModel.self) private var model
 
     var body: some View {
         if model.sessions.session(session.id) == nil, let name = session.hosted, let hosted = model.tools.hosted[name] {
             SidebarLink(Route.starting(name, mac: model.macID)) {
                 StartingRow(hosted: hosted, prompt: model.transcripts.firstPrompts[name]?.text)
+                    .rowTypeSize()
             }
+            .navigationLinkIndicatorVisibility(.hidden)
             .id(session.rowID)
         } else {
             SidebarLink(Route.session(session.id, mac: model.macID)) {
-                SessionRow(session: session)
+                SessionRow(session: session, under: under)
+                    .rowTypeSize()
             }
+            // The row's own trailing time and gauge need the width more than a chevron says it opens.
+            .navigationLinkIndicatorVisibility(.hidden)
             .id(session.rowID)
         }
     }
@@ -415,6 +468,7 @@ extension MacConnection.Offline {
         case .macAsleep: "moon.zzz"
         case .relayRefused: "iphone.slash"
         case .noNetwork: "wifi.slash"
+        case .notResponding: "exclamationmark.triangle"
         default: "wifi.exclamationmark"
         }
     }
@@ -431,6 +485,7 @@ extension MacConnection.Offline {
         case .incompatible(let installed?): "Update Side A on \(mac) from \(installed) to use it with this \(ThisDevice.kind)"
         case .incompatible(nil): "Update Side A on \(mac) to use it with this \(ThisDevice.kind)"
         case .appOutdated: "Update Side A Remote to use it with \(mac)"
+        case .notResponding: "Side A on \(mac) isn't responding. Quit it and open it again."
         }
     }
 }
@@ -447,7 +502,7 @@ struct MacChip: View {
 
     var body: some View {
         Button(action: action) {
-            MacChipLabel(state: mac.shown, symbol: mac.symbol) {
+            MacChipLabel(state: mac.shown, symbol: mac.symbol, namesState: false) {
                 MacChipName(name: mac.name, inSidebar: sidebarSelection != nil)
                 if showsProgress {
                     Image(systemName: "ellipsis").font(.caption).symbolEffect(.variableColor.iterative, options: .repeat(.continuous))
@@ -474,6 +529,10 @@ struct MacChip: View {
 
 struct MacsMenu: View {
     var allowsAll = true
+    /// False where a capsule under the chip already says the connection's state.
+    var namesState = true
+    /// Opens the sheet of the one Mac shown; with every Mac shown, each one's section header does.
+    var status: ((String) -> Void)?
     @Environment(AppRoot.self) private var root
     @Environment(\.sidebarSelection) private var sidebarSelection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -492,8 +551,13 @@ struct MacsMenu: View {
                     Text(mac.mac.status)
                 }
             }
+            if let status, let mac = Self.statusMac(shown: shown.wrappedValue, in: root) {
+                Section {
+                    Button("Status…", systemImage: "info.circle") { status(mac.macID) }
+                }
+            }
         } label: {
-            MacChipLabel(state: state, symbol: shown.wrappedValue.flatMap(root.model(for:))?.mac.symbol ?? "display.2") {
+            MacChipLabel(state: state, symbol: shown.wrappedValue.flatMap(root.model(for:))?.mac.symbol ?? "display.2", namesState: namesState) {
                 Text(shown.wrappedValue.flatMap(root.model(for:))?.mac.name ?? "All \(root.macs.map(\.mac.kind).shared.titlePlural)")
                     .font(.subheadline.weight(.medium))
                     .lineLimit(1)
@@ -509,6 +573,9 @@ struct MacsMenu: View {
         .accessibilityLabel(shown.wrappedValue.flatMap(root.model(for:)).map { "\($0.mac.name), \($0.mac.status)" } ?? "All \(root.macs.map(\.mac.kind).shared.titlePlural)")
         .accessibilityHint("Chooses which \(root.macs.map(\.mac.kind).shared.plural) to show")
     }
+
+    /// The Mac whose sheet Status… opens: none while every Mac is shown.
+    static func statusMac(shown: String?, in root: AppRoot) -> AppModel? { shown.flatMap(root.model(for:)) }
 
     /// The menu's toggles tick on their own, so picking a Mac adds no haptic.
     private func pick(_ id: String?, @ViewBuilder label: () -> some View) -> some View {
@@ -527,11 +594,12 @@ struct MacsMenu: View {
 struct MacChipLabel<Name: View>: View {
     let state: MacConnection.State
     let symbol: String
+    var namesState = true
     @ViewBuilder var name: Name
 
     var body: some View {
         HStack(spacing: 6) {
-            if case .reconnecting = state {
+            if case .reconnecting = state, namesState {
                 ProgressView().controlSize(.mini)
                 Text("Reconnecting…").font(.subheadline.weight(.medium)).lineLimit(1)
             } else {
@@ -561,6 +629,7 @@ extension MacConnection.State {
         case .live: "Connected"
         case .connecting: "Connecting…"
         case .reconnecting: "Reconnecting…"
+        case .offline(.notResponding): "Not responding"
         case .offline: "Offline"
         }
     }

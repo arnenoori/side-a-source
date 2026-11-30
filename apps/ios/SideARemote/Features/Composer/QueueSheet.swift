@@ -104,22 +104,27 @@ struct QueueSheet: View {
     }
 }
 
-struct QueueChip: View {
+/// The messages waiting to be read, as one small count at the top of the composer. Tapping it lists them.
+struct QueuedAccessory: View {
     let count: Int
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Label("\(count) queued", systemImage: "text.append")
-                .font(.subheadline.weight(.medium))
-                .padding(.horizontal, Space.s)
-                .frame(height: 36)
-                .contentShape(.capsule)
-                .hitArea(vertical: 4)
+            HStack(spacing: Space.xxs) {
+                Image(systemName: "text.append")
+                Text("\(count) queued").monospacedDigit().contentTransition(.numericText(value: Double(count)))
+                Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
+            }
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, Space.xs)
+            .frame(minHeight: 28)
+            .background(Color(.tertiarySystemFill), in: .capsule)
+            .hitArea(vertical: 8)
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .capsule)
-        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityLabel(count == 1 ? "1 queued message" : "\(count) queued messages")
+        .accessibilityHint("Shows them, to edit, send now or remove")
     }
 }

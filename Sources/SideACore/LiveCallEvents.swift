@@ -137,9 +137,11 @@ public enum LiveCommand: Sendable, Equatable {
     case thinking(String)
     /// Something for the voice to say, in its own words.
     case commentary(String)
-    /// The answer to a client delegation: `session.commentary.append` naming it. It also cancels the automatic
-    /// acknowledgement the voice would otherwise speak while it waits.
+    /// The answer to a client delegation: `session.commentary.append` naming it.
     case answer(delegationID: String, text: String)
+    /// An empty `session.thinking.append` naming a client delegation, sent as soon as it comes: any thinking or
+    /// commentary cancels the acknowledgement OpenAI would otherwise have the voice speak before anything is decided.
+    case hold(delegationID: String)
     /// The result of a function call (`response.item.create` with a `function_call_output`).
     case output(callID: String, output: String)
     /// `response.create`: continue the delegated response once every pending result is in.
@@ -148,7 +150,7 @@ public enum LiveCommand: Sendable, Equatable {
 
     public var type: String {
         switch self {
-        case .thinking: "session.thinking.append"
+        case .thinking, .hold: "session.thinking.append"
         case .commentary, .answer: "session.commentary.append"
         case .output: "response.item.create"
         case .resume: "response.create"
@@ -175,6 +177,9 @@ public enum LiveCommand: Sendable, Equatable {
         case .answer(let delegationID, let text):
             object["delegation_id"] = .string(delegationID)
             object["content"] = .string(String(text.prefix(LiveCall.appendLimit)))
+        case .hold(let delegationID):
+            object["delegation_id"] = .string(delegationID)
+            object["content"] = .string("")
         case .output(let callID, let output):
             object["item"] = .object(["type": .string("function_call_output"), "call_id": .string(callID), "output": .string(output)])
         case .resume, .close:

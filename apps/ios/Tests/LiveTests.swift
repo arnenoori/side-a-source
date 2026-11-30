@@ -502,13 +502,6 @@ final class LiveTests: XCTestCase {
         XCTAssertEqual(run.macName, "100.101.12.4")
     }
 
-    func testAlwaysLineMonosOnlyTheRule() {
-        let text = ApprovalSheet.ruleInMono("Always allow Bash(npm test:*) in this project")
-        let mono = text.runs.filter { $0.font != nil }.map { String(text[$0.range].characters) }
-        XCTAssertEqual(mono, ["Bash(npm test:*)"])
-        XCTAssertEqual(String(text.characters), "Always allow Bash(npm test:*) in this project")
-    }
-
     func testPlanApprovalSaysWhatItDid() {
         XCTAssertEqual(RequestOutcome.approvedPlan(acceptEdits: false).line, "Approved the plan")
         let request = DemoData(now: .now).requests[0]

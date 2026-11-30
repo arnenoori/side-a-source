@@ -1,0 +1,97 @@
+{
+  "after": "d2e3f4a5b6c7.448.2210",
+  "before": "d2e3f4a5b6c7.448.2210",
+  "context": [
+    {
+      "at": 1791556800.0,
+      "images": [],
+      "inherited": false,
+      "role": "user",
+      "seq": 120,
+      "text": "Fix the flaky build",
+      "textTruncated": false,
+      "tools": [],
+      "uuid": "5e6f7a8b-0000-4000-8000-000000000120"
+    },
+    {
+      "at": 1791557400.0,
+      "images": [],
+      "inherited": false,
+      "model": "claude-opus-5-5",
+      "role": "assistant",
+      "seq": 161,
+      "text": "Fixed: the cache key was wrong.",
+      "textTruncated": false,
+      "tools": [],
+      "uuid": "5e6f7a8b-0000-4000-8000-000000000161"
+    },
+    {
+      "at": 1791557460.0,
+      "images": [],
+      "inherited": false,
+      "role": "user",
+      "seq": 162,
+      "text": "Now make the whole suite pass",
+      "textTruncated": false,
+      "tools": [],
+      "uuid": "5e6f7a8b-0000-4000-8000-000000000162"
+    },
+    {
+      "at": 1791557466.0,
+      "images": [],
+      "inherited": false,
+      "model": "claude-opus-5-5",
+      "role": "assistant",
+      "seq": 163,
+      "text": "Running every shard.",
+      "textTruncated": false,
+      "tools": [],
+      "uuid": "5e6f7a8b-0000-4000-8000-000000000163"
+    },
+    {
+      "at": 1791559200.0,
+      "images": [],
+      "inherited": false,
+      "model": "claude-opus-5-5",
+      "role": "assistant",
+      "seq": 301,
+      "text": "Half the shards pass; the rest time out on the database.",
+      "textTruncated": false,
+      "tools": [],
+      "uuid": "5e6f7a8b-0000-4000-8000-000000000301"
+    }
+  ],
+  "count": 449,
+  "generation": "d2e3f4a5b6c7",
+  "hasMoreAfter": false,
+  "inheritedBefore": 0,
+  "messages": [
+    {
+      "at": 1791560400.0,
+      "images": [],
+      "inherited": false,
+      "role": "tools",
+      "seq": 448,
+      "textTruncated": false,
+      "tools": [
+        {
+          "diffs": [],
+          "endedAt": 1791560412.0,
+          "group": false,
+          "id": "toolu_01ContextBash",
+          "images": [],
+          "name": "Bash",
+          "output": "Tests: 214 passed",
+          "outputTruncated": false,
+          "startedAt": 1791560400.0,
+          "status": "ok",
+          "summary": "npm test -- --shard 3"
+        }
+      ],
+      "uuid": "5e6f7a8b-0000-4000-8000-000000000448"
+    }
+  ],
+  "replaced": [],
+  "reset": false,
+  "sessionID": "3b4c5d6e-7f80-4912-8a3b-4c5d6e7f8091"
+}

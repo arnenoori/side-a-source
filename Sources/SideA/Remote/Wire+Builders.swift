@@ -64,11 +64,14 @@ enum WireBuilders {
         session.sessionID ?? "pid-\(session.pid)-\(Int(session.started ?? 0))"
     }
 
+    /// "shell" is a turn that ended with background shells still running, which the row lists beside it: idle, as the
+    /// Sessions window shows it. "stopped" is a process stopped from its terminal, which takes nothing typed.
     static func status(_ session: LiveSession) -> SessionStatus {
         switch session.status {
-        case "busy", "shell": .working
+        case "busy": .working
         case "waiting": .waiting
-        case "idle": .idle
+        case "idle", "shell": .idle
+        case "stopped": .unknown
         default: SessionStatus(rawValue: session.status)
         }
     }

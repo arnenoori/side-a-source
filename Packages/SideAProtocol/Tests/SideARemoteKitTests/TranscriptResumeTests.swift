@@ -32,7 +32,7 @@ private actor Seen {
 }
 
 private func feed(_ pages: Pages) -> TranscriptFeed {
-    TranscriptFeed(sessionID: "s", reloadWait: .milliseconds(5), fetch: { await pages.next($0) }, subscribe: { _, cursor in await pages.subscribe(cursor) },
+    TranscriptFeed(sessionID: "s", reloadWait: .milliseconds(5), opening: 0, fetch: { await pages.next($0) }, subscribe: { _, cursor in await pages.subscribe(cursor) },
                    unsubscribe: { _ in })
 }
 

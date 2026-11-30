@@ -4,6 +4,9 @@ import SwiftUI
 
 struct AccountsView: View {
     @Environment(AppRoot.self) private var root
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var revealed = false
 
     var body: some View {
         let macs = root.visible
@@ -19,6 +22,14 @@ struct AccountsView: View {
                 }
             }
             .listStyle(.insetGrouped)
+            // A regular-width list keeps its cards to a readable width, in from the large title; this lines them up on iPad.
+            .contentMargins(.horizontal, horizontalSizeClass == .regular ? Space.l : nil, for: .scrollContent)
+            .navigationSubtitle(Self.freshness(macs, now: context.date) ?? "")
+        }
+        .environment(\.ringReveal, reduceMotion || revealed ? 1 : 0)
+        .onAppear {
+            guard !revealed else { return }
+            withAnimation(.smooth(duration: 1).delay(0.15)) { revealed = true }
         }
         .task(id: macs.map { $0.accounts.updated }) {
             for mac in macs { await mac.tools.loadOutlook() }
@@ -72,6 +83,26 @@ struct AccountsView: View {
         if states.contains(where: \.isOffline) { return .banner }
         return .waiting
     }
+
+    /// "Updated 2m ago" while every computer is reachable; "As of 9:12 PM" while one is reconnecting, naming the oldest of
+    /// them; nothing once one is offline, since its banner already says when it was last heard from.
+    static func freshness(_ macs: [AppModel], now: Date) -> String? {
+        if macs.contains(where: \.mac.shown.isOffline) { return nil }
+        let cached = macs.filter(\.mac.showsCached).compactMap(\.accounts.updated).min()
+        if let cached { return "As of \(Formatting.at(cached, now: now))" }
+        guard let updated = macs.compactMap(\.accounts.updated).max() else { return nil }
+        return Formatting.age(of: updated, now: now) ?? "Updated just now"
+    }
+}
+
+extension MacConnection {
+    /// Out of reach for longer than a blip, so what the phone shows is what the computer last sent.
+    var showsCached: Bool {
+        switch shown {
+        case .reconnecting, .offline: true
+        case .connecting, .live: false
+        }
+    }
 }
 
 private struct MacAccounts: View {
@@ -80,12 +111,9 @@ private struct MacAccounts: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        let accounts = model.accounts.accounts
         let fableMode = model.tools.autopilot?.fableMode == true
-        let attention = accounts.filter { $0.issue != nil && $0.issue?.kind != .offline }
-        let providers = AgentProvider.allCases.map { provider in
-            (provider, accounts.filter { $0.provider == provider && !attention.contains($0) })
-        }.filter { !$0.1.isEmpty }
+        let cached = model.mac.showsCached
+        let boards = ProviderBoard.boards(model.accounts.accounts, rooms: model.tools.outlook?.rooms ?? [], fableMode: fableMode, now: now)
         if header {
             Section {} header: {
                 HStack(spacing: 6) {
@@ -97,41 +125,28 @@ private struct MacAccounts: View {
             .headerProminence(.increased)
         }
         ConnectionBanners()
-        RotationSummarySection(now: now)
-        if !attention.isEmpty {
-            Section("Needs Attention") { rows(attention) }
-        }
-        ForEach(providers, id: \.0) { provider, accounts in
-            let limited = accounts.filter { !$0.active && ($0.limited(at: now) || (fableMode && $0.fableOut(at: now))) }
-            let rest = accounts.filter { !$0.active && !limited.contains($0) }.sorted { $0.used(at: now) < $1.used(at: now) }
+        // With one account per provider there is nowhere to move, so the card only shows what is waiting, if anything.
+        if !model.accounts.accounts.isEmpty { AutopilotCard(now: now, canMove: boards.contains { $0.hero != nil && !$0.others.isEmpty }) }
+        ForEach(boards) { board in
             Section {
-                if let active = accounts.first(where: \.active) {
-                    link(active) { ActiveAccountCard(account: active, now: now, fableMode: fableMode) }
-                }
-                rows(rest)
-                if !limited.isEmpty {
-                    DisclosureGroup {
-                        rows(limited)
-                    } label: {
-                        Text(Self.limitedLine(limited, now: now)).foregroundStyle(.secondary)
+                if let hero = board.hero {
+                    link(hero.account) {
+                        if hero.read { LimitHero(gauge: hero, now: now, cached: cached) } else { UnreadHero(gauge: hero, now: now) }
                     }
                 }
+                ForEach(board.others) { gauge in
+                    link(gauge.account) { AccountRingRow(gauge: gauge, now: now, cached: cached) }
+                        .swipeActions(edge: .leading, allowsFullSwipe: true) { if usable(gauge.account) { useButton(gauge.account).tint(.accentColor) } }
+                        .contextMenu { if usable(gauge.account) { useButton(gauge.account) } }
+                }
+                if let room = board.room { PoolRow(pool: ProviderBoard.pool(room, now: now)) }
             } header: {
-                Text(provider.title)
-            } footer: {
-                if provider == providers.last?.0, let updated = model.accounts.updated {
-                    Text("Updated \(Formatting.ago(updated, now: now))")
+                Label {
+                    Text(board.provider.title)
+                } icon: {
+                    Image(systemName: board.provider.symbol).accessibilityHidden(true)
                 }
             }
-        }
-        AutopilotLiveSection()
-    }
-
-    private func rows(_ accounts: [RemoteAccount]) -> some View {
-        ForEach(accounts) { account in
-            link(account) { AccountRow(account: account, now: now, fableMode: model.tools.autopilot?.fableMode == true) }
-                .swipeActions(edge: .leading, allowsFullSwipe: true) { if usable(account) { useButton(account).tint(.accentColor) } }
-                .contextMenu { if usable(account) { useButton(account) } }
         }
     }
 
@@ -156,11 +171,6 @@ private struct MacAccounts: View {
         NavigationLink(value: Route.account(account.id, mac: model.macID), label: label)
             .zoomSource("account-\(model.macID)-\(account.id)")
     }
-
-    static func limitedLine(_ limited: [RemoteAccount], now: Date) -> String {
-        let back = limited.compactMap { $0.backAt ?? $0.binding(at: now)?.resetsAt }.filter { $0 > now.timeIntervalSince1970 }.min()
-        return "\(limited.count) limited" + (back.map { " · next back \(Formatting.at(Date(timeIntervalSince1970: $0), now: now))" } ?? "")
-    }
 }
 
 extension UsageWindow {
@@ -173,14 +183,6 @@ extension UsageWindow {
     }
 
     var resetDate: Date? { resetsAt.map(Date.init(timeIntervalSince1970:)) }
-
-    static func tint(used: Double) -> Color {
-        switch used {
-        case 90...: .red
-        case 75...: .orange
-        default: .green
-        }
-    }
 }
 
 extension RemoteAccount {
@@ -215,7 +217,7 @@ extension Formatting {
         let seconds = date.timeIntervalSince(now)
         guard seconds < 86_400 else { return date.formatted(.dateTime.weekday(.abbreviated).hour().minute()) }
         let minutes = max(1, Int((seconds / 60).rounded(.up)))
-        return minutes < 60 ? "in \(minutes)m" : "in \(minutes / 60)h \(minutes % 60)m"
+        return "in " + AutopilotSummary.estimate(minutes)
     }
 
     static func at(_ date: Date, now: Date) -> String {
@@ -223,94 +225,6 @@ extension Formatting {
             : date.formatted(.dateTime.weekday(.abbreviated).hour().minute())
     }
 
-    static func ago(_ date: Date, now: Date) -> String {
-        now.timeIntervalSince(date) < 60 ? "just now" : date.formatted(.relative(presentation: .numeric, unitsStyle: .wide))
-    }
-}
-
-struct AccountRow: View {
-    let account: RemoteAccount
-    let now: Date
-    var fableMode = false
-
-    var body: some View {
-        HStack(spacing: Space.s) {
-            Monogram(name: account.name, seed: account.id)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: Space.xxs) {
-                    Text(account.name).lineLimit(1).truncationMode(.middle)
-                    if let plan = RotationText.plan(account) { PlanBadge(text: plan) }
-                    if account.active {
-                        Image(systemName: "checkmark.circle.fill").font(.footnote).foregroundStyle(.tint)
-                    }
-                }
-                if let subtitle {
-                    Text(subtitle.text)
-                        .font(.subheadline)
-                        .foregroundStyle(subtitle.alarm ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
-                        .contentTransition(.numericText())
-                }
-            }
-            .layoutPriority(1)
-            Spacer(minLength: Space.xs)
-            if let window = account.headline(at: now) {
-                let used = window.used(at: now.timeIntervalSince1970)
-                UsageBar(used: used).frame(width: 64)
-                Text(Formatting.percent(used))
-                    .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .frame(minWidth: 40, alignment: .trailing)
-                    .contentTransition(.numericText(value: used))
-            }
-        }
-        .opacity(account.staleSince(now: now) == nil ? 1 : 0.6)
-        .padding(.vertical, 2)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityText)
-    }
-
-    var subtitle: (text: String, alarm: Bool)? {
-        if let issue = account.issue.flatMap({ RotationText.issue($0, now: now) }) { return issue }
-        if account.limited(at: now) {
-            let back = account.backAt.map(Date.init(timeIntervalSince1970:)) ?? account.binding(at: now)?.resetDate
-            return ("Limited" + (back.map { " · back \(Formatting.at($0, now: now))" } ?? ""), true)
-        }
-        if account.fableOut(at: now) {
-            return ("Fable out" + (account.backAt.map { " · back \(Formatting.at(Date(timeIntervalSince1970: $0), now: now))" } ?? ""), fableMode)
-        }
-        if let reset = account.headline(at: now)?.resetDate, reset > now { return ("Resets \(Formatting.until(reset, now: now))", false) }
-        if let stale = account.staleSince(now: now) { return ("As of \(Formatting.at(stale, now: now))", false) }
-        if account.active { return ("In use", false) }
-        return nil
-    }
-
-    private var accessibilityText: String {
-        var parts = [account.name]
-        if let plan = RotationText.plan(account) { parts.append("\(plan) plan") }
-        if let subtitle { parts.append(subtitle.text) }
-        if account.active, subtitle?.text != "In use" { parts.append("In use") }
-        if let window = account.headline(at: now) {
-            parts.append("\(Int(window.used(at: now.timeIntervalSince1970).rounded())) percent of \(window.id == "seven_day" ? "the week" : window.label) used")
-        }
-        return parts.joined(separator: ", ")
-    }
-}
-
-private struct Monogram: View {
-    let name: String
-    let seed: String
-
-    private static let palette: [Color] = [.blue, .indigo, .purple, .pink, .teal, .cyan, .mint, .brown]
-
-    var body: some View {
-        let hue = Self.palette[abs(seed.unicodeScalars.reduce(0) { $0 &* 31 &+ Int($1.value) }) % Self.palette.count]
-        Text(name.first.map { String($0).uppercased() } ?? "?")
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.white)
-            .frame(width: 28, height: 28)
-            .background(hue.gradient, in: .circle)
-            .accessibilityHidden(true)
-    }
 }
 
 struct AccountDetailView: View {
@@ -337,8 +251,18 @@ struct AccountDetailView: View {
                             }
                         }
                     }
+                    let gauge = AccountGauge(account, now: context.date, fableMode: model.tools.autopilot?.fableMode == true)
                     Section {
-                        ForEach(account.usage?.windows ?? [], id: \.id) { WindowBlock(window: $0, now: context.date, accountLimited: account.limited == nil || account.limited(at: context.date)) }
+                        if gauge.read {
+                            LimitHero(gauge: gauge, now: context.date, cached: model.mac.showsCached, style: .detail)
+                        } else {
+                            UnreadHero(gauge: gauge, now: context.date)
+                        }
+                    }
+                    if gauge.read {
+                        Section {
+                            ForEach(gauge.ordered) { reading in LimitDetailRow(gauge: gauge, reading: reading, now: context.date) }
+                        }
                     }
                     if let extra = account.usage?.extra, extra.enabled {
                         Section { LabeledContent("Extra usage", value: extra.summary) }
@@ -352,9 +276,6 @@ struct AccountDetailView: View {
                                 NavigationLink(value: Route.session(session.id, mac: model.macID)) { SessionRow(session: session) }
                             }
                         }
-                    }
-                    if let stale = account.staleSince(now: context.date) {
-                        Section {} footer: { Text("Updated \(Formatting.ago(stale, now: context.date))") }
                     }
                 }
                 .listStyle(.insetGrouped)
@@ -378,26 +299,19 @@ struct AccountDetailView: View {
 
 extension AccountDetailView {
     @ViewBuilder private func useSection(_ account: RemoteAccount) -> some View {
-        if model.tools.can(.accountsUse) {
+        // The one in use says so in its badge above.
+        if model.tools.can(.accountsUse), !account.active {
             Section {
-                if account.active {
-                    Label {
-                        Text("In Use").foregroundStyle(.secondary)
-                    } icon: {
-                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.tint)
+                Button {
+                    use(account)
+                } label: {
+                    HStack {
+                        Text("Use This Account")
+                        Spacer()
+                        if switching { ProgressView() }
                     }
-                } else {
-                    Button {
-                        use(account)
-                    } label: {
-                        HStack {
-                            Text("Use This Account")
-                            Spacer()
-                            if switching { ProgressView() }
-                        }
-                    }
-                    .disabled(switching || !account.ready)
                 }
+                .disabled(switching || !account.ready)
             } footer: {
                 if !account.ready {
                     Text("Sign in to \(account.name) on \(model.mac.name) first.")
@@ -438,42 +352,5 @@ extension RemoteAccount {
         RemoteAccount(id: id, name: name, email: email, provider: provider, ready: ready, active: active ?? self.active, usage: usage, readAt: readAt,
                       sessions: sessions, priority: priority ?? self.priority, allowAuto: allowAuto ?? self.allowAuto, limited: limited,
                       fableOut: fableOut, backAt: backAt, issue: issue)
-    }
-}
-
-private struct WindowBlock: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let window: UsageWindow
-    let now: Date
-    var accountLimited = true
-
-    var body: some View {
-        let used = window.used(at: now.timeIntervalSince1970)
-        let limited = used >= RemoteAccount.limitedAt && (accountLimited || window.id.hasPrefix("model:"))
-        VStack(alignment: .leading, spacing: Space.xs) {
-            Text(title).font(.headline)
-            UsageBar(used: used)
-            HStack {
-                Text(limited ? "Limited" : "\(Formatting.percent(used)) used")
-                    .foregroundStyle(limited ? AnyShapeStyle(.red) : AnyShapeStyle(.primary))
-                    .contentTransition(.numericText())
-                Spacer()
-                if let reset = window.resetDate, reset > now {
-                    Text("Resets \(Formatting.at(reset, now: now))").foregroundStyle(.secondary)
-                }
-            }
-            .font(.subheadline.monospacedDigit())
-        }
-        .padding(.vertical, Space.xxs)
-        .animation(Motion.smooth(reduceMotion), value: window.percent)
-        .accessibilityElement(children: .combine)
-    }
-
-    private var title: String {
-        switch window.id {
-        case "five_hour": "5-hour window"
-        case "seven_day": "Weekly"
-        default: window.label
-        }
     }
 }

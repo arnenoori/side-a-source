@@ -1,6 +1,7 @@
 import Foundation
 import SideAProtocol
 import SideARemoteKit
+import SideASessionKit
 
 extension TranscriptStore {
     struct Outgoing: Hashable, Identifiable {
@@ -309,7 +310,7 @@ extension TranscriptStore {
         var echoes: [String: String] = [:]
         for turn in turns.sorted(by: { $0.at < $1.at }) where ReplyBubble.showable.contains(turn.state) {
             guard let index = users.firstIndex(where: { user in
-                user.text?.trimmingCharacters(in: .whitespacesAndNewlines) == turn.text
+                user.shownText?.trimmingCharacters(in: .whitespacesAndNewlines) == turn.text
                     && (user.at ?? .infinity) >= turn.at.timeIntervalSince1970 - Self.aboutThen
             }) else { continue }
             let user = users.remove(at: index)
@@ -323,7 +324,7 @@ extension TranscriptStore {
         var holders: [String: Outgoing] = [:]
         let joined = turns.filter { turn in
             guard turn.state == .read, !shown.contains(where: { $0.id == turn.id }), let user = users.first(where: { user in
-                (user.at ?? .infinity) >= turn.at.timeIntervalSince1970 - Self.aboutThen && Self.holds(user.text ?? "", turn.text)
+                (user.at ?? .infinity) >= turn.at.timeIntervalSince1970 - Self.aboutThen && Self.holds(user.shownText ?? "", turn.text)
             }) else { return false }
             // The new reply, sent last, is the bubble the prompt stands in for: the turn under it is the one it started.
             if holders[user.uuid].map({ $0.at <= turn.at }) ?? true { holders[user.uuid] = turn }

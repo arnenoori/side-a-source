@@ -11,6 +11,7 @@ struct CallScreen: View {
     @State private var calls = Calls.shared
     @State private var reviewing: RemoteRequest?
     @State private var middleHeight: CGFloat = 0
+    @AppStorage(Accent.key, store: SharedStorage.defaults) private var accent = Accent.blue
 
     private var request: RemoteRequest? { call.request }
     private var handoff: (CallHandoff, CallHandoff.State)? {
@@ -82,6 +83,15 @@ struct CallScreen: View {
                     .foregroundStyle(status.needsYou ? AnyShapeStyle(Color.amberText) : AnyShapeStyle(.secondary))
                     .lineLimit(1)
                     .padding(.top, Space.xxs)
+            }
+            // Said from the first ring, so a card waiting for Send is no surprise; once one is up, the card says it.
+            if call.confirmsEach, handoff == nil, !call.state.isOver {
+                Label("Confirm each instruction", systemImage: Biometry.current.symbol)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.top, Space.xxs)
+                    .accessibilityLabel("Confirm each instruction with \(Biometry.current.name)")
+                    .transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity)
@@ -192,7 +202,7 @@ struct CallScreen: View {
     private var backdrop: some View {
         ZStack {
             Color.black
-            RadialGradient(colors: [Color.accentColor.opacity(call.state.isLive ? 0.26 : 0.14), .clear], center: UnitPoint(x: 0.5, y: 0.36),
+            RadialGradient(colors: [accent.color.opacity(call.state.isLive ? 0.26 : 0.14), .clear], center: UnitPoint(x: 0.5, y: 0.36),
                            startRadius: 0, endRadius: 380)
         }
         .ignoresSafeArea()

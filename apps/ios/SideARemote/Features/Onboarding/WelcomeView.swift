@@ -53,8 +53,18 @@ struct WelcomeView: View {
             PairingScreen(invitation: target.invitation)
         }
         #if DEBUG
-        .overlay {
-            if let sample = PairingSampleScreen(arguments: ProcessInfo.processInfo.arguments) { sample }
+        .task {
+            guard PairingDemo.launched != nil else { return }
+            PairingDemo.prepareAccent()
+            if let delay = PairingDemo.delay {
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled else { return }
+            }
+            if PairingDemo.linked, let invitation = PairingDemo.invitation {
+                linked = PairingTarget(invitation: invitation)
+            } else {
+                scanning = true
+            }
         }
         #endif
     }

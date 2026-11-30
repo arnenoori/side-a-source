@@ -22,7 +22,7 @@ struct SideAApp: App {
             store.remote.start()
             ShellControl.begin(store)
             store.keepAwake.start()
-            StallWatchdog.shared.start()
+            StallWatchdog.shared.start(sampler: store.isDemo ? nil : HangSampler(folder: RemoteLog.folder))
             AppCopies.offerMove()
         }
     }

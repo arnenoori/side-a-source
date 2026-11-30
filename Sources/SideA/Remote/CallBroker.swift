@@ -50,6 +50,8 @@ import SideAProtocol
         var kept: Double = 600
         /// How long a client delegation waits for the caller's last words, should they arrive after it.
         var words: Double = 0.5
+        /// A decision not in by then has the voice say a short "one moment"; one in by then is the first thing it says.
+        var filler: Double = 1.2
     }
 
     @MainActor final class Call {
@@ -76,6 +78,10 @@ import SideAProtocol
         var delegates: [any CallDelegate] = []
         var strikes = 0
         var conversation = LiveCallConversation()
+        /// Client delegations held and not yet answered.
+        var deciding: Set<String> = []
+        /// Decisions waiting for the caller's words up to an offset.
+        var listening: [UUID: (offset: Int?, done: CheckedContinuation<Void, Never>)] = [:]
         var usage: (seconds: Int, active: Int?, paused: Int?)?
         var outbox: [LiveCommand] = []
         var pumping = false
@@ -178,6 +184,7 @@ import SideAProtocol
         call.delegation = delegation
         call.delegates = delegate.map { [$0, ResponsesCallDelegate(transport: transport, key: key)] } ?? []
         current = call
+        for delegate in call.delegates { delegate.warm(context) }
         read(call, socket)
         call.tasks.append(Task { [weak self] in await self?.ticking(call) })
         log("call \(call.id.suffix(6)) started on session \(sessionID.prefix(8)) for device \(device.prefix(6)), \(delegate?.name ?? "openai") decides")
@@ -266,6 +273,8 @@ import SideAProtocol
         guard call.state == .live else { return }
         call.state = .ended
         call.ended = reason
+        for delegate in call.delegates { delegate.close() }
+        call.heardAll()
         if let proposal = call.proposals.end() { log("call \(call.id.suffix(6)) ended with proposal \(proposal.id.suffix(6)) unsent") }
         budget.record(start: call.started.timeIntervalSince1970, end: Date().timeIntervalSince1970)
         if current === call { current = nil }
@@ -329,7 +338,9 @@ import SideAProtocol
             // A Responses delegation is OpenAI's to answer; its function calls come as above.
             guard call.state == .live, delegation.forClient, call.delegation == .client else { return }
             delegate(delegation, call)
-        case .heard(let piece, let at): call.conversation.heard(piece, at: at)
+        case .heard(let piece, let at):
+            call.conversation.heard(piece, at: at)
+            call.heardMore()
         case .said(let piece, _): call.conversation.said(piece)
         case .usage(let seconds, let active, let paused): call.usage = (seconds, active, paused)
         case .closed(let reason, let seconds):
@@ -418,6 +429,7 @@ import SideAProtocol
 
     /// A client delegation's answer: what the voice says next.
     func answer(_ call: Call, delegation id: String, _ text: String) {
+        call.deciding.remove(id)
         say(call, [.answer(delegationID: id, text: text)])
     }
 

@@ -100,18 +100,20 @@ public struct RemoteClient: Sendable {
     let transport: any Transport
     let info: ClientInfo
     let cache: ResponseCache
+    /// What this client's requests have heard about the Mac being stuck.
+    public let stalls: MacStall
 
     /// Without a transport, the process's routed one for this Mac: every path pinned to `endpoint.serverKeyHash`.
     public init(endpoint: Endpoint, credentials: any CredentialStore, transport: (any Transport)? = nil, info: ClientInfo = .current,
-                address: URL? = nil, cache: ResponseCache = .shared) {
-        self.endpoint = endpoint; self.credentials = credentials; self.info = info; self.cache = cache
+                address: URL? = nil, cache: ResponseCache = .shared, stalls: MacStall = MacStall()) {
+        self.endpoint = endpoint; self.credentials = credentials; self.info = info; self.cache = cache; self.stalls = stalls
         self.transport = transport ?? RoutedTransport(paths: .shared(for: endpoint, credentials: credentials))
         self.address = address ?? endpoint.baseURL
     }
 
     /// The same client on another of the Mac's addresses.
     public func at(_ address: URL) -> RemoteClient {
-        RemoteClient(endpoint: endpoint, credentials: credentials, transport: transport, info: info, address: address, cache: cache)
+        RemoteClient(endpoint: endpoint, credentials: credentials, transport: transport, info: info, address: address, cache: cache, stalls: stalls)
     }
 
     static let encoder: JSONEncoder = {
@@ -163,8 +165,16 @@ public struct RemoteClient: Sendable {
                 ?? APIError(code: ErrorCode(rawValue: "http_\(response.statusCode)"), message: HTTPURLResponse.localizedString(forStatusCode: response.statusCode),
                             retryable: response.statusCode == 429 || response.statusCode == 503)
             if response.statusCode == 401 { cache.forget(macID: endpoint.macID) }
-            throw RemoteFailure(status: response.statusCode, error: error,
-                                retryAfter: response.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init))
+            let retryAfter = response.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init)
+            if response.statusCode == 503, error.code == .busy { stalls.heard(.stuck(Stall(busy: error), retryAfter: retryAfter)) }
+            throw RemoteFailure(status: response.statusCode, error: error, retryAfter: retryAfter)
+        }
+        // Any answer but ping's came from the Mac's main thread, so it runs; ping speaks for itself.
+        if request.url?.path == "/v1/ping" {
+            let stall = (try? JSONDecoder().decode(Ping.self, from: data))?.stall
+            stalls.heard(stall.map { .stuck($0, retryAfter: nil) } ?? .running)
+        } else {
+            stalls.heard(.running)
         }
         return (data, response)
     }
@@ -231,6 +241,22 @@ public struct RemoteClient: Sendable {
     }
 
     public func hello() async throws -> Hello { try await get("/v1/hello") }
+
+    /// `GET /v1/ping` (capability `ping`), which the Mac answers without its main thread: whether it is stuck, giving up
+    /// after `seconds`.
+    public func ping(within seconds: Double) async throws -> Ping {
+        var request = try await request("GET", "/v1/ping")
+        request.timeoutInterval = seconds
+        return try JSONDecoder().decode(Ping.self, from: try await send(request).0)
+    }
+
+    /// A hello that gives up after `seconds`.
+    public func hello(within seconds: Double) async throws -> Hello {
+        var request = try await request("GET", "/v1/hello")
+        request.timeoutInterval = seconds
+        return try JSONDecoder().decode(Hello.self, from: try await read(request))
+    }
+
     public func options() async throws -> OptionsList { try await get("/v1/options") }
     public func setup() async throws -> SetupStatus { try await get("/v1/setup") }
     public func registerPush(_ registration: PushRegistration) async throws {
@@ -266,7 +292,11 @@ public struct RemoteClient: Sendable {
                       + (limit.map { [URLQueryItem(name: "limit", value: String($0))] } ?? []))
     }
 
-    public enum Page: Sendable, Hashable { case latest, before(Cursor), after(Cursor) }
+    public enum Page: Sendable, Hashable {
+        case latest, before(Cursor), after(Cursor)
+        /// The newest page with `TranscriptPage.context` back to the last `prompts` prompts (capability `transcript.context`).
+        case opening(prompts: Int)
+    }
 
     /// `agent`: one of the session's subagents, by `TranscriptTool.agentID`.
     public func transcript(_ session: SessionKey, _ page: Page = .latest, limit: Int? = nil, agent: String? = nil) async throws -> TranscriptPage {
@@ -276,6 +306,7 @@ public struct RemoteClient: Sendable {
         case .latest: break
         case .before(let cursor): query.append(URLQueryItem(name: "before", value: cursor.raw))
         case .after(let cursor): query.append(URLQueryItem(name: "after", value: cursor.raw))
+        case .opening(let prompts): query.append(URLQueryItem(name: "context", value: String(prompts)))
         }
         return try await get("/v1/sessions/\(session)/transcript", query: query)
     }

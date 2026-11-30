@@ -264,6 +264,10 @@ final class TranscriptStore {
 
     enum WholeLoad: Hashable { case loading, failed }
 
+    /// By session, the steps an opening page left out (`TranscriptItem.unloaded`) being paged in, or that failed to.
+    private(set) var stepLoads: [SessionKey: WholeLoad] = [:]
+    @ObservationIgnored private var stepsWanted: [SessionKey: Int] = [:]
+
     private(set) var loadFailures: Set<SessionKey> = []
 
     /// Where the Mac's view of each open session stood at the last row held (`TranscriptWindow.after`), kept with the rows so the
@@ -281,6 +285,8 @@ final class TranscriptStore {
     }
 
     @ObservationIgnored var onLoadEarlier: ((SessionKey) -> Void)?
+    /// Pages in a session's left-out steps through the given seq (`TranscriptFeed.loadSteps`).
+    @ObservationIgnored var onLoadSteps: ((SessionKey, Int) async throws -> Void)?
     @ObservationIgnored var onLoadWhole: ((SessionKey, Int) async throws -> TranscriptMessage)?
     @ObservationIgnored var onRetry: ((AnsweredRequest) -> Void)?
 
@@ -316,8 +322,8 @@ final class TranscriptStore {
     }
 
     func text(_ message: TranscriptMessage, in session: SessionKey) -> String? {
-        guard message.textTruncated, let full = whole[session]?[message.seq], full.uuid == message.uuid else { return message.text }
-        return full.text
+        guard message.textTruncated, let full = whole[session]?[message.seq], full.uuid == message.uuid else { return message.shownText }
+        return full.shownText
     }
 
     func text(_ end: TurnEnd, in session: SessionKey) -> String { text(end.message, in: session) ?? "" }
@@ -352,6 +358,26 @@ final class TranscriptStore {
 
     func loadEarlier(_ session: SessionKey) {
         if let onLoadEarlier { onLoadEarlier(session) } else { earlier[session] = 0 }
+    }
+
+    /// One load at a time for a session; a row that asks meanwhile is served after it, as far as the earliest asked.
+    func loadSteps(_ session: SessionKey, through seq: Int, again: Bool = false) {
+        guard let onLoadSteps else { return }
+        stepsWanted[session] = min(stepsWanted[session] ?? .max, seq)
+        guard stepLoads[session] == nil || (again && stepLoads[session] == .failed) else { return }
+        stepLoads[session] = .loading
+        Task { @MainActor in
+            while let wanted = stepsWanted.removeValue(forKey: session) {
+                do {
+                    try await onLoadSteps(session, wanted)
+                } catch {
+                    stepsWanted[session] = min(stepsWanted[session] ?? .max, wanted)
+                    stepLoads[session] = .failed
+                    return
+                }
+            }
+            stepLoads[session] = nil
+        }
     }
 
     var outgoing: [SessionKey: [Outgoing]] = [:]
@@ -393,8 +419,12 @@ final class AccountsStore {
 
     var updated: Date? { accounts.compactMap(\.readAt).max().map(Date.init(timeIntervalSince1970:)) }
 
-    func tightest(_ account: RemoteAccount, now: Date = .now) -> UsageWindow? {
-        account.usage?.windows.max { $0.used(at: now.timeIntervalSince1970) < $1.used(at: now.timeIntervalSince1970) }
+    /// The window with least left, as the Accounts tab picks it: a model's own week counts only while Autopilot follows
+    /// that model, since the account still has room for the others.
+    func tightest(_ account: RemoteAccount, now: Date = .now, fableMode: Bool = false) -> UsageWindow? {
+        let windows = account.usage?.windows ?? []
+        let counted = windows.filter { LimitReading.counts($0.id, fableMode: fableMode) }
+        return (counted.isEmpty ? windows : counted).max { $0.used(at: now.timeIntervalSince1970) < $1.used(at: now.timeIntervalSince1970) }
     }
 }
 

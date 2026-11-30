@@ -97,8 +97,15 @@ public enum AgentActivity {
 
     public static func claudeWorking(registry: URL, projects: URL, excluding root: String?, now: Date,
                                      alive: (Int) -> Bool = isAlive) -> Int {
+        claudeAtWork(registry: registry, projects: projects, excluding: root, now: now, alive: alive).count
+    }
+
+    /// The processes of the sessions Claude Code's registry says are at work. It can be behind: "busy" for a turn that
+    /// ended, or of a session stopped with Control-Z, which the bridge's live list puts right.
+    public static func claudeAtWork(registry: URL, projects: URL, excluding root: String?, now: Date,
+                                    alive: (Int) -> Bool = isAlive) -> [Int] {
         let files = (try? FileManager.default.contentsOfDirectory(at: registry, includingPropertiesForKeys: nil)) ?? []
-        var count = 0
+        var pids: [Int] = []
         for file in files where file.pathExtension == "json" {
             guard let data = try? Data(contentsOf: file), let entry = try? JSONDecoder().decode(Entry.self, from: data),
                   entry.status == "busy" || entry.status == "shell", entry.pid > 1, entry.cwd != root, alive(entry.pid) else { continue }
@@ -108,9 +115,9 @@ public enum AgentActivity {
                now.timeIntervalSince(written) > staleAfter {
                 continue
             }
-            count += 1
+            pids.append(entry.pid)
         }
-        return count
+        return pids
     }
 
     /// Claude Code shortens long project folder names with a hash, so a miss falls back to the session id, which is unique.

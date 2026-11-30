@@ -33,7 +33,11 @@ check status.claude.com every five minutes, and send weekly-limit notifications.
 `KeepAwakeController` applies those decisions every 30 seconds while the setting is on: an IOKit
 `PreventUserIdleSystemSleep` assertion, and for the lid-closed option, requests to the
 `SideAKeepAwake` helper. Everything that touches the Mac sits behind a `SleepSystem` protocol, so
-tests run it against a fake.
+tests run it against a fake. While the registry calls a session busy, `WorkingAgents`
+(`KeepAwakeAgents.swift`) also asks the session bridge for its live list, the Sessions window's own
+(through the bridge it keeps running, or one run of `sessions live`), and counts only the sessions
+that list says are working: it catches a session stopped with Control-Z, or one whose turn ended
+while the registry still says busy.
 
 `SideAKeepAwake` is a separate executable embedded as `Contents/MacOS/SideAKeepAwake` and
 registered with `SMAppService.daemon` from `Contents/Library/LaunchDaemons/com.sidea.keepawake.plist`

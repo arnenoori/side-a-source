@@ -63,4 +63,21 @@ final class TranscriptEchoTests: XCTestCase {
                   hasEarlier: false, for: "s")
         XCTAssertTrue(store.outgoing["s"]?.isEmpty ?? true)
     }
+
+    /// (d) A reply of several lines goes in as a paste, and Claude Code logs a paste between `<pasted_content id="…">` tags.
+    /// With no `replyID` to go by (a Mac that matched words and missed the tags), the bubble still finds its row by its words,
+    /// and the row shows them without the tags: one message, as sent, not a bubble that "hasn't been taken" over a tagged copy.
+    func testAReplyLoggedAsAPasteSettlesItsBubbleAndShowsWithoutTheTags() {
+        let store = TranscriptStore([:])
+        let now = Date()
+        let text = "/merge also please merge these too\n\n- https://example.com/api/pull/5177\n- https://example.com/api/pull/5160"
+        let turn = reply(store, text, key: "k5", at: now)
+        store.mark(turn.id, in: "s", .sent)
+        let logged = row(0, "<pasted_content id=\"d05e\">\n\(text)\n</pasted_content id=\"d05e\">", at: now.timeIntervalSince1970 + 3)
+        store.set([logged], hasEarlier: false, for: "s")
+        XCTAssertTrue(store.outgoing["s"]?.isEmpty ?? true, "the bubble left")
+        XCTAssertEqual(store.text(logged, in: "s"), text)
+        let items = TranscriptLayout.items(messages: store.messages["s"] ?? [], earlier: 0, outgoing: store.outgoing["s"] ?? [])
+        XCTAssertEqual(TranscriptLayout.rows(items, echoes: store.echoes(in: "s")).map(\.id), ["o-\(turn.id)"], "its row took the bubble's place")
+    }
 }

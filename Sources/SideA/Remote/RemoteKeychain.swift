@@ -257,7 +257,7 @@ struct RemoteKeychain: @unchecked Sendable {
         var serial = Secret.bytes(16)
         serial[0] &= 0x7F
         let now = Date()
-        let tbs = SelfSignedCertificate.tbs(publicKey: point, serial: Data(serial), name: "Side A on \(Host.current().localizedName ?? "this Mac")",
+        let tbs = SelfSignedCertificate.tbs(publicKey: point, serial: Data(serial), name: "Side A on \(MacNames.computer ?? "this Mac")",
                                             from: now.addingTimeInterval(-86_400), until: now.addingTimeInterval(10 * 365 * 86_400))
         guard let signature = SecKeyCreateSignature(key, .ecdsaSignatureMessageX962SHA256, tbs as CFData, &error) as Data?,
               let certificate = SecCertificateCreateWithData(nil, SelfSignedCertificate.certificate(tbs: tbs, signature: signature) as CFData) else {

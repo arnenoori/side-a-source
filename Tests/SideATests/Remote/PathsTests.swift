@@ -13,18 +13,31 @@ struct PathsTests {
         func setToken(_ token: String?, for macID: String) async throws {}
     }
 
+    /// While on, the test Mac takes requests and answers none, as Side A does with its main thread blocked.
+    final class Stuck: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _on = false
+        var on: Bool {
+            get { lock.withLock { _on } }
+            set { lock.withLock { _on = newValue } }
+        }
+    }
+
     final class Mac: @unchecked Sendable {
         let keychain: TestKeychain
         let server: RemoteServer
         let pin: String
         let port: UInt16
 
-        init(port: UInt16 = freePort()) throws {
+        init(port: UInt16 = freePort(), stuck: Stuck? = nil) throws {
             self.port = port
             keychain = try TestKeychain()
             let identity = try #require(try keychain.store.identity())
             pin = identity.spkiHash.base64URL
-            server = RemoteServer(identity: identity, epoch: "e1") { _, _ in HTTPResponse.json(200, Data(#"{"ok":true}"#.utf8)) }
+            server = RemoteServer(identity: identity, epoch: "e1") { _, _ in
+                if let stuck, stuck.on { await eventually(60) { !stuck.on } }
+                return HTTPResponse.json(200, Data(#"{"ok":true}"#.utf8))
+            }
             server.serve(addresses: ["127.0.0.1"], port: port, names: [])
         }
 
@@ -169,6 +182,23 @@ struct PathsTests {
         #expect(unreachable.localizedDescription == "Can't reach Mac right now. It may be asleep, or Side A may be closed.")
         let why = unreachable.localizedFailureReason ?? ""
         #expect(why.contains("Local network: nothing listening") && why.contains("Relay: "))
+    }
+
+    @Test func aMacThatTakesTheConnectionButNeverAnswersIsntResponding() async throws {
+        let stuck = Stuck()
+        let mac = try Mac(stuck: stuck)
+        defer { stuck.on = false; mac.server.stop() }
+        try await mac.listening()
+        stuck.on = true
+        var timing = Paths.Timing()
+        timing.directTimeout = 1
+        let (paths, client) = paths([mac.url], pin: mac.pin, timing: timing)
+        #expect(await paths.path() == nil)
+        let unreachable = await paths.unreachable
+        #expect((unreachable as? URLError)?.isUnanswered == true)
+        #expect(unreachable.localizedDescription == "Side A on Mac isn't responding. Quit it and open it again.")
+        #expect((unreachable as NSError).localizedFailureReason == "Local network: Side A took the connection and didn't answer.")
+        await #expect(throws: URLError.self) { let _: Ok = try await client.get("/v1/hello") }
     }
 
     @Test func noPathSaysWhyForEachWayIn() {

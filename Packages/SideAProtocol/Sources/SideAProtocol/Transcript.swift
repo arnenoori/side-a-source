@@ -199,12 +199,17 @@ public struct TranscriptPage: Codable, Hashable, Sendable {
     public let reset: Bool
     /// Set when the page is a subagent's own transcript.
     public let agentID: String?
+    /// Capability `transcript.context`, on the newest page asked with `context=<n>`: the rows before `messages` a reader reads,
+    /// back to the conversation's last `n` prompts. Its prompts, the agent's replies and notices, ascending seq, without the
+    /// steps and thinking between them, which `before` still pages in. Empty when `messages` holds those prompts; absent when
+    /// not asked for and from a Mac without the capability.
+    public var context: [TranscriptMessage]?
 
     public init(sessionID: SessionKey, generation: String, messages: [TranscriptMessage], replaced: [TranscriptMessage] = [],
                 before: Cursor?, after: Cursor, hasMoreAfter: Bool = false, count: Int, inheritedBefore: Int = 0, reset: Bool = false,
-                agentID: String? = nil) {
+                agentID: String? = nil, context: [TranscriptMessage]? = nil) {
         self.sessionID = sessionID; self.generation = generation; self.messages = messages; self.replaced = replaced
         self.before = before; self.after = after; self.hasMoreAfter = hasMoreAfter; self.count = count
-        self.inheritedBefore = inheritedBefore; self.reset = reset; self.agentID = agentID
+        self.inheritedBefore = inheritedBefore; self.reset = reset; self.agentID = agentID; self.context = context
     }
 }

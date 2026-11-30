@@ -7,6 +7,8 @@ struct CallOrb: View {
     let levels: CallLevels
     let active: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// `Color.accentColor` mixed into a gradient resolves to the asset's blue, not the tint the user picked.
+    @AppStorage(Accent.key, store: SharedStorage.defaults) private var accent = Accent.blue
 
     var body: some View {
         ZStack {
@@ -17,9 +19,9 @@ struct CallOrb: View {
                     .opacity(Double(levels.you))
             }
             Circle()
-                .fill(EllipticalGradient(colors: [Color.accentColor.mix(with: .white, by: 0.55), Color.accentColor, Color.accentColor.mix(with: .black, by: 0.45)],
+                .fill(EllipticalGradient(colors: [accent.color.mix(with: .white, by: 0.55), accent.color, accent.color.mix(with: .black, by: 0.45)],
                                          center: UnitPoint(x: 0.42, y: 0.36), startRadiusFraction: 0, endRadiusFraction: 0.9))
-                .shadow(color: Color.accentColor.opacity(0.25 + Double(levels.voice) * 0.4), radius: 36)
+                .shadow(color: accent.color.opacity(0.25 + Double(levels.voice) * 0.4), radius: 36)
                 .padding(18)
                 .scaleEffect(reduceMotion ? 0.9 : 0.86 + CGFloat(levels.voice) * 0.14)
                 .opacity(active ? 1 : 0.45)
@@ -43,7 +45,7 @@ struct CallLevelBars: View {
         HStack(spacing: 4) {
             ForEach(0..<5, id: \.self) { index in
                 Capsule()
-                    .fill(index < lit ? AnyShapeStyle(levels.speaker == .you ? Color.white : Color.accentColor) : AnyShapeStyle(Color.white.opacity(0.18)))
+                    .fill(index < lit ? (levels.speaker == .you ? AnyShapeStyle(Color.white) : AnyShapeStyle(.tint)) : AnyShapeStyle(Color.white.opacity(0.18)))
                     .frame(width: 6, height: 10 + CGFloat(index) * 4)
             }
         }
@@ -80,84 +82,13 @@ struct CallCaptions: View {
     }
 }
 
-/// Allow and Deny for what the session waits on, by the same rules as its card in the transcript: Review when the
-/// request doesn't show whole here, and Face ID when its gate asks for it.
+/// What the session waits on, as the transcript draws it: the same card and answers, on the call's dark screen.
 struct CallRequestCard: View {
     let request: RemoteRequest
     let review: () -> Void
-    @Environment(AppModel.self) private var model
-    @State private var whole = true
-    @State private var asking = false
-    @State private var failures = 0
-    @ScaledMetric(relativeTo: .callout) private var limit: CGFloat = 64
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.s) {
-            HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
-                Text(RequestText.visible(request.cardHeadline))
-                    .font(.headline)
-                    .foregroundStyle(Color.amberText)
-                Spacer(minLength: 0)
-                if request.risk == .destructive { RiskLabel(reason: request.riskReason) }
-            }
-            if request.plan == nil { payload }
-            buttons
-                .needsMac()
-        }
-        .padding(Space.m)
-        .background(Color.amber.opacity(0.16), in: .rect(cornerRadius: 24, style: .continuous))
-        .accessibilityElement(children: .contain)
-        .sensoryFeedback(.error, trigger: failures)
-    }
-
-    @ViewBuilder private var payload: some View {
-        let limit = limit
-        if case .command(let command) = request.action {
-            Text(RequestText.visible(command))
-                .font(.callout.monospaced())
-                .fixedSize(horizontal: false, vertical: true)
-                .onGeometryChange(for: Bool.self) { $0.size.height <= limit } action: { whole = $0 }
-                .frame(maxHeight: whole ? nil : limit, alignment: .top)
-                .clipped()
-                .privacySensitive()
-        } else {
-            RequestPayload(request: request)
-                .fixedSize(horizontal: false, vertical: true)
-                .onGeometryChange(for: Bool.self) { $0.size.height <= limit } action: { whole = $0 }
-                .frame(maxHeight: whole ? nil : limit, alignment: .top)
-                .clipped()
-                .allowsHitTesting(false)
-        }
-    }
-
-    @ViewBuilder private var buttons: some View {
-        HStack(spacing: Space.s) {
-            if request.plan != nil {
-                CallCardButton(title: "Review Plan", prominent: true, action: review)
-            } else {
-                if request.answers.contains(.deny) {
-                    CallCardButton(title: "Deny", prominent: false) { model.requests.answer(request.id, .deny(message: nil)) }
-                }
-                if !request.allowsOnCard(whole: whole) {
-                    CallCardButton(title: "Review", prominent: true, action: review)
-                        .accessibilityHint("Shows all of it, with Allow")
-                } else if request.allowGate == .biometric {
-                    CallCardButton(title: "Allow…", prominent: true) { allowWithFaceID() }
-                        .disabled(asking)
-                        .accessibilityHint("Asks for \(Biometry.current.phrase)")
-                } else {
-                    CallCardButton(title: "Allow", prominent: true) { model.requests.answer(request.id, .allow(confirmDestructive: false)) }
-                }
-            }
-        }
-    }
-
-    private func allowWithFaceID() {
-        asking = true
-        Task {
-            defer { asking = false }
-            if await !FaceIDAllow.allow(request, on: model) { failures += 1 }
-        }
+        ApprovalCard(request: request, style: .call, review: review)
     }
 }
 
@@ -187,7 +118,7 @@ struct CallHandoffCard: View {
         }
         .padding(Space.m)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.white.opacity(0.08), in: .rect(cornerRadius: 24, style: .continuous))
+        .background(Color.white.opacity(0.08), in: .rect(cornerRadius: ApprovalCard.radius, style: .continuous))
         .accessibilityElement(children: .contain)
         .sensoryFeedback(.error, trigger: call.takeBackFailures)
     }
@@ -195,7 +126,7 @@ struct CallHandoffCard: View {
     @ViewBuilder private var buttons: some View {
         switch state {
         case .proposed where handoff.asks && call.state.isLive:
-            HStack(spacing: Space.s) {
+            HStack(spacing: DecisionSize.regular.gap) {
                 CallCardButton(title: "Discard", prominent: false) { call.discard() }
                 CallCardButton(title: "Send", symbol: Biometry.current.symbol, prominent: true) { call.send() }
                     .accessibilityHint("Asks for \(Biometry.current.phrase), then sends these words to \(agent.title)")
@@ -228,6 +159,7 @@ struct CallHandoffCard: View {
     }
 }
 
+/// A decision's button on a call, as every approval draws it: quiet grey, or amber with a dark label.
 struct CallCardButton: View {
     let title: String
     var symbol: String?
@@ -235,20 +167,17 @@ struct CallCardButton: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: Space.xs) {
+        let button = Button(action: action) {
+            HStack(spacing: 6) {
                 if let symbol { Image(systemName: symbol).accessibilityHidden(true) }
                 Text(title)
             }
-            .font(.body.weight(prominent ? .semibold : .regular))
-            .foregroundStyle(prominent ? Color.black : Color.white)
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
-            .frame(maxWidth: .infinity, minHeight: 50)
-            .background(prominent ? Color.white : Color.white.opacity(0.14), in: .capsule)
-            .contentShape(.capsule)
         }
-        .buttonStyle(.plain)
+        if prominent {
+            button.buttonStyle(AmberDecisionStyle())
+        } else {
+            button.buttonStyle(QuietDecisionStyle())
+        }
     }
 }
 

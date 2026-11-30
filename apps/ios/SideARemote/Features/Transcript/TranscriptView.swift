@@ -8,6 +8,8 @@ struct TranscriptView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var width
     @Environment(ApprovalPresenter.self) private var presenter
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.waitingElsewhere) private var waitingElsewhere
     let sessionID: SessionKey
     var past: PastSession?
     var subagent: SubagentRef?
@@ -29,6 +31,9 @@ struct TranscriptView: View {
     @State private var openedAt = Date.now
     @State private var composerFocused = false
     @State private var unfolded: Set<String> = []
+    @State private var page: CGFloat = 600
+    @State private var watching = false
+    @State private var finishes = 0
 
     private var session: RemoteSession? { model.sessions.session(sessionID) }
     private var openRequests: [RemoteRequest] { session?.openRequests.compactMap(model.requests.request) ?? [] }
@@ -37,17 +42,16 @@ struct TranscriptView: View {
         Binding { model.transcripts.drafts[sessionID] ?? "" } set: { model.transcripts.drafts[sessionID] = $0 }
     }
 
-    private var approval: RemoteRequest? { openRequests.first { !$0.isQuestion } }
-
     private var echoes: Echoes { model.transcripts.echoes(in: sessionID) }
 
-    /// Questions stay in the transcript, where their options are; an approval sits over the composer instead.
+    /// What it asks waits over the composer (`DockItem`), so the transcript ends on the conversation and the running turn's line.
     private func layout() -> [TranscriptItem] {
         let working = session.map { SessionPhase($0) == .working || SessionPhase($0) == .needsYou } ?? false
         let items = TranscriptLayout.items(messages: model.transcripts.messages[sessionID] ?? [], earlier: model.transcripts.earlier[sessionID] ?? 0,
-                                           answered: answered, open: openRequests.filter(\.isQuestion), working: working,
+                                           answered: answered, working: working,
                                            outgoing: model.transcripts.outgoing[sessionID] ?? [], mail: session?.mail)
-        return TranscriptLayout.folded(items, working: working, since: session?.statusAt.map { Date(timeIntervalSince1970: $0) }, echoes: echoes)
+        return LiveTurn.gathered(TranscriptLayout.folded(items, working: working, since: session?.statusAt.map { Date(timeIntervalSince1970: $0) },
+                                                         echoes: echoes))
     }
 
     var body: some View {
@@ -59,6 +63,9 @@ struct TranscriptView: View {
             }
         }
         .onChange(of: model.handoffs[sessionID] != nil) { _, back in if back, replaced != nil { replaced = nil } }
+        // The page's own height, which the keyboard shortens and the dock doesn't: measured under the dock, it fed back.
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { page = $0 }
+        .background { BackBadge(count: waitingElsewhere.count { $0.sessionID != sessionID }) }
     }
 
     @ViewBuilder private var transcript: some View {
@@ -101,7 +108,8 @@ struct TranscriptView: View {
             }
             .padding(.horizontal, Space.m)
             .padding(.top, Space.s)
-            .padding(.bottom, Space.xl)
+            // The slot over the composer brings its own margin.
+            .padding(.bottom, dock == nil ? Space.xl : Space.s)
             .readableWidth()
             .animation(.easeOut(duration: 0.2), value: items.last.map { echoes.id(of: $0) })
         }
@@ -131,6 +139,25 @@ struct TranscriptView: View {
         } action: { _, isAtBottom in
             atBottom = isAtBottom
             if isAtBottom { seenCount = items.count }
+        }
+        .onChange(of: LiveTurn.liveID(items)) { was, _ in
+            guard watching, scenePhase == .active, LiveTurn.finished(was: was, in: layout()) else { return }
+            finishes += 1
+        }
+        .sensoryFeedback(.impact(weight: .light), trigger: finishes)
+        .onAppear { watching = true }
+        .onDisappear { watching = false }
+        // Rows that join above the ones shown (the open reaching back, or the earlier-messages pill) are nothing new below. Until
+        // the reader scrolls, the end stays in view: a first page shorter than the screen sits at the top, and the bottom anchor
+        // left it there as the rows above pushed the end off screen.
+        .onChange(of: model.transcripts.earlier[sessionID] ?? 0) { old, new in
+            guard new < old else { return }
+            seenCount = layout().count
+            guard !scrolled else { return }
+            Task { @MainActor in
+                await Task.yield()
+                position.scrollTo(edge: .bottom)
+            }
         }
         .safeAreaBar(edge: .top) {
             VStack(spacing: 0) {
@@ -199,6 +226,10 @@ struct TranscriptView: View {
             await model.tools.loadModels(for: session)
         }
         .task(id: match) { await reveal() }
+        #if DEBUG
+        // `--unfold`: every turn's steps open, to look at them without tapping.
+        .task(id: items.count) { if ProcessInfo.processInfo.arguments.contains("--unfold") { for case .turn(let fold) in items { unfolded.insert(fold.id) } } }
+        #endif
         .onChange(of: session?.title, initial: true) { _, title in if let title { lastTitle = title } }
         .onChange(of: session, initial: true) { _, session in if let session { lastSession = session } }
         .liveModelSheet(isPresented: $choosingModel, session: session)
@@ -208,6 +239,10 @@ struct TranscriptView: View {
             }
         }
         .sessionActions()
+    }
+
+    private var dock: DockItem? {
+        DockItem.pick(openRequests, attention: session.flatMap(model.tools.attention(for:)))
     }
 
     private var title: String {
@@ -223,20 +258,10 @@ struct TranscriptView: View {
             ResumeBar(past: past)
         } else {
             VStack(spacing: Space.xs) {
-                if let plan = session?.plan, !plan.steps.isEmpty {
-                    PlanCard(plan: plan)
+                if let dock {
+                    TranscriptDock(item: dock, typed: draftBinding, room: page) { composerFocused = true }
                         .padding(.horizontal, Space.m)
-                        .transition(.opacity)
-                }
-                if let attention = session.flatMap(model.tools.attention(for:)) {
-                    AttentionCard(attention: attention)
-                        .padding(.horizontal, Space.m)
-                        .transition(.opacity)
-                }
-                if let approval {
-                    ApprovalCard(request: approval)
-                        .padding(.horizontal, Space.m)
-                        .id(approval.id)
+                        .id(dock.id)
                         .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
                 }
                 if let moved = MoveStatusLine.record(for: (session ?? lastSession)?.conversationID, in: model) {
@@ -253,9 +278,7 @@ struct TranscriptView: View {
                 }
             }
             .animation(Motion.smooth(reduceMotion), value: model.handoffs[sessionID])
-            .animation(Motion.smooth(reduceMotion), value: session.flatMap(model.tools.attention(for:)))
-            .animation(Motion.smooth(reduceMotion), value: session?.plan == nil)
-            .animation(Motion.smooth(reduceMotion), value: approval?.id)
+            .animation(Motion.smooth(reduceMotion), value: dock?.id)
             .animation(Motion.smooth(reduceMotion), value: MoveStatusLine.record(for: (session ?? lastSession)?.conversationID, in: model)?.state)
             .animation(Motion.smooth(reduceMotion), value: session.flatMap(model.tools.moves.waiting(for:))?.id)
             .followsWaitingMove((session ?? lastSession)?.conversationID, from: sessionID)
@@ -275,7 +298,7 @@ struct TranscriptView: View {
 
     static func markdown(_ messages: [TranscriptMessage], agent: AgentProvider?) -> String {
         messages.compactMap { message -> String? in
-            guard let text = message.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+            guard let text = message.shownText?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
             switch message.role {
             case .user: return "**You:** \(text)"
             case .assistant: return "**\(agent?.title ?? "Claude"):** \(text)"
@@ -315,11 +338,17 @@ struct TranscriptView: View {
 
     @ViewBuilder private func row(_ item: TranscriptItem, ended: Set<Int>) -> some View {
         if case .turn(let fold) = item {
-            TurnFoldRow(fold: fold, expanded: unfolded.contains(fold.id)) {
+            let asked = dock?.asks == true
+            let live = fold.live ? LiveTurnContext(hold: LiveLine.Hold.of(session, requests: openRequests, docked: asked), asked: asked,
+                                                   plan: session?.plan, step: session?.step, agent: session?.agent ?? .claude) : nil
+            TurnFoldRow(fold: fold, expanded: unfolded.contains(fold.id), live: live) {
                 unfolded.formSymmetricDifference([fold.id])
             } step: { step in
-                self.step(step, ended: ended)
+                // Its words so far are no reply yet: copying and forking wait for the turn's end.
+                self.step(step, ended: fold.live ? ended.union(fold.latestWords.map { [$0.seq] } ?? []) : ended)
             }
+            // A turn ending swaps its line for what it took in place; faded, the two layouts would sit on each other.
+            .transaction(value: fold.live) { $0.animation = nil }
         } else {
             step(item, ended: ended)
         }
@@ -331,6 +360,8 @@ struct TranscriptView: View {
             EmptyView()
         case .earlier(let count):
             Button {
+                // The reader asked for these rows: they stay in view rather than the end.
+                scrolled = true
                 model.transcripts.loadEarlier(sessionID)
             } label: {
                 Text("\(count) earlier messages")
@@ -351,13 +382,13 @@ struct TranscriptView: View {
                 .foregroundStyle(.tertiary)
                 .frame(maxWidth: .infinity)
         case .user(let message):
-            if let session, let link = model.handoffs.link(for: session), HandoffMessage.isHandoff(message.text) {
+            if let session, let link = model.handoffs.link(for: session), HandoffMessage.isHandoff(message.shownText) {
                 VStack(alignment: .leading, spacing: Space.m) {
                     if link.resumed == true,
-                       model.transcripts.messages[sessionID]?.last(where: { $0.role == .user && HandoffMessage.isHandoff($0.text) })?.seq == message.seq {
+                       model.transcripts.messages[sessionID]?.last(where: { $0.role == .user && HandoffMessage.isHandoff($0.shownText) })?.seq == message.seq {
                         HandoffHeader(session: session, link: link)
                     }
-                    if let personal = HandoffMessage.personal(message.text) { HandoffFirstTurn(message: personal) }
+                    if let personal = HandoffMessage.personal(message.shownText) { HandoffFirstTurn(message: personal) }
                 }
             } else {
                 UserBubble(sessionID: sessionID, message: message)
@@ -402,15 +433,16 @@ struct TranscriptView: View {
             }
         case .answered(let answered):
             AnsweredLine(answered: answered)
-        case .request(let request):
-            ApprovalCard(request: request).id(request.id)
-        case .question(let request):
-            QuestionCard(request: request, typed: draftBinding) { composerFocused = true }
+        case .request, .question:
+            // What it asks waits over the composer, in the dock.
+            EmptyView()
         case .outgoing(let turn):
             OutgoingBubble(sessionID: sessionID, turn: turn)
         case .mail(let mail):
             MailLine(sessionID: sessionID, mail: mail)
                 .frame(maxWidth: .infinity)
+        case .unloaded(let seqs):
+            UnloadedSteps(sessionID: sessionID, seqs: seqs)
         }
     }
 
@@ -439,9 +471,9 @@ struct TranscriptView: View {
     }
 
     private func followBadge(count: Int) -> FollowBadge {
-        if openRequests.contains(where: \.isQuestion) { return .waiting }
         let fresh = count - seenCount
-        return fresh > 0 ? .newMessages(fresh) : .none
+        if fresh > 0 { return .newMessages(fresh) }
+        return session.map { SessionPhase($0) == .working } == true ? .working : .none
     }
 
     private var subtitle: String {
@@ -486,7 +518,7 @@ struct TranscriptView: View {
                 if !steers.isEmpty || session?.mail != nil {
                     Section("Steer") {
                         ForEach([Steer.note, .stopBeforeNextStep, .interruptNow].filter(steers.contains), id: \.self) { steer in
-                            Button(steer.title, systemImage: steer.symbol) { self.steer(steer) }
+                            Button(steer.title, systemImage: steer.symbol, role: steer == .interruptNow ? .destructive : nil) { self.steer(steer) }
                         }
                         if session?.mail != nil {
                             Button("Take Back", systemImage: "arrow.uturn.backward") { model.takeBack(sessionID) }

@@ -183,6 +183,7 @@ SideARemoteKit (package)                       SideARemote (app)
 | `offline(.keyChanged)` | the TLS key doesn't match the pin | "MacBook Pro has a new security key, so this iPhone has to pair again." **Pair Again**; no token is sent |
 | `offline(.macAsleep)` | the Mac's `bye` said `sleep`, until it next answers | "MacBook Pro is asleep" |
 | `offline(.relayRefused)` | no address answered and the relay refused this phone, three rounds running | the relay's refusal, **Pair Again** |
+| `offline(.notResponding)` | Side A on the Mac is up but stuck. A Mac with `ping` says so itself: a 503 `busy`, or a ping carrying `stall`, even while the events socket stays up. Without `ping`, it took a fresh connection and answered nothing while a second one still completed at once | "Side A on MacBook Pro isn't responding. Quit it and open it again."; no **Pair Again**, no other path. The outbox waits, pinging every `Retry-After`, and goes, each item under its own key, once a ping comes back without a stall |
 | `offline(.incompatible(installed:))` | `/hello` says the Mac's protocol is too old; no field names a minimum version, so the copy gives only what's installed | "Update Side A on MacBook Pro from 0.5.43 to use it with this iPhone" |
 
 Rules: banners sit under the navigation bar as an inset grouped row, never as a toast, and never
@@ -197,7 +198,8 @@ accessibility hint. Send is never disabled for a Mac that's only out of reach (c
 What the phone shows comes from proof, never from "no error yet": back in front, a socket silent
 for 45 s is replaced at once, one silent for 25 s reads as not live until it answers a ping, and
 the ping has 1.5 s after more than 10 s away (4 s otherwise). If the Mac answers a fresh
-`GET /v1/hello` while the socket stays silent for 2.5 s, the socket is replaced. One-shot reads
+`GET /v1/hello` (`GET /v1/ping` from a Mac with `ping`, where a stall means the Mac, not the socket, is stuck) while the
+socket stays silent for 2.5 s, the socket is replaced. One-shot reads
 (New Session's folders, models, commands) race every path again for up to 4 s before failing, and
 a failure reads in plain words ("Side A on MacBook Pro isn't reachable right now. It may be asleep
 or closed."), each path's own failure kept for the log. New Session draws the last folders,
@@ -472,12 +474,22 @@ says what each action does.
 
 - **Top fold:** "18 earlier messages" as a centered secondary capsule (Codex reference). Tap
   loads the previous page with `before=` and keeps the scroll position on the current first
-  message.
+  message. An opened transcript asks for the user's last two messages with the newest page
+  (`TranscriptFeed.openingPrompts`): a long turn's newest page is all steps, which fold behind one line.
+  A Mac with `transcript.context` sends them, with the replies between and the steps left out, in the
+  same round trip; inside an opened turn, "Loading steps…" stands where steps were left out and pages
+  them in as it comes into view ("Couldn't load these steps." with Try Again when that fails), and the
+  pill first fills those steps, then loads rows above. From an older Mac the transcript reaches back by
+  itself until it holds those messages, the conversation's start, or three pages past the newest. The
+  newest page shows at once; the earlier rows join above it in one change, and the end stays in view
+  until the reader scrolls.
 - **Date separator** (Dot): when two turns are more than 30 minutes apart, a centered `.caption`
   tertiary line between them: "Yesterday at 3:06 PM".
 - **User turn:** right-aligned, max 80% width, `secondarySystemFill` rounded rect radius 20,
   `.body`. Pasted images show as 64 pt thumbnails above the bubble, right-aligned (Dot, v0). No
-  avatar, no tail.
+  avatar, no tail. Text Claude Code logged between `<pasted_content id="…">` tags (every reply of
+  several lines, which Side A types as a paste) shows, and matches its sent bubble, as what was
+  pasted (`PastedContent` in SideAProtocol, which the Mac's receipts and the bridge's copy also read by).
 - **Assistant text:** full width, no container (v0), `.body` with line spacing 3. Blocks:
   paragraphs (12 pt after), headings (`.title3.bold` / `.headline` / `.subheadline.semibold`,
   20 pt before), lists with hanging indent, block quotes with a 3 pt `separator` bar, thematic

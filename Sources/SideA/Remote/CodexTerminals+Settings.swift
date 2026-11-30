@@ -50,6 +50,7 @@ extension CodexTerminals {
                 }
                 updates.append(CodexAppServer.Settings.lower(thread: thread, to: base))
             }
+            if mode == "default", let asking = current.askingUser(thread: thread) { updates.append(asking) }
             if model != nil || effort != nil || mode != nil {
                 updates.append(current.update(thread: thread, model: model, effort: effort, mode: mode))
             }

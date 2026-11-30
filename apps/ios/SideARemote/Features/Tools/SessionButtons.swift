@@ -111,8 +111,10 @@ struct QuitIdleButton: View {
     var body: some View {
         let count = SessionActions.idleCount(model.sessions.sessions)
         if model.tools.can(.quit), count > 0 {
+            // In a form row the role reddens only the words; the row's icon takes the list item tint, the accent unless named.
             Button(title, systemImage: "xmark.circle", role: QuitButton.role(swipe: swipe)) { actions.on(model).quittingIdle = count }
                 .tint(swipe ? .red : nil)
+                .listItemTint(Color.destructive)
                 .disabled(actions.isBusy(SessionActions.quitIdleKey))
         }
     }

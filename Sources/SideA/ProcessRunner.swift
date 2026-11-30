@@ -11,6 +11,8 @@ enum ProcessRunner {
         var errors = Data()
         var elapsed: TimeInterval = 0
         var timedOut = false
+        /// Ended by a signal, its own or this runner's; `status` is then the signal's number.
+        var signaled = false
         /// Why it couldn't start; nothing ran.
         var launchError: (any Error)?
     }
@@ -39,7 +41,9 @@ enum ProcessRunner {
         let run = Run()
         return await withCheckedContinuation { continuation in
             run.continuation = continuation
-            process.terminationHandler = { finished in run.finish { $0.result.status = finished.terminationStatus } }
+            process.terminationHandler = { finished in
+                run.finish { $0.result.status = finished.terminationStatus; $0.result.signaled = finished.terminationReason == .uncaughtSignal }
+            }
             do { try process.run() } catch {
                 process.terminationHandler = nil
                 return continuation.resume(returning: Result(launchError: error))
@@ -55,15 +59,15 @@ enum ProcessRunner {
                 }
             }
             if let timeout {
-                DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
+                timers.asyncAfter(deadline: .now() + timeout) {
                     guard run.waiting else { return }
                     run.finish(counts: false) { $0.result.timedOut = true }
                     // Exited, but something it started still holds a pipe open: the caller doesn't wait for that.
                     guard process.isRunning else { return run.abandon() }
                     stop(process, group: group, signal: SIGTERM)
-                    DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
+                    timers.asyncAfter(deadline: .now() + 1) {
                         stop(process, group: group, signal: SIGKILL)
-                        DispatchQueue.global().asyncAfter(deadline: .now() + 1) { run.abandon() }
+                        timers.asyncAfter(deadline: .now() + 1) { run.abandon() }
                     }
                 }
             }
@@ -74,6 +78,10 @@ enum ProcessRunner {
     /// global queue each one holds a thread of a pool of a few dozen, and with enough at once none is left for the
     /// timeouts that would end them: every run waits for ever.
     private static func onItsOwnThread(_ work: @escaping @Sendable () -> Void) { Thread.detachNewThread(work) }
+
+    /// Not the global queue either: whatever else in the app fills that pool, a timeout still fires. The work here is a
+    /// flag and a signal, so one serial queue serves every run.
+    private static let timers = DispatchQueue(label: "com.arnenoori.sidea.process.timeouts")
 
     /// Only while the process is unreaped, so its pid, and the group it leads, are still this run's.
     private static func stop(_ process: Process, group: Bool, signal: Int32) {

@@ -13,6 +13,8 @@ final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
     struct Size: Equatable { var width: Int; var height: Int }
 
     let queue: DispatchQueue
+    /// Not the global pool: a flush that hangs in VideoToolbox would hold one of its threads for good.
+    private static let flushes = DispatchQueue(label: "com.arnenoori.sidea.screen.flush", qos: .utility)
     var captured: (() -> Void)?
     var encoded: ((_ config: ScreenFrame?, _ video: ScreenFrame) -> Void)?
     var stopped: ((String) -> Void)?
@@ -118,7 +120,7 @@ final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
         // Flushing waits on VideoToolbox, and this queue serves every phone's requests; what it flushes is dropped anyway.
         let encoder = Unchecked(self.encoder)
         self.encoder = nil
-        DispatchQueue.global(qos: .utility).async {
+        Self.flushes.async {
             guard let encoder = encoder.value else { return }
             VTCompressionSessionCompleteFrames(encoder, untilPresentationTimeStamp: .invalid)
             VTCompressionSessionInvalidate(encoder)

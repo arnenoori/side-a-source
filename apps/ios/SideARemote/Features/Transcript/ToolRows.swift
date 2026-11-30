@@ -33,10 +33,11 @@ struct ToolRowLabel: View {
     var body: some View {
         let label = ToolLabel(tool)
         let running = tool.status == .running
+        let failed = tool.status == .failed
         HStack(spacing: Space.s) {
-            Image(systemName: ToolGlyph.symbol(for: tool.name))
+            Image(systemName: failed ? "xmark.circle.fill" : ToolGlyph.symbol(for: tool.name))
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(failed ? AnyShapeStyle(Color.destructive) : AnyShapeStyle(.secondary))
                 .symbolEffect(.variableColor.iterative, options: .repeat(.continuous), isActive: running && !reduceMotion)
                 .frame(width: 22)
             sentence(label)
@@ -59,7 +60,9 @@ struct ToolRowLabel: View {
     }
 
     private func sentence(_ label: ToolLabel) -> Text {
-        var text = Text(label.verb).fontWeight(.medium)
+        let failed = tool.status == .failed
+        var text = Text(failed ? "Failed" : label.verb).fontWeight(.medium)
+            .foregroundStyle(failed ? AnyShapeStyle(Color.destructive) : AnyShapeStyle(.secondary))
         if let target = label.target {
             text = text + Text(" ") + (label.mono ? Text(target).font(.subheadline.monospaced()) : Text(target))
         }
@@ -68,9 +71,7 @@ struct ToolRowLabel: View {
 
     @ViewBuilder private var trailing: some View {
         HStack(spacing: Space.xs) {
-            if tool.status == .failed {
-                Image(systemName: "xmark.circle.fill").foregroundStyle(Color.destructive)
-            } else if let duration = tool.duration, let text = Formatting.duration(duration) {
+            if let duration = tool.duration, let text = Formatting.duration(duration) {
                 Text(text).font(.caption.monospaced()).foregroundStyle(.tertiary)
             }
             Image(systemName: "chevron.right")
@@ -200,7 +201,8 @@ struct StepGroupRow: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .frame(width: 22)
-                Text(group.title)
+                // Running, it sits in a turn whose own line already says it is working.
+                Text(group.running ? LiveLine.steps(group.tools.count) : group.title)
                     .font(.subheadline.monospacedDigit())
                     .fontWeight(.medium)
                     .foregroundStyle(.secondary)

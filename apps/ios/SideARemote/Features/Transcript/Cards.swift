@@ -462,3 +462,32 @@ struct CutMessageFooter: View {
         }
     }
 }
+
+/// Steps the page a session opened with left out, inside an opened turn: they load as the row comes into view.
+struct UnloadedSteps: View {
+    let sessionID: SessionKey
+    let seqs: Range<Int>
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Group {
+            if model.transcripts.stepLoads[sessionID] == .failed {
+                HStack(spacing: Space.xs) {
+                    Text("Couldn't load these steps.")
+                    Button("Try Again") { model.transcripts.loadSteps(sessionID, through: seqs.lowerBound, again: true) }
+                        .fontWeight(.semibold)
+                }
+            } else {
+                HStack(spacing: Space.xs) {
+                    ProgressView().controlSize(.mini)
+                    Text("Loading steps…")
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        .frame(minHeight: 32)
+        .onAppear { model.transcripts.loadSteps(sessionID, through: seqs.lowerBound) }
+    }
+}

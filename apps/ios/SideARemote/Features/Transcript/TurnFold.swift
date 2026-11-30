@@ -6,6 +6,7 @@ import SwiftUI
 struct TurnFoldRow<Step: View>: View {
     let fold: TurnFold
     let expanded: Bool
+    var live: LiveTurnContext?
     let toggle: () -> Void
     @ViewBuilder var step: (TranscriptItem) -> Step
     @Environment(AppModel.self) private var model
@@ -14,101 +15,110 @@ struct TurnFoldRow<Step: View>: View {
     /// Out of reach, the host can't say the turn still runs, so its clock stops at the last word from it.
     private var frozenAt: Date? { model.mac.shown == .live ? nil : model.mac.lastSeen }
 
+    /// Running, the prompt's answer so far, then one line for the work; opened, the steps join above the line, around the
+    /// words, which keep their place so a reply being written isn't built again. Finished, the same line says what the turn
+    /// took, and opens onto its steps below. The line keeps its place in both, so a turn ending changes it where it stands.
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if fold.items.isEmpty {
-                title.frame(minHeight: 44)
-            } else {
-                Button {
-                    withAnimation(Motion.smooth(reduceMotion)) { toggle() }
-                } label: {
-                    HStack(spacing: Space.xxs) {
-                        title
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.tertiary)
-                            .rotationEffect(.degrees(expanded ? 90 : 0))
-                    }
-                    .frame(minHeight: 44)
-                    .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .accessibilityValue(expanded ? "expanded" : "collapsed")
-                .accessibilityHint(expanded ? "Hides the steps" : "Shows the steps")
+            if fold.live { running }
+            line
+            if !fold.live, expanded {
+                steps(fold.items).transition(.opacity)
             }
-            if expanded {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(fold.items) { item in
-                        step(item).padding(.top, item.gapInFold)
-                    }
-                }
-                .transition(.opacity)
-            } else if fold.live, let latest = fold.items.last, latest.isStep {
-                step(latest)
-                    .id(latest.id)
+        }
+    }
+
+    private var parts: (words: TranscriptMessage?, before: [TranscriptItem], after: [TranscriptItem]) {
+        let words = fold.latestWords
+        let split = words.flatMap { words in fold.items.lastIndex { $0.id == "m-\(words.seq)" } }
+        let before = split.map { Array(fold.items[..<$0]) } ?? fold.items
+        let after = split.map { Array(fold.items[($0 + 1)...]) } ?? []
+        return (words, before, after)
+    }
+
+    @ViewBuilder private var running: some View {
+        let parts = parts
+        if expanded {
+            steps(parts.before).transition(.opacity)
+        }
+        if let words = parts.words {
+            step(.assistant(words))
+                .padding(.top, expanded && !parts.before.isEmpty ? Space.s : 0)
+                .padding(.bottom, Space.xs)
+        }
+        if expanded {
+            steps(parts.after).transition(.opacity)
+            if let plan = live?.plan, !plan.steps.isEmpty {
+                PlanList(plan: plan)
+                    .padding(.leading, 22 + Space.s)
+                    .padding(.vertical, Space.s)
                     .transition(.opacity)
             }
         }
-        .animation(Motion.smooth(reduceMotion), value: fold.items.last?.id)
     }
 
-    @ViewBuilder private var title: some View {
-        if fold.live, let started = fold.started, frozenAt == nil {
-            TimelineView(.periodic(from: started, by: 1)) { context in
-                Shimmer(active: !reduceMotion) { line("Working for \(Self.clock(context.date.timeIntervalSince(started)))") }
+    @ViewBuilder private var line: some View {
+        if fold.live {
+            let context = live ?? LiveTurnContext(agent: .claude)
+            let parts = parts
+            LiveLineView(line: LiveLine(fold: fold, hold: context.hold, asked: context.asked, plan: context.plan, step: context.step,
+                                        agent: context.agent, expanded: expanded),
+                         started: fold.started, frozenAt: frozenAt, expanded: expanded,
+                         canExpand: !parts.before.isEmpty || !parts.after.isEmpty || context.plan?.steps.isEmpty == false) {
+                withAnimation(Motion.smooth(reduceMotion)) { toggle() }
             }
-            .accessibilityLabel("Working")
-            .accessibilityAddTraits(.updatesFrequently)
-        } else if fold.live {
-            line(zip(fold.started, frozenAt).map { "Working for \(Self.clock($1.timeIntervalSince($0)))" } ?? "Working")
+        } else if fold.items.isEmpty {
+            title.frame(minHeight: 44)
         } else {
-            line(fold.duration.flatMap { Formatting.duration($0) }.map { "Worked for \($0)" } ?? "Worked")
+            Button {
+                withAnimation(Motion.smooth(reduceMotion)) { toggle() }
+            } label: {
+                HStack(spacing: Space.xxs) {
+                    title
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                }
+                .frame(minHeight: 44)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(expanded ? "expanded" : "collapsed")
+            .accessibilityHint(expanded ? "Hides the steps" : "Shows the steps")
         }
     }
 
-    private func line(_ text: String) -> some View {
-        Text(text)
+    private func steps(_ items: [TranscriptItem]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(items) { item in
+                step(item).padding(.top, item.gapInFold)
+            }
+        }
+    }
+
+    private var title: some View {
+        Text(fold.summary)
             .font(.subheadline.monospacedDigit())
             .foregroundStyle(.secondary)
     }
-
-    private static func clock(_ seconds: TimeInterval) -> String {
-        Formatting.duration(max(seconds, 1).rounded(.down)) ?? "1s"
-    }
-
-    private func zip(_ a: Date?, _ b: Date?) -> (Date, Date)? {
-        guard let a, let b else { return nil }
-        return (a, b)
-    }
 }
 
-private extension TranscriptItem {
+/// What the line of a running turn reads besides the fold: the session's hold, plan and own step line, and whether the slot
+/// over the composer shows what it asks.
+struct LiveTurnContext {
+    var hold: LiveLine.Hold?
+    var asked = false
+    var plan: TurnPlan?
+    var step: String?
+    var agent: AgentProvider
+}
+
+extension TranscriptItem {
     var gapInFold: CGFloat {
         switch self {
         case .tool, .thinking, .group: 0
         default: Space.s
         }
-    }
-}
-
-private struct Shimmer<Content: View>: View {
-    let active: Bool
-    @ViewBuilder var content: Content
-    @State private var crossed = false
-
-    var body: some View {
-        content
-            .overlay {
-                if active {
-                    GeometryReader { proxy in
-                        LinearGradient(colors: [.clear, Color(.label), .clear], startPoint: .leading, endPoint: .trailing)
-                            .frame(width: proxy.size.width * 0.6)
-                            .offset(x: crossed ? proxy.size.width : -proxy.size.width * 0.6)
-                    }
-                    .mask { content }
-                    .allowsHitTesting(false)
-                    .onAppear { withAnimation(Motion.shimmer) { crossed = true } }
-                }
-            }
     }
 }

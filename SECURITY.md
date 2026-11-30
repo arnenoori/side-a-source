@@ -211,7 +211,10 @@ dated folders of `~/.codex/sessions` (read by modification time only) was writte
 seconds, Side A holds one `PreventUserIdleSystemSleep` power assertion named like "Side A: 3
 agents working" (`pmset -g assertions` lists it), and releases it two minutes after the last one
 stops, or when you quit. A busy session counts as stuck, not working, once neither its transcript
-nor its subagents' transcripts have changed for three hours.
+nor its subagents' transcripts have changed for three hours. While one is busy, Side A also reads the
+session list the Sessions window shows (from its session bridge, which runs `ps` and reads the end of
+each transcript, read-only), and a session that list shows stopped with Control-Z, or done with its
+turn, doesn't count.
 
 **Also with the lid closed** needs root, because macOS sleeps a closed MacBook regardless of
 assertions. Side A asks for no password and writes nothing to `/etc` or `/Library`. It registers
@@ -361,13 +364,17 @@ connection that presents another key, so nothing else on the network can stand i
   agent and status and a digest of its recent transcript, and hears what you say. The delegate that decides what to do
   gets the same digest, the call's transcript so far and the last instruction: that is Claude, run on this Mac by your
   own `claude` command on the Claude login Side A holds for this Mac, with no tools, no MCP servers, no slash commands,
-  none of your settings, hooks or plugins, no saved session, in a new empty folder that is deleted afterwards and
-  never your project; or, with no usable Claude login or after Claude fails twice, OpenAI's delegated model
-  (`gpt-6-luna`) through the same key. Side A asks OpenAI not to store any of it (`store: false`); what OpenAI and
+  none of your settings, hooks or plugins, no saved session, in a new empty folder that is deleted when it exits and
+  never your project. One such `claude` serves the whole call: it starts with the call, and ends with it, on any
+  failure, and when Side A quits (it reads the end of its input then); one that offers a tool or MCP server anyway
+  decides nothing. For a request Claude can't decide within 4 seconds, for the rest of a call after it fails twice in
+  a row, and with no usable Claude login, OpenAI's delegated model (`gpt-6-luna`) decides through the same key. Side A asks OpenAI not to store any of it (`store: false`); what OpenAI and
   Anthropic keep is their own policy. The relay carries only the encrypted set-up and the call's state when it is the
   link in use, never audio. The Mac never types for a call: an instruction becomes words the phone signs and sends as
   an ordinary reply, by itself unless the reply needs Face ID (a `!` command, or a permissive session or one whose
-  mode Side A can't read), which waits for you on the phone. Nothing is approved by voice. Because the session's own
+  mode Side A can't read), which waits for you on the phone. Side A reads a session's mode only from what the agent
+  recorded (Claude's transcript and hooks, Codex's app server or rollout); one it can't read is never taken for a safe
+  one. Nothing is approved by voice. Because the session's own
   output reaches the models, text in it could steer them into an ordinary-looking instruction that the phone sends
   without a tap; the voice says what it sends, and it lands in the transcript like any message. `remote.log` records a
   call's start and end, its length and billed seconds, each delegation's action name and timing, and each proposal's
@@ -382,6 +389,12 @@ connection that presents another key, so nothing else on the network can stand i
   id=5e6f7a8b device=ab12cd decision=suppressed reason=watching`, or `decision=sent … relay=ok`), with the
   kind, a short id, the first six characters of the device id, the reason and the relay's word; never a
   token, a key or any words from a session.
+- **Stalls.** When Side A's main thread, or a pool its work runs on, goes 10 seconds without running anything,
+  Side A writes one line to `remote.log` and runs `/usr/bin/sample` on itself, and on nothing else, for one second,
+  into `~/Library/Logs/SideA/hang-<time>-<what>.txt` (mode 0600). The file lists what each of Side A's threads was
+  running: function names and the libraries they come from, none of Side A's data. At most one is taken an hour for
+  each kind of stall, each is cut to 2 MB, and only the newest three are kept. The demo never takes one. Side A never
+  quits or restarts itself over a stall; while one lasts, a paired phone's requests are answered `busy`.
 - **Pending pushes.** `remote/pending-pushes.json` (mode 0600, in Side A's data folder) lists which paired
   phones show a request, question or plan notification, by its collapse id and device id, so a relaunch can
   replace notifications nothing can answer. It holds no words from a request and is removed once they are
@@ -444,7 +457,7 @@ means the confirm key only.
 | Allow anything flagged destructive; trust a folder; move the Mac's login; turn Autopilot or its answers on or off; open a terminal; watch the screen, or control it | Face ID |
 | Allow while switching mode, or Always | Unlock; Face ID if it enters a permissive mode |
 | Change a session's settings | Unlock; Face ID if it enters a permissive mode (`bypassPermissions`, `auto`, `dontAsk`, or any mode Side A doesn't know) |
-| Reply, restart or continue | Unlock; Face ID if the session is permissive or Side A can't read its mode |
+| Reply, restart or continue | Unlock; Face ID if the session is permissive or Side A can't read its mode (for Codex: no sandbox, never asking, Approve for me, or a sandbox that lets it write outside its folder or reach the network) |
 | Reply starting with `!` | Face ID |
 | Keystrokes (`keys`) | Face ID, always |
 | Start a session | Unlock; Face ID for a permissive mode or a prompt starting with `!` |

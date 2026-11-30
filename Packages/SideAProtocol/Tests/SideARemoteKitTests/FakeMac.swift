@@ -27,6 +27,9 @@ final class FakeMac: Transport, @unchecked Sendable {
     func unreachable(_ hosts: Set<String>) { lock.withLock { _unreachable = hosts } }
     private var _relayRefuses = false
     func relayRefuses(_ refuses: Bool) { lock.withLock { _relayRefuses = refuses } }
+    private var _helloFails: Error?
+    /// Every hello throws `error` until it's nil again, as the routed transport would.
+    func helloFails(_ error: Error?) { lock.withLock { _helloFails = error } }
     private var _learned: [Endpoints] = []
     var learned: [Endpoints] { lock.withLock { _learned } }
     func learned(_ endpoints: Endpoints) async { lock.withLock { _learned.append(endpoints) } }
@@ -46,6 +49,10 @@ final class FakeMac: Transport, @unchecked Sendable {
             throw URLError(.cannotConnectToHost)
         }
         if let gate = lock.withLock({ gates[request.url?.path ?? ""] }) { await gate.wait() }
+        if request.url?.path == "/v1/hello", let error = lock.withLock({ () -> Error? in
+            if _helloFails != nil { _requests.append(request) }
+            return _helloFails
+        }) { throw error }
         let reply = lock.withLock { () -> Reply? in
             _requests.append(request)
             return request.url?.path == "/v1/hello" ? helloReply : nil

@@ -285,12 +285,6 @@ private struct EffortStops: View {
                 guard efforts.indices.contains(next) else { return }
                 withAnimation(Motion.settle(reduceMotion)) { effort = efforts[next] }
             }
-            Text(shown == .auto ? "Auto lets the model decide how long to think on each step."
-                 : "Higher effort is more thorough, but slower, and uses your limits faster.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
         }
         .padding(.vertical, Space.xs)
         .sensoryFeedback(.selection, trigger: index)

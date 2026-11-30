@@ -54,8 +54,10 @@ CREATE INDEX IF NOT EXISTS handoffs_to ON handoffs(to_conversation);
 """
 # Reading an unindexed FTS column reads the whole row, message text included, so `rows` maps each
 # message to its session; matching and deleting never touch the text. A version 3 index gets it at the
-# start of the next index pass; until then search reads the session from the FTS row.
-VERSION = 7
+# start of the next index pass; until then search reads the session from the FTS row. A version 7 index
+# holds prompts with Claude Code's paste tags, which the next index pass takes off (`unwrap_indexed`).
+VERSION = 8
+TAGGED = 7
 TITLE_RANK = {"custom": 0, "codex": 1, "ai": 2, "agent": 3, "summary": 4, "prompt": 5}
 TEXT_LIMIT = 8000
 SKIP = (b'"toolUseResult"', b'"type":"attachment"', b'"type":"queue-operation"', b'"type":"file-history-',
@@ -71,7 +73,7 @@ def connect(root):
     os.chmod(path, 0o600)
     db.execute("PRAGMA journal_mode=WAL")
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version not in (3, 4, 5, 6, VERSION):
+    if version not in (3, 4, 5, 6, TAGGED, VERSION):
         db.executescript("DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS sessions; DROP TABLE IF EXISTS msgs; DROP TABLE IF EXISTS rows; "
                          "DROP TABLE IF EXISTS views; DROP TABLE IF EXISTS view_state; DROP TABLE IF EXISTS images;")
         db.execute(f"PRAGMA user_version={VERSION}")
@@ -79,18 +81,47 @@ def connect(root):
         db.executescript("DROP TABLE IF EXISTS views; DROP TABLE IF EXISTS view_state;")
     db.executescript(SCHEMA)
     if version in (4, 5, 6):
-        db.executescript(f"DELETE FROM views; DELETE FROM view_state; PRAGMA user_version={VERSION};")
+        db.executescript(f"DELETE FROM views; DELETE FROM view_state; PRAGMA user_version={TAGGED};")
     return db
 
 
 def upgrade(db):
-    if db.execute("PRAGMA user_version").fetchone()[0] == 3:
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version == 3:
         db.execute("DELETE FROM rows")
         db.execute("INSERT INTO rows(id, session, role) SELECT rowid, session, role FROM msgs")
         db.execute("DELETE FROM views")
         db.execute("DELETE FROM view_state")
+        db.execute(f"PRAGMA user_version={TAGGED}")
+        db.commit()
+        version = TAGGED
+    if version == TAGGED:
+        unwrap_indexed(db)
         db.execute(f"PRAGMA user_version={VERSION}")
         db.commit()
+
+
+def unwrap_indexed(db):
+    """An index from before prompt_text took the paste tags off: the user's rows lose them where they stand, and so do
+    the first prompts and prompt titles taken from them; every view is read again when next opened. Nothing is read
+    from the transcripts, so no conversation leaves the list meanwhile."""
+    for rowid, text in db.execute("SELECT rowid, text FROM msgs WHERE role='user' AND instr(text, ?) > 0", (PASTE_OPEN,)).fetchall():
+        shown = unwrap_pastes(text, truncated=len(text) >= TEXT_LIMIT).strip()
+        if shown != text:
+            db.execute("UPDATE msgs SET text=? WHERE rowid=?", (shown, rowid))
+    for (session_id,) in db.execute("SELECT id FROM sessions WHERE instr(first_prompt, ?) > 0 OR instr(title, ?) > 0",
+                                    (PASTE_OPEN, PASTE_OPEN)).fetchall():
+        first = db.execute("SELECT text FROM msgs WHERE session=? AND role='user' ORDER BY ts, rowid LIMIT 1", (session_id,)).fetchone()
+        if not first:
+            continue
+        session = load(db, session_id, None, None)
+        session.row["first_prompt"] = " ".join(first[0].split())[:300]
+        if session.row.get("title_source") == "prompt":
+            session.row["title_source"] = None
+            session.title(first[0], "prompt")
+        save(db, session)
+    db.execute("DELETE FROM views")
+    db.execute("DELETE FROM view_state")
 
 
 def sources(db):
@@ -139,8 +170,56 @@ COMMAND = re.compile(r"<command-name>(.*?)</command-name>.*?(?:<command-args>(.*
 SIDE_A_FEEDBACK = re.compile(r"(?:The user sent you their next request from Side A's island|The user sent you this from Side A):\n\n(.*?)\s*(?:</system-reminder>|\Z)", re.S)
 
 
-def prompt_text(text):
-    """What the user typed: slash commands as `/name args`; Claude Code's own injected notes are dropped."""
+PASTE_OPEN, PASTE_CLOSE = '<pasted_content id="', '</pasted_content id="'
+PASTE_ID = re.compile(r"[A-Za-z0-9]+")
+
+
+def paste_tag(line, prefix):
+    """The id of a line that is exactly one tag: `prefix`, ASCII letters and digits, `">`; else None."""
+    if not line.startswith(prefix) or not line.endswith('">'):
+        return None
+    tag = line[len(prefix):-2]
+    return tag if PASTE_ID.fullmatch(tag) else None
+
+
+def unwrap_pastes(text, truncated=False):
+    """Claude Code (2.1.289 on) logs each paste, so every reply of several lines Side A types, as a whole line
+    `<pasted_content id="d05e">`, what was pasted, and `</pasted_content id="d05e">`. This is SideAProtocol's
+    PastedContent.unwrapped, line for line: only whole tag lines with matching ids go, so a tag quoted in a sentence
+    stays, and so does one inside a paste. `truncated`: the text was cut, so a block still open lost its closing tag."""
+    if PASTE_OPEN not in text:
+        return text
+    lines = text.split("\n")
+    dropped, block, nested = set(), None, 0
+    for index, line in enumerate(lines):
+        opened = paste_tag(line, PASTE_OPEN)
+        if opened is not None:
+            if block is None:
+                block = (index, opened)
+            else:
+                nested += 1
+            continue
+        closed = paste_tag(line, PASTE_CLOSE) if block is not None else None
+        if closed is None:
+            continue
+        if nested:
+            nested -= 1
+        elif closed == block[1]:
+            dropped.update((block[0], index))
+            block = None
+    if truncated and block is not None:
+        dropped.add(block[0])
+        last = len(lines) - 1
+        if last != block[0] and lines[last] and f'{PASTE_CLOSE}{block[1]}">'.startswith(lines[last]):
+            dropped.add(last)
+    return "\n".join(line for index, line in enumerate(lines) if index not in dropped) if dropped else text
+
+
+def prompt_text(text, remote=False):
+    """What the user typed: slash commands as `/name args`, a paste without the tags Claude Code logs around it;
+    Claude Code's own injected notes are dropped. `remote`: a transcript row, which a phone from before this shows as it
+    comes and a later one unwraps once more (SideASessionKit's `shownText`), so text that would still read as a paste
+    after one unwrap goes as it was logged: unwrapped once, by either, it is what was pasted."""
     text = text.strip()
     match = COMMAND.search(text)
     if match:
@@ -150,7 +229,8 @@ def prompt_text(text):
         return match.group(1).strip() if match else ""
     if text.startswith(("<local-command", "<system-reminder>", "Caveat:", "<bash-", "<task-notification>", "[Request interrupted")):
         return ""
-    return text
+    shown = unwrap_pastes(text).strip()
+    return text if remote and PASTE_OPEN in shown else shown
 
 
 def tool_summary(name, value):
@@ -1557,7 +1637,7 @@ def read_claude(rows, entry, line, at, refs_of, sub=False):
         if prompt is not None:
             refs = refs_of()
             images = [refs[n] for n in sorted(refs)]
-            text = prompt_text(text_of(prompt))
+            text = prompt_text(text_of(prompt), remote=True)
             if text or images:
                 rows.add(message_row("user", entry.get("uuid") or "", ts, text, inherited, images=images, src=src))
         return
@@ -1582,7 +1662,7 @@ def read_claude(rows, entry, line, at, refs_of, sub=False):
                     if isinstance(part.get("content"), list) else []
                 results.append((part, [refs[n] for n in range(block, block + len(inner)) if n in refs]))
                 block += len(inner)
-        text = prompt_text(text_of(content))
+        text = prompt_text(text_of(content), remote=True)
         if text or pasted:
             rows.add(message_row("user", uuid, ts, text, inherited, images=pasted, src=src))
         for part, images in results:
@@ -2002,11 +2082,56 @@ def fit_bytes(rows, start, end, budget, newest):
     return keep, start, keep[-1][0] + 1
 
 
-def page(root, session_id, limit=None, before=None, after=None, around=None, agent_id=None, turns=False, max_bytes=None):
+CONTEXT_PROMPTS = 4
+# What the context rows may take of a page without a byte budget.
+CONTEXT_BYTES = 48 << 10
+# The rows a phone folds behind a turn's one line ("Working for 4m"), which context leaves out.
+STEP_ROLES = ("tools", "thinking")
+
+
+def with_context(db, key, rows, end, prompts, budget):
+    """The newest page `rows` (seq, data) with the rows before them that a reader reads, back to the conversation's last
+    `prompts` user rows: prompts, replies and notices, oldest first, without the steps between them. The newest rows of a
+    long turn can be all steps; these say what the turn is for and what came before it. Within `budget` bytes of stored
+    JSON (None: the page as it is and CONTEXT_BYTES more) the page's oldest rows make way, its prompts and replies joining
+    the context, then the context's oldest go. Returns rows, start, context."""
+    start = rows[0][0]
+    held = db.execute("SELECT count(*) FROM views WHERE session=? AND role='user' AND seq>=? AND seq<?", (key, start, end)).fetchone()[0]
+    if held >= prompts or start == 0:
+        return rows, start, []
+    hit = db.execute("SELECT seq FROM views WHERE session=? AND role='user' AND seq<? ORDER BY seq DESC LIMIT 1 OFFSET ?",
+                     (key, start, prompts - held - 1)).fetchone() or \
+        db.execute("SELECT min(seq) FROM views WHERE session=? AND role='user' AND seq<?", (key, start)).fetchone()
+    if hit[0] is None:
+        return rows, start, []
+    context = db.execute("SELECT seq, data FROM views WHERE session=? AND seq>=? AND seq<? AND role NOT IN ('tools', 'thinking') ORDER BY seq",
+                         (key, hit[0], start)).fetchall()
+    spent, size = sum(len(data) for _, data in context), sum(len(data) for _, data in rows)
+    if budget is None:
+        budget = size + CONTEXT_BYTES
+    else:
+        roles = dict(db.execute("SELECT seq, role FROM views WHERE session=? AND seq>=? AND seq<?", (key, start, end)))
+        cut = 0
+        while cut < len(rows) - 1 and spent + size > budget:
+            seq, data = rows[cut]
+            size -= len(data)
+            if roles.get(seq) not in STEP_ROLES:
+                context.append((seq, data))
+                spent += len(data)
+            cut += 1
+        rows = rows[cut:]
+    while len(context) > 1 and spent + size > budget:
+        spent -= len(context.pop(0)[1])
+    return rows, rows[0][0], context
+
+
+def page(root, session_id, limit=None, before=None, after=None, around=None, agent_id=None, turns=False, max_bytes=None, context=None):
     """A page of one conversation as Remote's bridge DTO. Cursors are `<generation>.<seq>.<rev>`: `after`
     returns the rows past it plus, in `replaced`, every row at or before it rewritten since. A cursor from
     an older generation gets the newest page with `reset`. `turns` is for a handoff: only the user and assistant
-    rows, up to HANDOFF_TURNS of the newest, and always the conversation's first prompt."""
+    rows, up to HANDOFF_TURNS of the newest, and always the conversation's first prompt. `context` asks the newest page
+    for the conversation's last `context` prompts (`with_context`); the answer then has `context`, empty when its own
+    rows hold them, and `before` still points before those rows."""
     if before and after:
         raise ValueError("Use one cursor")
     if turns:
@@ -2039,13 +2164,20 @@ def page(root, session_id, limit=None, before=None, after=None, around=None, age
         rows = db.execute("SELECT seq, data FROM views WHERE session=? AND seq>=? AND seq<? ORDER BY seq", (key, start, end)).fetchall()
         if max_bytes and rows:
             rows, start, end = fit_bytes(rows, start, end, max_bytes, newest=not (after and cursor and not reset))
+        prompts = min(context, CONTEXT_PROMPTS) if context and context > 0 and not cursor and not around else 0
+        extra = [] if prompts else None
+        if prompts and rows:
+            rows, start, extra = with_context(db, key, rows, end, prompts, max_bytes)
         messages = [remote_row(seq, data) for seq, data in rows]
         inherited = db.execute("SELECT count(*) FROM views WHERE session=? AND inherited=1 AND seq<?", (key, start)).fetchone()[0] if start else 0
     finally:
         db.close()
-    return {"session_id": session_id, "agent_id": agent_id, "generation": generation, "messages": messages, "replaced": replaced,
-            "before": f"{generation}.{start}.{rev}" if start > 0 else None, "after": f"{generation}.{end - 1}.{rev}",
-            "has_more_after": end < count, "count": count, "inherited_before": inherited, "reset": reset}
+    answer = {"session_id": session_id, "agent_id": agent_id, "generation": generation, "messages": messages, "replaced": replaced,
+              "before": f"{generation}.{start}.{rev}" if start > 0 else None, "after": f"{generation}.{end - 1}.{rev}",
+              "has_more_after": end < count, "count": count, "inherited_before": inherited, "reset": reset}
+    if extra is not None:
+        answer["context"] = [remote_row(seq, data) for seq, data in extra]
+    return answer
 
 
 def handoff_turns(root, session_id, limit):
@@ -2126,10 +2258,10 @@ def whole_text(row, agent, path):
             return "\n\n".join(str(part) for part in summary) if isinstance(summary, list) else str(summary or "")
         return text_of(payload.get("content")).strip()
     if entry.get("type") == "attachment":
-        return prompt_text(text_of(queued_prompt(entry)))
+        return prompt_text(text_of(queued_prompt(entry)), remote=True)
     content = (entry.get("message") or {}).get("content")
     if entry.get("type") == "user":
-        return prompt_text(text_of(content))
+        return prompt_text(text_of(content), remote=True)
     part = content[src[2]] if isinstance(content, list) and len(src) > 2 and src[2] < len(content) else {}
     return (part.get("text") or part.get("thinking") or "") if isinstance(part, dict) else None
 
@@ -2282,7 +2414,7 @@ def tail_facts(lines, plan=None, board=None):
     board is the session's TaskCreate/TaskUpdate tasks from before them, which a tail alone can't rebuild; the plan is
     whichever of the two lists was written last."""
     board = {"items": dict((board or {}).get("items", {})), "pending": dict((board or {}).get("pending", {}))}
-    calls, failures, context, step, mode, turn, compacted, error = [], 0, None, None, None, None, None, None
+    calls, failures, context, step, mode, turn, compacted, error, ended = [], 0, None, None, None, None, None, None, None
     for line in lines:
         try:
             entry = json.loads(line)
@@ -2290,6 +2422,7 @@ def tail_facts(lines, plan=None, board=None):
             continue
         if not isinstance(entry, dict) or entry.get("isSidechain"):
             continue
+        ended = turn_end(entry, ended)
         # Claude Code writes a permission-mode record at each change and stamps every prompt with the mode.
         if entry.get("type") in ("permission-mode", "user") and isinstance(entry.get("permissionMode"), str):
             mode = entry["permissionMode"]
@@ -2339,7 +2472,20 @@ def tail_facts(lines, plan=None, board=None):
                     step, failures, error = "Reading your message", 0, None
             if isinstance(content, str) and prompt_text(content):
                 step, failures, error = "Reading your message", 0, None
-    return calls[-6:], failures, context, step, mode, turn, compacted, error, plan, board
+    return calls[-6:], failures, context, step, mode, turn, compacted, error, plan, board, ended
+
+
+def turn_end(entry, ended):
+    """When the transcript's last turn ended, None while one runs. Claude Code writes turn_duration as a turn ends; a
+    request to the model, a reply, a prompt (a queued one or a background task's notice) or anything else the user
+    side writes means the next has begun. What it writes between turns (a title, an away summary, a compaction's
+    summary) doesn't."""
+    kind = entry.get("type")
+    if kind == "system":
+        return (epoch(entry.get("timestamp")) or ended) if entry.get("subtype") == "turn_duration" else ended
+    if kind in ("assistant", "api-request") or (kind == "user" and not entry.get("isCompactSummary")):
+        return None
+    return None if kind == "queue-operation" and entry.get("operation") == "dequeue" else ended
 
 
 ERROR_TEXT = 600
@@ -2350,6 +2496,63 @@ def part_text(content):
     if isinstance(content, str):
         return content
     return " ".join(part.get("text", "") for part in content or [] if isinstance(part, dict) and isinstance(part.get("text"), str))
+
+
+MODE_REACH = 16 * 1024 * 1024
+MODES = {}
+
+
+def read_before(path, end, markers, fold):
+    """`fold(state, entry)`, from None, over each whole line holding one of `markers` that a transcript recorded before
+    byte `end`, looking back at most MODE_REACH. A transcript only grows, so what an earlier look folded stands for the
+    lines it read, and only the lines after them are read; the bytes it read last tell a rewritten one apart."""
+    key = (str(path), markers)
+    known = MODES.get(key)
+    try:
+        with open(path, "rb") as stream:
+            if known:
+                stream.seek(max(0, known[0] - 64))
+                if stream.read(min(64, known[0])) != known[2]:
+                    known = None
+            done, state = (known[0], known[1]) if known else (max(0, end - MODE_REACH), None)
+            # A first look seeks into the middle of a line.
+            cut = not known and done > 0
+            stream.seek(done)
+            for line in stream:
+                if done >= end:
+                    break
+                done += len(line)
+                if cut:
+                    cut = False
+                    continue
+                if not any(marker in line for marker in markers):
+                    continue
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(entry, dict):
+                    state = fold(state, entry)
+            stream.seek(max(0, done - 64))
+            last = stream.read(min(64, done))
+    except OSError:
+        return None
+    if len(MODES) >= 512:
+        MODES.clear()
+    MODES[key] = (done, state, last)
+    return state
+
+
+def claude_mode(mode, entry):
+    """The permission mode after a Claude transcript entry: one recorded by the session itself, not a subagent's."""
+    if not entry.get("isSidechain") and entry.get("type") in ("permission-mode", "user") and isinstance(entry.get("permissionMode"), str):
+        return entry["permissionMode"]
+    return mode
+
+
+def mode_before(path, end):
+    """The permission mode a Claude transcript last recorded before byte `end`; None when it recorded none there."""
+    return read_before(path, end, (b'"permissionMode"',), claude_mode)
 
 
 def health(path, status):
@@ -2365,13 +2568,18 @@ def health(path, status):
                 lines = stream.read().splitlines()
             # The last read's list carries over while the transcript only grew, so a TodoWrite or task older than the tail
             # still stands; past a gap wider than the tail, a newer list shows from the next TodoWrite.
-            plan, board = known[1][-2:] if known and known[0][0] <= stamp.st_size else (None, None)
+            plan, board = known[1][8:10] if known and known[0][0] <= stamp.st_size else (None, None)
             if len(TAILS) >= 512:
                 TAILS.clear()
-            TAILS[str(path)] = (key, tail_facts(lines, plan, board))
+            facts = tail_facts(lines, plan, board)
+            if facts[4] is None and stamp.st_size > TAIL:
+                # Claude writes a mode line when the mode changes and with each prompt, so a long turn pushes it out of the
+                # tail while it still holds; the newest one before the tail is the mode, never a guess.
+                facts = facts[:4] + (mode_before(path, stamp.st_size - TAIL),) + facts[5:]
+            TAILS[str(path)] = (key, facts)
     except OSError:
         return {}
-    recent, failures, context, step, mode, turn, compacted, error, plan, _ = TAILS[str(path)][1]
+    recent, failures, context, step, mode, turn, compacted, error, plan, _, ended = TAILS[str(path)][1]
     quiet = time.time() - stamp.st_mtime
     repeats = max((recent.count(call) for call in recent), default=0)
     flag = None
@@ -2384,31 +2592,34 @@ def health(path, status):
     elif context and context >= BLOATED_AT:
         flag = {"kind": "bloated", "text": f"Context is {round(context / 1000)}k tokens"}
     return {"activity": step if status == "busy" else None, "context": context, "flag": flag, "mode": mode, "turnID": turn,
-            "compactedAt": compacted, "plan": plan, "lastError": error}
+            "compactedAt": compacted, "plan": plan, "lastError": error, "turnEnded": ended}
 
 
 def process_tree():
-    """Each process's resident memory in MB, its children and its start time, from one ps call; empty when ps fails.
-    The start time tells a process from a later one that reuses its pid, before Side A signals it."""
+    """Each process's resident memory in MB, its children, its start time, its command line and its state, from one ps
+    call; empty when ps fails. The start time tells a process from a later one that reuses its pid, before Side A
+    signals it. The state's first letter is T for one stopped (Control-Z in its terminal) and Z for one that ended
+    and wasn't reaped, which signal 0 still reaches."""
     import subprocess
     try:
-        listing = subprocess.run(["ps", "-axo", "pid=,ppid=,rss=,lstart=,args="], capture_output=True, text=True, timeout=10,
+        listing = subprocess.run(["ps", "-axo", "pid=,ppid=,stat=,rss=,lstart=,args="], capture_output=True, text=True, timeout=10,
                                  env={**os.environ, "LC_ALL": "C"}, check=False).stdout
     except (OSError, subprocess.TimeoutExpired):
-        return {}, {}, {}, {}
-    memory, children, started, args = {}, {}, {}, {}
+        return {}, {}, {}, {}, {}
+    memory, children, started, args, states = {}, {}, {}, {}, {}
     for line in listing.splitlines():
         # lstart is five fields ("Sat Oct 17 10:00:00 2026"), then the command line.
-        parts = line.split(None, 8)
-        if len(parts) >= 8 and all(part.isdigit() for part in parts[:3]):
-            pid, parent, rss = map(int, parts[:3])
+        parts = line.split(None, 9)
+        if len(parts) >= 9 and all(part.isdigit() for part in (parts[0], parts[1], parts[3])):
+            pid, parent, rss = int(parts[0]), int(parts[1]), int(parts[3])
             memory[pid] = rss / 1024
             children.setdefault(parent, []).append(pid)
-            args[pid] = parts[8] if len(parts) > 8 else ""
-            at = start_time(" ".join(parts[3:8]))
+            states[pid] = parts[2]
+            args[pid] = parts[9] if len(parts) > 9 else ""
+            at = start_time(" ".join(parts[4:9]))
             if at is not None:
                 started[pid] = at
-    return memory, children, started, args
+    return memory, children, started, args, states
 
 
 STARTS = {}
@@ -2607,7 +2818,13 @@ def codex_facts(path):
         entries, whole = codex_tail(path)
         if len(CODEX_TAILS) >= 512:
             CODEX_TAILS.clear()
-        known = CODEX_TAILS[str(path)] = (key, codex_status(entries, whole, stamp.st_mtime), codex_health_facts(entries))
+        status = codex_status(entries, whole, stamp.st_mtime)
+        # A long turn pushes its turn_context out of the tail while it still holds, as Claude's mode lines go.
+        context = status.pop("context")
+        if context is None and not whole:
+            context = read_before(path, stamp.st_size - TAIL, CODEX_SETTINGS, codex_context)
+        status["mode"] = codex_mode(context)
+        known = CODEX_TAILS[str(path)] = (key, status, codex_health_facts(entries))
     return known[1], known[2], stamp.st_mtime
 
 
@@ -2632,14 +2849,105 @@ def codex_tail(path):
     return entries, len(data) >= end
 
 
+def codex_context(context, entry):
+    """The settings a Codex thread's next turn runs with, after a rollout entry: a turn_context's, then any change a
+    thread_settings_applied makes. That names the sandbox only by its permission profile, so the old sandbox goes."""
+    payload = entry.get("payload")
+    if not isinstance(payload, dict):
+        return context
+    if entry.get("type") == "turn_context":
+        return payload
+    if entry.get("type") == "event_msg" and payload.get("type") == "thread_settings_applied" and isinstance(payload.get("thread_settings"), dict):
+        return {**{key: value for key, value in (context or {}).items() if key != "sandbox_policy"}, **payload["thread_settings"]}
+    return context
+
+
+CODEX_ASKING = ("untrusted", "on-request", "on-failure")
+# "Approve for me"; guardian_subagent is its old name.
+CODEX_REVIEW_MODELS = ("auto_review", "guardian_subagent")
+CODEX_TEMP_WRITES = ("tmpdir", "slash_tmp")
+
+
+def codex_sandbox(sandbox):
+    """"full", "confined" (reading, or writing the thread's folder, without the network) or None for a rollout's
+    legacy sandbox_policy. Another writable folder or the network lets Codex do more without asking."""
+    kind = sandbox.get("type") if isinstance(sandbox, dict) else sandbox
+    if kind == "danger-full-access":
+        return "full"
+    if kind not in ("read-only", "workspace-write"):
+        return None  # an external sandbox is one Side A can't see
+    if isinstance(sandbox, dict) and (sandbox.get("network_access") not in (None, False) or sandbox.get("writable_roots") not in (None, [])):
+        return None
+    return "confined"
+
+
+def codex_profile(profile, cwd):
+    """codex_sandbox for a rollout's permission_profile, which lists what may be written: confined when that is only
+    the thread's folder and the temporary ones, and the network is restricted."""
+    profile = profile if isinstance(profile, dict) else {"type": profile}
+    if profile.get("type") == "disabled":
+        return "full"
+    files = profile.get("file_system")
+    if profile.get("type") != "managed" or not isinstance(files, dict) or files.get("type") != "restricted" or profile.get("network") != "restricted":
+        return None
+    entries = files.get("entries") or []
+    if not isinstance(entries, list) or not all(isinstance(entry, dict) and codex_reads_or_writes_its_folder(entry, cwd) for entry in entries):
+        return None
+    return "confined"
+
+
+def codex_reads_or_writes_its_folder(entry, cwd):
+    if entry.get("access") in ("read", "none"):
+        return True
+    path = entry.get("path")
+    if entry.get("access") != "write" or not isinstance(path, dict):
+        return False
+    if path.get("type") == "special":
+        return isinstance(path.get("value"), dict) and path["value"].get("kind") in CODEX_TEMP_WRITES
+    return path.get("type") == "path" and isinstance(path.get("path"), str) and isinstance(cwd, str) \
+        and os.path.normpath(path["path"]) == os.path.normpath(cwd)
+
+
+def codex_mode(context):
+    """A Codex thread's permission mode in Side A's names, from codex_context, or None for settings this doesn't know,
+    which keeps Face ID. Never a safer mode than the thread runs in: what lets Codex act without asking the user is
+    named first, over plan (only instructions to the model): no sandbox, never asking, then Codex's reviewer model
+    answering the approvals. Asking the user on request, for untrusted commands or on failure, kept to reading or to
+    the thread's folder, is default or plan. Side A's app server reading (CodexAppServer+Mode.swift) decides the same."""
+    if not context:
+        return None
+    sandboxes = []
+    if context.get("sandbox_policy") is not None:
+        sandboxes.append(codex_sandbox(context["sandbox_policy"]))
+    if context.get("permission_profile") is not None:
+        sandboxes.append(codex_profile(context["permission_profile"], context.get("cwd")))
+    approval, reviewer = context.get("approval_policy"), context.get("approvals_reviewer")
+    if "full" in sandboxes:
+        return "dangerFullAccess"
+    if approval == "never":
+        return "never"
+    if reviewer in CODEX_REVIEW_MODELS:
+        return "auto"
+    if approval not in CODEX_ASKING or reviewer != "user" or not sandboxes or any(kind != "confined" for kind in sandboxes):
+        return None
+    collaboration = context.get("collaboration_mode")
+    mode = "default" if collaboration is None else collaboration.get("mode") if isinstance(collaboration, dict) else None
+    return mode if mode in ("default", "plan") else None
+
+
+CODEX_SETTINGS = (b'"turn_context"', b'"thread_settings_applied"')
+
+
 def codex_status(entries, whole, mtime):
-    """busy, idle, waiting or unknown from a rollout's tail, with since, the open question and the pending call."""
-    turn, since, outputs, calls, policy, model, prompt = None, None, set(), [], None, None, None
+    """busy, idle, waiting or unknown from a rollout's tail, with since, the open question, the pending call and the
+    settings the tail says the thread's next turn runs with (codex_context)."""
+    turn, since, outputs, calls, policy, model, prompt, context = None, None, set(), [], None, None, None, None
     for entry in entries:
         payload = entry.get("payload") or {}
         kind = payload.get("type")
         if entry.get("type") == "event_msg" and kind == "user_message":
             prompt = epoch(entry.get("timestamp")) or prompt
+        context = codex_context(context, entry)
         if entry.get("type") == "turn_context":
             policy, model = payload.get("approval_policy", policy), payload.get("model") or model
         elif kind == "task_started":
@@ -2652,14 +2960,16 @@ def codex_status(entries, whole, mtime):
             outputs.add(payload.get("call_id"))
     if turn is None:
         # No turn event in reach: an empty rollout is idle, a long one we can't place is unknown, never idle.
-        return {"status": "idle" if whole else "unknown", "since": mtime, "waitingFor": None, "pending_call": None, "model": model, "prompt": prompt}
+        return {"status": "idle" if whole else "unknown", "since": mtime, "waitingFor": None, "pending_call": None, "model": model, "prompt": prompt,
+                "context": context}
     status, waiting, pending = turn, None, None
     open_calls = [call for call in calls if call[0] not in outputs]
     if turn == "busy" and any(name.startswith("request_user_input") for _, name, _ in open_calls):
         status, waiting = "waiting", "question"
     elif turn == "busy" and open_calls and calls[-1][0] not in outputs and policy not in (None, "never"):
         pending = {"name": calls[-1][1], "since": calls[-1][2]}
-    return {"status": status, "since": since or mtime, "waitingFor": waiting, "pending_call": pending, "model": model, "prompt": prompt}
+    return {"status": status, "since": since or mtime, "waitingFor": waiting, "pending_call": pending, "model": model, "prompt": prompt,
+            "context": context}
 
 
 def codex_health(entries, status, quiet):
@@ -2789,7 +3099,7 @@ def live_codex(root, memory, children, started, ports, parents, args, db):
                      "cwd": meta.get("cwd") or info["cwd"], "status": status["status"], "waitingFor": status["waitingFor"],
                      "since": status["since"], "kind": None, **resources(pid, memory, children, started, ports),
                      "started": started.get(pid), "model": status["model"] or (row[1] if row else None), "subagents": subagents,
-                     "pending_call": status["pending_call"], "promptAt": status["prompt"], "path": main})
+                     "pending_call": status["pending_call"], "promptAt": status["prompt"], "mode": status["mode"], "path": main})
     return rows
 
 
@@ -2927,12 +3237,13 @@ def live(root):
     sessions = []
     memory, children, started, *rest = process_tree()
     args = rest[0] if rest else {}
+    states = rest[1] if len(rest) > 1 else {}
     parents = {child: parent for parent, kids in children.items() for child in kids}
     ports = listening() if memory else {}
     panes = tmux_panes(root) if memory else {}
     db = connect(root)
     try:
-        sessions += live_claude(root, db, memory, children, started, ports)
+        sessions += live_claude(root, db, memory, children, started, ports, states)
         prune_settings(root, {session["id"] for session in sessions})
         for row in live_codex(root, memory, children, started, ports, parents, args, db) if args else []:
             row.pop("path")
@@ -2946,16 +3257,22 @@ def live(root):
     return {"sessions": sessions}
 
 
-def live_claude(root, db, memory, children, started, ports):
-    """live's rows for running Claude Code sessions, from its registry."""
+def live_claude(root, db, memory, children, started, ports, states=None):
+    """live's rows for running Claude Code sessions, from its registry, put right where the process or the transcript
+    shows the record is behind."""
     sessions = []
     for data, pid in running_claude():
         if data.get("cwd") == str(root):
             continue  # Side A's own window priming
+        state = (states or {}).get(pid, "")
+        if state[:1] == "Z":
+            continue
         row = db.execute("SELECT title, cost, pr_url FROM sessions WHERE id=?", (data.get("sessionId"),)).fetchone()
         status = data.get("status") or "idle"
+        since = epoch(data.get("statusUpdatedAt") or 0)
         path = claude_transcript(data.get("sessionId"))
         found = health(path, status) if path else {}
+        ended = found.pop("turnEnded", None)
         if path and not found.get("turnID"):
             # A turn longer than the tail started earlier: its prompt is the newest user row the viewer cached.
             newest = db.execute("SELECT data FROM views WHERE session=? AND role='user' ORDER BY seq DESC LIMIT 1",
@@ -2963,12 +3280,61 @@ def live_claude(root, db, memory, children, started, ports):
             found["turnID"] = json.loads(newest[0]).get("uuid") if newest else None
         with contextlib.suppress(OSError):
             found.update(claude_settings(root, data.get("sessionId"), found.get("mode"), os.path.getmtime(path) if path else 0))
+        actual = claude_status(status, state, since, ended, found.get("backgroundTasks"), path)
+        if actual != status:
+            again = health(path, actual) if path else {}
+            found["activity"], found["flag"] = again.get("activity"), again.get("flag")
+            since = ended if actual == "idle" else since
+            status = actual
         sessions.append({"agent": "claude", "cost": row[1] if row else None, **found, "pid": pid, "id": data.get("sessionId"), "name": data.get("name"),
                          "title": row[0] if row else None, "prUrl": row[2] if row else None, "cwd": data.get("cwd"), "status": status,
-                         "waitingFor": data.get("waitingFor"), "since": epoch(data.get("statusUpdatedAt") or 0),
+                         "waitingFor": data.get("waitingFor"), "since": since,
                          "kind": data.get("kind"), **resources(pid, memory, children, started, ports),
                          "started": started.get(pid)})
     return sessions
+
+
+def claude_status(status, state, since, ended, tasks, path):
+    """The registry's status unless the process or the transcript proves it wrong. A stopped process (Control-Z) does
+    nothing until it's resumed, and isn't idle either: what's typed would reach the shell it was stopped from. "busy"
+    outlives the turn that set it while a background subagent runs, and Claude Code has left it for days after
+    everything ended. So a turn end newer than "busy", with no subagent the last Stop left running and none writing
+    since, is idle; a turn still going, however long, stays busy."""
+    if state[:1] in ("T", "t"):
+        return "stopped"
+    if status != "busy" or ended is None or (since or 0) > ended:
+        return status
+    if any(isinstance(task, dict) and task.get("status") == "running" and task.get("type") not in ("shell", "monitor") for task in tasks or []):
+        return status
+    return status if subagent_working(path, ended) else "idle"
+
+
+def subagent_working(path, since):
+    """Whether a subagent of the session at transcript `path` wrote after `since` and its own transcript hasn't ended
+    with its final reply."""
+    folder = path.parent / path.stem / "subagents"
+    try:
+        recent = [entry.path for entry in os.scandir(folder) if entry.name.endswith(".jsonl") and entry.stat().st_mtime > since]
+    except OSError:
+        return False
+    return any(not replied(transcript) for transcript in recent)
+
+
+def replied(path):
+    """Whether a transcript's last turn ended in the agent's final reply rather than mid-step."""
+    try:
+        with open(path, "rb") as stream:
+            stream.seek(max(0, os.path.getsize(path) - 65536))
+            lines = stream.read().splitlines()
+    except OSError:
+        return False
+    for line in reversed(lines):
+        entry = parse(line)
+        if not isinstance(entry, dict) or entry.get("type") not in ("user", "assistant"):
+            continue
+        message = entry.get("message") if isinstance(entry.get("message"), dict) else {}
+        return entry["type"] == "assistant" and message.get("stop_reason") == "end_turn"
+    return False
 
 
 TURN_NOTE = "Edits made with Claude's file tools; shell changes aren't shown."

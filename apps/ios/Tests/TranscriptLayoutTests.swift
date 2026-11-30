@@ -208,7 +208,7 @@ final class FormattingTests: XCTestCase {
     func testAgeIsQuietWhileFresh() {
         let now = Date()
         XCTAssertNil(Formatting.age(of: now.addingTimeInterval(-30), now: now))
-        XCTAssertEqual(Formatting.age(of: now.addingTimeInterval(-240), now: now), "Updated 4 min ago")
+        XCTAssertEqual(Formatting.age(of: now.addingTimeInterval(-240), now: now), "Updated 4m ago")
     }
 }
 

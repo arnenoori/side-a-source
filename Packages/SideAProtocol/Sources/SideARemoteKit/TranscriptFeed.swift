@@ -3,7 +3,8 @@ import SideAProtocol
 
 public struct TranscriptWindow: Sendable, Equatable {
     public var generation: String
-    /// Contiguous by seq.
+    /// Ascending seq, contiguous but for the steps an opening page left out between its context rows
+    /// (`TranscriptPage.context`): there seq jumps, until `TranscriptFeed.loadSteps` pages them in.
     public var messages: [TranscriptMessage]
     public var hasEarlier: Bool
     public var repairing: Bool
@@ -42,14 +43,26 @@ public actor TranscriptFeed {
     private var stale: Cursor?
     private var reload: Task<Void, Never>?
     private let reloadWait: Duration
+    private let opening: Int
+    private var reaching: Task<Void, Never>?
+    /// How many of `window.messages` come before its contiguous rows: an opening page's context, with steps left out
+    /// between them. `before` points before the contiguous rows, so paging back from it fills those gaps first.
+    private var head = 0
+    /// The page installed had context: the Mac reached back for the prompts itself.
+    private var answered = false
+    private var filling: Task<Void, Error>?
 
-    init(sessionID: SessionKey, reloadWait: Duration = .milliseconds(500), fetch: @escaping Fetch,
+    /// `opening`: how many of the user's messages a window reaches back for once it is loaded (`openingPrompts`).
+    init(sessionID: SessionKey, reloadWait: Duration = .milliseconds(500), opening: Int = TranscriptFeed.openingPrompts, fetch: @escaping Fetch,
          subscribe: @escaping @Sendable (SessionKey, Cursor?) async -> Void, unsubscribe: @escaping @Sendable (SessionKey) async -> Void) {
-        self.sessionID = sessionID; self.reloadWait = reloadWait; self.fetch = fetch; self.subscribe = subscribe; self.unsubscribe = unsubscribe
+        self.sessionID = sessionID; self.reloadWait = reloadWait; self.opening = opening; self.fetch = fetch; self.subscribe = subscribe
+        self.unsubscribe = unsubscribe
     }
 
     /// The highest contiguous seq held; -1 before anything is.
     public var last: Int { window.messages.last?.seq ?? -1 }
+    /// The lowest of the contiguous rows.
+    private var first: Int? { head < window.messages.count ? window.messages[head].seq : nil }
     var loaded: Bool { !window.generation.isEmpty && !reloading }
 
     /// Rows saved from an earlier open, shown at once and brought up to date by `loadLatest` from their cursor. Nothing
@@ -58,16 +71,28 @@ public actor TranscriptFeed {
         guard window.messages.isEmpty, !saved.messages.isEmpty, let after = saved.after, !saved.generation.isEmpty else { return }
         window = saved
         window.repairing = false
+        head = Self.contiguousStart(saved.messages)
         before = saved.before
         cursor = after
+    }
+
+    /// Where the last run of consecutive seqs starts in `messages`.
+    static func contiguousStart(_ messages: [TranscriptMessage]) -> Int {
+        var start = max(messages.count - 1, 0)
+        while start > 0, messages[start - 1].seq == messages[start].seq - 1 { start -= 1 }
+        return start
     }
 
     /// The newest page, or, when rows are already held, only what came after them: the rows on screen are kept as they are
     /// (same ids, same order) and the new ones join their end, so a reconnect or a reopen never rebuilds what is shown.
     public func loadLatest() async throws {
         let resumed = try await resume()
-        if let page = resumed.page { return await install(page) }
-        if !resumed.done { await install(try await fetch(.latest)) }
+        if let page = resumed.page {
+            await install(page)
+        } else if !resumed.done {
+            await install(try await fetch(opening > 0 ? .opening(prompts: opening) : .latest))
+        }
+        reachBack()
     }
 
     static let resumePages = 40
@@ -96,8 +121,12 @@ public actor TranscriptFeed {
     }
 
     private func install(_ page: TranscriptPage) async {
-        window = TranscriptWindow(generation: page.generation, messages: page.messages, hasEarlier: page.before != nil)
+        let context = (page.context ?? []).filter { $0.seq < page.messages.first?.seq ?? .max }
+        window = TranscriptWindow(generation: page.generation, messages: context + page.messages)
+        head = page.messages.isEmpty ? 0 : context.count
+        answered = page.context != nil
         before = page.before
+        window.hasEarlier = hasEarlier
         cursor = page.after
         stale = nil
         reloading = false
@@ -106,6 +135,14 @@ public actor TranscriptFeed {
     }
 
     public func loadEarlier() async throws {
+        // Asked while the window is still reaching back: those pages come first, and this one goes on from them.
+        if let reaching { await reaching.value }
+        if head > 0, let top = window.messages.first?.seq {
+            // The reader asked for rows above the context: the steps between come first, and the page that brings the last
+            // of them may hold some.
+            try await loadSteps(through: top)
+            guard head == 0, (window.messages.first?.seq ?? 0) >= top else { return }
+        }
         guard let before, loaded else { return }
         let page: TranscriptPage
         do { page = try await fetch(.before(before)) } catch let failure as RemoteFailure where failure.status == 410 { return await reset() }
@@ -113,15 +150,54 @@ public actor TranscriptFeed {
         let first = window.messages.first?.seq ?? Int.max
         window.messages.insert(contentsOf: page.messages.filter { $0.seq < first }, at: 0)
         self.before = page.before
-        window.hasEarlier = page.before != nil
+        window.hasEarlier = hasEarlier
         publish()
     }
+
+    /// The steps an opening page left out between its context rows, as when the reader opens a turn's steps: paged in from
+    /// `before`, newest first, until the contiguous rows reach `seq` (the start of the gap opened) or the context's start.
+    public func loadSteps(through seq: Int = 0) async throws {
+        if let reaching { await reaching.value }
+        if let filling { try await filling.value }
+        guard head > 0, let first, first > seq else { return }
+        let task = Task { try await self.fill(through: seq) }
+        filling = task
+        defer { if filling == task { filling = nil } }
+        try await task.value
+    }
+
+    /// Pages one fill takes at most, each cut at the Mac's page budget (96 KiB): a gap spans at most the last two turns.
+    static let stepPages = 50
+
+    private func fill(through seq: Int) async throws {
+        let generation = window.generation
+        for _ in 0..<Self.stepPages {
+            guard head > 0, let from = before, let first, first > seq, loaded, !closed, window.generation == generation else { return }
+            let page: TranscriptPage
+            do { page = try await fetch(.before(from)) } catch let failure as RemoteFailure where failure.status == 410 { return await reset() }
+            guard page.generation == window.generation, !page.reset else { return await reset() }
+            guard before == from else { return }
+            let earlier = page.messages.filter { $0.seq < first }
+            guard let low = earlier.first?.seq else { return }
+            let kept = window.messages[..<head].filter { $0.seq < low }
+            window.messages = kept + earlier + window.messages[head...]
+            head = kept.count
+            before = page.before
+            window.hasEarlier = hasEarlier
+            publish()
+        }
+    }
+
+    /// Rows before the first held: above a context, only when it doesn't start the conversation.
+    private var hasEarlier: Bool { head > 0 ? (window.messages.first?.seq ?? 0) > 0 : before != nil }
 
     /// Unsubscribes; the engine forgets this feed.
     public func close() async {
         closed = true
         repair?.cancel()
         reload?.cancel()
+        reaching?.cancel()
+        filling?.cancel()
         for watcher in watchers.values { watcher.finish() }
         watchers = [:]
         await unsubscribe(sessionID)
@@ -143,8 +219,11 @@ public actor TranscriptFeed {
 
     private func drop(_ watcher: UUID) { watchers[watcher] = nil }
 
-    /// Waits for a repair in progress, for tests and callers that need a settled window.
-    public func settled() async { await repair?.value }
+    /// Waits for a repair or a reach back in progress, for tests and callers that need a settled window.
+    public func settled() async {
+        await repair?.value
+        await reaching?.value
+    }
 
     /// A `transcript.*` event for this session.
     func receive(_ event: ServerEvent) async {
@@ -268,15 +347,70 @@ public actor TranscriptFeed {
         for message in messages.sorted(by: { $0.seq < $1.seq }) {
             if message.seq == last + 1 || window.messages.isEmpty {
                 window.messages.append(message)
-            } else if let first = window.messages.first?.seq, message.seq >= first, message.seq <= last {
-                window.messages[message.seq - first] = message
+            } else {
+                replaceHeld([message])
             }
         }
     }
 
     private func replaceHeld(_ messages: [TranscriptMessage]) {
-        guard let first = window.messages.first?.seq else { return }
-        for message in messages where message.seq >= first && message.seq <= last { window.messages[message.seq - first] = message }
+        guard let first else { return }
+        for message in messages {
+            if message.seq >= first && message.seq <= last {
+                window.messages[head + message.seq - first] = message
+            } else if let index = window.messages[..<head].firstIndex(where: { $0.seq == message.seq }) {
+                window.messages[index] = message
+            }
+        }
+    }
+
+    /// The user's messages an opened window reaches back for. The newest page of a long turn can be all steps, which fold
+    /// behind one line ("Working for 4m") and leave the screen nearly empty; with the last two prompts the reader sees what
+    /// the turn is doing and the exchange before it.
+    public static let openingPrompts = 2
+    /// Pages past the newest that the window takes for them at most: each is cut at the Mac's page budget (96 KiB).
+    static let openingPages = 3
+
+    private var prompts: Int { window.messages.filter { $0.role == .user }.count }
+
+    /// For a Mac without `transcript.context`.
+    private func reachBack() {
+        reaching?.cancel()
+        reaching = nil
+        guard opening > 0, !closed, loaded, !answered, head == 0, let from = before, prompts < opening else { return }
+        reaching = Task { await self.reach(from) }
+    }
+
+    /// The earlier pages, shown in one go once they are all in: the rows on screen stay as they are and the earlier ones
+    /// join above them, so the reader's place at the end holds.
+    private func reach(_ from: Cursor) async {
+        let generation = window.generation
+        var rows: [TranscriptMessage] = []
+        var next: Cursor? = from
+        var held = prompts
+        for _ in 0..<Self.openingPages {
+            guard let cursor = next, held < opening, !Task.isCancelled else { break }
+            let page: TranscriptPage
+            do {
+                page = try await fetch(.before(cursor))
+            } catch {
+                // The pages already in still show; the earlier-messages pill fetches the rest when asked.
+                break
+            }
+            guard page.generation == generation, !page.reset else { return }
+            rows = page.messages + rows
+            held += page.messages.filter { $0.role == .user }.count
+            next = page.before
+        }
+        // A reset or a reload since, or a page the reader asked for, moved the window's start.
+        guard !Task.isCancelled, loaded, window.generation == generation, before == from else { return }
+        let first = window.messages.first?.seq ?? Int.max
+        let earlier = rows.filter { $0.seq < first }
+        guard !earlier.isEmpty else { return }
+        window.messages.insert(contentsOf: earlier, at: 0)
+        before = next
+        window.hasEarlier = hasEarlier
+        publish()
     }
 
     private func publish() {

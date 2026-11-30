@@ -74,7 +74,7 @@ extension TranscriptItem {
     /// Work the agent did, as against something it or the user said.
     public var isStep: Bool {
         switch self {
-        case .tool, .subagent, .thinking, .group, .diff, .file, .images: true
+        case .tool, .subagent, .thinking, .group, .diff, .file, .images, .unloaded: true
         default: false
         }
     }

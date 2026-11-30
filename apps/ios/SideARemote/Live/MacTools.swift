@@ -595,7 +595,7 @@ final class MacTools {
 
     func setSwapAt(_ percent: Int) async throws {
         if isDemo { autopilot = autopilot?.changing(swapAt: percent); return }
-        let confirm = try await faceID(.rotation, subject: ConfirmMessage.subject(swapAt: percent), reason: "Move at \(percent)%")
+        let confirm = try await faceID(.rotation, subject: ConfirmMessage.subject(swapAt: percent), reason: "Move at \(Remaining.text(Remaining.left(usedThreshold: percent)))")
         autopilot = try await signed { try await client().setSwapAt(percent, confirm: confirm) }
     }
 

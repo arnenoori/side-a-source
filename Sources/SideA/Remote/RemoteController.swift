@@ -86,7 +86,7 @@ final class RemoteController {
     var available: Bool { fixed != nil || (Bundle.main.bundleURL.pathExtension == "app" && store?.isDemo == false) }
 
     var mac: MacInfo {
-        MacInfo(id: Self.macID, name: Self.harness("SIDEA_HARNESS_NAME") ?? Self.macName(Host.current().localizedName ?? "Mac", release: AppCopies.isRelease), os: .macos)
+        MacInfo(id: Self.macID, name: Self.harness("SIDEA_HARNESS_NAME") ?? Self.macName(MacNames.computer ?? "Mac", release: AppCopies.isRelease), os: .macos)
     }
 
     nonisolated static func macName(_ name: String, release: Bool) -> String { release ? name : name + " Dev" }
@@ -416,7 +416,7 @@ final class RemoteController {
         let addresses = fixed ?? boundTailnet + boundLAN
         var names = Set<String>()
         if let name = tailscale?.dnsName { names.insert(name) }
-        if lanOn, let local = Host.current().name, local.hasSuffix(".local") { names.insert(local) }
+        if lanOn, let local = MacNames.local { names.insert(local) }
         if tunnel != nil { names.insert(Self.relayHost) }
         server.serve(addresses: addresses, port: port, names: names)
     }
@@ -647,10 +647,10 @@ final class RemoteController {
     #endif
 
     static let capabilities: Set<Capability> = [.gzip, .repliesEcho, .confirmSigned, .confirmActions, .events, .answersQuestions, .answersPlans, .answersMode, .replyFollowUp, .replyNote, .interrupt, .images, .diffs,
-                                                .uploads, .setup, .options, .push, .transcriptStream, .ports, .interruptNextStep,
+                                                .uploads, .setup, .options, .push, .transcriptStream, .transcriptContext, .ports, .interruptNextStep,
                                                 .quit, .mac, .history, .search, .cleanup, .incidents, .autopilot, .autopilotToggle, .autopilotAnswers, .autopilotContinues, .repliesQueue, .files, .fileRead,
                                                 .accountsUse, .worth, .rotation, .repliesDropped, .repliesReceipts, .transcribe,
-                                                .repliesSeen, .repliesPromote, .interruptResend, .screen, .pullRequests, .snooze, .failures]
+                                                .repliesSeen, .repliesPromote, .interruptResend, .screen, .pullRequests, .snooze, .failures, .ping]
 
     func noteCapabilities(_ device: String, _ capabilities: Set<Capability>) {
         let rotation = capabilities.contains(.rotation), groups = capabilities.contains(.readyGroups)

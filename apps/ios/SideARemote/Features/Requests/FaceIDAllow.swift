@@ -36,6 +36,7 @@ enum FaceIDAllow {
     static func allow(_ request: RemoteRequest, on model: AppModel) async -> Bool {
         switch await ask(for: request, on: model) {
         case .granted(let confirm):
+            DecisionHaptics.answered(.allow(confirmDestructive: true))
             model.requests.answer(request.id, .allow(confirmDestructive: true), confirm: confirm)
             return true
         case .cancelled: return true

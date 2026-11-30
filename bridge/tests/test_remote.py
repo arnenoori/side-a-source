@@ -66,6 +66,22 @@ def response(payload, at='2026-10-09T10:00:01Z'):
     return {'type': 'response_item', 'timestamp': at, 'payload': payload}
 
 
+def codex_paths(*writes, cwd='/code/api'):
+    """A permission_profile's entries as Codex 0.169.1 writes them: the whole disk readable, then what may be written."""
+    special = lambda kind, access: {'path': {'type': 'special', 'value': {'kind': kind}}, 'access': access}
+    return [special('root', 'read'), {'path': {'type': 'path', 'path': cwd + '/.git'}, 'access': 'read', 'missing_path_behavior': 'skip'},
+            *[special(path[1:], 'write') if path.startswith(':') else {'path': {'type': 'path', 'path': path}, 'access': 'write'} for path in writes]]
+
+
+def codex_profile(entries, network='restricted'):
+    return {'type': 'managed', 'file_system': {'type': 'restricted', 'entries': entries}, 'network': network}
+
+
+CODEX_READ_ONLY_PROFILE = codex_profile(codex_paths())
+CODEX_WORKSPACE_PROFILE = codex_profile(codex_paths('/code/api', ':slash_tmp', ':tmpdir'))
+CODEX_WORKSPACE = {'type': 'workspace-write', 'network_access': False, 'exclude_tmpdir_env_var': False, 'exclude_slash_tmp': False}
+
+
 class RemoteTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -398,7 +414,7 @@ class RemoteTests(unittest.TestCase):
         self.assertGreater(db.execute('SELECT count(*) FROM views').fetchone()[0], 0)
         db.close()
         db = sessions.connect(self.root)
-        self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], sessions.VERSION)
+        self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], sessions.TAGGED)
         self.assertEqual((db.execute('SELECT count(*) FROM msgs').fetchone()[0], db.execute('SELECT count(*) FROM views').fetchone()[0]), (indexed, 0))
         db.close()
         self.assertEqual([s['id'] for s in sessions.search(self.root, 'okapi')['sessions']], ['s'])
@@ -419,7 +435,7 @@ class RemoteTests(unittest.TestCase):
         indexed = db.execute('SELECT count(*) FROM msgs').fetchone()[0]
         db.close()
         db = sessions.connect(self.root)
-        self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], sessions.VERSION)
+        self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], sessions.TAGGED)
         self.assertEqual((db.execute('SELECT count(*) FROM msgs').fetchone()[0], db.execute('SELECT count(*) FROM views').fetchone()[0]), (indexed, 0))
         db.close()
         self.assertEqual([s['id'] for s in sessions.search(self.root, 'ibis')['sessions']], ['parent'])
@@ -458,7 +474,7 @@ class RemoteTests(unittest.TestCase):
         indexed = db.execute('SELECT count(*) FROM msgs').fetchone()[0]
         db.close()
         db = sessions.connect(self.root)
-        self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], sessions.VERSION)
+        self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], sessions.TAGGED)
         self.assertIn('rev', {row[1] for row in db.execute('PRAGMA table_info(views)')})
         self.assertEqual((db.execute('SELECT count(*) FROM msgs').fetchone()[0], db.execute('SELECT count(*) FROM views').fetchone()[0]), (indexed, 0))
         db.close()
@@ -608,6 +624,126 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual((live()[0]['status'], live()[0]['since']), ('idle', 1791560100.0))
         self.rollout('thread-1', [response({'type': 'reasoning', 'summary': [], 'text': 'z' * 5000})] * 1000)
         self.assertEqual(live()[0]['status'], 'unknown')
+        self.assertIsNone(live()[0]['mode'])
+
+    def test_live_codex_reports_the_mode_its_next_turn_runs_in(self):
+        main = self.rollout('thread-1', [])
+        tree = ({100: 1.0}, {}, {100: 1791559000}, {100: 'codex'})
+        managed = CODEX_WORKSPACE_PROFILE
+        def context(**changes):
+            return {'type': 'turn_context', 'timestamp': '2026-10-09T10:00:01Z',
+                    'payload': {'model': 'gpt-5.5', 'cwd': '/code/api', 'approval_policy': 'on-request', 'sandbox_policy': {'type': 'workspace-write'},
+                                'approvals_reviewer': 'user', 'collaboration_mode': {'mode': 'default'}, 'permission_profile': managed, **changes}}
+        def applied(**changes):
+            return {'type': 'event_msg', 'timestamp': '2026-10-09T10:00:03Z', 'payload': {'type': 'thread_settings_applied', 'thread_settings': {
+                'model': 'gpt-5.5', 'cwd': '/code/api', 'approval_policy': 'on-request', 'approvals_reviewer': 'user',
+                'collaboration_mode': {'mode': 'default'}, 'permission_profile': managed, **changes}}}
+        started = {'type': 'event_msg', 'timestamp': '2026-10-09T10:00:02Z', 'payload': {'type': 'task_started', 'turn_id': 't1'}}
+        def mode(*entries, **changes):
+            self.rollout('thread-1', list(entries) or [context(**changes), started])
+            with patch.object(sessions, 'process_tree', return_value=tree), patch.object(sessions, 'listening', return_value={}), \
+                    patch.object(sessions, 'tmux_panes', return_value={}), \
+                    patch.object(sessions, 'codex_open', return_value={100: {'rollouts': [str(main)], 'cwd': '/code/api'}}):
+                return sessions.live(self.root)['sessions'][0]['mode']
+        self.assertEqual(mode(), 'default')
+        self.assertEqual(mode(sandbox_policy={'type': 'read-only'}, approval_policy='untrusted'), 'default')
+        self.assertEqual(mode(collaboration_mode={'mode': 'plan'}), 'plan')
+        # Anything that acts without the user's say, whatever else the turn says.
+        self.assertEqual(mode(sandbox_policy={'type': 'danger-full-access'}, collaboration_mode={'mode': 'plan'}), 'dangerFullAccess')
+        self.assertEqual(mode(permission_profile={'type': 'disabled'}), 'dangerFullAccess')
+        self.assertEqual(mode(approval_policy='never', sandbox_policy={'type': 'read-only'}), 'never')
+        self.assertEqual(mode(approvals_reviewer='auto_review'), 'auto')
+        # What this doesn't know isn't called safe.
+        for unknown in ({'approval_policy': {'granular': {}}}, {'sandbox_policy': {'type': 'external-sandbox'}}, {'approvals_reviewer': 'guardian'},
+                        {'permission_profile': {'type': 'managed', 'file_system': {'type': 'unrestricted'}}}, {'approval_policy': None}):
+            self.assertIsNone(mode(**unknown), unknown)
+        # A change made since the turn began is what the next one, and so a reply, runs with; it names no sandbox.
+        self.assertEqual(mode(context(), started, applied(approval_policy='never')), 'never')
+        self.assertEqual(mode(context(), started, applied(permission_profile={'type': 'disabled'})), 'dangerFullAccess')
+        self.assertEqual(mode(context(sandbox_policy={'type': 'danger-full-access'}, permission_profile={'type': 'disabled'}), started, applied()), 'default')
+        self.assertEqual(mode(started, applied()), 'default')
+        # A long turn pushes its settings out of the tail; they are found before it, and further back than MODE_REACH are not.
+        long = [response({'type': 'reasoning', 'summary': [], 'text': 'z' * 5000})] * 1000
+        self.assertEqual(mode(context(collaboration_mode={'mode': 'plan'}), started, *long), 'plan')
+        with patch.object(sessions, 'MODE_REACH', 1024):
+            sessions.MODES.clear()
+            self.assertIsNone(mode(context(), started, *long))
+
+    def test_codex_mode_never_names_a_safer_mode_than_the_thread_runs_in(self):
+        # The same decisions as CodexModeTests.swift makes from the app server, on rollouts as Codex 0.169.1 writes them.
+        gone = object()
+        def turn(**changes):
+            payload = {'cwd': '/code/api', 'approval_policy': 'on-request', 'approvals_reviewer': 'user', 'sandbox_policy': CODEX_WORKSPACE,
+                       'permission_profile': CODEX_WORKSPACE_PROFILE, 'collaboration_mode': {'mode': 'default'}, **changes}
+            return {'type': 'turn_context', 'payload': {key: value for key, value in payload.items() if value is not gone}}
+        read_only = {'sandbox_policy': {'type': 'read-only'}, 'permission_profile': CODEX_READ_ONLY_PROFILE}
+        full = {'approval_policy': 'never', 'sandbox_policy': {'type': 'danger-full-access'}, 'permission_profile': {'type': 'disabled'}}
+        plan = {'collaboration_mode': {'mode': 'plan'}}
+        writes = lambda *paths, **profile: {'permission_profile': codex_profile(codex_paths(*paths), **profile)}
+        table = [
+            # Codex's /permissions presets.
+            ('Read Only', read_only, 'default'),
+            ('Ask for approval', {}, 'default'),
+            ('Approve for me', {'approvals_reviewer': 'auto_review'}, 'auto'),
+            ('Full Access', full, 'dangerFullAccess'),
+            # Plan only when nothing lets the thread act unasked.
+            ('plan, asking', plan, 'plan'),
+            ('plan, read only', {**read_only, **plan}, 'plan'),
+            ('plan, full access', {**full, **plan}, 'dangerFullAccess'),
+            ('plan, never asking', {'approval_policy': 'never', **plan}, 'never'),
+            ('plan, approve for me', {'approvals_reviewer': 'auto_review', **plan}, 'auto'),
+            # A raise, whatever else is set.
+            ('never asking, in the workspace', {'approval_policy': 'never'}, 'never'),
+            ('never asking, read only', {'approval_policy': 'never', **read_only}, 'never'),
+            ('full access, asking', {**full, 'approval_policy': 'on-request'}, 'dangerFullAccess'),
+            ('full access, approve for me', {**full, 'approvals_reviewer': 'auto_review'}, 'dangerFullAccess'),
+            ('no sandbox, named only by the profile', {'sandbox_policy': gone, 'permission_profile': {'type': 'disabled'}}, 'dangerFullAccess'),
+            ('never asking, approve for me', {'approval_policy': 'never', 'approvals_reviewer': 'auto_review'}, 'never'),
+            ('never asking, an external sandbox', {'approval_policy': 'never', 'sandbox_policy': {'type': 'external-sandbox'}, 'permission_profile': gone}, 'never'),
+            ("the reviewer's old name", {'approvals_reviewer': 'guardian_subagent'}, 'auto'),
+            ('approve for me, the whole disk writable', {'approvals_reviewer': 'auto_review', **writes(':root')}, 'auto'),
+            ('approve for me, no approval policy', {'approvals_reviewer': 'auto_review', 'approval_policy': gone}, 'auto'),
+            # Asking the user, kept to the thread's folder.
+            ('untrusted commands', {'approval_policy': 'untrusted'}, 'default'),
+            ('on failure, from an older Codex', {'approval_policy': 'on-failure'}, 'default'),
+            ('no permission profile from an older Codex', {'permission_profile': gone}, 'default'),
+            ('only the profile, as thread_settings_applied leaves it', {'sandbox_policy': gone}, 'default'),
+            ('no collaboration mode from an older Codex', {'collaboration_mode': gone}, 'default'),
+            ('a folder in it taken away', {'permission_profile': codex_profile(
+                [*CODEX_WORKSPACE_PROFILE['file_system']['entries'], {'path': {'type': 'path', 'path': '/code/api/secrets'}, 'access': 'none'}])}, 'default'),
+            # Anything else is unknown, which keeps Face ID.
+            ('granular approvals', {'approval_policy': {'granular': {'sandbox_approval': True, 'rules': True, 'mcp_elicitations': False}}}, None),
+            ('no approval policy', {'approval_policy': gone}, None),
+            ("an approval policy Side A doesn't know", {'approval_policy': 'sometimes'}, None),
+            ('no reviewer', {'approvals_reviewer': gone}, None),
+            ("a reviewer Side A doesn't know", {'approvals_reviewer': 'team_lead'}, None),
+            ('no sandbox', {'sandbox_policy': gone, 'permission_profile': gone}, None),
+            ('an external sandbox', {'sandbox_policy': {'type': 'external-sandbox'}, 'permission_profile': gone}, None),
+            ("a sandbox Side A doesn't know", {'sandbox_policy': {'type': 'container'}}, None),
+            ('the network, in the legacy sandbox', {'sandbox_policy': {**CODEX_WORKSPACE, 'network_access': True}}, None),
+            ('the network, in the profile', writes('/code/api', network='enabled'), None),
+            ('the whole disk writable', writes(':root'), None),
+            ('another writable folder', writes('/code/api', '/srv/notes'), None),
+            ('another writable folder, in the legacy sandbox', {'sandbox_policy': {**CODEX_WORKSPACE, 'writable_roots': ['/srv/notes']}}, None),
+            ('project roots, which may be more than its folder', writes(':project_roots'), None),
+            ('its folder, when it has none', {'cwd': gone}, None),
+            ("an access Side A doesn't know", {'permission_profile': codex_profile(
+                [*CODEX_WORKSPACE_PROFILE['file_system']['entries'], {'path': {'type': 'path', 'path': '/srv'}, 'access': 'execute'}])}, None),
+            ('a file system without limits', {'permission_profile': {'type': 'managed', 'file_system': {'type': 'unrestricted'}, 'network': 'restricted'}}, None),
+            ("a profile kind Side A doesn't know", {'permission_profile': {'type': 'sandboxed'}}, None),
+            ("a collaboration mode Side A doesn't know", {'collaboration_mode': {'mode': 'pair'}}, None),
+        ]
+        for name, changes, expected in table:
+            self.assertEqual(sessions.codex_mode(sessions.codex_context(None, turn(**changes))), expected, name)
+        # A change since the turn began: thread_settings_applied names the sandbox only by its profile.
+        def applied(base, **changes):
+            entry = {'type': 'event_msg', 'payload': {'type': 'thread_settings_applied', 'thread_settings': changes}}
+            return sessions.codex_mode(sessions.codex_context(sessions.codex_context(None, turn(**base)), entry))
+        self.assertEqual(applied({}, approvals_reviewer='auto_review'), 'auto')
+        self.assertEqual(applied({}, collaboration_mode={'mode': 'plan'}), 'plan')
+        self.assertEqual(applied({}, approval_policy='never', collaboration_mode={'mode': 'plan'}), 'never')
+        self.assertEqual(applied(full, approval_policy='on-request', permission_profile=CODEX_WORKSPACE_PROFILE), 'default')
+        self.assertIsNone(applied({}, permission_profile=codex_profile(codex_paths('/code/api'), network='enabled')))
 
     def test_live_codex_says_when_a_message_was_last_typed(self):
         def event(at, **payload):

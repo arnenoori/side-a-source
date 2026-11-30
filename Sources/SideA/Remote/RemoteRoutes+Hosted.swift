@@ -210,9 +210,7 @@ enum RemoteProjects {
             for (index, path) in paths.enumerated() {
                 if index >= 8, let (done, git) = await group.next() { out[done] = git }
                 group.addTask {
-                    let git = try? await cache.value("git " + path, ttl: 30) { () async -> Git in
-                        await withCheckedContinuation { done in DispatchQueue.global(qos: .userInitiated).async { done.resume(returning: git(path)) } }
-                    }
+                    let git = try? await cache.value("git " + path, ttl: 30) { () async -> Git in await git(path) }
                     return (index, git ?? (nil, nil, []))
                 }
             }
@@ -221,32 +219,23 @@ enum RemoteProjects {
         }
     }
 
-    static func git(_ path: String) -> Git {
-        guard var root = run(["-C", path, "rev-parse", "--show-toplevel"]) else { return (nil, nil, []) }
+    static func git(_ path: String) async -> Git {
+        guard var root = await run(["-C", path, "rev-parse", "--show-toplevel"]) else { return (nil, nil, []) }
         // Git answers with symlinks resolved; the root keeps the folder's own spelling, as the phone was given it.
         let real = realpath(path, nil).map { pointer in defer { free(pointer) }; return String(cString: pointer) } ?? path
         if real.hasPrefix(root), path.hasSuffix(real.dropFirst(root.count)) { root = String(path.dropLast(real.count - root.count)) }
-        let branch = run(["-C", path, "branch", "--show-current"]).flatMap { $0.isEmpty ? nil : $0 }
-        let branches = run(["-C", path, "for-each-ref", "--sort=-committerdate", "--count=20", "--format=%(refname:short)", "refs/heads"])?
+        let branch = await run(["-C", path, "branch", "--show-current"]).flatMap { $0.isEmpty ? nil : $0 }
+        let branches = await run(["-C", path, "for-each-ref", "--sort=-committerdate", "--count=20", "--format=%(refname:short)", "refs/heads"])?
             .split(separator: "\n").map(String.init) ?? []
         return (root, branch, branches)
     }
 
-    private static func run(_ arguments: [String]) -> String? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        process.arguments = arguments
-        process.environment = ["PATH": "/usr/bin:/bin", "GIT_OPTIONAL_LOCKS": "0"]
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return nil }
-        let watchdog = DispatchWorkItem { if process.isRunning { process.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 2, execute: watchdog)
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        watchdog.cancel()
-        guard process.terminationStatus == 0 else { return nil }
-        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    /// Two seconds at most, and nothing of the app's environment but a PATH. Through `ProcessRunner`, so no thread of
+    /// the global pool waits on git: blocked there, they once left every timeout in the app unable to fire.
+    private static func run(_ arguments: [String]) async -> String? {
+        let result = await ProcessRunner.run("/usr/bin/git", arguments, environment: ["PATH": "/usr/bin:/bin", "GIT_OPTIONAL_LOCKS": "0"],
+                                             removing: Array(ProcessInfo.processInfo.environment.keys), timeout: 2)
+        guard result.launchError == nil, !result.timedOut, result.status == 0 else { return nil }
+        return String(decoding: result.output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

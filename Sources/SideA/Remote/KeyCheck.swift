@@ -44,7 +44,8 @@ final class KeyCheck {
             RemoteLog.shared("still waiting for the security key after 5 s: macOS is holding it")
         }
         let sign = signs
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        // Its own thread: a signature held behind a dialog keeps it for as long, which no pool thread should give.
+        Thread.detachNewThread { [weak self] in
             let started = Date()
             let signs = sign(identity)
             RemoteLog.shared("security key \(signs ? "signed" : "couldn't sign") in \(Int(Date().timeIntervalSince(started) * 1000)) ms")

@@ -43,52 +43,28 @@ struct AccountsWidgetView: View {
     }
 
     private func column(_ account: WidgetSnapshot.Account) -> some View {
-        let tightest = [account.fiveHour, account.weekly].compactMap { $0 }.max()
+        // The same rings as the Accounts tab: the week outside, the 5 hours inside, each as full as what is left.
+        let rings = [LimitRings.Ring(id: "seven_day", used: account.weekly), LimitRings.Ring(id: "five_hour", used: account.fiveHour)]
+        let tightest = rings.compactMap { ring in ring.left.map { (left: Int($0), level: ring.level) } }.min { $0.left < $1.left }
+        let palette = LimitRings.Palette(accent: Accent.current)
         return VStack(spacing: 6) {
-            RingPair(fiveHour: account.fiveHour, weekly: account.weekly)
+            LimitRings(rings, palette: palette)
                 .frame(width: 58, height: 58)
             VStack(spacing: 0) {
                 Text(account.name)
                     .font(.caption.weight(account.active ? .semibold : .regular))
                     .lineLimit(1)
-                Text(tightest.map(Formatting.percent) ?? "–")
+                Text(tightest.map { $0.level == .out ? "Out" : Remaining.text($0.left) } ?? "–")
                     .font(.caption2.monospacedDigit())
-                    .foregroundStyle(tightest.map(limitColor).map(AnyShapeStyle.init) ?? AnyShapeStyle(.secondary))
+                    .foregroundStyle(tightest.map { $0.level == .normal ? AnyShapeStyle(.secondary) : AnyShapeStyle(palette.text($0.level)) }
+                                     ?? AnyShapeStyle(.secondary))
+                    .lineLimit(1)
             }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(account.name)" + (account.active ? ", in use" : "")
-                            + (account.fiveHour.map { ", 5-hour \(Int($0.rounded())) percent" } ?? "")
-                            + (account.weekly.map { ", weekly \(Int($0.rounded())) percent" } ?? ""))
-    }
-}
-
-private struct RingPair: View {
-    let fiveHour: Double?
-    let weekly: Double?
-
-    var body: some View {
-        GeometryReader { proxy in
-            let width = proxy.size.width * 0.13
-            ZStack {
-                ring(weekly, width: width, inset: 0, quiet: true)
-                ring(fiveHour, width: width, inset: width + 3, quiet: false)
-            }
-        }
-    }
-
-    private func ring(_ value: Double?, width: CGFloat, inset: CGFloat, quiet: Bool) -> some View {
-        let percent = value ?? 0
-        return ZStack {
-            Circle().stroke(.quaternary, lineWidth: width)
-            Circle()
-                .trim(from: 0, to: percent / 100)
-                .stroke(limitColor(percent).opacity(quiet && percent < 75 ? 0.45 : 1),
-                        style: StrokeStyle(lineWidth: width, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-                .widgetAccentable()
-        }
-        .padding(inset + width / 2)
+                            + (account.weekly.map { ", week \(Remaining.left(used: $0)) percent left" } ?? "")
+                            + (account.fiveHour.map { ", 5 hours \(Remaining.left(used: $0)) percent left" } ?? ""))
     }
 }
 

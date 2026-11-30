@@ -1,6 +1,6 @@
 # Claude Code and Codex hooks: measured behaviour
 
-Measured 2026-10-18/19 on Claude Code 2.1.302 and Codex 0.163; re-measure before relying on a detail. The last section was found 2026-11-24.
+Measured 2026-10-18/19 on Claude Code 2.1.302 and Codex 0.163; re-measure before relying on a detail. The last section was found 2026-11-24; the Codex 0.169 permissions were measured 2026-11-29.
 
 ## Claude Code: asyncRewake
 
@@ -35,6 +35,28 @@ Measured 2026-10-18/19 on Claude Code 2.1.302 and Codex 0.163; re-measure before
 - Each new hook needs the user's trust (`[hooks.state."<key>"] trusted_hash`); Side A never writes it on the real home.
 - A thread loads its hooks when it starts.
 - A mock model gets `update_plan` with `[tools.update_plan] enabled = true`, and apply_patch through an exec_command heredoc.
+
+## Codex 0.169: permissions
+
+From an app server on an empty `CODEX_HOME` (no sign-in, no turn) and the field names and values of real rollouts.
+
+- `/permissions` offers Read Only (`on-request`, `readOnly`), Ask for approval (`on-request`, `workspaceWrite`), Approve
+  for me (that with `approvalsReviewer: auto_review`) and Full Access (`never`, `dangerFullAccess`). `thread/start`,
+  `thread/resume` and `thread/settings/updated` give `approvalPolicy`, `approvalsReviewer`, `sandbox` (`sandboxPolicy`
+  in the notification), `activePermissionProfile` and `collaborationMode`.
+- The daemon reports `guardian_subagent` as `auto_review`. With any reviewer but `user`, Codex's reviewer model
+  approves what it judges safe without the user ("Only ask for actions detected as potentially unsafe"), and Side A's
+  hook steps aside.
+- Plan mode is instructions to the model: the daemon keeps `never` and `dangerFullAccess` under it, and the model can
+  still run commands.
+- A permission profile of the user's shows in the legacy `sandbox`: `"/" = "write"` as `workspaceWrite` with
+  `writableRoots: ["/"]`, network as `networkAccess: true`. For a profile it can't describe there, Codex says it falls
+  back to read-only (not reproduced).
+- Rollouts: `turn_context` has `approval_policy`, `approvals_reviewer`, `sandbox_policy` (`read-only`, `workspace-write`
+  with `network_access`, `danger-full-access`; the binary also names `external-sandbox`), `permission_profile` (`managed`, with
+  `file_system.entries` and `network: "restricted"`, or `disabled`) and `collaboration_mode`. `thread_settings_applied`
+  has the profile and no `sandbox_policy`.
+- `on-failure` is gone from the schema.
 
 ## Testing safely
 

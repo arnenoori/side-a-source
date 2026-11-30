@@ -583,10 +583,12 @@ final class CallModelTests: XCTestCase {
 
     func testDemoCallWaitsForSendWhereFaceIDIsNeeded() async throws {
         let model = AppModel.demo()
-        // No permission mode known: a reply to it takes Face ID.
+        // No permission mode known: a reply to it takes Face ID, and the call screen says so from the start.
         let session = DemoData.ID.postgres
         XCTAssertNil(model.sessions.session(session)?.settings?.mode)
         let call = CallModel(sessionID: session, macID: model.macID, model: model)
+        XCTAssertTrue(call.confirmsEach)
+        XCTAssertFalse(CallModel(sessionID: DemoData.ID.ship, macID: model.macID, model: model).confirmsEach, "a session in a mode that asks goes hands-free")
         let demo = DemoCall(session: session, model: model, call: call, beat: .milliseconds(2))
         call.dial { .success(CallLine(transport: demo, host: demo)) }
         try await until("on the card") { call.handoffState == .proposed }

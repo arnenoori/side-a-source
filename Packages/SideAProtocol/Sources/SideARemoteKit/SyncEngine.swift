@@ -18,6 +18,9 @@ public enum Connection: Sendable, Equatable {
         case relayRefused
         /// The phone itself has no network: the loop waits for the path monitor rather than its backoff.
         case noNetwork
+        /// The Mac took the connection, its pinned key and all, and never answered the request on it: Side A there is
+        /// open but stuck, which neither waiting nor another network fixes.
+        case notResponding
     }
 
     public var isLive: Bool { if case .live = self { true } else { false } }
@@ -92,6 +95,9 @@ public struct RemoteState: Sendable, Equatable {
     /// Where the engine's rotation through the endpoint's addresses stood at the last hello. The routed transport picks
     /// the path each request takes, so the one that answered may be another address or the relay.
     public var address: URL?
+    /// The Mac is up but stuck, by its own `busy` answer or `ping`: what stopped, and for how long. Nil once a ping comes
+    /// back without one or the Mac answers anything else, and always for a Mac without `ping`.
+    public var stall: Stall?
     /// The latest `call.update` this device's events socket carried. The Mac sends it to the calling device alone, with no
     /// `seq`, and never replays it: after a reconnect the call is read back (`RemoteClient.call(_:)`), not waited for.
     public var call: CallUpdate?
@@ -124,6 +130,12 @@ public struct SyncTiming: Sendable {
     public var silentFor: Double = 2.5
     /// The path monitor can be wrong about there being no network.
     public var noNetworkRecheck: Double = 60
+    /// The Mac answers a hello on a connection it took at once; one this late is stuck, and the attempt says so rather
+    /// than wait out a request's 30 s.
+    public var hello: Double = 10
+    /// How long a ping may take, and how often a stuck Mac is pinged when its `busy` named no `Retry-After`.
+    public var pingWithin: Double = 3
+    public var stallRecheck: Double = 5
     public var presence: Double = 30
     public var coalesce: Double = 0.016
     /// How often to ask a Mac that was too old whether it has updated. Nothing tells the phone when it does.
@@ -217,7 +229,7 @@ public actor SyncEngine {
     public var state: RemoteState { stored }
 
     public func start() {
-        started = true
+        started = true; watchStalls()
         guard run == nil else { return }
         run = Task { await self.loop() }
     }
@@ -300,7 +312,7 @@ public actor SyncEngine {
         let feed = TranscriptFeed(sessionID: session,
                                   fetch: { [weak self] page in
                                       guard let self else { throw CancellationError() }
-                                      return try await self.client.transcript(session, page)
+                                      return try await self.feedPage(session, page)
                                   },
                                   subscribe: { [weak self] key, cursor in await self?.subscribe([key: cursor]) },
                                   unsubscribe: { [weak self] key in await self?.unsubscribe(key) })
@@ -536,8 +548,9 @@ public actor SyncEngine {
                 offline(retryAt: now() + delay, reason: reason)
             }
             let seconds = networkUp ? delay : max(delay, timing.noNetworkRecheck)
-            resetLadder = false
-            let wait = Task { _ = try? await Task.sleep(for: .seconds(seconds)) }
+            // A reconnectNow() while the attempt ran found no wait to cancel; it skips this one instead.
+            let asked = resetLadder
+            let wait = Task { if !asked { _ = try? await Task.sleep(for: .seconds(seconds)) } }
             waiting = wait
             await wait.value
             if resetLadder {
@@ -553,7 +566,7 @@ public actor SyncEngine {
     static let immediateReconnects = 3
 
     private func answered() {
-        cause = .unknown
+        cause = .unknown; stallChanged()
         if case .offline(let retryAt, let reason, _) = stored.connection { set(.offline(retryAt: retryAt, reason: reason)) }
     }
 
@@ -563,15 +576,15 @@ public actor SyncEngine {
 
     private func greet() async -> Next? {
         let hello: Hello
-        do { hello = try await client.hello() } catch let failure as RemoteFailure {
-            if failure.status == 503 { return .backoff(failure.error.message) }
+        do { hello = try await client.hello(within: timing.hello) } catch let failure as RemoteFailure {
+            if failure.status == 503 { stallChanged(); return .backoff(failure.error.message) }
             return failure.status == 426 ? .stop(.needsUpdate(mac: failure.error.code == .upgradeMac)) : .backoff(failure.error.message)
         } catch is ServerKeyChanged {
             return .nextAddress("\(endpoint.name) has a new security key", keyChanged: true)
         } catch let refused as RelayRefused {
             return .nextAddress(refused.localizedDescription, refused: true)
         } catch {
-            return .nextAddress(error.localizedDescription)
+            return await unanswered(error)
         }
         guard !Task.isCancelled else { return .stop(.idle) }
         stored.hello = hello
@@ -718,7 +731,7 @@ public actor SyncEngine {
     }
 
     func drain() async {
-        guard stored.connection.isLive else { return }
+        guard stored.connection.isLive, client.stalls.stall == nil else { return }
         guard !draining else {
             drainAgain = true
             return
@@ -739,7 +752,7 @@ public actor SyncEngine {
                 }
             }
         }
-        while stored.connection.isLive {
+        while stored.connection.isLive, client.stalls.stall == nil {
             // Claimed in one transaction, so another process (a notification action, an intent) never posts it too.
             guard var item = await outbox.claim(for: endpoint.macID, by: owner, now: now(), skipping: held) else {
                 await afterEmptyClaim?()

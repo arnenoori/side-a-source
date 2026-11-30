@@ -222,9 +222,9 @@ struct MainTabs: View {
             sessionsPath = [route]
         }
         .tabBarMinimizeBehavior(.never)
-        .waitingAccessory(accessoryRequests) { show($0) }
+        // A session's page shows them as a count in its own bar, not a capsule under its composer.
+        .environment(\.waitingElsewhere, accessoryRequests)
         .environment(\.zoomNamespace, sessionsZoom)
-        .onChange(of: showsAccessory, initial: true) { Pill.shared.aboveAccessory = $1 }
         .environment(approvals)
         .sheet(item: Bindable(approvals).request) { request in
             ApprovalSheet(request: request)
@@ -354,8 +354,6 @@ struct MainTabs: View {
         guard tab == .sessions, RootLayout.of(idiom: UIDevice.current.userInterfaceIdiom, width: width) != .split else { return [] }
         return WaitingCapsule.compact(root.waiting, path: sessionsPath)
     }
-
-    private var showsAccessory: Bool { !accessoryRequests.isEmpty }
 }
 
 enum WaitingCapsule {
@@ -376,24 +374,6 @@ enum WaitingCapsule {
     static func split(_ waiting: [RemoteRequest], selected: Route?) -> [RemoteRequest] {
         guard case .session(let open, _)? = selected else { return waiting }
         return requests(waiting, besides: open)
-    }
-}
-
-private extension View {
-    /// 26.1 can hide the accessory when nothing waits; 26.0 gets the same capsule as a bottom inset.
-    @ViewBuilder func waitingAccessory(_ waiting: [RemoteRequest], open: @escaping (RemoteRequest) -> Void) -> some View {
-        if #available(iOS 26.1, *) {
-            tabViewBottomAccessory(isEnabled: !waiting.isEmpty) { WaitingAccessory(waiting: waiting, open: open) }
-        } else {
-            safeAreaInset(edge: .bottom) {
-                if !waiting.isEmpty {
-                    WaitingAccessory(waiting: waiting, open: open)
-                        .frame(height: 48)
-                        .glassEffect(.regular.interactive(), in: .capsule)
-                        .padding(.horizontal, Space.l)
-                }
-            }
-        }
     }
 }
 

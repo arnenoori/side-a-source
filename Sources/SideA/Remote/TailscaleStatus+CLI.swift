@@ -40,36 +40,13 @@ actor TailscaleCLI {
         return nil
     }
 
-    /// Arguments as an array, never through a shell (but for the PATH lookup); ten seconds at most.
+    /// Arguments as an array, never through a shell (but for the PATH lookup); ten seconds at most. Through
+    /// `ProcessRunner`, whose reads and timeout hold no thread of the global pool: blocking there for a child that
+    /// keeps its pipe open is what once left every timeout in the app unable to fire.
     static func run(_ path: String, _ arguments: [String]) async -> (status: Int32, stdout: Data)? {
-        await withCheckedContinuation { continuation in
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: path)
-            process.arguments = arguments
-            let out = Pipe()
-            process.standardOutput = out
-            process.standardError = FileHandle.nullDevice
-            let box = Once(continuation)
-            do { try process.run() } catch { box.resume(nil); return }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 10) { if process.isRunning { process.terminate() } }
-            // Read to the end before waiting: a status larger than the pipe's buffer would otherwise never exit.
-            DispatchQueue.global().async {
-                let data = out.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
-                box.resume(process.terminationReason == .uncaughtSignal ? nil : (process.terminationStatus, data))
-            }
-        }
-    }
-
-    private final class Once: @unchecked Sendable {
-        private var continuation: CheckedContinuation<(status: Int32, stdout: Data)?, Never>?
-        private let lock = NSLock()
-        init(_ continuation: CheckedContinuation<(status: Int32, stdout: Data)?, Never>) { self.continuation = continuation }
-        func resume(_ value: (status: Int32, stdout: Data)?) {
-            lock.lock(); defer { lock.unlock() }
-            continuation?.resume(returning: value)
-            continuation = nil
-        }
+        let result = await ProcessRunner.run(path, arguments, timeout: 10)
+        guard result.launchError == nil, !result.timedOut, !result.signaled else { return nil }
+        return (result.status, result.output)
     }
 }
 

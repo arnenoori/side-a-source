@@ -272,21 +272,18 @@ extension HelperStatus {
 @MainActor
 final class MacSleepSystem: SleepSystem {
     private let logger = Logger(subsystem: "com.arnenoori.sidea", category: "keepawake")
-    private let root: String
     private let service = SMAppService.daemon(plistName: KeepAwakeHelper.plistName)
     private var connection: NSXPCConnection?
     private var assertion: IOPMAssertionID = 0
     private var reason: String?
+    private let agents: WorkingAgents
 
-    init(root: String) { self.root = root }
-
-    func workingAgents() -> Int {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        let now = Date()
-        return AgentActivity.claudeWorking(registry: home.appendingPathComponent(".claude/sessions"),
-                                           projects: home.appendingPathComponent(".claude/projects"), excluding: root, now: now)
-            + AgentActivity.codexWorking(sessions: home.appendingPathComponent(".codex/sessions"), now: now)
+    /// `live` is the bridge's live list, which says which of the sessions Claude Code calls busy really are.
+    init(root: String, live: @escaping @MainActor () async -> [LiveSession]?) {
+        agents = WorkingAgents(root: root, live: live)
     }
+
+    func workingAgents() -> Int { agents.count() }
 
     func power() -> KeepAwake.Power {
         guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue() else { return KeepAwake.Power(onAC: true, battery: nil) }
@@ -358,10 +355,15 @@ final class MacSleepSystem: SleepSystem {
         }
     }
 
+    /// On the main thread at quit, so two seconds at most: the helper's side runs `pmset`, which has no limit of its own,
+    /// and a quit stuck here leaves Remote listening with nothing behind it. The request is sent either way.
     func restoreBeforeQuit() {
         guard let connection else { return }
-        let proxy = connection.synchronousRemoteObjectProxyWithErrorHandler { _ in } as? KeepAwakeHelping
-        proxy?.setLidSleepDisabled(false) { _ in }
+        let answered = DispatchSemaphore(value: 0)
+        if let proxy = connection.remoteObjectProxyWithErrorHandler({ _ in answered.signal() }) as? KeepAwakeHelping {
+            proxy.setLidSleepDisabled(false) { _ in answered.signal() }
+            _ = answered.wait(timeout: .now() + 2)
+        }
         connection.invalidate()
     }
 

@@ -17,7 +17,7 @@ public enum RemoteTranscript {
         return TranscriptPage(sessionID: page.sessionID, generation: page.generation, messages: page.messages.map(\.wire),
                               replaced: page.replaced.map(\.wire), before: page.before.map(Cursor.init), after: Cursor(page.after),
                               hasMoreAfter: page.hasMoreAfter, count: page.count, inheritedBefore: page.inheritedBefore, reset: page.reset,
-                              agentID: page.agentID)
+                              agentID: page.agentID, context: page.context?.map(\.wire))
     }
 
     /// nil when the generation moved on or the row's lines changed (`{"error": "changed"}`).
@@ -88,6 +88,7 @@ public enum RemoteTranscript {
         let count: Int
         let inheritedBefore: Int
         let reset: Bool
+        let context: [Message]?
     }
 
     private struct Message: Decodable {

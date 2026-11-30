@@ -77,6 +77,7 @@ final class LiveLink {
         }
         PushRegistrar.shared.observers[mac.endpoint.macID] = { [weak self] in self?.reportPush() }
         model.transcripts.onLoadEarlier = { session in Task { try? await engine.transcript(session).loadEarlier() } }
+        model.transcripts.onLoadSteps = { session, seq in try await engine.transcript(session).loadSteps(through: seq) }
         model.transcripts.onLoadWhole = { session, seq in
             if let ref = SubagentRef(key: session) { return try await engine.message(ref.parent, seq: seq, agent: ref.agentID) }
             return try await engine.message(session, seq: seq)
@@ -122,7 +123,11 @@ final class LiveLink {
         if !foreground { save() }
         flights.inFront = foreground
         if foreground {
-            model?.mac.foregrounded()
+            if let model {
+                model.mac.foregrounded(engine: state.connection)
+                // Times "Reconnecting…" out even if the engine has nothing new to say.
+                applyConnection(state, to: model.mac)
+            }
             PushRegistrar.shared.reportOwed()
             // A notification's reply may have been held or queued while this process slept.
             Task { await flights.restoreFlights() }
@@ -474,6 +479,16 @@ extension RequestResolution {
 extension MacConnection {
     static func reconnectingFor(_ connection: Connection) -> TimeInterval { connection.cause == .noNetwork ? 5 : 60 }
 
+    /// Whether "Reconnecting…" since `since` still stands. A drop from live rides out a Mac restarting; a foreground's
+    /// try stands until it reports, and one that failed says why at once. A Mac that took the connection and never
+    /// answered has had its wait.
+    private func stillReconnecting(_ connection: Connection, since: Date, now: Date) -> Bool {
+        guard now.timeIntervalSince(since) < Self.reconnectingFor(connection) else { return false }
+        guard let before = retryingFrom else { return connection.cause != .notResponding }
+        if case .offline = connection { return connection == before }
+        return true
+    }
+
     func apply(_ remote: RemoteState, name: String, onTailnet: Bool = true, hasRelay: Bool = false, now: Date = .now) {
         if reportedName != name { reportedName = name }
         if let mac = remote.mac {
@@ -486,6 +501,10 @@ extension MacConnection {
         }
         let next: State
         switch remote.connection {
+        // The events socket outlives a stuck main thread, since the Mac's server answers its pings; the Mac's own `busy`
+        // or ping is what says it's stuck.
+        case .live where remote.stall != nil:
+            next = .offline(.notResponding)
         case .live:
             next = .live
             lastSeen = now
@@ -495,12 +514,16 @@ extension MacConnection {
             next = .offline(.relayRefused)
         case .idle, .connecting, .offline:
             switch state {
+            case .live where remote.connection.cause == .notResponding: next = .offline(.notResponding)
             case .live: next = .reconnecting(since: now)
-            case .reconnecting(let since) where now.timeIntervalSince(since) < Self.reconnectingFor(remote.connection): next = state
+            case .reconnecting(let since) where stillReconnecting(remote.connection, since: since, now: now): next = state
             case .connecting where remote.connection == .connecting || remote.connection == .idle: next = .connecting
             default:
-                next = remote.connection.cause == .noNetwork ? .offline(.noNetwork)
-                    : .offline(vpnUp || !onTailnet || hasRelay ? .macUnreachable : .tailscaleOff)
+                next = switch remote.connection.cause {
+                case .noNetwork: .offline(.noNetwork)
+                case .notResponding: .offline(.notResponding)
+                default: .offline(vpnUp || !onTailnet || hasRelay ? .macUnreachable : .tailscaleOff)
+                }
             }
         case .unpaired:
             next = .offline(.revoked)
@@ -509,6 +532,7 @@ extension MacConnection {
         case .needsUpdate(let macIsOld):
             next = .offline(macIsOld ? .incompatible(installed: remote.hello?.app) : .appOutdated)
         }
+        if case .reconnecting = next {} else { retryingFrom = nil }
         if state != next { state = next }
     }
 }

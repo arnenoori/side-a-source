@@ -8,41 +8,58 @@ struct SessionRow: View {
     @Environment(AppModel.self) private var model
     @Environment(ApprovalPresenter.self) private var approvals
     @Environment(SessionActions.self) private var actions
-    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.rowContext) private var context
+    /// The Mac stopped answering a while ago (`ListFade`): the row is what it said last, and looks it.
+    @Environment(\.rowsFaded) private var faded
     let session: RemoteSession
+    /// What the subheader over the row names already.
+    var under: GroupBy = .none
 
     private var phase: SessionPhase { SessionPhase(session) }
     private var snooze: SessionSnooze? { model.tools.snooze(of: session) }
     private var snoozable: Bool { model.tools.can(.snooze) && phase != .needsYou && session.snoozable }
     private var extras: SessionExtras? { model.sessions.extras[session.id] }
     private var request: RemoteRequest? { session.openRequests.first.flatMap(model.requests.request) }
+    private var attention: HostedAttention? { model.tools.attention(for: session) }
+    private var title: String { model.tools.title(for: session) }
+    private var glyph: RowGlyph { RowGlyph(session, request: request, attention: attention != nil) }
+    private var live: Bool { model.mac.shown == .live }
+    private var handoff: AgentProvider? { model.handoffs.link(for: session)?.agent }
+
+    private var fact: RowFact? {
+        RowFact.of(session, request: request, attention: attention, moving: model.tools.moves.waiting(for: session).map(MoveText.status),
+                   snooze: snooze, lastReply: extras?.lastReply)
+    }
+
+    private var marks: Marks {
+        Marks(metadata: context.metadata(session, title: title, under: under), agent: context.agents,
+              handoff: RowMarks.handoff(handoff), ports: RowMarks.ports(session), pull: session.pullRequest, meter: RowContextMeter(session))
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: Space.s) {
-            StatusGlyph(phase: phase)
-                .padding(.top, 1)
+            StatusGlyph(glyph, moving: !faded)
+                .faded(faded)
             VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(model.tools.title(for: session))
-                        .font(.body.weight(.semibold))
-                        .lineLimit(typeSize >= .xxLarge ? 2 : 1)
-                    Spacer(minLength: Space.xs)
-                    trailing
+                titleLine.faded(faded)
+                detailLine.faded(faded)
+                if let request, !request.isQuestion {
+                    // While the Mac reconnects an answer waits in the outbox and goes when it's back, so the buttons stay
+                    // as they are; offline they're disabled, and fade with the row.
+                    answers(request).faded(faded && model.mac.isOffline)
                 }
-                metadataLine
-                fact.lineLimit(request != nil || session.flag?.kind == .unsent ? 2 : 1)
-                if let request, !request.isQuestion { answers(request) }
             }
         }
-        .animation(Motion.smooth(reduceMotion), value: factKey)
-        .animation(Motion.smooth(reduceMotion), value: phase)
-        .padding(.vertical, 6)
-        .frame(minHeight: 52)
+        .animation(Motion.smooth(reduceMotion), value: fact)
+        .animation(Motion.smooth(reduceMotion), value: glyph)
+        .animation(Motion.smooth(reduceMotion), value: faded)
+        .padding(.vertical, 4)
+        .frame(minHeight: 44)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText)
         .accessibilityActions {
-            if let request, !request.isQuestion, model.mac.shown == .live { answerButtons(request) }
+            if let request, !request.isQuestion, live { answerButtons(request) }
             if let waiting = model.tools.moves.waiting(for: session) { CancelMoveButton(record: waiting) }
         }
         .swipeActions(edge: .leading, allowsFullSwipe: phase != .needsYou) { leadingActions }
@@ -54,146 +71,111 @@ struct SessionRow: View {
         }
     }
 
-    @ViewBuilder private var trailing: some View {
-        if let request {
-            Text(request.isQuestion ? "Question" : "Approval")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(Color.amberText)
-        } else if phase == .working, snooze == nil, let statusAt = session.statusAt, model.mac.shown == .live {
-            WorkingClock(since: Date(timeIntervalSince1970: statusAt))
-                .font(.footnote.monospacedDigit())
-                .foregroundStyle(.tint)
-        } else if let statusAt = session.statusAt {
-            ElapsedText(since: Date(timeIntervalSince1970: statusAt), live: phase == .working || phase == .needsYou)
-                .font(.footnote.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .contentTransition(.numericText())
+    private var titleLine: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
+            Text(title)
+                .font(.body.weight(.semibold))
+                .lineLimit(2)
+            Spacer(minLength: Space.xs)
+            trailing
         }
     }
 
+    /// The end of the title's line: a destructive request's risk in red, then the time. A request without one needs no tag:
+    /// its glyph and amber fact say what it is.
+    @ViewBuilder private var trailing: some View {
+        if let request, request.riskText != nil { RequestTag(request: request) }
+        time.layoutPriority(1)
+    }
+
+    @ViewBuilder private var time: some View {
+        if let statusAt = session.statusAt {
+            RowTimeText(glyph: glyph, since: Date(timeIntervalSince1970: statusAt), live: !faded)
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    /// The fact on the left and the marks on the right when both fit on one line; otherwise the fact takes the line's whole
+    /// width and the marks go under it. No line at all when neither has anything to say.
+    @ViewBuilder private var detailLine: some View {
+        let fact = fact
+        let marks = marks
+        if fact != nil || !marks.isEmpty {
+            ViewThatFits(in: .horizontal) {
+                sharedLine(fact, marks, wordy: true)
+                sharedLine(fact, marks, wordy: false)
+                VStack(alignment: .leading, spacing: 3) {
+                    // ViewThatFits measures its last choice against a single line's height; a fact that may wrap asks
+                    // for its own.
+                    if let fact { RowFactText(fact: fact).fixedSize(horizontal: false, vertical: true) }
+                    if !marks.isEmpty {
+                        ViewThatFits(in: .horizontal) {
+                            accessories(marks, wordy: true)
+                            accessories(marks, wordy: false)
+                        }
+                    }
+                }
+            }
+            .font(.subheadline)
+        }
+    }
+
+    private func sharedLine(_ fact: RowFact?, _ marks: Marks, wordy: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
+            if let fact { RowFactText(fact: fact).fixedSize() }
+            Spacer(minLength: Space.s)
+            accessories(marks, wordy: wordy)
+        }
+    }
+
+    private func accessories(_ marks: Marks, wordy: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
+            if let text = marksText(marks) { text.lineLimit(1) }
+            badges(marks, wordy: wordy)
+        }
+    }
+
+    /// The marks that are words, as one text so it truncates rather than wrapping in pieces: the agent's symbol where agents
+    /// differ, "side-a · Work", a handoff, a port.
+    private func marksText(_ marks: Marks) -> Text? {
+        var parts: [Text] = []
+        if !marks.metadata.isEmpty { parts.append(Text(marks.metadata)) }
+        if let handoff = marks.handoff { parts.append(Text("\(Image(systemName: "arrow.turn.up.right")) \(handoff)")) }
+        if let ports = marks.ports { parts.append(Text(ports).monospacedDigit()) }
+        var text: Text? = parts.first.map { first in parts.dropFirst().reduce(first) { Text("\($0) · \($1)") } }
+        if marks.agent {
+            let symbol = Text(Image(systemName: session.agent.symbol)).font(.caption2)
+            text = text.map { Text("\(symbol) \($0)") } ?? symbol
+        }
+        return text?.font(.footnote).foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder private func badges(_ marks: Marks, wordy: Bool) -> some View {
+        if let pull = marks.pull { PullRequestBadge(pull: pull, compact: !wordy).foregroundStyle(.secondary) }
+        if let meter = marks.meter { ContextMeterView(meter: meter) }
+    }
+
     private func answers(_ request: RemoteRequest) -> some View {
-        HStack(spacing: Space.xs) { answerButtons(request) }
-            .font(.subheadline.weight(.semibold))
-            .buttonStyle(.bordered)
-            .buttonBorderShape(.capsule)
-            .needsMac()
+        RequestRowButtons(request: request)
             .padding(.top, Space.xxs)
     }
 
     @ViewBuilder private func answerButtons(_ request: RemoteRequest) -> some View {
-        if request.allowsFromRow {
-            Button("Allow") { model.requests.answer(request.id, .allow(confirmDestructive: false)) }.tint(.amber).foregroundStyle(Color.amberText)
-        } else {
-            Button(request.plan == nil ? "Review" : "Review Plan") { approvals.request = request }.tint(.amber).foregroundStyle(Color.amberText)
-        }
-        if request.plan == nil, request.answers.contains(.deny) {
-            Button("Deny") { model.requests.answer(request.id, .deny(message: nil)) }.tint(Color.secondary)
-        }
-    }
-
-    private var metadata: String {
-        let project = Optional(session.project).flatMap { $0 == model.tools.title(for: session) ? nil : $0 }
-        return [project, session.accountName, session.model.map(ModelName.brief),
-                model.handoffs.link(for: session).map { "Handed off from \($0.agent.title)" }]
-            .compactMap { $0 }.joined(separator: " · ")
-    }
-
-    private var metadataLine: some View {
-        ViewThatFits(in: .horizontal) {
-            if let pull = session.pullRequest {
-                HStack(spacing: Space.xxs) {
-                    agentIcons
-                    Text(metadata).lineLimit(1).fixedSize()
-                    Spacer(minLength: Space.xs)
-                    PullRequestBadge(pull: pull)
-                    if let ports = portsText { Text(ports).font(.footnote.monospaced()).lineLimit(1).fixedSize() }
-                }
-                HStack(spacing: Space.xxs) {
-                    agentIcons
-                    Text(metadata).lineLimit(1)
-                    Spacer(minLength: Space.xs)
-                    PullRequestBadge(pull: pull)
-                }
-                HStack(spacing: Space.xxs) {
-                    agentIcons
-                    Text(metadata).lineLimit(1)
-                    Spacer(minLength: Space.xs)
-                    PullRequestBadge(pull: pull, compact: true)
-                }
-            }
-            if let ports = portsText {
-                HStack(spacing: Space.xxs) {
-                    agentIcons
-                    Text(metadata).lineLimit(1).fixedSize()
-                    Spacer(minLength: Space.xs)
-                    Text(ports).font(.footnote.monospaced()).lineLimit(1).fixedSize()
-                }
-            }
-            HStack(spacing: Space.xxs) {
-                agentIcons
-                Text(metadata).lineLimit(1)
-            }
-        }
-        .font(.subheadline)
-        .foregroundStyle(.secondary)
-    }
-
-    @ViewBuilder private var agentIcons: some View {
-        Image(systemName: session.agent.symbol).imageScale(.small)
-        if session.hosted != nil { Image(systemName: "terminal").imageScale(.small) }
-    }
-
-    @ViewBuilder private var fact: some View {
-        if let request {
-            Text(request.rowLine)
-                .font(request.isQuestion ? .subheadline.weight(.medium) : .footnote.monospaced().weight(.medium))
-                .foregroundStyle(Color.amberText)
-        } else if let attention = model.tools.attention(for: session) {
-            InlineFact(symbol: attention.symbol, text: attention.title)
-                .foregroundStyle(.secondary)
-        } else if let waiting = model.tools.moves.waiting(for: session) {
-            MoveWaitingFact(record: waiting)
-        } else if let failure = session.failure {
-            InlineFact(symbol: failure.symbol, text: failure.message)
-                .foregroundStyle(failure.retryable ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.destructive))
-        } else if let flag = session.flag, flag.kind == .unsent {
-            InlineFact(symbol: "arrow.uturn.backward", text: flag.text)
-                .foregroundStyle(.secondary)
-        } else if let flag = session.flag {
-            InlineFact(symbol: flag.kind == .failing ? "exclamationmark.triangle.fill" : "exclamationmark.triangle", text: flag.text)
-                .foregroundStyle(flag.kind == .failing ? AnyShapeStyle(Color.destructive) : AnyShapeStyle(.secondary))
-        } else if let mail = session.mail {
-            InlineFact(symbol: mail.kind.symbol, text: mail.kind.line)
-                .foregroundStyle(.secondary)
-        } else if let snooze {
-            InlineFact(symbol: "moon.zzz", text: "Snoozed · \(snooze.untilText)")
-                .foregroundStyle(.secondary)
-        } else if let step = session.step {
-            Text(step)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private var factKey: String {
-        request.map { "r:\($0.id)" } ?? model.tools.attention(for: session).map { "a:\($0.kind.rawValue)" } ?? model.tools.moves.waiting(for: session).map { "w:\($0.id)" }
-            ?? session.failure.map { "x:\($0.kind.rawValue)" }
-            ?? session.flag.map { "f:\($0.text)" } ?? session.mail.map { "m:\($0.kind)" } ?? snooze.map { "z:\($0.at)" } ?? "s:\(session.step ?? "")"
-    }
-
-    private var portsText: String? {
-        let parts = (session.ports ?? []).map { ":\($0.port)" } + [session.memoryBytes.flatMap(MemorySize.gigabytesText)].compactMap { $0 }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        RequestRowButtons.actions(for: request, model: model, approvals: approvals)
     }
 
     private var accessibilityText: String {
-        var parts = [model.tools.title(for: session), phase.title]
-        if let request { parts.append(request.accessoryTitle) } else if let failure = session.failure { parts.append(failure.message) }
-        else if let flag = session.flag { parts.append(flag.text) } else if let step = session.step { parts.append(step) }
-        if let snooze { parts.append("Snoozed, \(snooze.untilText)") }
-        if let waiting = model.tools.moves.waiting(for: session) { parts.append(MoveText.status(waiting)) }
+        var parts = [title, glyph.title + (faded ? ", last known" : "")]
+        if let fact { parts.append(fact.text) }
+        if let risk = request?.riskText { parts.append("Risk: \(risk)") }
+        if let snooze, fact?.symbol != "moon.zzz" { parts.append("Snoozed, \(snooze.untilText)") }
+        if let handoff { parts.append("Handed off from \(handoff.title)") }
         if let pull = session.pullRequest { parts.append("Pull request \(pull.summary)") }
-        parts += [session.project == parts[0] ? nil : session.project, session.accountName, session.agent.title, session.hosted.map { _ in "in a terminal" }].compactMap { $0 }
+        if let meter = RowContextMeter(session) { parts.append(meter.spoken) }
+        if let ports = session.ports, !ports.isEmpty { parts.append((ports.count == 1 ? "Port " : "Ports ") + ports.map { String($0.port) }.formatted()) }
+        parts += [session.project == title ? nil : session.project, session.accountName, session.agent.title,
+                  session.hosted.map { _ in "in a terminal" }].compactMap { $0 }
         if let statusAt = session.statusAt { parts.append(Formatting.elapsed(since: Date(timeIntervalSince1970: statusAt))) }
         return parts.joined(separator: ", ")
     }
@@ -203,7 +185,10 @@ struct SessionRow: View {
     @ViewBuilder private var leadingActions: some View {
         if phase == .needsYou {
             if let request, request.allowsFromRow {
-                Button("Allow", systemImage: "checkmark") { model.requests.answer(request.id, .allow(confirmDestructive: false)) }
+                Button("Allow", systemImage: "checkmark") {
+                    DecisionHaptics.answered(.allow(confirmDestructive: false))
+                    model.requests.answer(request.id, .allow(confirmDestructive: false))
+                }
                     .needsMac()
                     .tint(.amber)
             }
@@ -244,7 +229,7 @@ struct SessionRow: View {
                     Button("Stop Before Next Step", systemImage: "pause.circle") { model.interrupt(session.id, when: .nextStep) }
                 }
                 if steers.contains(.interruptNow) {
-                    Button("Interrupt Now", systemImage: "stop.fill") { model.interrupt(session.id) }
+                    Button("Interrupt Now", systemImage: "stop.fill", role: .destructive) { model.interrupt(session.id) }
                 }
                 if session.mail != nil { Button("Take Back", systemImage: "arrow.uturn.backward") { model.takeBack(session.id) } }
             }
@@ -291,23 +276,21 @@ struct SessionRow: View {
     }
 }
 
-private extension RemoteRequest {
-    /// The row already says "Approval", so a command gets both lines to itself.
-    var rowLine: String {
-        if case .command(let command) = action { RequestText.visible(command) } else { accessoryTitle }
-    }
+/// What a row shows beside its fact.
+private struct Marks {
+    var metadata: String
+    var agent: Bool
+    var handoff: String?
+    var ports: String?
+    var pull: PullRequest?
+    var meter: RowContextMeter?
+
+    var isEmpty: Bool { metadata.isEmpty && !agent && handoff == nil && ports == nil && pull == nil && meter == nil }
 }
 
-/// "12s", "14m 12s", "2h 03m": a working row counts up where a resting one says how long ago.
-struct WorkingClock: View {
-    let since: Date
-
-    var body: some View {
-        TimelineView(.periodic(from: since, by: 1)) { context in
-            Text(Formatting.duration(max(context.date.timeIntervalSince(since), 1).rounded(.down)) ?? "1s")
-        }
-        .accessibilityAddTraits(.updatesFrequently)
-    }
+private extension View {
+    /// The Mac isn't answering: every line fades by the same step, so the row keeps its order of importance.
+    func faded(_ on: Bool) -> some View { saturation(on ? 0 : 1).opacity(on ? 0.45 : 1) }
 }
 
 struct ElapsedText: View {
@@ -318,19 +301,6 @@ struct ElapsedText: View {
         TimelineView(.periodic(from: since, by: live ? 15 : 60)) { context in
             Text(Formatting.elapsed(since: since, now: max(context.date, since)))
         }
-    }
-}
-
-private struct InlineFact: View {
-    let symbol: String
-    let text: String
-
-    var body: some View {
-        HStack(spacing: Space.xxs) {
-            Image(systemName: symbol).imageScale(.small)
-            Text(text)
-        }
-        .font(.footnote)
     }
 }
 

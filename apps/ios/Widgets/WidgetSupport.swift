@@ -43,11 +43,3 @@ struct PairFirst: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
 }
-
-func limitColor(_ percent: Double) -> Color {
-    switch percent {
-    case 97...: .red
-    case 75...: .accentColor
-    default: .primary
-    }
-}

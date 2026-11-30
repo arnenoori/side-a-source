@@ -37,6 +37,8 @@ public enum TranscriptItem<Answered: Hashable & Identifiable, Outgoing: Outgoing
     case outgoing(Outgoing)
     case mail(MailState)
     case turn(TurnFold<Answered, Outgoing>)
+    /// Rows by seq that an opening page left out between the ones held (`TranscriptPage.context`): steps, until paged in.
+    case unloaded(Range<Int>)
 
     public var id: String {
         switch self {
@@ -54,6 +56,7 @@ public enum TranscriptItem<Answered: Hashable & Identifiable, Outgoing: Outgoing
         case .outgoing(let turn): sentID(turn.id)
         case .mail: "mail"
         case .turn(let fold): fold.id
+        case .unloaded(let seqs): "unloaded-\(seqs.lowerBound)-\(seqs.upperBound)"
         }
     }
 }
@@ -205,6 +208,11 @@ public enum TranscriptLayout<Answered: Hashable & Identifiable, Outgoing: Outgoi
         let waiting = byTime.filter(\.waits)
 
         for (index, message) in messages.enumerated() {
+            // Seq is dense, so a jump is where rows were left out.
+            if index > 0, message.seq > messages[index - 1].seq + 1 {
+                flushRun()
+                items.append(.unloaded(messages[index - 1].seq + 1 ..< message.seq))
+            }
             let at = message.at.map(Date.init(timeIntervalSince1970:))
             while let turn = sent.first, let at, at > turn.at {
                 flushRun()

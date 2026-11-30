@@ -62,9 +62,12 @@ struct IslandCenter: View {
 
     var body: some View {
         if let request = ActivityWords(state: state).request {
-            Text(RequestText.visible([request.title, request.subtitle].compactMap { $0 }.joined(separator: " · ")))
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(1)
+            HStack(spacing: 6) {
+                Text(RequestText.visible([request.title, request.subtitle].compactMap { $0 }.joined(separator: " · ")))
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                if let risk = request.riskWords { ActivityRisk(text: risk) }
+            }
         } else if state.waiting > 0 {
             Text("\(state.waiting) needs you").font(.subheadline.weight(.semibold).monospacedDigit()).foregroundStyle(activityAmber)
                 .contentTransition(.numericText(value: Double(state.waiting)))
@@ -168,9 +171,10 @@ struct LockScreenActivity: View {
                 .frame(maxHeight: rowLimit)
             }
             if let limit = words.limit {
+                let left = Remaining.left(used: limit.percent)
                 VStack(alignment: .leading, spacing: 4) {
-                    ProgressView(value: min(limit.percent, 100), total: 100).tint(limit.percent >= 90 ? .red : limit.percent >= 75 ? .orange : .green)
-                    Text("\(limit.account) \(limit.window) \(Int(limit.percent.rounded()))%" + (limit.resetsAt.map { " · resets \($0.formatted(date: .omitted, time: .shortened))" } ?? ""))
+                    ProgressView(value: Double(left), total: 100).tint(LimitRings.Palette(accent: Accent.current).color(LimitLevel(left: left)))
+                    Text("\(limit.account) \(limit.window) \(Remaining.text(left))" + (limit.resetsAt.map { " · resets \($0.formatted(date: .omitted, time: .shortened))" } ?? ""))
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
                 }
@@ -198,9 +202,20 @@ private struct RequestWords: View {
     let request: PushPayload
     var whole = true
 
+    private var title: some View {
+        Text(RequestText.visible(request.title ?? "Needs you")).font(.subheadline.weight(.semibold)).lineLimit(1)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(RequestText.visible(request.title ?? "Needs you")).font(.subheadline.weight(.semibold)).lineLimit(1)
+            // Beside the buttons there's room for the title or the risk; the risk is the one that can't go.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    title.fixedSize()
+                    if let risk = request.riskWords { ActivityRisk(text: risk) }
+                }
+                if let risk = request.riskWords { ActivityRisk(text: risk) } else { title }
+            }
             if let body = request.body {
                 Text(RequestText.visible(body)).font(.caption.monospaced()).foregroundStyle(.secondary)
                     .lineLimit(whole ? nil : 2)
@@ -222,7 +237,7 @@ private struct RequestButtons: View {
     var body: some View {
         HStack(spacing: 8) {
             Button(intent: DenyRequestIntent(requestID: requestID, macID: request.mac)) {
-                label("Deny")
+                label("Deny").foregroundStyle(.primary)
             }
             .buttonStyle(.bordered)
             .tint(.secondary)
@@ -230,17 +245,17 @@ private struct RequestButtons: View {
             case .lockScreen?:
                 Button(intent: AllowSafeRequestIntent(requestID: requestID, macID: request.mac)) { prominent("Allow") }
                     .buttonStyle(.borderedProminent)
-                    .tint(activityAmber)
+                    .tint(allowAmber)
             case .unlock?:
                 Button(intent: AnswerRequestIntent(requestID: requestID, macID: request.mac)) { prominent("Allow") }
                     .buttonStyle(.borderedProminent)
-                    .tint(activityAmber)
+                    .tint(allowAmber)
             default:
                 Link(destination: URL(string: "sidea-remote://request/\(request.mac)/\(requestID)")!) {
                     prominent("Open")
                         .padding(.horizontal, 14)
                         .padding(.vertical, 7)
-                        .background(activityAmber, in: .capsule)
+                        .background(allowAmber, in: .capsule)
                 }
             }
         }
@@ -252,8 +267,9 @@ private struct RequestButtons: View {
         Text(title).lineLimit(1).fixedSize().frame(maxWidth: compact ? nil : .infinity)
     }
 
+    /// The app's Allow: amber with a black label in either appearance.
     private func prominent(_ title: String) -> some View {
-        label(title).fontWeight(.semibold).foregroundStyle(Color(.systemBackground))
+        label(title).fontWeight(.semibold).foregroundStyle(Color.black)
     }
 }
 
@@ -261,18 +277,47 @@ private struct LimitReadout: View {
     let limit: WidgetSnapshot.Limit
 
     var body: some View {
+        let left = Remaining.left(used: limit.percent)
         VStack(alignment: .trailing, spacing: 3) {
-            Text("\(limit.window) \(Int(limit.percent.rounded()))%").font(.caption.monospacedDigit())
+            Text("\(limit.window) \(Remaining.text(left))").font(.caption.monospacedDigit())
             Capsule().fill(.quaternary).frame(width: 44, height: 2)
                 .overlay(alignment: .leading) {
-                    Capsule().fill(limit.percent >= 90 ? .red : limit.percent >= 75 ? .orange : .green)
-                        .frame(width: 44 * min(limit.percent, 100) / 100, height: 2)
+                    Capsule().fill(LimitRings.Palette(accent: Accent.current).color(LimitLevel(left: left)))
+                        .frame(width: 44 * CGFloat(left) / 100, height: 2)
                 }
         }
     }
 }
 
+/// What makes the request risky, as the app's card says it: a force-push reads as one before Open is tapped.
+private struct ActivityRisk: View {
+    let text: String
+
+    var body: some View {
+        Label(text, systemImage: "exclamationmark.triangle.fill")
+            .labelStyle(.titleAndIcon)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(activityRed)
+            .lineLimit(1)
+            // The title gives way first.
+            .layoutPriority(1)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Risk: \(text)")
+    }
+}
+
+private extension PushPayload {
+    /// Why it's risky, when it's destructive or Allow asks for Face ID: Allow is never on the Lock Screen for these.
+    var riskWords: String? {
+        guard risk == .destructive || gate == .biometric else { return nil }
+        return RequestText.visible(riskReason ?? "Destructive")
+    }
+}
+
 let activityAmber = Color("AmberText")
+private let allowAmber = Color("Amber")
+/// The app's risk red: the system red in dark, deeper in light, where the system red is under 4:1.
+private let activityRed = Color(UIColor { $0.userInterfaceStyle == .dark ? .systemRed : UIColor(red: 0.84, green: 0, blue: 0.08, alpha: 1) })
 
 /// The disc, drawn static: Live Activity views are snapshots and can't spin. Amber dot when waiting.
 struct ActivityDisc: View {

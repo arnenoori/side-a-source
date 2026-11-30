@@ -69,12 +69,19 @@ final class FakeClaude: @unchecked Sendable {
     let scene = try await CallScene(claude: claude.delegate)
     defer { scene.close() }
     _ = try await scene.start()
-    #expect(scene.live.created.first?.body["session"]?["delegation"] == .object(["type": .string("client")]))
+    #expect(scene.live.created.first?.body["session"]?["delegation"]?["type"]?.string == "client")
     // The owner's real call, up to its first delegation.
     let lines = try LiveFixture.lines("client-delegation")
     let first = try #require(lines.firstIndex { $0.contains("session.delegation.created") })
     for line in lines[...first] { scene.live.send(line) }
     #expect(await eventually { scene.answers("item_001") == ["It fixed the retry and is running the tests."] })
+    // Held before anything was decided, so the voice's own "I'll pass that along" was never asked for.
+    let sent = scene.live.commands.compactMap { command -> String? in
+        guard let id = command["delegation_id"]?.string else { return nil }
+        return (command["type"]?.string == "session.thinking.append" ? "hold " : "answer ") + id
+    }
+    #expect(sent == ["hold item_001", "answer item_001"])
+    #expect(scene.holds == ["item_001"])
     let run = try #require(claude.runs.first)
     #expect(run.input.contains(#"user: "Hey, what is the agent doing right now""#) && run.input.contains(#"title: "Fix the build""#))
     #expect(run.input.contains(#"the agent wrote: "Tests are failing in App.swift""#) && run.input.contains("Last instruction: none."))
@@ -133,7 +140,8 @@ final class FakeClaude: @unchecked Sendable {
     scene.live.send(LiveEvents.delegated("item_4", at: 4_000))
     #expect(await eventually { scene.desk.proposal?.text == "Push the branch" })
     let pushed = try #require(scene.desk.proposal)
-    #expect(scene.answers("item_4").first?.contains("Sending this to the agent now") == true)
+    // The phone hears of the proposal before the voice's answer has crossed the socket.
+    #expect(await eventually { scene.answers("item_4").first?.contains("Sending this to the agent now") == true })
     #expect(try scene.ack(started, pushed.id, CallProposalAck(outcome: .failed, reason: "confirm_required")).get().proposal?.state == .proposed)
     #expect(await eventually { scene.spoken("needs the user to confirm it on their phone") })
     // Confirmed with Face ID, it went; then Take Back on the phone took it out before the agent read it.
@@ -157,33 +165,55 @@ final class FakeClaude: @unchecked Sendable {
     #expect(await eventually { scene.spoken("was sent to the agent") })
 }
 
-@MainActor @Test func noDecisionIsAskedAgainAndTwiceHandsTheCallToOpenAIsModel() async throws {
+@MainActor @Test func whatClaudeCantDecideOpenAIsModelDecidesAtOnceAndTwiceHandsItTheCall() async throws {
     let claude = FakeClaude()
-    claude.then(FakeClaude.answering("Sure, I'll tell the agent."), FakeClaude.timedOut)
+    claude.then(FakeClaude.answering("Sure, I'll tell the agent."), FakeClaude.answering(#"{"action":"say","text":"It's on the tests."}"#), FakeClaude.timedOut,
+                FakeClaude.answering("not JSON"))
     let scene = try await CallScene(claude: claude.delegate)
     defer { scene.close() }
     let started = try await scene.start()
     scene.live.send(LiveEvents.heard("Add a test for the retry limit", event: "ev_h1", at: 1_000))
+    // No decision from Claude: the same request goes to OpenAI's delegated model, run by the Mac, and the caller never
+    // has to say it again.
     scene.live.send(LiveEvents.delegated("item_1", at: 1_000))
-    #expect(await eventually { scene.answers("item_1") == [CallBroker.again] })
-    scene.live.send(LiveEvents.delegated("item_2", at: 1_000))
-    #expect(await eventually { scene.answers("item_2") == [CallBroker.again] })
-    #expect(scene.desk.proposal == nil && scene.live.responses.isEmpty)
-    // Two failures: OpenAI's delegated model, run by the Mac, decides from now on.
-    scene.live.send(LiveEvents.delegated("item_3", at: 1_000))
     #expect(await eventually { scene.desk.proposal?.text == "Add a test for the retry limit" })
-    #expect(claude.runs.count == 2)
+    #expect(await eventually { scene.answers("item_1").first?.contains("Sending this to the agent now") == true })
     let body = try #require(scene.live.responses.first)
     #expect(body["model"]?.string == LiveCall.delegateModel && body["store"] == .bool(false) && body["parallel_tool_calls"] == .bool(false))
     #expect(body["tools"]?.array?.compactMap { $0["name"]?.string } == LiveCall.Tool.allCases.map(\.rawValue))
     #expect(body["input"]?.array?.first?["content"]?.string?.contains(#"user: "Add a test for the retry limit""#) == true)
+    _ = try scene.ack(started, try #require(scene.desk.proposal).id, CallProposalAck(outcome: .discarded))
+    // A decision in between: the next failure is the first in a row again.
+    scene.live.send(LiveEvents.delegated("item_2", at: 1_000))
+    #expect(await eventually { scene.answers("item_2") == ["It's on the tests."] })
+    scene.live.send(LiveEvents.delegated("item_3", at: 1_000))
     #expect(await eventually { scene.answers("item_3").first?.contains("Sending this to the agent now") == true })
+    #expect(scene.live.responses.count == 2 && !scene.log.recent.contains { $0.contains("passes from claude") })
+    _ = try scene.ack(started, try #require(scene.desk.proposal).id, CallProposalAck(outcome: .discarded))
+    // Two in a row: OpenAI's model decides from now on, and Claude isn't run again on this call.
+    scene.live.send(LiveEvents.delegated("item_4", at: 1_000))
+    #expect(await eventually { scene.answers("item_4").count == 1 && scene.live.responses.count == 3 })
     #expect(scene.log.recent.contains { $0.contains("passes from claude to openai") })
+    scene.live.send(LiveEvents.delegated("item_5", at: 1_000))
+    #expect(await eventually { scene.answers("item_5").count == 1 && scene.live.responses.count == 4 })
+    #expect(claude.runs.count == 4)
     // Claude sits out the next call too.
     #expect((try? scene.broker.hangUp("s1", started.callID, device: "d1").get()) != nil)
     _ = try await scene.start()
     #expect(scene.live.created.last?.body["session"]?["delegation"]?["type"]?.string == "responses")
-    #expect(claude.runs.count == 2)
+    #expect(claude.runs.count == 4)
+}
+
+@MainActor @Test func neitherDelegateDecidingAsksTheCallerToSayItAgain() async throws {
+    let claude = FakeClaude()
+    claude.then(FakeClaude.answering("Sure."))
+    let scene = try await CallScene(claude: claude.delegate)
+    defer { scene.close() }
+    scene.live.respond(#"{"status":"incomplete","output":[]}"#)
+    _ = try await scene.start()
+    scene.live.send(LiveEvents.delegated("item_1", at: 1))
+    #expect(await eventually { scene.answers("item_1") == [CallBroker.again] })
+    #expect(scene.desk.proposal == nil && scene.live.responses.count == 1)
 }
 
 /// A stand-in `claude` on disk that writes down where and how it ran.

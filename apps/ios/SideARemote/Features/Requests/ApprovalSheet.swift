@@ -9,9 +9,9 @@ struct ApprovalSheet: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let request: RemoteRequest
     @State private var current: RequestID?
-    @State private var allows = 0
-    @State private var denies = 0
     @State private var failures = 0
+    /// Face ID is up for the shown request.
+    @State private var asking = false
     @State private var settled = 0
     /// The last request was answered here and the sheet is closing: nothing was answered elsewhere.
     @State private var leaving = false
@@ -23,6 +23,12 @@ struct ApprovalSheet: View {
     @State private var detent: PresentationDetent = .medium
     @State private var whole: [RequestID: RemoteRequest] = [:]
     @State private var unreadable: Set<RequestID> = []
+    /// Show All gave these the whole sheet.
+    @State private var opened: Set<RequestID> = []
+    /// Payloads too tall for their room: how tall all of it is, the room it has, and the ones scrolled to the end.
+    @State private var natural: [RequestID: CGFloat] = [:]
+    @State private var room: [RequestID: CGFloat] = [:]
+    @State private var readToEnd: Set<RequestID> = []
 
     private var open: [RemoteRequest] { model.requests.open.filter { !$0.isQuestion } }
     private var shown: RemoteRequest? { Self.shown(current ?? request.id, in: open) }
@@ -73,57 +79,36 @@ struct ApprovalSheet: View {
         .presentationDragIndicator(.visible)
         .closesOnEscape()
         .task(id: shown?.id) { await fetchWhole() }
-        .sensoryFeedback(.success, trigger: allows)
-        .sensoryFeedback(.impact(flexibility: .rigid), trigger: denies)
         .sensoryFeedback(.error, trigger: failures)
         .sensoryFeedback(.success, trigger: settled)
         .sensoryFeedback(.selection, trigger: current)
     }
 
     private var detents: Set<PresentationDetent> {
-        guard shown?.plan == nil else { return [.large] }
+        guard let shown, !opened.contains(shown.id) else { return [.large] }
         return fitted > 0 ? [.height(fitted), .large] : [.medium, .large]
     }
 
     private func content(_ request: RemoteRequest) -> some View {
         VStack(alignment: .leading, spacing: Space.m) {
-            HStack(spacing: 6) {
-                Image(systemName: request.agent.symbol).font(.footnote)
-                Text([request.agent.title, request.project, request.accountName].compactMap { $0 }.joined(separator: " · "))
-                    .font(.footnote)
-                    .lineLimit(1)
-                Spacer()
+            RequestHeader(request: request) {
                 if open.count > 1, let position = open.firstIndex(of: request) {
                     pager(position)
                 }
             }
-            .foregroundStyle(.secondary)
+            .accessibilitySortPriority(1)
 
-            Text(RequestText.visible(request.cardHeadline))
-                .font(.title3.weight(.semibold))
-                .accessibilityAddTraits(.isHeader)
-                .accessibilitySortPriority(1)
+            RiskCallout(request: request)
 
-            if request.risk == .destructive { RiskLabel(reason: request.riskReason) }
-
-            if let plan = request.plan {
-                ScrollView {
-                    MarkdownView(RequestText.visible(plan), sourceID: "plan-\(request.id)")
-                        .padding(.bottom, Space.s)
-                }
-                .scrollBounceBehavior(.basedOnSize)
-                planButtons(request)
-            } else {
-                payload(request)
-                buttons(request)
-            }
+            payload(request)
+            buttons(request)
         }
         .padding(.horizontal, Space.l)
         .padding(.top, Space.xl)
-        .padding(.bottom, Space.s)
-        .fixedSize(horizontal: false, vertical: request.plan == nil)
+        .padding(.bottom, Space.m)
+        .fixedSize(horizontal: false, vertical: fits(request))
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-            guard request.plan == nil, abs(height - fitted) > 1 else { return }
+            guard fits(request), abs(height - fitted) > 1 else { return }
             let follow = detent != .large
             fitted = height
             if follow { detent = .height(height) }
@@ -132,28 +117,59 @@ struct ApprovalSheet: View {
         .zoomDestination("request-\(request.id)")
     }
 
+    /// The sheet sizes to what it shows, unless Show All gave it the whole height.
+    private func fits(_ request: RemoteRequest) -> Bool { !opened.contains(request.id) }
+
+    /// All of it, or as much as its room holds with Show All. What's past the room keeps Allow off until it has
+    /// scrolled into view: the end of a long command is where a `--force` hides.
     private func payload(_ request: RemoteRequest) -> some View {
-        ViewThatFits(in: .vertical) {
+        let open = opened.contains(request.id)
+        return ViewThatFits(in: .vertical) {
             payloadText(request)
-            ScrollView { payloadText(request) }
-                .scrollBounceBehavior(.basedOnSize)
-                .scrollIndicatorsFlash(onAppear: true)
+            OverflowScroll(showsAll: open) {
+                withAnimation(Motion.snappy(reduceMotion)) { _ = opened.insert(request.id) }
+            } reachedEnd: {
+                readToEnd.insert(request.id)
+            } content: {
+                payloadText(request)
+            }
         }
-        .frame(maxHeight: Self.payloadLimit(request, window: windowSize.height))
+        .frame(maxHeight: open ? .infinity : Self.payloadLimit(request, window: windowSize.height), alignment: .top)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { room[request.id] = $0 }
+        .background(alignment: .top) {
+            payloadText(request)
+                .fixedSize(horizontal: false, vertical: true)
+                .hidden()
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { natural[request.id] = $0 }
+        }
+    }
+
+    /// Some of it hasn't been on screen: unmeasured counts as unseen.
+    private func unseen(_ request: RemoteRequest) -> Bool {
+        guard let natural = natural[request.id], let room = room[request.id] else { return true }
+        return natural > room + 1 && !readToEnd.contains(request.id)
     }
 
     static func payloadLimit(_ request: RemoteRequest, window: CGFloat) -> CGFloat {
-        let change = switch request.action { case .edit, .write, .patch: true; default: false }
-        return (window * (change ? 0.45 : 1.0 / 3)).rounded()
+        let share = switch request.action {
+        case .edit, .write, .patch: 0.45
+        case .plan: 0.55
+        default: 1.0 / 3
+        }
+        return (window * share).rounded()
     }
 
-    private func payloadText(_ request: RemoteRequest) -> some View {
-                VStack(alignment: .leading, spacing: Space.s) {
-                    if let reason = request.reason {
-                        Text(RequestText.visible(reason)).font(.subheadline).foregroundStyle(.secondary)
-                    }
-                    RequestPayload(request: request)
+    @ViewBuilder private func payloadText(_ request: RemoteRequest) -> some View {
+        if let plan = request.plan {
+            MarkdownView(RequestText.visible(plan), sourceID: "plan-\(request.id)")
+        } else {
+            VStack(alignment: .leading, spacing: Space.s) {
+                if let reason = request.reason {
+                    Text(RequestText.visible(reason)).font(.subheadline).foregroundStyle(.secondary)
                 }
+                RequestPayload(request: request)
+            }
+        }
     }
 
     private func pager(_ position: Int) -> some View {
@@ -166,10 +182,14 @@ struct ApprovalSheet: View {
         }
         .labelStyle(IconTarget(horizontal: 12, vertical: 12))
         .buttonStyle(.borderless)
+        .foregroundStyle(.secondary)
     }
 
     /// A cut request can be denied, but not allowed until all of it shows.
     private func cut(_ request: RemoteRequest) -> Bool { request.truncated && whole[request.id] == nil }
+
+    /// Allow waits: for the whole text from the Mac, or for the part of it that hasn't been on screen.
+    private func held(_ request: RemoteRequest) -> Bool { cut(request) || unseen(request) }
 
     private func fetchWhole() async {
         guard let shown, shown.truncated, whole[shown.id] == nil, let engine = model.link?.engine else { return }
@@ -184,47 +204,36 @@ struct ApprovalSheet: View {
 
     @ViewBuilder private func buttons(_ request: RemoteRequest) -> some View {
         if cut(request) {
-            Label(unreadable.contains(request.id) ? "Couldn't load all of it" : "Loading all of it…",
-                  systemImage: unreadable.contains(request.id) ? "exclamationmark.triangle" : "arrow.down.circle")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            if unreadable.contains(request.id) {
-                Button("Try Again") { Task { await fetchWhole() } }.font(.footnote.weight(.semibold))
-            }
-        }
-        GlassEffectContainer(spacing: Space.s) {
-            VStack(spacing: Space.s) {
-                if request.allowGate == .biometric {
-                    button("Deny", prominent: false) { deny(request) }
-                    button("Allow…", prominent: false, destructive: true) { Task { await allowDestructive(request) } }
-                        .disabled(cut(request))
+            HStack(spacing: Space.xs) {
+                if unreadable.contains(request.id) {
+                    Image(systemName: "exclamationmark.triangle").accessibilityHidden(true)
+                    Text("Couldn't load the full \(request.wholeNoun)")
+                    Button("Try Again") { Task { await fetchWhole() } }.fontWeight(.semibold)
                 } else {
-                    button("Allow", prominent: true) { answer(request, .allow(confirmDestructive: false)) }
-                        .disabled(cut(request))
-                    if let mode = request.switchMode {
-                        button(request.switchTitle, prominent: false) { answer(request, .allow(confirmDestructive: false), mode: mode) }
-                            .disabled(cut(request))
-                            .accessibilityHint("Allows this, and lets it make the rest of its edits without asking")
-                    }
-                    button("Deny", prominent: false) { deny(request) }
+                    ProgressView().controlSize(.small)
+                    Text("Loading full \(request.wholeNoun)…")
                 }
             }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .accessibilityElement(children: .combine)
         }
-        if request.allowGate != .biometric, !cut(request), request.answers.contains(.always) {
-            ForEach(request.suggestions) { suggestion in
-                Button {
-                    answer(request, .always(suggestionID: suggestion.id))
-                } label: {
-                    Text(Self.ruleInMono(RequestText.visible(suggestion.title)))
-                        .font(.footnote)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .frame(minHeight: 32)
-            }
+        if request.plan != nil {
+            planButtons(request)
+        } else {
+            DecisionRow(choices: request.choices(on: .sheet(cut: held(request))), busy: asking) { act($0, request) }
+                .needsMac()
+        }
+    }
+
+    private func act(_ button: RequestButton, _ request: RemoteRequest) {
+        // The row draws Allow disabled while it's held; this holds even if a tap gets through.
+        if held(request), button.allows { return }
+        switch button {
+        case .allowFaceID: Task { await allowDestructive(request) }
+        case .keepPlanning: feedback = ""
+        case .review, .reviewPlan: break
+        default: if let sent = button.answer { answer(request, sent.answer, mode: sent.mode) }
         }
     }
 
@@ -235,73 +244,25 @@ struct ApprovalSheet: View {
                     .lineLimit(1...4)
                     .focused($feedbackFocused)
                     .padding(.horizontal, Space.m)
-                    .padding(.vertical, 10)
-                    .glassEffect(.regular, in: .rect(cornerRadius: 22, style: .continuous))
-                Button("Send", systemImage: "arrow.up") {
+                    .padding(.vertical, 14)
+                    .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: 25, style: .continuous))
+                Button {
                     let reason = text.trimmingCharacters(in: .whitespacesAndNewlines)
                     feedback = nil
                     answer(request, .deny(message: reason.isEmpty ? nil : reason))
+                } label: {
+                    Label("Send", systemImage: "arrow.up")
+                        .labelStyle(.iconOnly)
+                        .frame(width: 26)
                 }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.glassProminent)
-                .buttonBorderShape(.circle)
-                .tint(.amber)
-                .controlSize(.large)
+                .buttonStyle(AmberDecisionStyle())
+                .frame(width: DecisionSize.regular.height)
                 .needsMac()
             }
             .onAppear { feedbackFocused = true }
         } else {
-            GlassEffectContainer(spacing: Space.s) {
-                HStack(spacing: Space.s) {
-                    Button {
-                        feedback = ""
-                    } label: {
-                        Text("Keep Planning").frame(maxWidth: .infinity, minHeight: 34)
-                    }
-                    .buttonStyle(.glass)
-                    HStack(spacing: 2) {
-                        Button {
-                            answer(request, .approvePlan(acceptEdits: false))
-                        } label: {
-                            Text("Approve").fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 34)
-                        }
-                        Menu {
-                            Button("Approve and Accept Edits") {
-                                answer(request, .approvePlan(acceptEdits: true))
-                            }
-                        } label: {
-                            Image(systemName: "chevron.down").fontWeight(.semibold).frame(minHeight: 34)
-                        }
-                        .accessibilityLabel("More ways to approve")
-                    }
-                    .buttonStyle(.glassProminent)
-                    .tint(.amber)
-                }
-                .controlSize(.large)
+            DecisionRow(choices: request.choices(on: .sheet(cut: held(request)))) { act($0, request) }
                 .needsMac()
-            }
-        }
-    }
-
-    static func ruleInMono(_ title: String) -> AttributedString {
-        var text = AttributedString(title)
-        if let match = title.firstMatch(of: /\S+\([^)]*\)/),
-           let range = Range(match.range, in: text) {
-            text[range].font = .footnote.monospaced()
-        }
-        return text
-    }
-
-    @ViewBuilder
-    private func button(_ title: String, prominent: Bool, destructive: Bool = false, action: @escaping () -> Void) -> some View {
-        let label = Text(title)
-            .fontWeight(prominent ? .semibold : .regular)
-            .foregroundStyle(destructive ? AnyShapeStyle(Color.destructive) : AnyShapeStyle(.primary))
-            .frame(maxWidth: .infinity, minHeight: 34)
-        if prominent {
-            Button(action: action) { label }.buttonStyle(.glassProminent).tint(.amber).controlSize(.large).needsMac()
-        } else {
-            Button(action: action) { label }.buttonStyle(.glass).controlSize(.large).needsMac()
         }
     }
 
@@ -321,10 +282,8 @@ struct ApprovalSheet: View {
         }
     }
 
-    private func deny(_ request: RemoteRequest) { answer(request, .deny(message: nil)) }
-
     private func answer(_ request: RemoteRequest, _ answer: RemoteAnswer, mode: PermissionMode? = nil, confirm: String? = nil) {
-        if case .deny = answer { denies += 1 } else { allows += 1 }
+        DecisionHaptics.answered(answer)
         Self.felt.insert(request.id)
         current = Self.next(after: request.id, in: open)
         leaving = open.allSatisfy { $0.id == request.id }
@@ -333,10 +292,25 @@ struct ApprovalSheet: View {
     }
 
     private func allowDestructive(_ request: RemoteRequest) async {
+        DecisionHaptics.confirming()
+        asking = true
+        defer { asking = false }
         switch await FaceIDAllow.ask(for: request, on: model) {
         case .granted(let confirm): answer(request, .allow(confirmDestructive: true), confirm: confirm)
         case .cancelled: break
         case .failed: failures += 1
+        }
+    }
+}
+
+private extension RemoteRequest {
+    /// What the sheet waits to load: "Loading full command…".
+    var wholeNoun: String {
+        switch action {
+        case .command: "command"
+        case .edit, .write, .patch: "change"
+        case .plan: "plan"
+        default: "request"
         }
     }
 }

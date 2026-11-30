@@ -3,34 +3,6 @@ import SideARemoteShared
 import SwiftUI
 
 enum RotationText {
-    static func back(_ account: String, at: Timestamp, worstCase: Bool = false, now: Date) -> String {
-        "\(account) back \(worstCase ? "by " : "")\(Formatting.at(Date(timeIntervalSince1970: at), now: now))"
-    }
-
-    static func waiting(count: Int, summary: WaitingSummary?, now: Date) -> String {
-        let back = summary.flatMap { $0.at > now.timeIntervalSince1970 ? Self.back($0.account, at: $0.at, worstCase: $0.worstCase, now: now) : nil }
-        return ["\(count) waiting", back].compactMap { $0 }.joined(separator: " · ")
-    }
-
-    static func next(_ move: NextMove, several: Bool) -> String {
-        let lead = several ? "\(move.from) → \(move.to ?? "none free")" : "Next: \(move.to ?? "none free")"
-        guard move.to != nil else { return lead }
-        if move.held { return "\(lead) · after a pause" }
-        return ([lead, "at \(move.atPercent)%"] + [move.minutes.map(estimate)].compactMap { $0 }).joined(separator: " · ")
-    }
-
-    static func estimate(_ minutes: Int) -> String {
-        minutes < 60 ? "~\(minutes)m" : minutes.isMultiple(of: 60) ? "~\(minutes / 60)h" : "~\(minutes / 60)h \(minutes % 60)m"
-    }
-
-    static func room(_ room: UsageOutlook.Room, named: Bool, now: Date) -> String {
-        let left = "\(named ? "\(room.provider.title) " : "")\(room.weeklyLeft)% left"
-        guard let runsOut = room.runsOut, runsOut > now.timeIntervalSince1970 else { return left }
-        let date = Date(timeIntervalSince1970: runsOut)
-        let day = Calendar.current.isDate(date, inSameDayAs: now) ? "today" : date.formatted(.dateTime.weekday(.abbreviated))
-        return "\(left) · runs out \(day)"
-    }
-
     /// "5x" for a plan bigger than Pro; Codex reports no plan size.
     static func plan(_ account: RemoteAccount) -> String? {
         guard account.provider == .claude, let capacity = account.usage?.capacity, capacity > 1, capacity.rounded() == capacity else { return nil }
@@ -67,45 +39,6 @@ extension RemoteSession {
     func waitingOnLimit(at now: Date) -> Bool {
         guard let limit else { return false }
         return (limit.until ?? .infinity) > now.timeIntervalSince1970
-    }
-}
-
-struct RotationSummarySection: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let now: Date
-
-    var body: some View {
-        let waiting = model.sessions.sessions.filter { $0.waitingOnLimit(at: now) }
-        let rooms = (model.tools.outlook?.rooms ?? []).filter { $0.accounts > 1 }
-        let next = model.tools.autopilot?.next ?? []
-        if !waiting.isEmpty || !rooms.isEmpty || !next.isEmpty {
-            Section {
-                if !waiting.isEmpty {
-                    NavigationLink(value: Route.waiting(mac: model.macID)) {
-                        row(RotationText.waiting(count: waiting.count, summary: model.tools.autopilot?.waiting, now: now), symbol: "hourglass", tint: .amber)
-                    }
-                }
-                ForEach(rooms) { room in
-                    row(RotationText.room(room, named: rooms.count > 1, now: now), symbol: "chart.pie.fill", tint: .secondary)
-                }
-                ForEach(next) { move in
-                    row(RotationText.next(move, several: next.count > 1), symbol: "arrow.left.arrow.right", tint: .secondary)
-                }
-            }
-        }
-    }
-
-    private func row(_ text: String, symbol: String, tint: Color) -> some View {
-        Label {
-            Text(text)
-                .font(.subheadline.weight(.medium))
-                .monospacedDigit()
-                .contentTransition(reduceMotion ? .identity : .numericText())
-        } icon: {
-            Image(systemName: symbol).foregroundStyle(tint)
-        }
-        .accessibilityLabel(text.replacingOccurrences(of: " · ", with: ", ").replacingOccurrences(of: "~", with: "about "))
     }
 }
 

@@ -84,6 +84,8 @@ final class ConnectionTest {
         switch hello {
         case .failure(is ServerKeyChanged):
             outcome = .failed("\(name) has a new security key, so this \(ThisDevice.kind) has to pair again.", detail: nil)
+        case .failure(let failure as RemoteFailure) where failure.error.code == .busy:
+            outcome = .failed("Side A on \(name) isn't responding.", detail: "Quit it on \((mac?.endpoint.kind ?? .macos).the(name)) and open it again.")
         case .failure(let failure as RemoteFailure) where failure.retryable:
             outcome = .failed(failure.error.message, detail: nil)
         case .failure(let error as URLError):
@@ -152,6 +154,8 @@ final class ConnectionTest {
             .failed("Side A Remote isn't allowed on the local network.", detail: "Turn it on in Settings › Privacy & Security › Local Network.")
         case is RelayRefused:
             .failed(RelayRefused().localizedDescription, detail: nil)
+        case let error as URLError where error.isUnanswered:
+            .failed("Side A on \(mac) isn't responding.", detail: "Quit it on \(kind.the(mac)) and open it again.")
         default:
             .failed("Couldn't reach \(mac).", detail: tailscaleOff ? "Tailscale looks off on this \(ThisDevice.kind)."
                 : hasRelay ? "No address answered, nor did the relay. Is \(kind.the(mac)) awake, with Side A open?"
@@ -165,6 +169,7 @@ final class ConnectionTest {
         case .answered: .passed("The relay works: \(mac) is online on it")
         case .macOffline: .failed("\(mac) isn't on the relay.", detail: "Open Side A on \(kind.the(mac)) and check that Remote is on.")
         case .refused: .failed(RelayRefused().localizedDescription, detail: nil)
+        case .notResponding: .failed("\(mac) is on the relay, but Side A there isn't responding.", detail: "Quit it on \(kind.the(mac)) and open it again.")
         case .failed(let why): .failed("The relay couldn't reach \(mac).", detail: why)
         }
     }

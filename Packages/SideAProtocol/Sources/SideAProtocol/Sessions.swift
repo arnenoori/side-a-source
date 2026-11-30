@@ -3,15 +3,15 @@ import Foundation
 public struct SessionStatus: OpenEnum {
     public let rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
-    /// "busy" and "shell" in Claude Code's registry.
+    /// "busy" in Claude Code's registry, while its turn runs.
     public static let working = Self(rawValue: "working")
     public static let waiting = Self(rawValue: "waiting")
     public static let idle = Self(rawValue: "idle")
     public static let finished = Self(rawValue: "finished")
     public static let starting = Self(rawValue: "starting")
     public static let exited = Self(rawValue: "exited")
-    /// The Mac couldn't establish the state (a Codex rollout tail with no turn marker). It
-    /// authorizes nothing: no Continue on phone, no interrupt, no `auto` typing.
+    /// The Mac couldn't establish the state (a Codex rollout tail with no turn marker), or the agent was stopped from its
+    /// terminal. It authorizes nothing: no Continue on phone, no interrupt, no `auto` typing.
     public static let unknown = Self(rawValue: "unknown")
 }
 

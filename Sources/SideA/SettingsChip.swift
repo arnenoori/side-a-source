@@ -70,8 +70,12 @@ struct SettingsPanel: View {
     @State private var applied: String?
 
     private var settings: SessionSettings? { row.settings }
+    /// The picker shows the mode the session is in even when it isn't one to pick, as Codex's Approve for me isn't.
     private var modes: [PermissionMode] {
-        live.provider == .codex ? CodexAppServer.modes.map(PermissionMode.init(rawValue:)) : [.default, .acceptEdits, .plan, .auto, .bypassPermissions]
+        let modes: [PermissionMode] = live.provider == .codex ? CodexAppServer.modes.map(PermissionMode.init(rawValue:))
+            : [.default, .acceptEdits, .plan, .auto, .bypassPermissions]
+        guard let current = settings?.mode, !modes.contains(current) else { return modes }
+        return modes + [current]
     }
     private var efforts: [Effort] {
         models.first { $0.id == modelID }?.efforts ?? (live.provider == .claude ? RemoteOptions.claudeEfforts(modelID) : [])

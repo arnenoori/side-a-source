@@ -357,7 +357,7 @@ final class CodexTerminals {
         if state.status == .idle { row.abilities.formUnion([.compact, .review]) }
         if let settings = state.settings {
             row.settings = SessionSettings(model: settings.model, effort: settings.effort.map(Effort.init(rawValue:)),
-                                           mode: PermissionMode(rawValue: settings.shown))
+                                           mode: settings.shown)
             if link.settable {
                 row.abilities.formUnion([.settingsModel, .settingsEffort, .settingsMode])
             } else {

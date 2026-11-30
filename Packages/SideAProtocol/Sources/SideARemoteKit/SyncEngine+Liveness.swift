@@ -24,6 +24,8 @@ extension SyncEngine {
             if sincePresence >= timing.presence {
                 sincePresence = 0
                 await sendPresence()
+                // The socket's pongs come from the Mac's server, which runs on while the main thread is stuck.
+                if stored.macCan(.ping) { await pingMac() }
             }
         }
     }
@@ -84,7 +86,9 @@ extension SyncEngine {
         return heard == before && generation == socketGeneration
     }
 
+    /// A Mac with `ping` answers it off its main thread: a stall there, not a dead socket, is why the socket went quiet.
     func hostAnswers() async -> Bool {
+        if stored.macCan(.ping) { return await pingMac().map { $0.stall == nil } ?? false }
         guard var request = try? await client.request("GET", "/v1/hello") else { return false }
         request.timeoutInterval = 3
         return (try? await client.send(request)) != nil
@@ -95,5 +99,22 @@ extension SyncEngine {
         guard generation == socketGeneration else { return }
         set(cause == .unknown ? .connecting : .offline(retryAt: now(), reason: "No answer from the Mac", cause: cause))
         socket.close(code: 4008, reason: "no pong")
+    }
+
+    /// A hello that failed for want of an answer. A Mac with `ping` answers `busy` when it's stuck, so for one a timeout
+    /// says it's stuck only when ping says so. For one without, a request taken but never answered says Side A is stuck
+    /// until a hello is answered, or fails another way.
+    func unanswered(_ error: Error) async -> Next {
+        if stored.macCan(.ping) {
+            if (error as? URLError)?.code == .timedOut { await pingMac() }
+            if stored.stall == nil, cause == .notResponding { cause = .unknown }
+            return .nextAddress(error.localizedDescription)
+        }
+        if (error as? URLError)?.isUnanswered == true {
+            cause = .notResponding
+        } else if cause == .notResponding {
+            cause = .unknown
+        }
+        return .nextAddress(error.localizedDescription)
     }
 }

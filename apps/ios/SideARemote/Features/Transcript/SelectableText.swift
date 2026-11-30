@@ -45,6 +45,8 @@ struct SelectableText: UIViewRepresentable {
         view.dataDetectorTypes = []
         view.delegate = context.coordinator
         context.coordinator.view = view
+        context.coordinator.breaks.inner = view.textLayoutManager?.delegate
+        view.textLayoutManager?.delegate = context.coordinator.breaks
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.addInteraction(context.coordinator.editMenu)
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:)))
@@ -104,6 +106,7 @@ struct SelectableText: UIViewRepresentable {
                 if intent.contains(.code) {
                     font = .monospacedSystemFont(ofSize: base.pointSize * 0.94, weight: style.weight)
                     attributes[.backgroundColor] = UIColor.tertiarySystemFill
+                    attributes[.inlineCode] = true
                 }
                 var symbolic: UIFontDescriptor.SymbolicTraits = []
                 if intent.contains(.stronglyEmphasized) { symbolic.insert(.traitBold) }
@@ -132,6 +135,8 @@ struct SelectableText: UIViewRepresentable {
         var parent: SelectableText
         weak var view: UITextView?
         lazy var editMenu = UIEditMenuInteraction(delegate: self)
+        /// The text view's layout manager holds its delegate weakly.
+        let breaks = InlineCodeBreaks()
 
         init(_ parent: SelectableText) {
             self.parent = parent
@@ -185,6 +190,43 @@ struct SelectableText: UIViewRepresentable {
             return UITextItem.MenuConfiguration(preview: nil, menu: UIMenu(children: actions))
         }
     }
+}
+
+/// Short inline code stays on one line: `fix/sync-race` broken at its hyphen reads as two names. Longer code breaks as
+/// any text does, so it never runs past the edge. UIKit's own layout controller is the layout manager's delegate, so
+/// this stands in front of it and hands it everything else.
+nonisolated final class InlineCodeBreaks: NSObject, NSTextLayoutManagerDelegate {
+    static let longest = 32
+    /// The text view's own delegate, which the text view keeps.
+    weak var inner: NSTextLayoutManagerDelegate?
+
+    override func responds(to selector: Selector?) -> Bool {
+        super.responds(to: selector) || inner?.responds(to: selector) == true
+    }
+
+    override func forwardingTarget(for selector: Selector?) -> Any? {
+        inner?.responds(to: selector) == true ? inner : nil
+    }
+
+    func textLayoutManager(_ textLayoutManager: NSTextLayoutManager, shouldBreakLineBefore location: any NSTextLocation, hyphenating: Bool) -> Bool {
+        if let text = (textLayoutManager.textContentManager as? NSTextContentStorage)?.attributedString,
+           Self.joins(text, at: textLayoutManager.offset(from: textLayoutManager.documentRange.location, to: location)) {
+            return false
+        }
+        return inner?.textLayoutManager?(textLayoutManager, shouldBreakLineBefore: location, hyphenating: hyphenating) ?? true
+    }
+
+    /// A break before `offset` would fall inside a short run of inline code.
+    static func joins(_ text: NSAttributedString, at offset: Int) -> Bool {
+        guard offset > 0, offset < text.length else { return false }
+        var span = NSRange()
+        guard text.attribute(.inlineCode, at: offset, longestEffectiveRange: &span, in: NSRange(location: 0, length: text.length)) != nil else { return false }
+        return span.location < offset && span.length <= longest
+    }
+}
+
+extension NSAttributedString.Key {
+    nonisolated static let inlineCode = NSAttributedString.Key("SideAInlineCode")
 }
 
 extension Notification.Name {

@@ -74,6 +74,14 @@ private func failure<T>(_ result: Result<T, CallFailure>) -> CallFailure? { if c
 
     func spoken(_ words: String) -> Bool { live.commands("session.commentary.append").contains { $0["content"]?.string?.contains(words) == true } }
 
+    /// The client delegations held before they were decided.
+    var holds: [String] {
+        live.commands("session.thinking.append").filter { $0["content"]?.string == "" }.compactMap { $0["delegation_id"]?.string }
+    }
+
+    /// How often the voice was told to say "one moment".
+    var fillers: Int { live.commands("session.commentary.append").filter { $0["content"]?.string == CallBroker.moment }.count }
+
     /// What the Mac answered a client delegation with.
     func answers(_ delegation: String) -> [String] {
         live.commands("session.commentary.append").filter { $0["delegation_id"]?.string == delegation }.compactMap { $0["content"]?.string }
@@ -183,8 +191,9 @@ private func failure<T>(_ result: Result<T, CallFailure>) -> CallFailure? { if c
     scene.live.send(LiveEvents.call("call_b", "session_activity"))
     #expect(await eventually { scene.live.outputs("call_b").count == 1 })
     #expect(scene.live.outputs("call_a").count == 1)
+    // Each is run in a task of its own: what call_x came to is waited for, not assumed to be in by now.
+    #expect(await eventually { scene.live.outputs("call_x").count == 1 })
     #expect(scene.desk.updates.filter { $0.update.proposal?.state == .proposed }.count == 1)
-    #expect(scene.live.outputs("call_x").count == 1)
 }
 
 @MainActor @Test func aLostAcknowledgementIsFoundInTheReplyRoutesRecordNotSentAgain() async throws {
@@ -247,10 +256,11 @@ private func failure<T>(_ result: Result<T, CallFailure>) -> CallFailure? { if c
     let scene = try await CallScene()
     defer { scene.close() }
     scene.broker.timing.ping = 0.1
-    scene.broker.timing.gap = 0.5
+    // Wide enough that a pong held up on a loaded machine isn't a silent socket.
+    scene.broker.timing.gap = 2
     _ = try await scene.start()
     // Answered pings keep it up well past the gap.
-    #expect(await eventually { (scene.broker.current?.ticks ?? 0) >= 25 })
+    #expect(await eventually { (scene.broker.current?.ticks ?? 0) >= 60 })
     #expect(scene.desk.updates.last?.update.state == .live)
     scene.live.stall()
     #expect(await eventually { scene.desk.updates.last?.update.ended == .lostMac })

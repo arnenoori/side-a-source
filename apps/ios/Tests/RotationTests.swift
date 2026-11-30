@@ -15,32 +15,6 @@ final class RotationTests: XCTestCase {
 
     private func window(_ id: String, _ percent: Double) -> UsageWindow { UsageWindow(id: id, label: id, percent: percent, resetsAt: t + 3600) }
 
-    func testWaitingSaysWhoIsBackAndWhen() {
-        let back = Date(timeIntervalSince1970: t + 600)
-        let time = back.formatted(date: .omitted, time: .shortened)
-        XCTAssertEqual(RotationText.waiting(count: 3, summary: WaitingSummary(account: "Work", at: t + 600), now: now), "3 waiting · Work back \(time)")
-        XCTAssertEqual(RotationText.waiting(count: 1, summary: WaitingSummary(account: "Work", at: t + 600, worstCase: true), now: now), "1 waiting · Work back by \(time)")
-        XCTAssertEqual(RotationText.waiting(count: 2, summary: nil, now: now), "2 waiting")
-        XCTAssertEqual(RotationText.waiting(count: 2, summary: WaitingSummary(account: "Work", at: t - 1), now: now), "2 waiting")
-    }
-
-    func testNextIsAnEstimateAndNamesTheLoginWhenThereAreSeveral() {
-        XCTAssertEqual(RotationText.next(NextMove(id: "a", from: "Work", to: "Personal", atPercent: 95, minutes: 40), several: false), "Next: Personal · at 95% · ~40m")
-        XCTAssertEqual(RotationText.next(NextMove(id: "a", from: "Work", to: "Personal", atPercent: 95), several: false), "Next: Personal · at 95%")
-        XCTAssertEqual(RotationText.next(NextMove(id: "a", from: "Work", to: "Personal", atPercent: 95, minutes: 80), several: true), "Work → Personal · at 95% · ~1h 20m")
-        XCTAssertEqual(RotationText.next(NextMove(id: "a", from: "Work", to: nil, atPercent: 95, minutes: 40), several: false), "Next: none free")
-        XCTAssertEqual(RotationText.next(NextMove(id: "a", from: "Work", to: "Personal", atPercent: 95, held: true), several: false), "Next: Personal · after a pause")
-    }
-
-    func testRoomLeavesOutADateItDoesNotHave() {
-        let room = UsageOutlook.Room(provider: .claude, accounts: 2, weeklyLeft: 41, runsOut: t + 3 * 86_400)
-        let day = Date(timeIntervalSince1970: t + 3 * 86_400).formatted(.dateTime.weekday(.abbreviated))
-        XCTAssertEqual(RotationText.room(room, named: false, now: now), "41% left · runs out \(day)")
-        XCTAssertEqual(RotationText.room(room, named: true, now: now), "\(AgentProvider.claude.title) 41% left · runs out \(day)")
-        XCTAssertEqual(RotationText.room(.init(provider: .claude, accounts: 2, weeklyLeft: 41), named: false, now: now), "41% left")
-        XCTAssertEqual(RotationText.room(.init(provider: .claude, accounts: 2, weeklyLeft: 0, runsOut: t - 1), named: false, now: now), "0% left")
-    }
-
     func testPlanBadgeIsForAPlanBiggerThanProAndNeverCodex() {
         XCTAssertEqual(RotationText.plan(account([], capacity: 5)), "5x")
         XCTAssertEqual(RotationText.plan(account([], capacity: 20)), "20x")

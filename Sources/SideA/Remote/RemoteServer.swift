@@ -75,6 +75,8 @@ final class RemoteServer: @unchecked Sendable {
     private var perDevice: [String: RemotePolicy.TokenBucket] = [:]
     private var answers: [String: RemotePolicy.TokenBucket] = [:]
     private let idempotency: IdempotencyStore
+    /// Asked before each request whether what it would wait on is stuck; the app's own, or a test's.
+    var watchdog = StallWatchdog.shared
     private var waitingForFirst: [String: [@Sendable () -> Void]] = [:]
     private var trimmed = Date()
     /// The last few failures, for Copy Diagnostics. No tokens or hashes.
@@ -451,7 +453,8 @@ final class RemoteServer: @unchecked Sendable {
         [QueuedRoutes.answer, QueuedRoutes.reply, QueuedRoutes.interrupt].contains { $0.matches(method: request.method, components: request.path) }
     }
 
-    /// Every request, in order: a preview's own path, then Host and Origin, rate limit, auth, idempotency, the route.
+    /// Every request, in order: a preview's own path, then Host and Origin, rate limit, auth, `ping` and `busy`,
+    /// idempotency, the route.
     func handle(_ request: HTTPRequest, on connection: HTTPConnection, reply: @escaping @Sendable (HTTPResponse) -> Void) {
         if let match = preview(request) { return servePreview(request, match, reply: reply) }
         let now = Date().timeIntervalSince1970
@@ -487,6 +490,7 @@ final class RemoteServer: @unchecked Sendable {
         if device != nil, !open, let build = RemotePolicy.clientBuild(request.headers["X-SideA-Client"]), build < RemotePolicy.minClientBuild {
             return reply(Self.error(426, .upgradeClient, "Update Side A Remote to use it with this Mac."))
         }
+        if let answer = answeredHere(request) { return reply(answer) }
         let caller = Caller(device: device, connection: connection.id, source: connection.source, rejected: device == nil && presented)
         if request.path.count >= 2, request.path[0] == "v1", request.path[1] == "ws" {
             guard let device else { return reply(Self.error(401, .unauthorized, "This device isn't paired with Side A. Pair it again.")) }
@@ -537,7 +541,7 @@ final class RemoteServer: @unchecked Sendable {
     }
 
     private func run(_ request: HTTPRequest, _ caller: Caller, _ reply: @escaping @Sendable (HTTPResponse) -> Void) {
-        let handler = handler
+        let handler = handler, reply = untilStalled(request, reply)
         Task { reply(await handler(request, caller)) }
     }
 

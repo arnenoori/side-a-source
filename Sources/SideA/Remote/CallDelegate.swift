@@ -27,12 +27,22 @@ protocol CallDelegate: Sendable {
     /// For the log.
     var name: String { get }
     func decide(_ ask: CallDelegateAsk) async throws(CallDelegateFailure) -> CallDecision
+    /// The call has started: get ready for its first decision.
+    func warm(_ context: LiveCall.Context)
+    /// The call has ended, or passed this delegate over: nothing of it may keep running.
+    func close()
+}
+
+extension CallDelegate {
+    func warm(_ context: LiveCall.Context) {}
+    func close() {}
 }
 
 /// Claude on the user's own login: `claude -p`, as the account new `claude` commands use, from that account's clean Side A
 /// profile (the bridge's `call-delegate` gives the launch, as `prime` runs it). No tools, no MCP servers, no skills or
 /// slash commands, none of the user's customizations, no session saved; in an empty folder of its own, never a project;
-/// the call's words in on stdin, quoted.
+/// the call's words in on stdin, quoted. With a `stream`, one process serves the whole call; without one, or once the
+/// stream can't run, one process per decision.
 struct ClaudeCallDelegate: CallDelegate {
     struct Launch: Decodable, Sendable, Equatable {
         let binary: String
@@ -45,20 +55,36 @@ struct ClaudeCallDelegate: CallDelegate {
                                   _ timeout: Double) async -> ProcessRunner.Result
 
     let launch: Launch
-    /// Haiku: a run took 1.9–2.5 s end to end when measured (docs/remote/call.md).
+    /// Haiku: about 1 s a decision on a warm stream, 2.2–4.2 s for a process of its own (docs/remote/call.md).
     var model = "haiku"
-    /// The caller is on the line, hearing the voice's "one moment": a run past this is given up on.
-    var timeout: Double = 9
+    /// The ceiling on one decision, waiting for the stream included: past it, OpenAI's delegated model decides instead.
+    var timeout: Double = 4
     var run: Runner = ClaudeCallDelegate.process
+    /// The call's one warm process; nil runs a process per decision.
+    var stream: ClaudeStream?
 
     var name: String { "claude" }
 
-    static func arguments(model: String) -> [String] {
-        ["-p", "--model", model, "--output-format", "json", "--system-prompt", LiveCallDelegation.system, "--tools", "", "--strict-mcp-config",
-         "--disable-slash-commands", "--safe-mode", "--no-session-persistence", "--max-turns", "1"]
+    /// `streaming`: one user message a line on stdin and one event a line on stdout, for as long as stdin stays open;
+    /// `--max-turns` counts each message's own turns (checked on 2.1.332).
+    static func arguments(model: String, streaming: Bool = false) -> [String] {
+        let format = streaming ? ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"] : ["--output-format", "json"]
+        return ["-p", "--model", model] + format + ["--system-prompt", LiveCallDelegation.system, "--tools", "", "--strict-mcp-config",
+                                                    "--disable-slash-commands", "--safe-mode", "--no-session-persistence", "--max-turns", "1"]
     }
 
+    func warm(_ context: LiveCall.Context) { stream?.open(context) }
+
+    func close() { stream?.close() }
+
     func decide(_ ask: CallDelegateAsk) async throws(CallDelegateFailure) -> CallDecision {
+        if stream?.armed == true { throw .failed("claude offered tools") }
+        if let stream, stream.usable { return try await stream.decide(ask, within: timeout) }
+        return try await once(ask)
+    }
+
+    /// One `claude -p` for this decision alone.
+    func once(_ ask: CallDelegateAsk) async throws(CallDelegateFailure) -> CallDecision {
         let files = FileManager.default
         let folder = files.temporaryDirectory.appendingPathComponent("SideA-call-\(UUID().uuidString)", isDirectory: true)
         do { try files.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]) } catch {
@@ -88,7 +114,8 @@ struct ClaudeCallDelegate: CallDelegate {
 struct ResponsesCallDelegate: CallDelegate {
     let transport: any LiveTransport
     let key: String
-    var timeout: Double = 12
+    /// It often decides after Claude gave up on the same request, with the caller already waiting.
+    var timeout: Double = 6
 
     var name: String { "openai" }
 
@@ -126,7 +153,8 @@ extension ClaudeCallDelegate {
         guard let store, !store.isDemo else { return nil }
         do {
             let launch = try JSONDecoder().decode(Launch.self, from: try await store.bridgeOutput(["call-delegate"], timeout: 20))
-            return ClaudeCallDelegate(launch: launch)
+            let model = "haiku"
+            return ClaudeCallDelegate(launch: launch, model: model, stream: ClaudeStream(launch: launch, arguments: arguments(model: model, streaming: true)))
         } catch {
             RemoteLog.shared("call delegate: no Claude login to use (\(error is DecodingError ? "unreadable" : BridgeErrorKind(error).rawValue)); OpenAI decides")
             return nil

@@ -254,9 +254,11 @@ One row per live agent process, plus hosted tmux sessions that have no agent pro
 
 ```swift
 public struct SessionStatus: OpenEnum { public let rawValue: String }
-// .working ("busy" and "shell" in Claude Code's registry), .waiting, .idle, .finished, .starting, .exited,
-// .unknown (the Mac couldn't establish the state, e.g. a Codex rollout tail with no turn marker; it
-//  authorizes nothing: no Continue on phone, no interrupt, no `auto` typing)
+// .working ("busy" in Claude Code's registry, unless its transcript shows the turn ended with no subagent
+//  still at work), .waiting, .idle ("idle", and "shell": the turn ended with background shells running),
+// .finished, .starting, .exited,
+// .unknown (the Mac couldn't establish the state, e.g. a Codex rollout tail with no turn marker, or a process
+//  stopped from its terminal; it authorizes nothing: no Continue on phone, no interrupt, no `auto` typing)
 
 public struct SessionFlag: Codable, Hashable, Sendable {
     public struct Kind: OpenEnum { public let rawValue: String }   // stuck, loop, failing, bloated, unsent
@@ -350,9 +352,17 @@ public struct SessionFailure: Codable, Hashable, Sendable {
 }
 
 public struct PermissionMode: OpenEnum { public let rawValue: String }
-// Claude: .default, .plan, .acceptEdits, .auto, .dontAsk, .bypassPermissions.
-// Codex: .default, .plan (collaborationMode), .never (approvalPolicy), .dangerFullAccess (sandboxPolicy).
-// `raises`: .bypassPermissions, .never, .dangerFullAccess and any value the phone doesn't know.
+// Claude: .default, .plan, .acceptEdits, .auto, .dontAsk, .bypassPermissions, the newest its transcript recorded (Claude
+//   writes one at each change) or a Side A hook reported.
+// Codex: from the app server's thread settings, or for one in a terminal from its rollout (the newest turn_context and
+//   any thread_settings_applied since), both read alike and never as a safer mode than the thread runs in. First what
+//   lets it act unasked, over plan (only instructions to the model): .dangerFullAccess (no sandbox), .never
+//   (approvalPolicy never), .auto (Codex's auto-review, "Approve for me": its reviewer model answers approvals). Then
+//   .plan or .default (collaborationMode) when it asks the user (on-request, untrusted, on-failure) inside a sandbox
+//   that reads, or writes only the thread's folder, with no network. Anything else leaves `mode` nil: a granular or
+//   missing approval policy or reviewer, an external sandbox, another writable folder, network access, a permission
+//   profile of the user's own.
+// `raises`: everything but .default, .plan and .acceptEdits, and any value the phone doesn't know.
 
 public struct SessionSettings: Codable, Hashable, Sendable {   // nil fields: the Mac couldn't read them
     public let model: String?
@@ -867,6 +877,7 @@ public struct TranscriptPage: Codable, Hashable, Sendable {
     public let count: Int                    // messages in this generation
     public let inheritedBefore: Int          // inherited messages before the page (fork display)
     public let agentID: String?              // set when this page is a subagent's own transcript
+    public var context: [TranscriptMessage]? // context=<n> (capability transcript.context): rows a reader reads before messages
 }
 ```
 
@@ -894,6 +905,18 @@ public struct TranscriptPage: Codable, Hashable, Sendable {
   so a client that pages by `before` needs no change; one that assumed fifty rows gets fewer on a heavy session. A page for
   `after=` is cut the same way and says `hasMoreAfter`. The stream's catch-up allows 384 KiB, past which it sends
   `transcript.reset`.
+- **Opening context (`transcript.context`).** The newest page of a long turn can be all steps, which a phone folds behind one
+  line ("Working for 4m"), so it would show nothing to read. A phone asks the newest page (no cursor) with `context=<n>` (1–4,
+  the phone sends 2) and gets, in `context`, the rows before `messages` back to the conversation's last `n` prompts that a
+  reader reads: the prompts, the agent's replies and notices, ascending seq, with the steps and thinking between them left out.
+  Both share the page's byte budget: `messages` gives up its oldest rows to make room (its prompts and replies then join
+  `context`, at least one row stays), then `context` its oldest. `context` is empty when `messages` holds the `n` prompts or
+  starts the conversation, and absent on every other page and from a Mac without the capability (an older phone never asks).
+  `before` still points before `messages`, so paging back from it brings the left-out rows, then the rows before `context`;
+  a phone keeps its `context` rows above the page, where `seq` jumps where rows were left out, and pages those rows in when the
+  reader opens the steps. Without the capability a phone pages back by `before` until it holds `n` prompts (three pages at
+  most). Over 80 long Claude transcripts that came to one round trip of 20 KiB gzipped (median; 30 KiB at most) where paging
+  back took up to four, 33 KiB (median) and 86 KiB at most.
 - **One message, one row (`replies.echo`).** The Mac keeps what phones sent (reply key, words, time; 100 a session, 24 hours, in
   memory) and names, once and for good, the user row each became with `replyID` (the key without a retry's `:r<n>`), however the
   words reached the agent: typed, a Stop hook's feedback, the inbox. A phone settles its own bubble by that id in any stage, an
@@ -1004,7 +1027,7 @@ public struct Capability: OpenEnum { public let rawValue: String }
 //      "terminal", "continueOnPhone", "push", "liveActivity", "search", "options",
 //      "history", "restart", "restart.agent", "restart.agent.images", "ports", "quit", "mac", "cleanup", "autopilot", "worth", "incidents",
 //      "autopilot.toggle", "autopilot.answers", "accounts.use", "rotation", "update.check", "lan", "setup", "reply.terminal",
-//      "reply.inbox", "screen", "screen.on", "transcribe", "moves", "call"
+//      "reply.inbox", "screen", "screen.on", "transcribe", "moves", "call", "transcript.context"
 // Another computer running Side A pairs like a phone and names itself with "computer".
 // Phone: the same names for what it can render or use.
 // With "reply.terminal", a Codex session that isn't hosted and lacks .replyTerminal was started
@@ -1284,7 +1307,7 @@ routes and the hosting endpoints return it too.
 | 426 | `upgrade_client`, `upgrade_mac` |
 | 429 | `rate_limited` (`Retry-After` header), `transcribe_limited` (dictation's per-phone spend limit, `Retry-After`), `call_limited` (the hour's call minutes, `Retry-After`) |
 | 502 | `transcribe_key_refused` (the provider refused the Mac's key), `transcribe_failed` (the provider's own error, in `message`), `call_key_refused`, `call_failed` |
-| 503 | `remote_off`, `not_ready` (bridge starting), `tmux_missing`, `transcribe_no_key` (no speech-to-text key on the Mac), `call_off` (Calls off, or no key) |
+| 503 | `remote_off`, `not_ready` (bridge starting), `tmux_missing`, `transcribe_no_key` (no speech-to-text key on the Mac), `call_off` (Calls off, or no key), `busy` (the Mac's main thread or task pool has stopped running work; `details.what`: `main` or `tasks`, `details.seconds`; `Retry-After: 5`; see Busy and ping) |
 | 504 | `transcribe_unreachable` (the Mac couldn't reach the provider, or it didn't answer in 90 s), `call_unreachable` |
 
 `retryable` is true only for 429, 503 and `in_progress`; clients retry exactly those (and network
@@ -1321,6 +1344,17 @@ failures) and nothing else.
 - **Lists** carry `seq`: the event sequence number the list reflects. Lists are small and
   unpaginated. A list refreshes its slice of the client's state; it never moves the client's
   global `seq` (see State rules).
+- **Busy and ping.** Capability `ping`. Every route but `GET /v1/ping` waits on the Mac's main thread and starts on its
+  task pool. When either has gone 2 s without running anything (the watchdog looks once a second), the server answers
+  instead of waiting: any request that arrives, a WebSocket upgrade included, gets 503 `busy` at once, after auth, rate
+  limits and the client-build check; a GET already waiting gets it within a quarter second of the stall being seen, so
+  within about 3.5 s of the stall starting, and its own answer, if it comes later, is dropped. A POST or DELETE is only
+  refused before it starts, so `busy` always means this attempt did nothing; an earlier attempt with the same
+  `Idempotency-Key` may still finish when the Mac recovers and keeps its answer for that key, so a retry sends the same
+  key. `GET /v1/ping` (authenticated, rate limited like any request) is answered by the server itself and never waits:
+  200 `Ping` `{t, stall?}`, where `stall` is `{what, seconds}` while something is stuck and absent otherwise. A phone
+  whose request timed out asks `ping` to tell a Mac that is out of reach from one that is up but stuck. A Mac without
+  the capability has no `ping` route (404) and never answers `busy`.
 - **Rate limit.** Per device 20 requests a second, burst 60, and 30 answers and replies a minute;
   unauthenticated traffic (hello, pair, failed auth) 10 a minute, burst 5, for the whole Mac;
   pairing 5 attempts per code. Mac-server lists the buckets.
@@ -1347,6 +1381,7 @@ Core endpoints. The "Only in Side A" endpoints are in [their own section](#only-
 | Method and path | Body | 2xx response | Errors |
 |---|---|---|---|
 | `GET /v1/hello` | | 200 `Hello` | |
+| `GET /v1/ping` | | 200 `Ping` (capability `ping`; answered without the main thread, see Busy and ping) | |
 | `POST /v1/pair` | `PairRequest` | 202 `PairPending` | 401 `bad_code`, 404 `no_pairing`, 409 `code_busy`, 410 `code_expired`, 429 |
 | `POST /v1/pair/{attemptID}/wait` | | 201 `PairResponse` | 403 `declined`, 403 `sas_mismatch`, 404, 408 `confirm_timeout`, 410 `code_expired` |
 | `DELETE /v1/pair/{attemptID}` | | 204 | |
@@ -1360,7 +1395,7 @@ Core endpoints. The "Only in Side A" endpoints are in [their own section](#only-
 | `GET /v1/options` | | 200 `{agents: [AgentOptions]}` | |
 | `GET /v1/sessions` | | 200 `{sessions: [RemoteSession], finished: [FinishedSession], seq}` | |
 | `GET /v1/sessions/{id}` | | 200 `RemoteSession` | 404 |
-| `GET /v1/sessions/{id}/transcript` | `?before=&after=&limit=&agent=` (`agent` = a subagent's `agentID`; also on `messages/{seq}`) | 200 `TranscriptPage` | 404 |
+| `GET /v1/sessions/{id}/transcript` | `?before=&after=&limit=&agent=&context=` (`agent` = a subagent's `agentID`; also on `messages/{seq}`; `context` = prompts for the newest page, capability `transcript.context`) | 200 `TranscriptPage` | 404 |
 | `GET /v1/sessions/{id}/messages/{seq}` | `?generation=` | 200 `TranscriptMessage` uncut | 404, 410 |
 | `POST /v1/sessions/{id}/reply` | `RemoteReply` | 200 `ReplyResult` | 404, 409, 422 |
 | `POST /v1/sessions/{id}/interrupt` | `InterruptRequest` (optional) | 200 `InterruptResult` | 404, 409 `cannot_deliver` |

@@ -78,6 +78,9 @@ connection in place instead of publishing `connecting`, so the phone keeps sayin
 | F4 | `stop()`, then `start()` | `idle`; the cause is forgotten, so the first failed round after the restart is not "asleep" | `aRestartAfterStopDoesNotReportAsleep` |
 | F4 | a missed pong, or a normal close, after `bye(sleep)` | the `offline` connection carries `macAsleep` (the loop ends on a normal close) | `aMissedPongAfterASleepGoodbyeStillSaysAsleep`, `aNormalCloseAfterASleepGoodbyeStillSaysAsleep` |
 | F5 | a terminal state | no wait replaces it | `aTerminalStateIsNotReplacedByTheWaitsThatFollow`, `aRetryThatCantReachTheMacDoesntChangeWhatsShown` |
+| F6 | a 503 `busy` to any request, or a ping carrying `stall` (capability `ping`) | `stall` set and cause `notResponding`; a live socket stays live; the outbox holds; `ping` every `Retry-After` | `aReplyMeetingABusyMacWaitsUnderItsKeyAndTheMacIsStuckNotGone`, `aHelloAnsweredBusyIsNotRespondingUntilAPingSaysItRuns` |
+| F6 | a ping without `stall`, or any other answer | `stall` nil, cause `unknown`; the outbox drains, each item under its key; a down connection tries again at once | the same |
+| F6 | a hello that times out, from a Mac with `ping` | cause `notResponding` only if a ping then carries `stall` | `aMacWithPingIsNotRespondingOnlyWhenItSaysSo` |
 
 ## State from the Mac
 

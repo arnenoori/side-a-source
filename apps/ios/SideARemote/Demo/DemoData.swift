@@ -9,10 +9,19 @@ struct DemoData {
     let requests: [RemoteRequest]
 
     /// The sync request, or with Debug's `--long-requests command|edit` one too long for a card, for checking what's cut;
-    /// `--edit-request`, a short edit that offers Allow + Accept Edits.
+    /// `--edit-request`, a short edit that offers Allow + Accept Edits; `--plan-request`, a plan to approve.
     private static var long: (tool: String, action: IslandAction, headline: String) {
         #if DEBUG
         let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--plan-request") {
+            return ("ExitPlanMode", .plan("""
+                ## Fix the race in SyncEngine
+
+                1. Resume only after the snapshot lands, so no event is replayed twice.
+                2. Add `testSnapshotBeforeResume`, run it 50 times locally.
+                3. Run the full suite, then push `fix/sync-race`.
+                """), "Plan ready")
+        }
         if arguments.contains("--edit-request") {
             return ("Edit", .edit(path: "/Users/alex/Coding/side-a/Sources/SyncEngine.swift", removed: "resume()\nawait snapshot.landed()",
                                   added: "await snapshot.landed()\nresume()"), "Allow Edit")
@@ -33,6 +42,32 @@ struct DemoData {
         #endif
         return ("Bash", .command("swift test --filter SyncEngineTests"), "Allow Bash")
     }
+
+    /// Debug's `--faceid-request` makes the sync request destructive, so Allow asks for Face ID.
+    private static var faceID: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains("--faceid-request")
+        #else
+        false
+        #endif
+    }
+
+    /// What the Mac would say makes the sync request destructive, from the whole command: the long one force-pushes at
+    /// its very end, where the sheet's room cuts it.
+    private static var riskReason: String? {
+        if faceID { return "Force-pushes" }
+        if case .command(let command) = long.action, command.contains("--force") { return "Force-pushes over remote history" }
+        return nil
+    }
+
+    /// Debug's `--cut-request` says the sync request was cut; the demo has no Mac to load the rest, so it stays cut.
+    private static var cut: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains("--cut-request")
+        #else
+        false
+        #endif
+    }
     let transcripts: [SessionKey: [TranscriptMessage]]
     let earlier: [SessionKey: Int]
     let accounts: [RemoteAccount]
@@ -48,7 +83,7 @@ struct DemoData {
     }
 
     var outlook: UsageOutlook {
-        UsageOutlook(rooms: [UsageOutlook.Room(provider: .claude, accounts: 3, weeklyLeft: 41, fiveHourLeft: 38, limited: 1,
+        UsageOutlook(rooms: [UsageOutlook.Room(provider: .claude, accounts: 3, weeklyLeft: 59, fiveHourLeft: 27, limited: 1,
                                                runsOut: now.timeIntervalSince1970 + 3 * 86_400)])
     }
 
@@ -161,10 +196,10 @@ struct DemoData {
         requests = [
             RemoteRequest(id: ID.syncRequest, sessionID: ID.syncTest, agent: .claude, tool: Self.long.tool,
                           action: Self.long.action, headline: Self.long.headline,
-                          reason: "Run the sync tests again after the fix", risk: .normal,
+                          reason: "Run the sync tests again after the fix", risk: Self.riskReason == nil ? .normal : .destructive, riskReason: Self.riskReason,
                           suggestions: [RemoteSuggestion(id: "9f2e4c1a7b3d5e60", title: "Always allow Bash(swift test:*) in this project", scope: .saved), RemoteSuggestion(id: "1c8a5d2f9e7b3a04", title: "Always allow Bash(swift test:*) for this session", scope: .session)],
                           answers: Self.long.tool == "Edit" ? [.allow, .allowMode, .deny, .terminal] : [.allow, .always, .deny, .terminal],
-                          title: "Fix the flaky sync test", project: "side-a", accountName: "Work", arrivedAt: ago(2), gate: .unlock,
+                          title: "Fix the flaky sync test", project: "side-a", accountName: "Work", arrivedAt: ago(2), truncated: Self.cut, gate: Self.riskReason == nil ? .unlock : .biometric,
                           modes: Self.long.tool == "Edit" ? [.acceptEdits] : nil),
             RemoteRequest(id: ID.cacheQuestion, sessionID: ID.cache, agent: .claude, tool: "AskUserQuestion",
                           action: .question([
@@ -225,8 +260,8 @@ struct DemoData {
         ]
 
         autopilot = [
-            AutopilotDecision(id: "a2", at: ago(25), kind: .waiting, title: "Waiting for a pause",
-                              reason: "Fix the flaky sync test is mid-step", from: "Work", to: "Personal",
+            AutopilotDecision(id: "a2", at: ago(25), kind: .waiting, title: "Waiting to move Work → Personal",
+                              reason: "Waiting for its sessions to pause, so they keep their cache.", from: "Work", to: "Personal",
                               sessions: [AutopilotDecision.Moved(sessionID: ID.syncTest, title: "Fix the flaky sync test")]),
             AutopilotDecision(id: "a1", at: ago(180), kind: .moved, title: "Work → Personal",
                               reason: "5-hour 96%", from: "Work", to: "Personal",

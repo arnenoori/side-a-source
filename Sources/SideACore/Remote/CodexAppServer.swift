@@ -296,32 +296,36 @@ public enum CodexAppServer {
         public var model: String
         public var effort: String?
         public var mode: String
-        /// `approvalPolicy` and `sandboxPolicy` as the daemon gave them.
+        /// `approvalPolicy`, `sandboxPolicy`, `approvalsReviewer` and `activePermissionProfile` as the daemon gave them.
         public var approval: JSON?
         public var sandbox: JSON?
-        public init(model: String, effort: String?, mode: String, approval: JSON? = nil, sandbox: JSON? = nil) {
+        public var reviewer: JSON?
+        public var profile: JSON?
+        public init(model: String, effort: String?, mode: String, approval: JSON? = nil, sandbox: JSON? = nil, reviewer: JSON? = nil, profile: JSON? = nil) {
             self.model = model; self.effort = effort; self.mode = mode; self.approval = approval; self.sandbox = sandbox
+            self.reviewer = reviewer; self.profile = profile
         }
 
         /// From `thread/resume`'s result.
         public init?(resumed json: JSON) {
             guard let model = json["model"]?.string else { return nil }
             self.init(model: model, effort: json["reasoningEffort"]?.string, mode: json["collaborationMode"]?["mode"]?.string ?? "default",
-                      approval: json["approvalPolicy"], sandbox: json["sandbox"])
+                      approval: json["approvalPolicy"], sandbox: json["sandbox"], reviewer: json["approvalsReviewer"], profile: json["activePermissionProfile"])
         }
 
         /// From `thread/settings/updated`'s `threadSettings`.
         public init?(updated json: JSON) {
             guard let model = json["model"]?.string else { return nil }
             self.init(model: model, effort: json["effort"]?.string, mode: json["collaborationMode"]?["mode"]?.string ?? "default",
-                      approval: json["approvalPolicy"], sandbox: json["sandboxPolicy"])
+                      approval: json["approvalPolicy"], sandbox: json["sandboxPolicy"], reviewer: json["approvalsReviewer"],
+                      profile: json["activePermissionProfile"])
         }
 
         public var fullAccess: Bool { sandbox?["type"]?.string == "dangerFullAccess" }
         public var neverAsks: Bool { approval?.string == "never" }
+        /// The raises Side A itself makes (`raise`) and undoes (`lower`).
         public var raised: Bool { fullAccess || neverAsks }
 
-        public var shown: String { mode == "plan" ? "plan" : fullAccess ? Self.fullAccessMode : neverAsks ? Self.neverMode : mode }
         public static let neverMode = "never", fullAccessMode = "dangerFullAccess"
 
         public func raise(thread: String, to mode: String) -> JSON {

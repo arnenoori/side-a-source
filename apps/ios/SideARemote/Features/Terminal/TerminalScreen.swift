@@ -109,8 +109,8 @@ struct TerminalScreen: View {
             .buttonStyle(.glass)
             .accessibilityLabel("Back to chat")
             Spacer()
-            Text(name)
-                .font(.caption.monospaced())
+            Text(title)
+                .font(.caption.weight(.semibold))
                 .lineLimit(1)
                 .padding(.horizontal, Space.s)
                 .padding(.vertical, 6)
@@ -130,6 +130,11 @@ struct TerminalScreen: View {
                     .onTapGesture { withAnimation(Motion.smooth(reduceMotion)) { chromeVisible = true } }
             }
         }
+    }
+
+    /// The session's own title; the tmux name only while no session owns it yet.
+    private var title: String {
+        model.sessions.sessions.first { $0.hosted == name }.map(model.tools.title(for:)) ?? name
     }
 
     private var banner: String? {

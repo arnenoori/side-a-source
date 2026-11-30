@@ -106,9 +106,9 @@ public actor Paths {
         #else
         relayOnly = false
         #endif
-        bridge?.stateChanged = { [weak self] state in
+        bridge?.stateChanged = { [weak self] state, before in
             KitLog.log(.transport, "relay \(state)")
-            if state == .open(mac: true) { Task { await self?.macJoinedRelay() } }
+            if state == .open(mac: true) { Task { await self?.macJoinedRelay(returned: before == .open(mac: false)) } }
         }
         if monitorNetwork { Task { await self.watchNetwork() } }
     }
@@ -207,24 +207,34 @@ public actor Paths {
     /// second try a network change gives it.
     public func foreground() async {
         guard !stopped else { return }
-        misses = 0
-        quietUntil = nil
-        relayQuietUntil = nil
+        forgetBackoff()
         networkChangedAt = .now
         bridge?.relisten()
         bridge?.check()
         if current == nil { await choose() } else { await networkChanged() }
     }
 
-    /// The relay says the Mac just connected to it: the wait is over, whatever the backoff says.
-    private func macJoinedRelay() async {
-        guard !stopped, current == nil else { return }
-        KitLog.log(.transport, "the Mac joined the relay, racing")
+    /// The relay says the Mac just connected to it: the wait is over, whatever the backoff says. `returned`: it came back
+    /// while the relay was open, which is what the Mac's own network changing looks like, so a direct path in use is
+    /// checked too rather than kept until a ping on it goes unanswered.
+    func macJoinedRelay(returned: Bool = false) async {
+        guard !stopped else { return }
+        if current == nil {
+            KitLog.log(.transport, "the Mac joined the relay, racing")
+            forgetBackoff()
+            await choose()
+        } else if returned, let current, !current.isRelay {
+            KitLog.log(.transport, "the Mac came back on the relay, checking \(current)")
+            await networkChanged()
+        }
+    }
+
+    /// What failed before says nothing about what answers now, the relay included.
+    private func forgetBackoff() {
         misses = 0
         quietUntil = nil
         relayMisses = 0
         relayQuietUntil = nil
-        await choose()
     }
 
     /// Test Connection: the path in use, or a fresh race with the relay back in, whatever the backoff says.
@@ -232,9 +242,7 @@ public actor Paths {
         guard !stopped else { return nil }
         // A race already running may have left the relay out; let it finish, then race with everything.
         if let race { _ = await race.value }
-        misses = 0
-        quietUntil = nil
-        relayQuietUntil = nil
+        forgetBackoff()
         return await path()
     }
 
@@ -251,16 +259,31 @@ public actor Paths {
         return await choose()
     }
 
-    /// The network changed: race again, and move if something else wins. The old path keeps working until then.
+    /// The network changed: race again, and move if something else wins. The old path keeps working until then. When
+    /// nothing answers, the path in use didn't either, so it goes rather than hold every request for its timeout.
     public func networkChanged() async {
         guard !stopped else { return }
-        misses = 0
-        quietUntil = nil
-        relayQuietUntil = nil
-        guard current != nil else { return }
-        if let winner = await run(candidates), winner != current {
-            await switchTo(winner)
+        forgetBackoff()
+        guard let before = current else {
+            await choose()
+            return
         }
+        guard let winner = await run(candidates) else { return drop(before) }
+        if winner != current { await switchTo(winner) }
+    }
+
+    /// `path` didn't answer and nothing else did: requests race again, and its sockets close so they reconnect now
+    /// instead of when a ping goes unanswered.
+    private func drop(_ path: Path) {
+        guard path == current, !stopped else { return }
+        KitLog.log(.transport, "path \(path) didn't answer either, dropping it")
+        if path.isRelay { relayTransport?.reset() } else { direct.reset() }
+        current = nil
+        generation += 1
+        for entry in sockets.values { entry.socket?.moved(to: generation) }
+        sockets = [:]
+        rechecking?.cancel()
+        for listener in listeners.values { listener(nil) }
     }
 
     /// The Mac reported its addresses in a trusted hello.
@@ -377,11 +400,12 @@ public actor Paths {
     private var settling: Bool { networkChangedAt.map { Date.now.timeIntervalSince($0) < timing.settle } ?? false }
 
     /// Whether a relay probe's failure sends the relay to sit out races. Not when the probe was cancelled because a direct
-    /// address won, which says nothing about the relay, and not while the network is settling, when the phone may have had
-    /// no network at all for a moment.
+    /// address won, which says nothing about the relay, not while the network is settling, when the phone may have had
+    /// no network at all for a moment, and not when the relay carried the connection and Side A didn't answer on it.
     static func relayRests(after error: Error, settling: Bool) -> Bool {
         guard !settling, !(error is CancellationError) else { return false }
-        return (error as? URLError)?.code != .cancelled
+        guard let error = error as? URLError else { return true }
+        return error.code != .cancelled && !error.isUnanswered
     }
 
     /// `url`, or when it refuses the connection, the Mac's other ports on that host: a Mac whose port was taken moved up,
@@ -504,6 +528,8 @@ public actor Paths {
 
     public enum RelayCheck: Sendable, Equatable {
         case notSetUp, answered, macOffline, refused
+        /// The relay reached the Mac, which took the connection and didn't answer.
+        case notResponding
         case failed(String)
     }
 
@@ -523,6 +549,7 @@ public actor Paths {
             relayAnswered(true)
             return .answered
         }
+        if (error as? URLError)?.isUnanswered == true { return .notResponding }
         return error is ServerKeyChanged ? .failed("The Mac answered on the relay with a new security key.") : .failed(error.localizedDescription)
     }
 
@@ -538,6 +565,10 @@ public actor Paths {
         if bridge?.current == .refused { return RelayRefused() }
         let resting = relayQuietUntil.map { $0 > .now } ?? false
         let why = Self.explain(failures, relay: bridge?.current, relayResting: resting)
+        if failures.values.contains(where: { ($0 as? URLError)?.isUnanswered == true }) {
+            return URLError.unanswered([NSLocalizedDescriptionKey: "Side A on \(endpoint.name) isn't responding. Quit it and open it again.",
+                                        NSLocalizedFailureReasonErrorKey: why])
+        }
         // Each way in and why it didn't answer is for the log and a disclosure; what the Mac's state means is what's read.
         let plain = bridge?.current == .open(mac: false)
             ? "Side A on \(endpoint.name) isn't reachable right now. It may be asleep or closed."
@@ -569,7 +600,7 @@ public actor Paths {
         if error is LocalNetworkDenied { return "Local Network access is off" }
         guard let error = error as? URLError else { return KitLog.describe(error) }
         switch error.code {
-        case .timedOut: return "no answer"
+        case .timedOut: return error.isUnanswered ? "Side A took the connection and didn't answer" : "no answer"
         case .cannotConnectToHost: return refused(error) ? "nothing listening" : "can't connect"
         case .cannotFindHost, .dnsLookupFailed: return "name not found"
         case .notConnectedToInternet, .networkConnectionLost: return "no network"
@@ -712,6 +743,12 @@ final class RoutedSocket: SocketConnection, @unchecked Sendable {
     }
 
     func close(code: Int, reason: String?) {
-        Task { await opened.value?.socket.close(code: code, reason: reason) }
+        Task {
+            guard let opened = await opened.value else { return }
+            opened.socket.close(code: code, reason: reason)
+            // 4008 from the caller is the sync engine giving up on a socket whose ping went unanswered: the path under it
+            // may be what went, and the reconnect should race rather than wait out a request on it.
+            if code == 4008, !movedNow { _ = await paths.failed(opened.path) }
+        }
     }
 }

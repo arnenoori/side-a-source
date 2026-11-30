@@ -11,6 +11,7 @@ enum Route: Hashable {
     case images(SessionKey, [ImageRef], start: String)
     case account(String, mac: String)
     case waiting(mac: String)
+    case autopilot(mac: String)
     case starting(String, mac: String)
     case subagent(SubagentRef)
 
@@ -98,7 +99,7 @@ struct RoutePage: View {
 
     private func owner(_ route: Route) -> AppModel {
         switch route {
-        case .account(_, let mac), .session(_, let mac), .waiting(let mac), .starting(_, let mac): if let owner = root.model(for: mac) { return owner }
+        case .account(_, let mac), .session(_, let mac), .waiting(let mac), .autopilot(let mac), .starting(_, let mac): if let owner = root.model(for: mac) { return owner }
         default: break
         }
         guard let session = route.session else { return model }
@@ -119,6 +120,7 @@ struct RoutePage: View {
         case .images(_, let images, let start): ImageViewer(images: images, start: start)
         case .account(let id, _): AccountDetailView(accountID: id)
         case .waiting: WaitingSessionsView()
+        case .autopilot: AutopilotPage()
         case .starting(let name, _): StartingRoute(name: name)
         case .subagent(let ref): TranscriptView(sessionID: ref.key, subagent: ref)
         }

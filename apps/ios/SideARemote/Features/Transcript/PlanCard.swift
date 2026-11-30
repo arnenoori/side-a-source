@@ -1,56 +1,20 @@
 import SideAProtocol
 import SwiftUI
 
-struct PlanCard: View {
+/// A turn's whole plan, from the live line's progress.
+struct PlanList: View {
     let plan: TurnPlan
-    @State private var open = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var done: Int { plan.done }
-    private var current: TranscriptTodo? { plan.current }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.s) {
-            Button {
-                withAnimation(Motion.smooth(reduceMotion)) { open.toggle() }
-            } label: {
-                HStack(spacing: Space.xs) {
-                    Image(systemName: "list.bullet.clipboard").foregroundStyle(.secondary)
-                    Text(open || current == nil ? "Plan" : (current?.activeForm ?? current?.text ?? ""))
-                        .lineLimit(1)
-                    Spacer(minLength: Space.xs)
-                    Text("\(done) of \(plan.steps.count)")
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .contentTransition(.numericText())
-                    Image(systemName: "chevron.up")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                        .rotationEffect(.degrees(open ? 0 : 180))
-                }
-                .font(.subheadline)
-                .contentShape(.rect)
+        VStack(alignment: .leading, spacing: Space.xs) {
+            if let explanation = plan.explanation, !explanation.isEmpty {
+                Text(explanation).font(.footnote).foregroundStyle(.secondary)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Plan, \(done) of \(plan.steps.count) done" + (current.map { ", now \($0.text)" } ?? ""))
-            .accessibilityHint(open ? "Hides the steps" : "Shows every step")
-            if open {
-                VStack(alignment: .leading, spacing: Space.xs) {
-                    if let explanation = plan.explanation, !explanation.isEmpty {
-                        Text(explanation).font(.footnote).foregroundStyle(.secondary)
-                    }
-                    ForEach(Array(plan.steps.enumerated()), id: \.offset) { _, step in
-                        PlanStep(step: step)
-                    }
-                }
-                .transition(.opacity)
+            ForEach(Array(plan.steps.enumerated()), id: \.offset) { _, step in
+                PlanStep(step: step)
             }
         }
-        .padding(.horizontal, Space.m)
-        .padding(.vertical, Space.s)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .glassEffect(.regular, in: .rect(cornerRadius: Radius.inlineCard, style: .continuous))
-        .animation(Motion.smooth(reduceMotion), value: plan)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 

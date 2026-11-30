@@ -34,6 +34,9 @@ struct ConnectionBanners: View {
                         Button("Check Again", systemImage: "arrow.clockwise") { Task { await engine.reconnectNow() } }
                     }
                 default:
+                    if reason.offersTryAgain, let engine = model.link?.engine {
+                        Button("Try Again", systemImage: "arrow.clockwise") { Task { await engine.reconnectNow() } }
+                    }
                     if let link = model.link {
                         NavigationLink { TestConnectionView(link: link) } label: { Label("Test Connection", systemImage: "stethoscope") }
                     }
@@ -63,4 +66,9 @@ struct UpdateMacBanner: View {
             Section { BannerRow(symbol: "arrow.down.circle", text: "Update Side A on \(model.mac.name)") }
         }
     }
+}
+
+extension MacConnection.Offline {
+    /// A Mac that sleeps or can't be reached may answer now; the engine's own retries slow down the longer it's gone.
+    var offersTryAgain: Bool { self == .macUnreachable || self == .macAsleep }
 }

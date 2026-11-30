@@ -76,6 +76,7 @@ final class AppModel {
         model.foldAnswers()
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--cut-message") { model.cutDemoMessage() }
+        if id == NotificationAnswer.demoMac { DemoAccounts.apply(to: model, data: data, now: now) }
         #endif
         return model
     }
@@ -148,10 +149,12 @@ final class MacConnection: Identifiable {
 
     enum Offline: Equatable {
         case tailscaleOff, macUnreachable, macAsleep, relayRefused, noNetwork, revoked, keyChanged, incompatible(installed: String?), appOutdated
+        /// Side A on the Mac took the connection and never answered: it's open but stuck.
+        case notResponding
 
         var needsPairing: Bool { self == .revoked || self == .keyChanged }
 
-        var comesBack: Bool { [.tailscaleOff, .macUnreachable, .macAsleep, .relayRefused, .noNetwork].contains(self) }
+        var comesBack: Bool { [.tailscaleOff, .macUnreachable, .macAsleep, .relayRefused, .noNetwork, .notResponding].contains(self) }
 
         var offersPairAgain: Bool { self == .tailscaleOff || self == .macUnreachable || self == .relayRefused }
     }
@@ -241,12 +244,18 @@ final class MacConnection: Identifiable {
         if self.nickname != next { self.nickname = next }
     }
 
-    func foregrounded(now: Date = .now) {
+    /// The engine's connection when the app came forward and tried again: "Reconnecting…" lasts until that try reports,
+    /// not the minute a drop from live is given to ride out.
+    @ObservationIgnored var retryingFrom: Connection?
+
+    /// `engine` is the engine's connection as the app came forward, before it tries again.
+    func foregrounded(now: Date = .now, engine: Connection? = nil) {
         switch state {
-        case .offline(.macUnreachable), .offline(.noNetwork): state = .reconnecting(since: now)
+        case .offline(.macUnreachable), .offline(.noNetwork), .offline(.notResponding): state = .reconnecting(since: now)
         case .offline(.tailscaleOff) where vpnUp: state = .reconnecting(since: now)
-        default: break
+        default: return
         }
+        retryingFrom = engine
     }
 }
 

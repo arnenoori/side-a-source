@@ -19,7 +19,6 @@ final class Pill {
     }
 
     private(set) var current: Item?
-    var aboveAccessory = false
     var composerTop: CGFloat?
     @ObservationIgnored private var hiding: Task<Void, Never>?
 
@@ -111,7 +110,7 @@ struct PillOverlay: View {
                 .glassEffect(.regular.tint(Color(.tertiarySystemBackground).opacity(0.9)).interactive(), in: .capsule)
                 .shadow(color: .black.opacity(0.18), radius: 14, y: 4)
                 .padding(.horizontal, Space.l)
-                .padding(.bottom, pill.composerTop.map { max(bottom - $0, 0) + 12 } ?? (pill.aboveAccessory ? 117 : 61))
+                .padding(.bottom, pill.composerTop.map { max(bottom - $0, 0) + 12 } ?? 61)
                 .id(item.id)
                 .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 .accessibilityElement(children: .combine)

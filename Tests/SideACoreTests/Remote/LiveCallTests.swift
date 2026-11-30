@@ -13,8 +13,10 @@ private func body(_ data: Data) throws -> JSON { try JSONDecoder().decode(JSON.s
 
 @Test func aSessionWithClaudeDelegatesToTheMacAndOneWithoutToOpenAIsModel() throws {
     let client = try #require(try body(try LiveCall.create(context(), offer: "v=0 offer"))["session"])
-    // The Mac answers: no model, no tools, no instructions of OpenAI's to run.
-    #expect(client["delegation"] == .object(["type": .string("client")]))
+    // The Mac answers: no model, no tools, no instructions of OpenAI's to run. The voice's own acknowledgement waits as
+    // long as the API allows, so the Mac's hold reaches it first.
+    #expect(client["delegation"] == .object(["type": .string("client"), "acknowledgement_delay_ms": .number(800)]))
+    #expect(LiveCall.voiceInstructions(context()).contains("say nothing about it until your backend tells you"))
     #expect(client["store"] == .bool(false) && client["model"]?.string == "gpt-live-1.1")
     #expect(client["client"]?["data_channel"] != nil)
 }
@@ -152,6 +154,11 @@ private func body(_ data: Data) throws -> JSON { try JSONDecoder().decode(JSON.s
         "content": .string("It's running the tests."),
     ]))
     #expect(LiveCommand.answer(delegationID: "item_001", text: "x").settles?.id == "item_001" && LiveCommand.commentary("x").settles == nil)
+    // The hold, as OpenAI's delegation guide gives it: empty silent context naming the delegation, which it doesn't answer.
+    #expect(try decoded(.hold(delegationID: "item_001")) == .object([
+        "type": .string("session.thinking.append"), "event_id": .string("sa-1"), "delegation_id": .string("item_001"), "content": .string(""),
+    ]))
+    #expect(LiveCommand.hold(delegationID: "item_001").settles == nil)
     #expect(try decoded(.output(callID: "call_1", output: #"{"status":"sent"}"#)) == .object([
         "type": .string("response.item.create"), "event_id": .string("sa-1"),
         "item": .object(["type": .string("function_call_output"), "call_id": .string("call_1"), "output": .string(#"{"status":"sent"}"#)]),

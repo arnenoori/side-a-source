@@ -13,7 +13,7 @@ extension RemoteRequest {
         return mode
     }
 
-    var switchTitle: String { switchMode.map { $0 == .acceptEdits ? "Allow + Accept Edits" : "Allow + \($0.title)" } ?? "Allow" }
+    var switchTitle: String { switchMode.map { RequestButton.allowMode($0).title } ?? "Allow" }
 
     var plan: String? { if case .plan(let markdown) = action { markdown } else { nil } }
 
@@ -22,22 +22,9 @@ extension RemoteRequest {
         case .command: "Allow \(tool)?"
         case .edit(let path, _, _), .write(let path, _): "Allow edit to \((path as NSString).lastPathComponent)?"
         case .fetch: "Allow \(tool)?"
-        case .plan: "Review the plan"
+        case .plan: "Approve this plan?"
         default: headline.hasSuffix("?") ? headline : headline + "?"
         }
-    }
-}
-
-struct RiskLabel: View {
-    let reason: String?
-
-    var body: some View {
-        Label(reason ?? "Destructive", systemImage: "exclamationmark.triangle.fill")
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(Color.destructive, in: .capsule)
     }
 }
 

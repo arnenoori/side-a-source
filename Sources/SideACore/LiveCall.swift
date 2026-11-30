@@ -23,6 +23,10 @@ public enum LiveCall {
     public static let idleTimeout = 30
     /// Per delegated response: a tool call and a sentence, never an essay.
     public static let delegateOutput = 600
+    /// How long OpenAI waits before it has the voice acknowledge a client delegation on its own ("I'll pass that
+    /// along"), in ms: the API's longest, so the Mac's hold (`LiveCommand.hold`) cancels it before it is asked for and
+    /// nothing is promised before the delegate has decided.
+    public static let acknowledgementDelay = 800
     /// Each append takes at most 500 tokens; a character budget well under that keeps a long quote from being refused.
     public static let appendLimit = 1_600
     /// What OpenAI charges for the call itself, in dollars a minute: while it talks, and on standby after `idleTimeout`.
@@ -119,6 +123,7 @@ public enum LiveCall {
         You are Side A, on a phone call about one coding session on the user's Mac. The session's agent, \(context.agent.title), \
         does the work; you talk, briefly, like a person on a call.
         - Answer questions about the session from what you know below and what your backend tells you. A question is never passed to the agent.
+        - When you hand something to your backend, say nothing about it until your backend tells you: don't say you'll pass it on or what will happen.
         - When the user wants the agent to do something, delegate. The user's phone sends the exact words your backend gives you: say \
         it's going now and, in a few words, what it says; then, when your backend says, whether it was sent, queued for after the agent's turn, read \
         by the agent, or not sent. Never say it was done before that. When your backend says one needs confirming, tell the user \
@@ -171,7 +176,7 @@ public enum LiveCall {
     /// The `session` of `POST /v1/live/sessions`.
     public static func session(_ context: Context, voice: String? = nil, delegation: Delegation = .client) -> JSON {
         let delegated: JSON = switch delegation {
-        case .client: .object(["type": .string("client")])
+        case .client: .object(["type": .string("client"), "acknowledgement_delay_ms": .number(Double(acknowledgementDelay))])
         case .responses: .object(["type": .string("responses"), "responses": .object(responses(context))])
         }
         var session: [String: JSON] = [

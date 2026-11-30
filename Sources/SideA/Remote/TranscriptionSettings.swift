@@ -4,10 +4,13 @@ import SwiftUI
 /// model, and a Test that sends a short phrase only when pressed.
 struct TranscriptionSection: View {
     var transcription: RemoteTranscription
-    /// Calls use this key too: their Add OpenAI Key button comes here.
-    var keyFocus: FocusState<Bool>.Binding
+    /// Calls use this key too: their Add OpenAI Key sets this, and the key field takes the cursor.
+    @Binding var keyFocus: Bool
     @State private var entered = ""
     @State private var model = ""
+
+    /// The key's row, which Add OpenAI Key scrolls to.
+    static let keyRow = "openai-key"
 
     var body: some View {
         Section {
@@ -18,13 +21,17 @@ struct TranscriptionSection: View {
                         Button("Remove") { transcription.remove() }
                     }
                 }
+                .id(Self.keyRow)
             } else {
-                HStack {
-                    SecureField("OpenAI key", text: $entered, prompt: Text("sk-…"))
-                        .focused(keyFocus)
-                        .onSubmit(save)
-                    Button("Save", action: save).disabled(entered.trimmingCharacters(in: .whitespaces).isEmpty)
+                // A bordered, empty field: a grey "sk-…" placeholder in a plain one read as a key already saved.
+                LabeledContent("OpenAI key") {
+                    HStack {
+                        KeyField(text: $entered, wantsFocus: $keyFocus, onSubmit: save)
+                            .frame(minWidth: 160, maxWidth: 280)
+                        Button("Save", action: save).disabled(entered.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
                 }
+                .id(Self.keyRow)
             }
             HStack {
                 TextField("Model", text: $model)

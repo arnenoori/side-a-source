@@ -11,6 +11,8 @@ public struct Capability: OpenEnum {
     public init(rawValue: String) { self.rawValue = rawValue }
     public static let events = Self(rawValue: "events")
     public static let transcriptStream = Self(rawValue: "transcript.stream")
+    /// `GET …/transcript?context=<n>` gives the newest page `TranscriptPage.context`.
+    public static let transcriptContext = Self(rawValue: "transcript.context")
     public static let images = Self(rawValue: "images")
     public static let diffs = Self(rawValue: "diffs")
     public static let answersQuestions = Self(rawValue: "answers.questions")

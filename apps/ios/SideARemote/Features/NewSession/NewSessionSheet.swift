@@ -388,7 +388,8 @@ struct NewSessionSheet: View {
             Picker("Account", selection: Bindable(form).accountID) {
                 Text(inUse.map { "Auto · \($0.name)" } ?? "Auto").tag(String?.none)
                 ForEach(accounts) { account in
-                    let tightest = model.accounts.tightest(account).map { " · " + $0.text(at: Date.now.timeIntervalSince1970) } ?? ""
+                    let tightest = model.accounts.tightest(account, fableMode: model.tools.autopilot?.fableMode == true)
+                        .map { " · " + Remaining.text(Remaining.left(used: $0.used(at: Date.now.timeIntervalSince1970))) } ?? ""
                     Text(account.name + tightest).tag(Optional(account.id))
                 }
             }

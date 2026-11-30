@@ -34,22 +34,32 @@ struct LimitWidgetView: View {
         switch family {
         case .accessoryCircular:
             if let limit {
-                Gauge(value: limit.percent, in: 0...100) {
+                // A capacity gauge reads as what remains, so it shows what is left, as the app does.
+                let left = Remaining.left(used: limit.percent)
+                Gauge(value: Double(left), in: 0...100) {
                     Text(limit.window)
                 } currentValueLabel: {
-                    Text("\(Int(limit.percent.rounded()))").monospacedDigit()
-                        .contentTransition(.numericText(value: limit.percent))
+                    Text("\(left)").monospacedDigit()
+                        .contentTransition(.numericText(value: Double(left)))
                 }
                 .gaugeStyle(.accessoryCircularCapacity)
+                // Amber near a limit and red when out, as the app draws it, where the lock screen shows colour.
+                .tint(LimitRings.Palette(accent: Accent.current).color(LimitLevel(left: left)))
                 .widgetAccentable()
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(limit.account), \(limit.window), \(left) percent left")
             } else {
                 Gauge(value: 0, in: 0...100) { Text("") } currentValueLabel: { Image(systemName: "minus") }
                     .gaugeStyle(.accessoryCircularCapacity)
             }
         case .accessoryInline:
             if let limit {
-                Text("\(limit.account) \(limit.window) \(Formatting.percent(limit.percent))"
-                     + (limit.resetsAt.map { " · \(Formatting.reset($0, now: entry.date))" } ?? ""))
+                let left = "\(limit.account) \(limit.window) \(Remaining.text(Remaining.left(used: limit.percent)))"
+                // "left" makes the line longer than it was, so the reset goes first when the line is full.
+                ViewThatFits {
+                    if let resetsAt = limit.resetsAt { Text(left + " · \(Formatting.reset(resetsAt, now: entry.date))") }
+                    Text(left)
+                }
             } else {
                 Text("Side A · no limits yet")
             }
@@ -66,20 +76,21 @@ struct LimitWidgetView: View {
     }
 
     private func plate(_ limit: WidgetSnapshot.Limit) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let left = Remaining.left(used: limit.percent)
+        return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline) {
                 Text(limit.account).lineLimit(1)
                 Spacer(minLength: 4)
-                Text(limit.window)
+                Text("\(limit.window) left").lineLimit(1)
             }
             .font(.caption.monospaced().weight(.semibold))
             .textCase(.uppercase)
             .opacity(0.75)
             Spacer(minLength: 0)
             HStack(alignment: .firstTextBaseline, spacing: 1) {
-                Text("\(Int(limit.percent.rounded()))")
+                Text("\(left)")
                     .font(.system(size: 50, weight: .semibold, design: .monospaced))
-                    .contentTransition(.numericText(value: limit.percent))
+                    .contentTransition(.numericText(value: Double(left)))
                     .widgetAccentable()
                 Text("%").font(.system(size: 22, weight: .semibold, design: .monospaced)).opacity(0.75)
             }
@@ -100,7 +111,7 @@ struct LimitWidgetView: View {
         .foregroundStyle(renderingMode == .fullColor ? Color("LCDInk") : .primary)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(limit.account), \(limit.window) limit \(Int(limit.percent.rounded())) percent"
+        .accessibilityLabel("\(limit.account), \(limit.window) limit, \(left) percent left"
                             + (limit.resetsAt.map { ", resets \($0.formatted(date: .omitted, time: .shortened))" } ?? ""))
     }
 }

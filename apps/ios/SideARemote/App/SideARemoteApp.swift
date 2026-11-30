@@ -104,7 +104,12 @@ final class AppRoot {
                 DemoMoves.link(self)
                 DemoStandby.link(self)
             }
+            if arguments.contains("--demo-solo") { DemoSolo.apply(to: macs[0]) }
             if arguments.contains("--demo-stream") { DemoStream.start(model) }
+            if arguments.contains("--demo-long-turn") { DemoTranscriptOpen.longTurn(model, arguments: arguments) }
+            if arguments.contains("--demo-context") { DemoTranscriptOpen.context(model) }
+            if arguments.contains("--demo-pasted") { DemoTranscriptOpen.pasted(model) }
+            if arguments.contains("--demo-turn") { DemoTurn.start(model) }
             if arguments.contains("--demo-activity") { DemoActivity.start() }
             if let index = arguments.firstIndex(of: "--attention"), index + 1 < arguments.count {
                 let kind = HostedAttention.Kind(rawValue: arguments[index + 1])
@@ -133,6 +138,17 @@ final class AppRoot {
                 case "tailscale": mac.state = .offline(.tailscaleOff)
                 case "revoked": mac.state = .offline(.revoked)
                 case "key": mac.state = .offline(.keyChanged)
+                case "asleep": mac.state = .offline(.macAsleep)
+                case "not-responding": mac.state = .offline(.notResponding)
+                // The reconnect every return to the app makes: down for a second and a half, then back.
+                case "blip":
+                    mac.lastSeen = .now
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(1))
+                        mac.state = .reconnecting(since: .now)
+                        try? await Task.sleep(for: .seconds(1.5))
+                        mac.state = .live
+                    }
                 default: mac.state = .offline(.macUnreachable)
                 }
             }

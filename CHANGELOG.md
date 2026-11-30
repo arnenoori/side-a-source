@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## 0.5.65 — 2026-11-30
+
+A reply of several lines from your iPhone to a Claude session now shows as read once Claude reads it, instead of staying sent, being called unsent, or going again on a retry; session titles, search and transcripts show what you pasted without the `<pasted_content>` tags Claude Code wraps it in.
+Side A Remote opens a session in the middle of a long turn with your last two messages and the replies between them in one request, which is quicker on cellular; the steps between them load when you open them.
+A Claude session whose turn has ended no longer shows as working, in the Sessions window or on your iPhone, when Claude Code's own record still says busy; one with a background agent still at work stays working.
+A Claude session stopped from its terminal with Control-Z no longer shows as working or as making no progress, and your iPhone doesn't offer to reply to it or stop it until it's resumed.
+Your iPhone no longer shows a Claude session as working once its turn has ended with only background jobs still running; the jobs still show beside it.
+In Settings > iPhone > Calls, Add OpenAI Key scrolls to Dictation's key field and puts the cursor in it, and the empty key field no longer looks like a key already saved.
+Keep Awake no longer keeps the Mac awake for a Claude session stopped with Control-Z, or for one whose turn has ended while Claude Code's own record still says busy; a long build still keeps it awake.
+When Side A on your Mac stops responding, Side A Remote now hears that it is busy instead of waiting until it gives up, and Side A keeps a record of what it was stuck on in its Logs folder.
+In a call from Side A Remote, Claude stays ready for the whole call and decides most requests in about a second, the voice no longer says it will pass something on before anything is decided, and a request Claude can't decide within 4 seconds goes to OpenAI's model.
+Side A now reads the permission mode of a Claude session deep into a long turn and of a Codex session running in a terminal, so a reply from your iPhone asks for Face ID because of the session's real mode rather than an unknown one, and the call screen says from the start when each instruction needs confirming.
+Side A now shows a Codex session set to Approve for me as Auto, and one in Plan mode with full access as Full access, and a reply to either from your iPhone needs Face ID, as for any session that acts without asking. So does a reply to a Codex session whose sandbox lets it write outside its folder or use the network. Choosing Default for an Approve for me session hands its approvals back to you.
+
 ## 0.5.64 — 2026-11-29
 
 Settings > iPhone > Calls lets you call a session from Side A Remote and talk it through: with it on and an OpenAI key added, Claude on your own login works out what you're asking, and an instruction goes to the agent from your iPhone as the voice says it, unless it needs Face ID.

@@ -131,18 +131,19 @@ private func json(_ text: String) throws -> JSON { try JSONDecoder().decode(JSON
 }
 
 @Test func raisesShowAsOneModeAndLowerBackToWhatTheSessionHad() throws {
-    let resumed = try json(#"{"model":"m","reasoningEffort":"high","collaborationMode":{"mode":"default"},"approvalPolicy":"on-request","sandbox":{"type":"readOnly","networkAccess":false}}"#)
+    let resumed = try json(#"{"model":"m","reasoningEffort":"high","collaborationMode":{"mode":"default"},"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly","networkAccess":false}}"#)
     let base = try #require(CodexAppServer.Settings(resumed: resumed))
-    #expect(!base.raised && base.shown == "default")
+    #expect(!base.raised && base.shown == .default)
     #expect(base.raise(thread: "t", to: "never") == .object(["threadId": .string("t"), "approvalPolicy": .string("never")]))
     #expect(base.raise(thread: "t", to: "dangerFullAccess") == .object(["threadId": .string("t"), "sandboxPolicy": .object(["type": .string("dangerFullAccess")])]))
     var raised = base
     raised.approval = .string("never")
-    #expect(raised.shown == "never")
+    #expect(raised.shown == .never)
     raised.sandbox = .object(["type": .string("dangerFullAccess")])
-    #expect(raised.shown == "dangerFullAccess")
+    #expect(raised.shown == .dangerFullAccess)
+    // Plan mode only asks the model not to change anything, so it never hides a raise.
     raised.mode = "plan"
-    #expect(raised.shown == "plan" && raised.raised)
+    #expect(raised.shown == .dangerFullAccess && raised.raised)
     #expect(CodexAppServer.Settings.lower(thread: "t", to: base) == .object(["threadId": .string("t"), "approvalPolicy": .string("on-request"),
                                                                           "sandboxPolicy": .object(["type": .string("readOnly"), "networkAccess": .bool(false)])]))
 }

@@ -178,7 +178,7 @@ final class AccountStore {
     /// Why the last read of the logins in use failed; nil when it worked or was only overtaken by a new selection.
     @ObservationIgnored var activeProblem: String?
     @ObservationIgnored var busyProblem: String?
-    @ObservationIgnored private(set) lazy var keepAwake = KeepAwakeController(system: isDemo ? nil : MacSleepSystem(root: root.path))
+    @ObservationIgnored private(set) lazy var keepAwake = KeepAwakeController(system: isDemo ? nil : MacSleepSystem(root: root.path) { [weak self] in await self?.sessions.reconciledLive() })
     @ObservationIgnored private(set) var preferences: PreferencesMirror?
     @ObservationIgnored private var notificationRouter: NotificationRouter?
     /// UNUserNotificationCenter traps outside an app bundle, as in `swift run`.

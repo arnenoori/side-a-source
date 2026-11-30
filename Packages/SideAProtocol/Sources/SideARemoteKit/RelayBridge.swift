@@ -71,7 +71,8 @@ public final class RelayBridge: @unchecked Sendable {
     private var pending = 0
     private var lastHeard = Date.distantPast
     private(set) var state: State = .idle
-    public var stateChanged: (@Sendable (State) -> Void)?
+    /// The new state, then the one before it.
+    public var stateChanged: (@Sendable (State, State) -> Void)?
 
     /// `authorization` is the whole header value: `Bearer d1.…` or `SideA-Pair <install>.<ticket>`.
     public init(route: RelayRoute, session: URLSession = .shared, authorization: @escaping @Sendable () async -> String?) {
@@ -118,6 +119,9 @@ public final class RelayBridge: @unchecked Sendable {
         }
     }
 
+    /// Ends the listener without a word, as iOS may a suspended app's: for tests.
+    func cancelListener() { queue.sync { listener?.cancel() } }
+
     public var current: State { queue.sync { state } }
     public var streams: Int { queue.sync { mux.count } }
 
@@ -151,15 +155,23 @@ public final class RelayBridge: @unchecked Sendable {
                 self.portWaiters = []
             case .failed(let error), .waiting(let error):
                 // Waiting is as good as gone for a loopback port: the next `port()` listens afresh.
-                KitLog.log(.transport, "relay proxy stopped listening: \(error)")
-                self.listener = nil; self.listenerPort = nil
-                listener.cancel()
-                self.failPort(URLError(.cannotConnectToHost))
+                self.stoppedListening(listener, "\(error)")
+            case .cancelled:
+                // Not by this bridge, which lets go of a listener before cancelling it. Left in place, it would hand out
+                // a port nothing listens on, or keep `port()` waiting for good.
+                self.stoppedListening(listener, "cancelled")
             default: break
             }
         }
         listener.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
         listener.start(queue: queue)
+    }
+
+    private func stoppedListening(_ listener: NWListener, _ why: String) {
+        KitLog.log(.transport, "relay proxy stopped listening: \(why)")
+        self.listener = nil; listenerPort = nil
+        listener.cancel()
+        failPort(URLError(.cannotConnectToHost))
     }
 
     private func failPort(_ error: Error) {
@@ -344,7 +356,8 @@ public final class RelayBridge: @unchecked Sendable {
 
     private func set(_ next: State) {
         guard next != state else { return }
+        let before = state
         state = next
-        stateChanged?(next)
+        stateChanged?(next, before)
     }
 }

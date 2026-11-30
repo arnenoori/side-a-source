@@ -48,7 +48,7 @@ extension SessionDesk {
 
     /// What the user said to this conversation, newest first, for ↑ in an empty field.
     func prompts(_ id: String) -> [String] {
-        let said = (wire[id]?.messages ?? []).filter { $0.role == .user }.compactMap(\.text)
+        let said = (wire[id]?.messages ?? []).filter { $0.role == .user }.compactMap(\.shownText)
         return PromptRecall.newestFirst(said + (outgoing[id] ?? []).map(\.text))
     }
 }

@@ -112,7 +112,7 @@ extension SessionCommands {
             info = try SessionBridge.decode(try await store.sessions.remoteReply(["recent", "--only", conversation]), as: Listing.self).sessions.first
             page = try RemoteTranscript.page(try await store.sessions.remoteReply(["show", "--format", "remote", "--limit", "40", "--", conversation]))
         } catch { throw Self.readFailure(error) }
-        let branch = await Task.detached { RemoteProjects.git(cwd).branch }.value ?? info?.branch
+        let branch = await RemoteProjects.git(cwd).branch ?? info?.branch
         let goal = String((info?.firstPrompt ?? info?.title ?? live.title ?? "").prefix(2000))
         var draft = Handoff(goal: goal, branch: branch, failed: live.flag?.text ?? "", next: "",
                             lastMessages: Self.lastMessages(page.messages, agent: live.provider), cwd: cwd,

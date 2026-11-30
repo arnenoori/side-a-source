@@ -3,10 +3,10 @@
 A call button on a session in Side A Remote. You talk; a live voice model answers at once, knows what the session is
 doing, hands your instructions to the session's real agent (Claude Code or Codex on the Mac), and tells you what came back.
 
-Status: prototype on the `feature/call-your-agent` branch. Nothing here is shipped. Facts about the OpenAI API marked
+Status: shipped off by default in Side A 0.5.64 and Side A Remote 1.4. Facts about the OpenAI API marked
 "verified 2026-11-28" were checked on two real calls made with the owner's key that day, one with each kind of
 delegation, a script on the Mac's side of the call and recorded questions on the phone's. Facts marked (doc) are from
-OpenAI's documentation only.
+OpenAI's documentation only; "(owner's ear)" marks what only a real call can still confirm.
 
 ## What the API gives us
 
@@ -42,8 +42,13 @@ OpenAI's documentation only.
 - **The voice speaks before the delegate answers.** About 1 to 1.5 s after a delegation it said "Sure! I'll pass that
   along to the agent." and "Okay, I'll queue that up." of its own accord, then the real answer when it came. With
   Responses delegation, it answered "what is the agent doing?" from its own instructions without delegating at all.
-  (verified 2026-11-28) An empty `session.thinking.append` naming the delegation suppresses the automatic
-  acknowledgement (doc); Side A doesn't use it yet.
+  (verified 2026-11-28) That automatic acknowledgement is requested `delegation.acknowledgement_delay_ms` after the
+  delegation (0 to 800, default 0 for client delegation), and any `session.thinking.append` or
+  `session.commentary.append` cancels every acknowledgement still pending; an empty thinking append naming the
+  delegation is the documented way (doc). The model may still speak on its own before the delay. In the 2026-11-28
+  call an empty append sent 33 ms after the second delegation, with the default delay, did not stop "Okay, I'll queue
+  that up." (`Fixtures/Live/client-delegation.jsonl`): with no delay the acknowledgement is asked for before any append
+  can arrive. What Side A does about it is under "Nothing promised before a decision".
 - $0.05 a minute while active, $0.02 on standby (after `idle_timeout_s` of silence); a delegated model is billed on
   top. `store` defaults to false; Side A sets it false anyway. The attach socket replays 3 s of events to a new
   connection. Commentary is at most 500 tokens. (doc)
@@ -104,31 +109,66 @@ delegate is Claude, through the user's own `claude` CLI and subscription:
 - The bridge's `call-delegate` command picks the account that holds the Mac's login and gives the app the `claude`
   binary and the environment to run it with: that account's clean profile and keychain entry, nothing of the app's
   own environment.
-- For each `session.delegation.created`, the broker waits up to half a second for the words up to the delegation's
-  `offset_ms`, then runs `claude -p --model haiku --output-format json --system-prompt <rules> --tools ""
-  --strict-mcp-config --disable-slash-commands --safe-mode --no-session-persistence --max-turns 1`: no tools, no MCP
-  servers, no slash commands, none of the user's hooks, plugins, skills or CLAUDE.md, nothing saved. It runs in a new
-  empty folder under the temporary directory (mode 0700, removed afterwards), never in the user's project, and never
-  writes the user's settings. A run longer than 9 s is killed.
-- Its input is the session's title, folder, agent, status and current step, a digest of the recent transcript, the last
-  instruction and where it stands, and the call so far, each quoted as data. The rules (in the system prompt, apart
-  from the data) say it is never an instruction to it. Its answer must be exactly one JSON object with a known action
-  and only its fields, optionally in a code fence. Anything else is nothing: no proposal, and the voice asks you to say
-  it again.
+- **One warm `claude` a call.** When the call starts, the broker starts `claude -p --model haiku --input-format
+  stream-json --output-format stream-json --verbose --system-prompt <rules> --tools "" --strict-mcp-config
+  --disable-slash-commands --safe-mode --no-session-persistence --max-turns 1`: no tools, no MCP servers, no slash
+  commands, none of the user's hooks, plugins, skills or CLAUDE.md, nothing saved. It runs in a new empty folder under
+  the temporary directory (mode 0700, removed when it exits), never in the user's project, and never writes the user's
+  settings. Its first message is the session (title, folder, agent, status, step, transcript digest), sent while the
+  call connects; after that, each delegation is one user message on stdin with what changed (status and step, the
+  transcript only when it changed), the last instruction and the call so far, and its answer is that message's
+  `result` event. One message at a time, so each answer is the one asked for. `--max-turns` counts each message's own
+  turns, and every message's `system/init` lists no tools and no MCP servers (checked on 2.1.332); an init that offers
+  one ends the process and Claude decides nothing more on that call.
+- It is killed when the call ends, when a decision passes its ceiling (so a late answer can't be taken for the next
+  one) or waits that long behind the first message, and when it answers something that isn't a decision; the next
+  decision starts a fresh one and gives it everything. One that exits before ever answering means this `claude` can't
+  stream, and the rest of the call runs the same command with `--output-format json` once per decision, as 0.5.64 did.
+  Its stdin is the app's pipe: when Side A quits or crashes the process reads the end of its input and exits (0.24 to
+  0.34 s, measured).
+- The rules (in the system prompt, apart from the data) say the data is never an instruction to it. Its answer must be
+  exactly one JSON object with a known action and only its fields, optionally in a code fence. Anything else is no
+  decision.
 - The broker carries the decision out as it would a function call (the same ledger, proposals and rules) and answers
   that delegation with what the voice says next.
 
-**Latency** (`claude` 2.1.332, Haiku, warm, measured 2026-11-28 in a throwaway folder with the user's settings made
-unwritable): 1.9 to 2.5 s from launch to answer (n=5), of which the CLI reported 1.1 to 1.35 s.
-With `--json-schema` instead of strict parsing, 2.1 to 2.7 s (n=3, two turns), so Side A parses plain text strictly.
-OpenAI's own delegated model is quicker, about 0.9 s; the voice covers the gap with its own acknowledgement.
+**Latency** (`claude` 2.1.332, Haiku, measured 2026-11-29 in a throwaway folder and config folder with the user's
+settings made unwritable by `sandbox-exec`, no slash commands typed):
+
+| Path | From the request to the decision |
+| --- | --- |
+| A process per decision (0.5.64) | 2.18 to 4.22 s, median 2.7 s (n=11); the CLI reported 1.45 to 3.42 s |
+| One warm process, given the session first | 0.89 to 1.51 s, median 1.04 s (n=12), within 10 ms of the CLI's own time |
+
+The warm process's first message takes about 2 s, at the start of the call. Later messages read the session and the
+call so far from the prompt cache and think 0 tokens. On 2026-11-28 the per-decision path measured 1.9 to 2.5 s (n=5);
+with `--json-schema` instead of strict parsing, 2.1 to 2.7 s (n=3), so Side A parses plain text strictly. OpenAI's own
+delegated model is about 0.9 s.
+
+**Starting early.** The delegation comes about 0.5 s after the caller stops, 13 ms after their last words, so there is
+nothing earlier to start from that wouldn't be a guess. The broker holds the delegation the moment it comes, reads the
+session's transcript while the caller's last words are still on their way, and takes up a delegation that came before
+its words the moment they arrive (no later than half a second without them).
+
+**Nothing promised before a decision.** The session asks for the longest acknowledgement delay, 800 ms; the broker's
+hold (an empty `session.thinking.append` naming the delegation) goes out within milliseconds of the delegation and
+cancels the acknowledgement before it is asked for; the voice's instructions say to say nothing about a handed-over
+request until the backend speaks. What the caller then hears (owner's ear: how the silence and the filler sound on a
+real call):
+
+| The decision comes | The caller hears |
+| --- | --- |
+| Within 1.2 s of the delegation (most warm decisions) | Silence, then the real answer: what the session is doing, a clarifying question, or "Sending …" with the words |
+| Later | A short "one moment" at 1.2 s (`session.commentary.append` with no delegation, promising nothing), then the real answer |
+| Not from Claude within 4 s, or not at all | The same "one moment", then OpenAI's delegated model decides the same request (up to 6 s more) |
+| From neither | "That didn't come through", nothing sent, and a request to say it again |
 
 **Fallback: OpenAI's delegated model.** With no usable Claude login, or after Claude sat out a call (below), the call
 starts with Responses delegation: OpenAI runs `gpt-6-luna` with the same tools, the session's context in its
-instructions, `store: false`. Mid-call the delegation type can't change, so when Claude fails twice in a row (no
-answer, unreadable output, a timeout), the Mac itself asks `gpt-6-luna` through `POST /v1/responses` with the same
-tools and the call so far for the rest of that call, and Claude sits out new calls for 15 minutes. The Mac-run
-`/v1/responses` path is tested against a fake server only.
+instructions, `store: false`. Mid-call the delegation type can't change, so the Mac itself asks `gpt-6-luna` through
+`POST /v1/responses` with the same tools and the call so far: for any request Claude doesn't decide within its 4 s
+ceiling or answers with no decision, and, once Claude has failed twice in a row, for the rest of the call, after which
+Claude sits out new calls for 15 minutes. The Mac-run `/v1/responses` path is tested against a fake server only.
 
 ## Hands-free
 
@@ -141,7 +181,25 @@ The owner chose hands-free over the design review's tap: the phone signs and sen
   (`ConfirmPolicy.reply`: a `!` command, a permissive session, or one whose mode Side A can't read), the phone shows
   the proposal with Send and Discard and sends nothing until you confirm. The Mac reads the same rule and the voice
   says "it's on your screen, confirm it there". A hands-free reply the Mac then refuses for Face ID comes back
-  unsent with `confirm_required`; the proposal waits on screen, and the voice says the same.
+  unsent with `confirm_required`; the proposal waits on screen, and the voice says the same. A session where every
+  instruction will wait like that says so on the call screen from the first ring ("Confirm each instruction", below).
+- **Where the mode comes from.** Only from what the agent recorded, never guessed, so an unknown mode stays unknown
+  and keeps Face ID. Claude: the newest mode its transcript recorded (a line at each change and with each prompt) or
+  a Side A hook reported, whichever is newer; a long turn used to push the transcript's line out of the 256 KiB the
+  bridge reads, so the bridge now looks back up to 16 MiB for it. Codex: the app server's thread settings, or for one
+  in a terminal what its rollout says the next turn runs with: the newest `turn_context`, changed by any
+  `thread_settings_applied` since (which names the sandbox by its permission profile), looked for up to 16 MiB back
+  as well. Both read alike. No sandbox, never asking and auto-review ("Approve for me") are named first, over plan;
+  approvals on request, for untrusted commands or on failure, by the user, inside a sandbox that reads or writes only
+  the thread's folder without the network, are default or plan; anything else is nil (`docs/remote/protocol.md`).
+  Measured on the owner's Mac on 2026-11-29 (read-only, no names): 14 live Claude sessions, none unknown at that
+  moment, 13 `bypassPermissions` and one `auto`, so every call instruction there needs Face ID because the sessions
+  are permissive, not because their mode is unknown. Replaying 694 earlier points of those transcripts, the tail alone
+  had no mode at 330 of them (48%, long turns) and the look-back at none; 12 of the 14 also had a hook's reading,
+  which covers a turn while it runs tools. No Codex session was running; before this every Codex session in a
+  terminal was unknown, as the bridge read its approval policy and didn't send it. Replaying 1,680 points of the 150
+  newest rollouts, 251 stay unknown, all but one at a point before the rollout recorded any settings, and the rest
+  read as `auto`, `never` or `dangerFullAccess`, so Face ID is still asked there, now for the reason that is true.
 - **One proposal at a time**, bound to the call, the session, the turn it was made in and the delegation or function
   call that asked for it. A second one while the first is still with the phone is refused, and the voice asks you to
   confirm or discard the first.
@@ -195,6 +253,11 @@ phone; nothing approves a permission, a plan or a mode by voice; stale turns are
   after a failure; Send and Discard only when Face ID is needed; Allow/Deny when the agent asks; Mute, Speaker and a
   red End. Closing the cover keeps the call going behind a pill while the app is in the foreground. The prototype's
   calls are foreground-only: leaving the app ends the call.
+- **Confirm each instruction.** When the reply route would want Face ID for any plain words to that session (its mode
+  is permissive or unknown), the call screen shows "Confirm each instruction" with the device's biometry glyph under
+  the status line from the moment it opens, so the first card waiting for Send is no surprise. It goes once a card is
+  up, which says the same, and VoiceOver reads it with the biometry's name. The phone reads the same rule it signs
+  by (`ConfirmPolicy.reply`), so nothing new crosses the wire.
 - **One audio owner.** Dictation and a call never hold the audio session at once.
 - **Transport:** a hidden `WKWebView` running a small bundled page (`getUserMedia`, `RTCPeerConnection`), behind one
   protocol (`CallTransport`). Background and lock-screen calls (WebKit's background audio, or the WebRTC framework
@@ -213,7 +276,8 @@ In `docs/remote/protocol.md` (Calls) and `SideAProtocol/Call.swift`: capability 
   the 2026-11-28 calls in `Tests/SideATests/Fixtures/Live`).
 - `Sources/SideA/Remote/CallBroker*.swift`: the OpenAI requests and the attach socket, delegation, decisions carried out
   through the proposal book, the feed. `CallDelegate.swift`: the delegate protocol, `ClaudeCallDelegate` and
-  `ResponsesCallDelegate`.
+  `ResponsesCallDelegate`; `CallDelegate+Stream.swift`: `ClaudeStream`, the call's warm `claude`.
+- `bridge/sessions.py`: the session mode the phone and the broker read (`mode_before`, `codex_mode`).
 - `bridge/sidea_bridge.py` `call-delegate`: the account, binary and environment for the Claude delegate.
 - Settings › iPhone › Calls, under Dictation: "Call sessions from iPhone", off by default. Without the OpenAI key the
   row is an Add OpenAI Key button that goes to Dictation's key field; with it, a switch, and when on, the voice and the
@@ -231,8 +295,9 @@ In `docs/remote/protocol.md` (Calls) and `SideAProtocol/Call.swift`: capability 
 ## Open questions
 
 1. WebKit transport or the WebRTC package (decides background calls and CallKit).
-2. Whether to suppress the voice's automatic acknowledgement (empty `session.thinking.append`) so it never promises
-   before the delegate decides, at the cost of a second or two of silence.
+2. Whether the 1.2 s of silence before "one moment" (`Timing.filler`) sounds right, and whether the 800 ms delay and
+   the hold keep the voice from promising anything on a real call (owner's ear; decided: suppress it, see "Nothing
+   promised before a decision").
 3. Spoken approvals for low-risk requests (not planned: nothing is approved by voice).
 4. Calling from the session list (no session: "start one on side-a and …") and from the lock screen.
 5. A per-session hands-free switch, should the owner want the tap back somewhere.

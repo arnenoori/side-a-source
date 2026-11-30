@@ -4,6 +4,19 @@ import SwiftUI
 
 struct RequestPayload: View {
     let request: RemoteRequest
+    /// The most lines the code shows in brief, past which it ends in "…" and fades; nil shows all of it.
+    var lines: Int?
+    /// Told whether all of it shows within `lines`.
+    var whole: Binding<Bool>?
+    @State private var heights = Heights()
+
+    private struct Heights: Equatable {
+        var shown: CGFloat = 0
+        var full: CGFloat = 0
+    }
+
+    /// In brief, a patch names this many files at most.
+    private static let briefFiles = 3
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
@@ -15,13 +28,26 @@ struct RequestPayload: View {
                 file(path)
                 block(Self.change(removed: "", added: content))
             case .patch(let files, let text):
-                ForEach(files, id: \.self) { file($0) }
+                ForEach(lines == nil ? files : Array(files.prefix(Self.briefFiles)), id: \.self) { file($0) }
+                if lines != nil, files.count > Self.briefFiles {
+                    Text("\(files.count - Self.briefFiles) more files").font(.footnote).foregroundStyle(.secondary)
+                }
                 block(Self.patch(text))
             default:
                 block(Self.styled(request.detail, mark: ""))
             }
         }
         .privacySensitive()
+        .onChange(of: allShows, initial: true) { _, shows in whole?.wrappedValue = shows }
+    }
+
+    /// The Mac cut it short, or `lines` does: either way, not all of it is on screen.
+    private var cut: Bool { request.truncated || !allShows }
+
+    private var allShows: Bool {
+        guard lines != nil else { return true }
+        if case .patch(let files, _) = request.action, files.count > Self.briefFiles { return false }
+        return heights.full <= heights.shown + 0.5
     }
 
     private func file(_ path: String) -> some View {
@@ -32,12 +58,31 @@ struct RequestPayload: View {
     }
 
     private func block(_ text: AttributedString) -> some View {
-        Text(text)
+        // What the Mac cut ends in "…" as a line `lines` cuts does, so it never reads as the whole command.
+        let shown = request.truncated ? text + AttributedString("…") : text
+        return Text(shown)
             .font(.callout.monospaced())
+            .lineLimit(lines)
             .textSelection(.enabled)
+            // Up to `lines`, whatever height a dock or a call offers: squeezed, it would cut sooner than it says.
+            .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights.shown = $0 }
+            .background(alignment: .top) {
+                if lines != nil {
+                    Text(shown)
+                        .font(.callout.monospaced())
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .hidden()
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights.full = $0 }
+                }
+            }
+            // The text fades, not its box: the box keeps its padding and corners.
+            .fadesOut(cut, to: 0.3)
             .padding(Space.s)
-            .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: Radius.block, style: .continuous))
+            // A fill, not a colour: it reads on the card, the sheet's glass and a call's dark screen alike.
+            .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: Radius.block, style: .continuous))
             .accessibilityTextContentType(.sourceCode)
     }
 

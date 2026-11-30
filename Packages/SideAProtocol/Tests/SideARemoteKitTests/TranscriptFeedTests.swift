@@ -36,7 +36,7 @@ private actor Pages {
 }
 
 private func feed(_ pages: Pages) -> TranscriptFeed {
-    TranscriptFeed(sessionID: "s", reloadWait: .milliseconds(5), fetch: { try await pages.next($0) }, subscribe: { _, cursor in await pages.subscribe(cursor) }, unsubscribe: { _ in })
+    TranscriptFeed(sessionID: "s", reloadWait: .milliseconds(5), opening: 0, fetch: { try await pages.next($0) }, subscribe: { _, cursor in await pages.subscribe(cursor) }, unsubscribe: { _ in })
 }
 
 private func seqs(_ feed: TranscriptFeed) async -> [Int] { await feed.window.messages.map(\.seq) }

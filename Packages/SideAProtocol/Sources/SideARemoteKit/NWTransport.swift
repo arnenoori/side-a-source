@@ -59,14 +59,31 @@ public final class NWTransport: Transport, @unchecked Sendable {
         if !fresh, let kept = take(key) {
             do {
                 return try await exchange(kept, key: key, url: url, head: head, body: body, timeout: timeout)
-            } catch let failure as HTTPStream.Failure where failure == .closedBeforeResponse {}
+            } catch let failure as HTTPStream.Failure {
+                // As URLError, so the routed transport sees a lost connection and races for another path.
+                if failure != .closedBeforeResponse { throw failure.urlError }
+            }
         }
+        let start = ContinuousClock.now
         let stream = try await open(url, timeout: timeout, for: request)
+        let handshake = ContinuousClock.now - start
         do {
             return try await exchange(stream, key: key, url: url, head: head, body: body, timeout: timeout)
+        } catch HTTPStream.Failure.timedOut {
+            throw await stillThere(url, handshake: handshake, timeout: timeout) ? URLError.unanswered() : URLError(.timedOut)
         } catch let failure as HTTPStream.Failure {
             throw failure.urlError
         }
+    }
+
+    /// Nothing came back on a connection whose handshake had just finished: Side A took the request and sat on it, or
+    /// the link stalled since. A stuck Side A still completes a new handshake as fast as the first, which a stalled link
+    /// doesn't. A kept connection's silence says neither, since a relay tunnel may have died under it meanwhile.
+    private func stillThere(_ url: URL, handshake: Duration, timeout: TimeInterval) async -> Bool {
+        let within = min(timeout, max(1, 3 * (handshake / .seconds(1))))
+        guard let stream = try? await open(url, timeout: within) else { return false }
+        stream.cancel()
+        return true
     }
 
     private func exchange(_ stream: HTTPStream, key: String, url: URL, head: Data, body: Data, timeout: TimeInterval) async throws
@@ -199,12 +216,13 @@ public final class NWTransport: Transport, @unchecked Sendable {
 /// One TLS connection carrying HTTP/1.1 requests one at a time, then perhaps a WebSocket.
 final class HTTPStream: @unchecked Sendable {
     enum Failure: Error, Equatable {
-        case closedBeforeResponse, malformed, tooLarge, timedOut, lost
+        /// `timedOut`: not a byte of the reply came back; `stalled`: some did, then the rest didn't, which is a slow link.
+        case closedBeforeResponse, malformed, tooLarge, timedOut, stalled, lost
         var urlError: URLError {
             switch self {
             case .closedBeforeResponse, .lost: URLError(.networkConnectionLost)
             case .malformed, .tooLarge: URLError(.badServerResponse)
-            case .timedOut: URLError(.timedOut)
+            case .timedOut, .stalled: URLError(.timedOut)
             }
         }
     }
@@ -320,7 +338,7 @@ final class HTTPStream: @unchecked Sendable {
             queue.asyncAfter(deadline: .now() + timeout) { [self] in
                 guard !once.done else { return }
                 cancel()
-                once.resume(throwing: Failure.timedOut)
+                once.resume(throwing: buffer.isEmpty ? Failure.timedOut : Failure.stalled)
             }
         }
     }

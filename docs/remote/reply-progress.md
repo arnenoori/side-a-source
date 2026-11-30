@@ -73,6 +73,9 @@ what is known.
   whitespace and pasted photos aside. A line with only the same start settles none: Claude Code writes queued messages
   whole (3,000 local transcripts, none cut), and its cross-session messages all start alike. Two "yes" in one turn need
   two lines. A Codex user item with another message's `clientId` settles nothing by its text.
+- A reply of several lines is typed as a paste, and Claude Code 2.1.289 on logs a paste between whole-line
+  `<pasted_content id="…">` tags in its enqueue, remove, `queued_command` and `user` lines alike; the Mac compares what
+  is between them (`PastedContent`), so such a reply reaches `held` and `read` like any other.
 - A `remove` with `delivered_to_agent` was never followed by a record of the same message (3,000 transcripts), and one
   with `absorbed_mid_turn` by its `queued_command` echo or nothing, so only that echo is folded into its `remove`.
 - On the phone one user turn in the transcript settles one bubble, the oldest first; the joined pass for Interrupt and

@@ -1,6 +1,7 @@
 import Foundation
 import SideACore
 import SideAProtocol
+import SideASessionKit
 
 /// The replies phones sent, kept so the user row each one became in a transcript can say which it was (`TranscriptMessage.replyID`).
 /// The Mac pairs them, once and for good: the words and the time are only how it finds the row, and the phone then settles by id,
@@ -57,7 +58,7 @@ final class SentReplies: @unchecked Sendable {
                     row.replyID = id
                     return row
                 }
-                let text = message.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let text = message.shownText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 guard !text.isEmpty, let entry = list.first(where: { entry in
                     !used.contains(entry.id) && (message.at ?? .infinity) >= entry.at - Self.skew
                         && (entry.text == text || (message.textTruncated && entry.text.hasPrefix(text)))
@@ -73,9 +74,11 @@ final class SentReplies: @unchecked Sendable {
     }
 
     func annotate(_ page: TranscriptPage, conversation: String) -> TranscriptPage {
-        TranscriptPage(sessionID: page.sessionID, generation: page.generation, messages: annotate(page.messages, conversation: conversation),
+        // The older rows first, as a reply is matched to the first row its words and time fit.
+        let context = page.context.map { annotate($0, conversation: conversation) }
+        return TranscriptPage(sessionID: page.sessionID, generation: page.generation, messages: annotate(page.messages, conversation: conversation),
                               replaced: annotate(page.replaced, conversation: conversation), before: page.before, after: page.after,
                               hasMoreAfter: page.hasMoreAfter, count: page.count, inheritedBefore: page.inheritedBefore, reset: page.reset,
-                              agentID: page.agentID)
+                              agentID: page.agentID, context: context)
     }
 }

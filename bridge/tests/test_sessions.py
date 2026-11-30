@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import socket
 import sqlite3
 import subprocess
@@ -26,10 +27,13 @@ def user(uuid, text, at, **extra):
     return {'type': 'user', 'uuid': uuid, 'timestamp': at, 'cwd': '/code/app', 'gitBranch': 'main', 'message': {'content': text}, **extra}
 
 
-def reply(uuid, text, at, tools=(), **extra):
+def reply(uuid, text, at, tools=(), stop=False, **extra):
+    """`stop`: the turn's final reply, as Claude Code marks one."""
     content = [{'type': 'text', 'text': text}] + [{'type': 'tool_use', 'name': name, 'input': value} for name, value in tools]
-    return {'type': 'assistant', 'uuid': uuid, 'timestamp': at, 'message': {'id': 'm-' + uuid, 'model': 'claude-opus-5-5', 'content': content,
-            'usage': {'input_tokens': 10, 'output_tokens': 5}}, **extra}
+    message = {'id': 'm-' + uuid, 'model': 'claude-opus-5-5', 'content': content, 'usage': {'input_tokens': 10, 'output_tokens': 5}}
+    if stop:
+        message['stop_reason'] = 'end_turn'
+    return {'type': 'assistant', 'uuid': uuid, 'timestamp': at, 'message': message, **extra}
 
 
 class SessionTests(unittest.TestCase):
@@ -264,6 +268,129 @@ class SessionTests(unittest.TestCase):
             with patch.object(hosting, 'panes', return_value={}):
                 self.assertIsNone(sessions.live(self.root)['sessions'][0]['hosted'])
 
+    def registered(self, sid, status, at, process=None):
+        """A running Claude in the registry: `process` when the test needs its state, else this one."""
+        registry = self.home / '.claude/sessions'; registry.mkdir(parents=True, exist_ok=True)
+        pid = process.pid if process else os.getpid()
+        (registry / f'{pid}.json').write_text(json.dumps({'pid': pid, 'sessionId': sid, 'cwd': '/code/app', 'status': status,
+                                                          'statusUpdatedAt': int(sessions.epoch(at) * 1000)}))
+
+    def row(self, sid):
+        with patch.object(sessions, 'live_codex', return_value=[]):
+            return next(s for s in sessions.live(self.root)['sessions'] if s['id'] == sid)
+
+    def until(self, condition, what):
+        end = time.time() + 10
+        while time.time() < end:
+            if condition():
+                return
+            time.sleep(0.05)
+        self.fail(f'{what} never happened')
+
+    @staticmethod
+    def ended(at):
+        return [{'type': 'system', 'subtype': 'stop_hook_summary', 'timestamp': at}, {'type': 'system', 'subtype': 'turn_duration', 'timestamp': at, 'durationMs': 1}]
+
+    def turn(self, sid, start='2026-11-28T02:08:47Z', end='2026-11-28T02:36:50Z'):
+        """A prompt, a tool call and its result, and the final reply, ended as Claude Code ends a turn, then what it writes
+        while the session sits idle."""
+        self.write(sid, [user('u1', 'Measure the five sites', start), reply('a1', 'Measuring.', start, [('Bash', {'command': 'npm run audit'})]),
+                         user('r1', [{'type': 'tool_result', 'tool_use_id': 't1', 'content': 'ok'}], start),
+                         reply('a2', 'All five are measured.', end, stop=True)] + self.ended(end)
+                   + [{'type': 'system', 'subtype': 'away_summary', 'timestamp': '2026-11-28T02:39:52Z'}, {'type': 'ai-title', 'title': 'Sites'},
+                      {'type': 'system', 'subtype': 'compact_boundary', 'timestamp': '2026-11-28T03:31:46Z'},
+                      user('c1', 'This session is being continued from a previous conversation.', '2026-11-28T03:31:46Z', isCompactSummary=True)])
+        old = time.time() - 3 * 86400
+        os.utime(self.project / f'{sid}.jsonl', (old, old))
+
+    def test_busy_long_after_its_turn_ended_reads_idle_from_the_turn_end(self):
+        self.turn('s1')
+        self.registered('s1', 'busy', '2026-11-28T02:08:47Z')
+        found = self.row('s1')
+        self.assertEqual((found['status'], found['since'], found['activity'], found['flag']), ('idle', sessions.epoch('2026-11-28T02:36:50Z'), None, None))
+        self.assertNotIn('turnEnded', found)
+
+    def test_a_turn_still_running_stays_busy_however_long_its_step_takes(self):
+        self.write('s1', [user('u0', 'Build it', '2026-11-28T01:00:00Z'), reply('a0', 'Done.', '2026-11-28T01:05:00Z', stop=True)]
+                   + self.ended('2026-11-28T01:05:00Z')
+                   + [user('u1', 'Now the release build', '2026-11-28T02:00:00Z'),
+                      reply('a1', 'Building.', '2026-11-28T02:00:05Z', [('Bash', {'command': 'xcodebuild archive'})])])
+        old = time.time() - 20 * 60
+        os.utime(self.project / 's1.jsonl', (old, old))
+        self.registered('s1', 'busy', '2026-11-28T02:00:00Z')
+        found = self.row('s1')
+        self.assertEqual((found['status'], found['activity'], found['flag']['kind']), ('busy', 'Running xcodebuild archive', 'stuck'))
+
+    def test_the_next_turn_starting_keeps_busy_before_its_prompt_is_written(self):
+        # A queued prompt taken, or the request for a background task's notice, comes before any reply.
+        for sid, starting in (('s1', {'type': 'queue-operation', 'operation': 'dequeue', 'timestamp': '2026-11-28T02:36:51Z'}),
+                              ('s2', {'type': 'api-request', 'querySource': 'repl_main_thread', 'timestamp': '2026-11-28T02:36:51Z'}),
+                              ('s3', user('n1', [{'type': 'text', 'text': '<task-notification><status>completed</status></task-notification>'}],
+                                          '2026-11-28T02:36:51Z'))):
+            self.write(sid, [user('u1', 'Fix it', '2026-11-28T02:08:47Z'), reply('a1', 'Fixed.', '2026-11-28T02:36:50Z', stop=True)]
+                       + self.ended('2026-11-28T02:36:50Z') + [starting])
+            self.registered(sid, 'busy', '2026-11-28T02:08:47Z')
+            self.assertEqual(self.row(sid)['status'], 'busy', sid)
+            (self.home / f'.claude/sessions/{os.getpid()}.json').unlink()
+        # A turn that ended before the registry last said busy: the next one began and hasn't written yet.
+        self.turn('s4')
+        self.registered('s4', 'busy', '2026-11-28T03:40:00Z')
+        self.assertEqual(self.row('s4')['status'], 'busy')
+
+    def test_busy_after_the_turn_stays_while_a_background_subagent_works(self):
+        self.turn('s1')
+        self.registered('s1', 'busy', '2026-11-28T02:08:47Z')
+        state = self.root / 'runtime/state'; state.mkdir(parents=True)
+        tasks = state / 's1.tasks.json'
+        tasks.write_text(json.dumps({'tasks': [{'id': 'b1', 'type': 'shell', 'status': 'running', 'description': 'npm run dev'},
+                                               {'id': 'a1', 'type': 'subagent', 'status': 'running', 'description': 'Port the fixes'}]}))
+        self.assertEqual(self.row('s1')['status'], 'busy')
+        # Only shells and a monitor left: the turn's over ("shell" is Claude Code's word for it).
+        tasks.write_text(json.dumps({'tasks': [{'id': 'b1', 'type': 'shell', 'status': 'running'}, {'id': 'm1', 'type': 'monitor', 'status': 'running'}]}))
+        self.assertEqual(self.row('s1')['status'], 'idle')
+        # No Stop hook to say, but a subagent writing since the turn ended, mid-step.
+        tasks.unlink()
+        agents = self.project / 's1/subagents'; agents.mkdir(parents=True)
+        agent = agents / 'agent-a1.jsonl'
+        agent.write_text(json.dumps(reply('x1', 'Porting.', '2026-11-28T02:40:00Z', [('Bash', {'command': 'swift build'})])) + '\n')
+        self.assertEqual(self.row('s1')['status'], 'busy')
+        with open(agent, 'a') as stream:
+            stream.write(json.dumps(reply('x2', 'Ported both.', '2026-11-28T02:50:00Z', stop=True)) + '\n')
+        self.assertEqual(self.row('s1')['status'], 'idle')
+        # One that finished before the turn did says nothing about now.
+        agent.write_text(json.dumps(reply('x1', 'Porting.', '2026-11-28T02:20:00Z', [('Bash', {'command': 'swift build'})])) + '\n')
+        os.utime(agent, (sessions.epoch('2026-11-28T02:20:00Z'),) * 2)
+        self.assertEqual(self.row('s1')['status'], 'idle')
+
+    def test_shell_is_left_for_the_mac_to_read(self):
+        # The turn ended with background shells running; the Mac shows that as idle, with the jobs beside it.
+        self.turn('s1')
+        self.registered('s1', 'shell', '2026-11-28T02:36:50Z')
+        self.assertEqual(self.row('s1')['status'], 'shell')
+
+    def test_a_stopped_claude_is_never_working_and_a_zombie_isnt_listed(self):
+        # Control-Z in its terminal: the record keeps the status it had, busy for good.
+        stopped = subprocess.Popen(['sleep', '60'])
+        self.addCleanup(stopped.wait); self.addCleanup(stopped.kill)
+        self.write('s1', [user('u1', 'Clean up main', '2026-11-16T19:30:00Z'), reply('a1', 'Cleaning.', '2026-11-16T19:31:00Z', [('Bash', {'command': 'git status'})])])
+        old = time.time() - 11 * 86400
+        os.utime(self.project / 's1.jsonl', (old, old))
+        self.registered('s1', 'busy', '2026-11-16T19:30:00Z', process=stopped)
+        os.kill(stopped.pid, signal.SIGSTOP)
+        self.until(lambda: sessions.process_tree()[4].get(stopped.pid, '')[:1] == 'T', 'the stop')
+        found = self.row('s1')
+        self.assertEqual((found['status'], found['activity'], found['flag']), ('stopped', None, None))
+        os.kill(stopped.pid, signal.SIGCONT)
+        self.until(lambda: sessions.process_tree()[4].get(stopped.pid, 'T')[:1] != 'T', 'the resume')
+        self.assertEqual(self.row('s1')['status'], 'busy')
+
+        ended = subprocess.Popen(['true'])
+        self.addCleanup(ended.wait)
+        self.until(lambda: sessions.process_tree()[4].get(ended.pid, '')[:1] == 'Z', 'the exit')
+        self.registered('s2', 'busy', '2026-11-16T19:30:00Z', process=ended)
+        with patch.object(sessions, 'live_codex', return_value=[]):
+            self.assertNotIn('s2', [s['id'] for s in sessions.live(self.root)['sessions']])
+
     def test_a_sessions_footprint_counts_everything_it_started(self):
         memory = {10: 300.0, 11: 120.0, 12: 80.0, 13: 999.0, 14: 5.0}
         children = {10: [11, 14], 11: [12], 1: [10, 13]}
@@ -368,6 +495,34 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(health(failing)['flag'], {'kind': 'failing', 'text': '4 failed steps in a row'})
         self.assertEqual(health(failing + [{'type': 'user', 'message': {'content': 'Try another way'}}])['flag'], None)
         self.assertEqual(health([call('Read', {'file_path': '/a'}, 180_000)], 'idle')['flag'], {'kind': 'bloated', 'text': 'Context is 180k tokens'})
+
+    def test_a_long_turn_keeps_the_mode_claude_last_recorded(self):
+        path = self.project / 'm.jsonl'
+        def line(entry):
+            return json.dumps(entry) + '\n'
+        def steps(at):
+            return ''.join(line({'type': 'user', 'n': at + n, 'message': {'content': [{'type': 'tool_result', 'content': 'x' * 4000}]}})
+                           for n in range(sessions.TAIL // 4000 + 10))
+        prompt = {'type': 'user', 'uuid': 'p1', 'permissionMode': 'default', 'message': {'content': 'Fix it'}}
+        path.write_text(line(prompt) + steps(0))
+        # The prompt's mode is far behind the tail: still the mode, as Claude writes a line whenever it changes.
+        self.assertEqual(sessions.health(path, 'busy')['mode'], 'default')
+        # A change recorded mid-turn, then pushed out of the tail as well, is the newer word; a subagent's is not.
+        with open(path, 'a') as stream:
+            stream.write(line({'type': 'permission-mode', 'permissionMode': 'acceptEdits'}) + steps(1000))
+            stream.write(line({'type': 'permission-mode', 'permissionMode': 'bypassPermissions', 'isSidechain': True}) + steps(2000))
+        self.assertEqual(sessions.health(path, 'busy')['mode'], 'acceptEdits')
+        # Read afresh, as after a restart of the bridge, it is found again.
+        sessions.TAILS.clear(); sessions.MODES.clear()
+        self.assertEqual(sessions.health(path, 'busy')['mode'], 'acceptEdits')
+        # Written anew and longer, it isn't taken for the one read before; one that recorded nothing stays unknown.
+        path.write_text(steps(5000) + steps(6000) + steps(7000) + steps(8000))
+        self.assertIsNone(sessions.health(path, 'busy')['mode'])
+        # Further back than MODE_REACH is not looked for.
+        with patch.object(sessions, 'MODE_REACH', 1024):
+            sessions.TAILS.clear(); sessions.MODES.clear()
+            path.write_text(line(prompt) + steps(0))
+            self.assertIsNone(sessions.health(path, 'busy')['mode'])
 
     def test_indexes_only_the_named_files_and_rereads_a_grown_transcript(self):
         self.write('old', [user('o1', 'Older conversation', '2026-10-01T10:00:00Z')])

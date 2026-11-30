@@ -53,7 +53,7 @@ struct WireWindow: Sendable {
         var prepared: [Int: SessionMessage] = [:]
         for message in messages {
             guard let role = classic(message.role) else { continue }
-            let text = message.text ?? ""
+            let text = message.shownText ?? ""
             var segments: [MessageSegment] = []
             if role == "assistant" {
                 segments = MessageText.segments(text).map { kind, text in
@@ -111,7 +111,7 @@ extension SessionStore {
                 desk.wire[id] = window
             }
             desk.keepWire(id)
-            desk.settle(id, said: page.messages.filter { $0.role == .user }.map { ($0.text ?? "", $0.at) })
+            desk.settle(id, said: page.messages.filter { $0.role == .user }.map { ($0.shownText ?? "", $0.at) })
         } catch {
             SessionStore.wireLog.error("transcript not read: \(error.localizedDescription, privacy: .public)")
         }
@@ -258,7 +258,7 @@ struct WireConversation: View {
         case .turnEnd(let end):
             let line = [end.model, end.duration.flatMap { SessionFormat.duration($0) }].compactMap { $0 }.joined(separator: "  ·  ")
             return AnyView(Group { if !line.isEmpty { Text(line).font(.caption).foregroundStyle(.tertiary) } })
-        case .earlier, .answered, .request, .question, .outgoing, .mail:
+        case .earlier, .answered, .request, .question, .outgoing, .mail, .unloaded:
             return AnyView(EmptyView())
         }
     }

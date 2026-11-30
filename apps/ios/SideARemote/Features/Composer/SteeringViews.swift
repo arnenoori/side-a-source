@@ -145,23 +145,29 @@ struct MailLine: View {
 
     private var withdraw: String { mail.kind == .stop ? "Cancel Stop" : "Delete Message" }
 
+    /// Said as a sent message's delivery is, where one would be: what the Mac holds and when the agent takes it.
     var body: some View {
-        Label(taking ? (mail.kind == .stop ? "Cancelling…" : "Deleting…") : mail.kind.line, systemImage: mail.kind.symbol)
+        Label(taking ? (mail.kind == .stop ? "Cancelling…" : "Deleting…") : words, systemImage: mail.kind.symbol)
             .foregroundStyle(.secondary)
             .font(.footnote)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, Space.m)
-            .padding(.vertical, Space.s)
-            .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: Radius.inlineCard, style: .continuous))
+            .multilineTextAlignment(.trailing)
+            .padding(.vertical, Space.xxs)
             .overlay {
                 if !taking, !offline {
                     EditMenuArea(menu: [.init(title: withdraw, image: mail.kind == .stop ? "play.circle" : "trash",
                                               destructive: mail.kind == .note) { takeBack() }])
                 }
             }
+            .padding(.trailing, Space.xxs)
+            .frame(maxWidth: .infinity, alignment: .trailing)
             .accessibilityElement(children: .combine)
             .accessibilityAction(named: withdraw) { takeBack() }
             .onChange(of: model.transcripts.notices[sessionID]) { _, notice in if notice != nil { taking = false } }
+    }
+
+    private var words: String {
+        guard mail.kind == .note else { return mail.kind.line }
+        return "\(model.sessions.session(sessionID)?.agent.title ?? AgentProvider.claude.title) reads a message after this step"
     }
 
     private func takeBack() {
