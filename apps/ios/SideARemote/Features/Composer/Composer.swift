@@ -7,6 +7,15 @@ import UniformTypeIdentifiers
 enum FollowBadge: Equatable {
     /// `working`: scrolled up from a running turn, its line out of sight.
     case none, newMessages(Int), working
+
+    /// What the follow button says beside its arrow.
+    var label: String? {
+        switch self {
+        case .none: nil
+        case .newMessages(let count): "\(count) new"
+        case .working: "Working"
+        }
+    }
 }
 
 enum Steer: Hashable, CaseIterable {
@@ -74,10 +83,8 @@ struct Composer: View {
     @State private var dismissedFor: String?
     @State private var files: [String] = []
     @State private var showsQueue = false
-    @State private var editing: QueuedReply?
-    @State private var stashed = ""
+    private var editing: QueuedReply? { session.flatMap { model.transcripts.editing[$0.id]?.reply } }
     @State private var dictation = Dictation()
-    @State private var microphone = Microphone.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(AppModel.self) private var model
@@ -99,6 +106,7 @@ struct Composer: View {
 
     private var hasText: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var uploading: Bool { session.map { model.tools.attachments.isUploading($0.id) } ?? false }
+    private var photosHold: Bool { session.map { ComposerTrailing.holds(model.tools.attachments.gate($0.id)) } ?? false }
     private var blocked: String? {
         if let stuck { return stuck.message(mac: model.mac.name) }
         return hasText && uploading ? "Sends once the photo has uploaded." : nil
@@ -122,7 +130,7 @@ struct Composer: View {
                         .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
                 }
                 if surface.strip.isShown {
-                    RecentStripView(strip: surface.strip, window: surface.drawer.window)
+                    RecentStripView(strip: surface.strip)
                         .transition(reduceMotion ? .opacity : .asymmetric(
                             insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .bottomLeading)), removal: .opacity))
                 }
@@ -151,7 +159,7 @@ struct Composer: View {
             if !Task.isCancelled { files = found }
         }
         .animation(Motion.snappy(reduceMotion), value: queued)
-        .onChange(of: session?.queued) { _, queued in
+        .onChange(of: session?.queued, initial: true) { _, queued in
             if let editing, queued?.contains(where: { $0.id == editing.id }) != true { stopEditing() }
         }
         .sheet(isPresented: $showsQueue) {
@@ -202,10 +210,8 @@ struct Composer: View {
         if arguments.contains("--show-queue") { showsQueue = true }
         if arguments.contains("--focus-composer") { focused = true; try? await Task.sleep(for: .milliseconds(900)) }
         if let index = arguments.firstIndex(of: "--drawer"), index + 1 < arguments.count {
-            if !surface.open(key: session?.id, tools: model.tools, reduceMotion: reduceMotion), session != nil { showsAdd = true }
-            if arguments[index + 1] == "large" { try? await Task.sleep(for: .milliseconds(900)); surface.drawer.toggleDetent() }
-            if arguments[index + 1] == "camera" { try? await Task.sleep(for: .milliseconds(900)); surface.drawer.openCamera() }
-            if arguments.contains("--camera-interrupted") { try? await Task.sleep(for: .milliseconds(600)); surface.drawer.camera.setInterrupted(true) }
+            if arguments[index + 1] == "camera" { surface.openCamera(key: session?.id, tools: model.tools) } else { surface.openPhotos(key: session?.id, tools: model.tools) }
+            if arguments.contains("--camera-interrupted") { try? await Task.sleep(for: .milliseconds(900)); surface.camera?.setInterrupted(true) }
         }
     }
     #endif
@@ -251,19 +257,21 @@ struct Composer: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Space.xs)
                 .padding(.top, Space.xs)
-                .transition(.opacity)
+                // The card grows with them, carrying them up from the field: faded in at their full height first, they sat
+                // on the field's words until the card had grown.
+                .transition(.unfold(from: .top))
             }
             ComposerField(text: $text, selection: $selection, isFocused: $focused, placeholder: placeholder,
                           insets: UIEdgeInsets(top: 12, left: Space.m, bottom: 2, right: Space.m),
-                          drawer: surface.drawer, paste: surface.target, onKey: handle, highlights: highlights(in:))
-            ComposerBar {
+                          field: surface.field, paste: surface.target, onKey: handle, highlights: highlights(in:), landing: dictation.landing)
+                .heldWhileDictating(dictation)
+            ComposerBar(dictation: dictation) {
                 attachButton
-                    .attachPopover(surface)
                 if let session, let choosingModel, disabledReason == nil {
                     ModelChip(session: session, isPresented: choosingModel)
                 }
             } trailing: {
-                if mode == .stop, disabledReason == nil {
+                if trailing.micBeside {
                     ComposerMic(dictation: dictation)
                         .transition(.opacity)
                 }
@@ -277,33 +285,34 @@ struct Composer: View {
         .composerCard()
     }
 
-    private var mode: TrailingMode {
-        if editing != nil { return .save }
-        if hasText { return .send }
-        return canInterrupt ? .stop : .dictate
+    private var trailing: ComposerTrailing {
+        ComposerTrailing.of(hasText: hasText, editing: editing != nil, canInterrupt: canInterrupt, disabled: disabledReason != nil)
     }
 
     @ViewBuilder private var trailingControl: some View {
-        let mode = mode
+        let mode = trailing.round
+        // With nothing to send and nothing to stop, Send's place is kept, empty, so the mic beside it never moves.
+        let shown = mode ?? .send
         let deferred = mode == .send && model.mac.isAway
-        let symbol = deferred ? SendsWhenConnected.symbol : mode == .send ? delivery?.symbol ?? mode.symbol : mode.symbol
-        let idle = mode == .send || mode == .save ? uploading || stuck != nil : mode == .stop ? offline : microphone.current == .call
+        let symbol = deferred ? SendsWhenConnected.symbol : shown == .send ? delivery?.symbol ?? shown.symbol : shown.symbol
+        let idle = mode == .stop ? offline : photosHold || stuck != nil
         Button {
             switch mode {
             case .send, .save: send()
-            case .dictate: Task { await dictation.begin() }
             case .stop:
                 interrupts += 1
                 onInterrupt()
+            case nil: break
             }
         } label: {
-            ComposerRound(symbol: symbol, size: mode == .dictate ? 17 : mode == .stop ? 13 : 15, weight: mode == .dictate ? .medium : .semibold,
-                          foreground: mode == .dictate ? AnyShapeStyle(.secondary) : AnyShapeStyle(mode == .stop ? Color.white : Color(.systemBackground)),
-                          fill: mode == .stop ? Color.destructive : Color(.label), filled: mode != .dictate)
+            ComposerRound(symbol: symbol, size: shown == .stop ? 13 : 15,
+                          foreground: AnyShapeStyle(shown == .stop ? Color.white : Color(.systemBackground)),
+                          fill: shown == .stop ? Color.destructive : Color(.label))
         }
         .buttonStyle(.plain)
-        .disabled(idle)
-        .opacity(idle ? 0.3 : 1)
+        .disabled(mode == nil || idle)
+        .opacity(mode == nil ? 0 : idle ? 0.3 : 1)
+        .accessibilityHidden(mode == nil)
         .contentShape(.contextMenuPreview, Circle())
         .contextMenu {
             if mode == .stop {
@@ -319,33 +328,13 @@ struct Composer: View {
                         Label { Text(delivery.title); Text(delivery.hint) } icon: { Image(systemName: delivery.symbol) }
                     }
                 }
-                .disabled(uploading || stuck != nil)
+                .disabled(photosHold || stuck != nil)
             }
         }
-        .accessibilityLabel(deferred ? SendsWhenConnected.action : mode == .send ? delivery?.title ?? mode.accessibilityLabel : mode.accessibilityLabel)
+        .accessibilityLabel(deferred ? SendsWhenConnected.action : shown == .send ? delivery?.title ?? shown.accessibilityLabel : shown.accessibilityLabel)
         .accessibilityHint(mode == .send && !deliveries.isEmpty ? "Touch and hold for other ways to send"
             : mode == .stop && steers.contains { $0 != .interruptNow } ? "Touch and hold for other ways to stop" : "")
         .animation(Motion.snappy(reduceMotion), value: mode)
-    }
-
-    private enum TrailingMode {
-        case dictate, send, stop, save
-        var symbol: String {
-            switch self {
-            case .dictate: "mic"
-            case .send: "arrow.up"
-            case .stop: "stop.fill"
-            case .save: "checkmark"
-            }
-        }
-        var accessibilityLabel: String {
-            switch self {
-            case .dictate: "Dictate"
-            case .send: "Send"
-            case .stop: "Stop"
-            case .save: "Save queued message"
-            }
-        }
     }
 
     private var offline: Bool { model.mac.shown.isOffline }
@@ -431,7 +420,7 @@ struct Composer: View {
             }
             return true
         }
-        guard case .enter(let shift) = key, !shift, hasText, stuck == nil, !uploading else { return false }
+        guard case .enter(let shift) = key, !shift, hasText, stuck == nil, !photosHold else { return false }
         send()
         return true
     }
@@ -451,21 +440,18 @@ struct Composer: View {
     }
 
     private func edit(_ reply: QueuedReply) {
-        if editing == nil { stashed = text }
-        editing = reply
-        text = reply.text
+        guard let session else { return }
+        model.transcripts.edit(reply, in: session.id)
         selection = NSRange(location: text.utf16.count, length: 0)
         focused = true
     }
 
     private func stopEditing() {
-        editing = nil
-        text = stashed
-        stashed = ""
+        if let session { model.transcripts.stopEditing(session.id) }
     }
 
     private func save(_ reply: QueuedReply, in session: SessionKey) {
-        let reworded = text, held = stashed, model = model
+        let reworded = text, held = model.transcripts.editing[session]?.draft ?? "", model = model
         stopEditing()
         Task {
             do { try await model.reword(reply, to: reworded, in: session) } catch ToolError.cancelled {} catch {
@@ -481,10 +467,12 @@ struct Composer: View {
         Button(action: onFollow) {
             HStack(spacing: 6) {
                 Image(systemName: "arrow.down").font(.system(size: 15, weight: .semibold))
-                switch follow {
-                case .newMessages(let count): Text("\(count) new").font(.subheadline.weight(.medium).monospacedDigit())
-                case .working: Text("Working").font(.subheadline.weight(.medium))
-                case .none: EmptyView()
+                // One label whose words change at once: a view for each, the turn's end faded one into the other and the two
+                // sat on each other for a third of a second.
+                if let label = follow.label {
+                    Text(label)
+                        .font(.subheadline.weight(.medium).monospacedDigit())
+                        .contentTransition(.identity)
                 }
             }
             .padding(.horizontal, follow == .none ? 0 : Space.m)

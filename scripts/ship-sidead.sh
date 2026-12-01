@@ -30,7 +30,9 @@ version="$(sed -n 's/.*static let version = "\(.*\)".*/\1/p' Daemon/Sources/Side
 tag="sidead-v$version"
 notes="releases/$tag.md"
 [[ -s "$notes" ]] || { echo "ship-sidead.sh: $notes (the public release notes) is missing." >&2; exit 1; }
-grep -q "^## $version\b\|^## Unreleased" CHANGELOG.md || { echo "ship-sidead.sh: CHANGELOG.md has no entry for $version." >&2; exit 1; }
+# An entry is text under this version's own heading or under Unreleased; an empty Unreleased heading is not one.
+awk -v version="$version" '/^## / { section = ($2 == version || $2 == "Unreleased"); next } section && NF { found = 1 } END { exit !found }' CHANGELOG.md \
+  || { echo "ship-sidead.sh: CHANGELOG.md has no entry for $version: nothing under ## $version or ## Unreleased." >&2; exit 1; }
 
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
@@ -56,10 +58,12 @@ if [[ "$verify" == yes ]]; then
     step "the $arch .deb: apt install in a clean ubuntu:24.04"
     docker run --rm --platform "linux/$arch" -v "$out/side-a-daemon_${version}_$arch.deb":/pkg.deb:ro ubuntu:24.04 bash -c '
       set -euo pipefail
-      apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /pkg.deb >/dev/null
+      apt-get update -qq
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /pkg.deb >/dev/null
       [[ "$(sidead --version)" == "sidead '"$version"'" ]]
       dpkg -s side-a-daemon | grep -q "^Version: '"$version"'"
-      test -f /usr/lib/systemd/user/sidead.service && test -f /usr/share/side-a/bridge/hostos.py
+      test -f /usr/lib/systemd/user/sidead.service
+      test -f /usr/share/side-a/bridge/hostos.py
       echo "installed: $(sidead --version), tmux $(tmux -V), $(python3 --version)"'
   done
 fi

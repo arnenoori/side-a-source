@@ -87,32 +87,28 @@ public enum Run {
             if input != nil { close(pipeFDs[1]) }
             return ProcessResult(status: 127, output: "", errors: "\(executable) couldn't start (\(String(cString: strerror(spawned))))", timedOut: false)
         }
-        if let input {
-            // SIGPIPE is ignored by the daemon, so a program that exits first fails the write instead of killing us.
-            input.withUnsafeBytes { raw in
-                guard let base = raw.baseAddress else { return }
-                var offset = 0
-                while offset < raw.count {
-                    let written = write(pipeFDs[1], base + offset, raw.count - offset)
-                    if written <= 0 { break }
-                    offset += written
-                }
-            }
-            close(pipeFDs[1])
-        }
         let finished = Finished()
         let pid = spawnedPID
         let waiter = Thread {
+            // Exited, and not yet reaped, so the pid is still this program's while `signal` decides; then reaped.
+            var info = siginfo_t()
+            while waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT) < 0, errno == EINTR {}
+            finished.exited()
             var status: Int32 = 0
             while waitpid(pid, &status, 0) < 0, errno == EINTR {}
             finished.fire(status)
         }
         waiter.start()
+        // The timer runs from the start: a program that never reads its input would otherwise hold the write, and the call, for good.
         let timer = Task {
             try await Task.sleep(for: .seconds(timeout))
             finished.timedOut()
-            kill(pid, SIGTERM)
+            finished.signal(pid, SIGTERM)
+            // One that ignores SIGTERM gets a few seconds, then SIGKILL.
+            try await Task.sleep(for: Self.grace)
+            finished.signal(pid, SIGKILL)
         }
+        if let input { Self.feed(input, to: pipeFDs[1]) }
         let raw = await finished.wait()
         timer.cancel()
         // Exited normally: the code. Killed by a signal: 128 plus it, as a shell reports it.
@@ -121,11 +117,53 @@ public enum Run {
                              errors: String(decoding: (try? Data(contentsOf: errFile)) ?? Data(), as: UTF8.self), timedOut: finished.didTimeOut)
     }
 
+    /// How long a program that outlived its timeout has after SIGTERM before SIGKILL.
+    static let grace = Duration.seconds(3)
+
+    /// Writes `input` to the child's stdin on a thread of its own, so a child that doesn't read it holds only that thread.
+    private static func feed(_ input: Data, to descriptor: Int32) {
+        // A child that exits or is killed before reading it all fails the write with EPIPE, and the SIGPIPE that comes with it
+        // must not end the daemon, or a test: Darwin sends it to the whole process unless the descriptor says not to; Linux
+        // sends it to the writing thread, which blocks it and ends with it pending.
+        #if canImport(Darwin)
+        _ = fcntl(descriptor, F_SETNOSIGPIPE, 1)
+        #endif
+        let writer = Thread {
+            #if !canImport(Darwin)
+            var pipeSignal = sigset_t()
+            sigemptyset(&pipeSignal)
+            sigaddset(&pipeSignal, SIGPIPE)
+            pthread_sigmask(SIG_BLOCK, &pipeSignal, nil)
+            #endif
+            input.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                var offset = 0
+                while offset < raw.count {
+                    let written = write(descriptor, base + offset, raw.count - offset)
+                    if written < 0, errno == EINTR { continue }
+                    if written <= 0 { break }
+                    offset += written
+                }
+            }
+            close(descriptor)
+        }
+        writer.start()
+    }
+
     final class Finished: @unchecked Sendable {
         private let lock = NSLock()
         private var status: Int32?
         private var late = false
+        private var gone = false
         private var waiters: [CheckedContinuation<Int32, Never>] = []
+
+        /// Sends `signal` while the program hasn't exited; after that its pid may be reaped and reused.
+        func signal(_ pid: pid_t, _ signal: Int32) {
+            lock.lock(); defer { lock.unlock() }
+            if !gone { kill(pid, signal) }
+        }
+
+        func exited() { lock.lock(); gone = true; lock.unlock() }
 
         func fire(_ code: Int32) {
             lock.lock(); status = code; let pending = waiters; waiters = []; lock.unlock()

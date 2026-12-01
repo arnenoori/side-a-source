@@ -221,15 +221,12 @@ final class CameraModel {
 
     private(set) var access: CameraAccess
     private(set) var shooting = false
-    private(set) var showsViewfinder = false
     private(set) var front = false
     private(set) var flash = CaptureFlash.auto
     private(set) var capturing = false
     private(set) var interrupted = false
     private(set) var zoom: CGFloat = 1
     @ObservationIgnored let source: CaptureSource?
-    @ObservationIgnored private var wanted = false
-    @ObservationIgnored private var hiding: Task<Void, Never>?
 
     init(source: CaptureSource? = CameraModel.makeSource()) {
         self.source = source
@@ -239,10 +236,29 @@ final class CameraModel {
 
     static func makeSource() -> CaptureSource? {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("--fake-camera") { return FakeCapture() }
+        if faked { return FakeCapture() }
         #endif
         return CameraCapture.hasCamera ? CameraCapture() : nil
     }
+
+    /// Whether the + offers the camera, known without making a capture session: one is made only when the camera is opened.
+    static let available: Bool = {
+        #if DEBUG
+        if faked { return true }
+        #endif
+        return CameraCapture.hasCamera
+    }()
+
+    static var currentAccess: CameraAccess {
+        #if DEBUG
+        if faked { return .authorized }
+        #endif
+        return CameraAccess(AVCaptureDevice.authorizationStatus(for: .video), hasCamera: available)
+    }
+
+    #if DEBUG
+    private static var faked: Bool { ProcessInfo.processInfo.arguments.contains("--fake-camera") }
+    #endif
 
     private static func access(for source: CaptureSource?) -> CameraAccess {
         #if DEBUG
@@ -257,15 +273,12 @@ final class CameraModel {
     var isLive: Bool { access.showsPreview && !interrupted }
 
     func start() {
-        wanted = true
+        shooting = true
         refresh()
     }
 
     func stop() {
-        wanted = false
-        hiding?.cancel()
         shooting = false
-        showsViewfinder = false
         capturing = false
         interrupted = false
         front = false
@@ -275,30 +288,12 @@ final class CameraModel {
 
     func refresh() {
         access = Self.access(for: source)
-        if wanted, access.showsPreview { source?.start(front: front) }
+        if shooting, access.showsPreview { source?.start(front: front) }
     }
 
     func ask() async {
         _ = await AVCaptureDevice.requestAccess(for: .video)
         refresh()
-    }
-
-    func open() {
-        hiding?.cancel()
-        showsViewfinder = true
-        shooting = true
-    }
-
-    func close() {
-        shooting = false
-        zoom = 1
-        source?.setZoom(1)
-        hiding?.cancel()
-        hiding = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(520))
-            guard !Task.isCancelled else { return }
-            self?.showsViewfinder = false
-        }
     }
 
     func flip() {

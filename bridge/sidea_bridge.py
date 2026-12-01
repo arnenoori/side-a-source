@@ -45,12 +45,17 @@ WINDOW_LABELS = {"five_hour": "5-hour", "seven_day": "Weekly", "seven_day_opus":
 
 
 def atomic_json(path: Path, value):
+    atomic_text(path, json.dumps(value, separators=(",", ":")))
+
+
+def atomic_text(path: Path, text):
+    """Swapped in whole, so a reader never sees it half written. The temporary file's name starts with a dot."""
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".write-")
     try:
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w") as stream:
-            json.dump(value, stream, separators=(",", ":"))
+            stream.write(text)
         os.replace(temp, path)
     finally:
         if os.path.exists(temp):
@@ -525,12 +530,14 @@ def write_pins(root, config):
         if token_email(root, read_secret(home_service(root, account))) in ("", account.get("email", "").casefold()):
             wanted[pin_name(account["name"])] = selector_for(root, account)
     for path in folder.iterdir():
-        if path.name not in wanted:
+        # A dot name is another write's pin on its way in.
+        if path.name not in wanted and not path.name.startswith("."):
             path.unlink(missing_ok=True)
     for name, value in wanted.items():
         path = folder / name
         if not path.exists() or path.read_text().strip() != value:
-            path.write_text(value + "\n")
+            # A terminal reads its pin on every command, and one read empty would select the Mac's own login.
+            atomic_text(path, value + "\n")
 
 
 # Subcommands that read or change Codex's own login or config, so they need the real ~/.codex: `codex login` in
@@ -583,10 +590,11 @@ def shell_snippet(root):
 
 HOST_MARK = "# side-a host terminal sessions"
 # Interactive claude and codex outside tmux start hosted and attach this tab (docs/remote/hosting.md).
-# An alias would win over a function, so it is taken over: remembered, then removed. A remembered
-# alias that runs the same name (claude='claude --flag') goes through `command`, or it would call
-# the function again. The flag file is checked live, so turning the setting off works at once.
-HOST_LINE = r"""typeset -gA _side_a_real; _side_a_hostbin=@BIN@; _side_a_hostflag=@FLAG@; _side_a_tui() { local agent=$1 a; shift; for a in "$@"; do case $a in (-p|--print|-v|--version|-V|-h|--help|--output-format|--output-format=*|--input-format|--input-format=*) return 1;; esac; done; case $agent:${1:-} in (claude:(mcp|config|doctor|update|upgrade|install|migrate-installer|setup-token|plugin|plugins|auth|agents)) return 1;; (codex:(exec|e|review|login|logout|mcp|mcp-server|plugin|app-server|remote-control|app|completion|update|doctor|sandbox|debug|apply|a|queue|archive|delete|unarchive|migrate-rollouts|cloud|exec-server|features|agents|help)) return 1;; esac; return 0; }; _side_a_host() { local agent=$1 real; shift; if [[ -o interactive && -t 0 && -t 1 && -z ${TMUX:-} && -z ${SIDE_A_HOSTED:-} && -z ${SIDE_A_NO_HOST:-} && -f $_side_a_hostflag && -x $_side_a_hostbin ]] && _side_a_tui $agent "$@"; then "$_side_a_hostbin" host $agent --cwd "$PWD" --origin terminal ${SIDE_A_PIN:+--pin} ${SIDE_A_PIN:+"$SIDE_A_PIN"} -- "$@"; else real=${_side_a_real[$agent]:-$agent}; [[ ${real%% *} == $agent ]] && real="command $real"; eval "$real \"\$@\""; fi; }; for _side_a_a in claude codex; do if (( $+aliases[$_side_a_a] )); then _side_a_real[$_side_a_a]=${aliases[$_side_a_a]}; unalias $_side_a_a; fi; eval "function $_side_a_a { _side_a_host $_side_a_a \"\$@\"; }"; done; unset _side_a_a"""
+# An alias would win over a function, so it is taken over: remembered, then removed. Whatever shape
+# the remembered alias has (FOO=1 claude, noglob claude, cd x && claude), its own `claude` calls the
+# function again: _side_a_busy, a local and so seen by that nested call, sends it to the binary. The
+# flag file is checked live, so turning the setting off works at once.
+HOST_LINE = r"""typeset -gA _side_a_real; _side_a_hostbin=@BIN@; _side_a_hostflag=@FLAG@; _side_a_tui() { local agent=$1 a; shift; for a in "$@"; do case $a in (-p|--print|-v|--version|-V|-h|--help|--output-format|--output-format=*|--input-format|--input-format=*) return 1;; esac; done; case $agent:${1:-} in (claude:(mcp|config|doctor|update|upgrade|install|migrate-installer|setup-token|plugin|plugins|auth|agents)) return 1;; (codex:(exec|e|review|login|logout|mcp|mcp-server|plugin|app-server|remote-control|app|completion|update|doctor|sandbox|debug|apply|a|queue|archive|delete|unarchive|migrate-rollouts|cloud|exec-server|features|agents|help)) return 1;; esac; return 0; }; _side_a_host() { local agent=$1; shift; if [[ " ${_side_a_busy-} " == *" $agent "* ]]; then command $agent "$@"; elif [[ -o interactive && -t 0 && -t 1 && -z ${TMUX:-} && -z ${SIDE_A_HOSTED:-} && -z ${SIDE_A_NO_HOST:-} && -f $_side_a_hostflag && -x $_side_a_hostbin ]] && _side_a_tui $agent "$@"; then "$_side_a_hostbin" host $agent --cwd "$PWD" --origin terminal ${SIDE_A_PIN:+--pin} ${SIDE_A_PIN:+"$SIDE_A_PIN"} -- "$@"; else local _side_a_busy="${_side_a_busy-} $agent"; eval "${_side_a_real[$agent]:-$agent} \"\$@\""; fi; }; for _side_a_a in claude codex; do if (( $+aliases[$_side_a_a] )); then _side_a_real[$_side_a_a]=${aliases[$_side_a_a]}; unalias $_side_a_a; fi; eval "function $_side_a_a { _side_a_host $_side_a_a \"\$@\"; }"; done; unset _side_a_a"""
 
 
 def host_flag(root):
@@ -1156,15 +1164,32 @@ def process_environment(pid):
     if libc.sysctl(mib, 3, buffer, ctypes.byref(size), None, 0) != 0:
         environment_failures[pid] = os.strerror(ctypes.get_errno())
         return None
-    raw = buffer.raw[:size.value]
-    argc = int.from_bytes(raw[:4], "little")
-    parts = [part for part in raw[4:].split(b"\0") if part]
-    # parts: executable path, argv[0..argc-1], then environment entries.
-    if len(parts) < argc + 1:
+    found = procargs(buffer.raw[:size.value])
+    if found is None:
         environment_failures[pid] = "cut short"
+    return found
+
+
+def procargs(raw):
+    """KERN_PROCARGS2: argc, the executable path and the NULs that pad it, argc NUL-ended arguments, then the
+    environment. An argument may be empty, so argv is read one NUL at a time: splitting on runs of NULs would take an
+    environment entry for the missing argument (the Swift twin is ProcessEnvironment in SideACore)."""
+    argc = int.from_bytes(raw[:4], "little")
+    path_end = raw.find(b"\0", 4)
+    if len(raw) <= 4 or path_end < 0:
         return None
-    env = dict(entry.decode(errors="replace").split("=", 1) for entry in parts[argc + 1:] if b"=" in entry)
-    return parts[1].decode(errors="replace") if argc else parts[0].decode(errors="replace"), env
+    path, cursor, argv = raw[4:path_end], path_end, []
+    while cursor < len(raw) and raw[cursor] == 0:
+        cursor += 1
+    while len(argv) < argc and cursor < len(raw):
+        end = raw.find(b"\0", cursor)
+        end = len(raw) if end < 0 else end
+        argv.append(raw[cursor:end])
+        cursor = end + 1
+    if len(argv) < argc:
+        return None
+    env = dict(entry.decode(errors="replace").split("=", 1) for entry in raw[cursor:].split(b"\0") if b"=" in entry)
+    return (argv[0] if argc else path).decode(errors="replace"), env
 
 
 def busy_slots(root, config):
@@ -2364,6 +2389,9 @@ def set_island(root, agent, enabled, permission_only=False):
     with selection_lock(root, "settings.lock"):
         if enabled:
             write_island_launcher(root)
+        # Before the settings are read: it may run each claude for its version, and Claude Code writes the same file
+        # (a /model) without Side A's lock, so slow work between the read and the write would put back an old copy.
+        model_switch = agent == "claude" and enabled and not permission_only and model_switch_hook()
         path = island_settings(agent)
         settings = load_settings(path)
         # Claude's Stop hook waits in the background for a follow-up (asyncRewake wakes the idle session);
@@ -2377,7 +2405,7 @@ def set_island(root, agent, enabled, permission_only=False):
             mail = island_command(root, agent, island_mail_launcher(root, agent))
             events += [(event, mail, {"timeout": 5}) for event in mail_events(agent)]
             if agent == "claude":
-                events.append(("PostModelSwitch", command, {"timeout": 30}) if enabled and model_switch_hook() else ("PostModelSwitch", None, {}))
+                events.append(("PostModelSwitch", command, {"timeout": 30}) if model_switch else ("PostModelSwitch", None, {}))
         for event, command, handler in events:
             group = None
             if enabled and command:

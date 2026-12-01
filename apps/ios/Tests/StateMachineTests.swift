@@ -415,8 +415,17 @@ final class StateMachineTests: XCTestCase {
                                            phase: .unsent(reason: "No.")), item: "old", mac: "flights")
         let (link, model) = try await link(outbox)
         try await until("restored") { model.transcripts.unsent["s"] != nil }
+        // An Allow queued before Unpair must not go to the Mac if it is paired again.
+        try await outbox.enqueue(.answer("r1", .allow(confirmDestructive: false), macID: "flights", now: Date.now.timeIntervalSince1970))
+        try await outbox.enqueue(.answer("r2", .allow(confirmDestructive: false), macID: "other", now: Date.now.timeIntervalSince1970))
         link.flights.forgetFlights()
-        try await until("gone") { await outbox.flights(for: "flights").isEmpty }
+        try await until("gone") {
+            let flights = await outbox.flights(for: "flights")
+            let items = await outbox.items(for: "flights")
+            return flights.isEmpty && items.isEmpty
+        }
+        let others = await outbox.items(for: "other")
+        XCTAssertEqual(others.count, 1, "another Mac's queue stays")
     }
 
     private final class Calls: @unchecked Sendable {
@@ -454,10 +463,19 @@ final class StateMachineTests: XCTestCase {
         XCTAssertEqual(body, ["updateToken": "aabb", "bundleID": "com.arnenoori.sidea.remote.dev", "apnsEnvironment": "sandbox"])
     }
 
-    func testSwitchingLiveActivityOffEndsEveryRealCard() {
-        XCTAssertTrue(PushRegistrar.endsWhenOff(macID: "mac", enabled: false))
-        XCTAssertFalse(PushRegistrar.endsWhenOff(macID: "mac", enabled: true))
-        XCTAssertFalse(PushRegistrar.endsWhenOff(macID: NotificationAnswer.demoMac, enabled: false))
+    /// A card's attributes name its Mac by a hash of the relay install; its switch is under the Mac's own id.
+    func testSwitchingLiveActivityOffOrUnpairingEndsThatMacsCard() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "StateMachineTests.\(UUID())"))
+        let macs = [relayed("i-r1"), relayed("i-r2")]
+        let first = RelayDevice.activityMacID(install: "i-r1")
+        XCTAssertFalse(PushRegistrar.ends(activity: first, macs: macs, defaults: defaults))
+        defaults.set(false, forKey: NotificationPrefs.Key.liveActivity.key(mac: "m-i-r1"))
+        XCTAssertTrue(PushRegistrar.ends(activity: first, macs: macs, defaults: defaults), "its Mac's switch is off")
+        XCTAssertFalse(PushRegistrar.ends(activity: RelayDevice.activityMacID(install: "i-r2"), macs: macs, defaults: defaults))
+        defaults.removeObject(forKey: NotificationPrefs.Key.liveActivity.key(mac: "m-i-r1"))
+        XCTAssertTrue(PushRegistrar.ends(activity: first, macs: [relayed("i-r2")], defaults: defaults), "its Mac was unpaired")
+        defaults.set(false, forKey: NotificationPrefs.Key.liveActivity.rawValue)
+        XCTAssertFalse(PushRegistrar.ends(activity: NotificationAnswer.demoMac, macs: [], defaults: defaults), "the demo's card is the demo's")
     }
 
     func testADroppedReplyComesBackWithOrWithoutItsTurnAndOnlyOnce() {

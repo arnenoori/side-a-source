@@ -115,7 +115,12 @@ make_worktree() {
   [[ ${common:t} == .git ]] || { print -u2 "Side A makes worktrees only for repositories with a .git folder."; return 1; }
   repo=${common:h} branch=sidea/$name tree=${common:h}/.sidea-worktrees/$name
   git -C $cwd worktree add --quiet --no-track -b $branch $tree $worktree >&2 || return 1
-  grep -qxF '/.sidea-worktrees/' $common/info/exclude 2>/dev/null || print -r -- '/.sidea-worktrees/' >> $common/info/exclude
+  # On a line of its own: a file that doesn't end in a newline would join it to the user's last pattern.
+  if ! grep -qxF '/.sidea-worktrees/' $common/info/exclude 2>/dev/null; then
+    mkdir -p -- $common/info
+    [[ -s $common/info/exclude && -n $(tail -c 1 -- $common/info/exclude) ]] && print >> $common/info/exclude
+    print -r -- '/.sidea-worktrees/' >> $common/info/exclude
+  fi
   git -C $top ls-files --others --ignored --exclude-standard --directory -z 2>/dev/null | while IFS= read -r -d '' f; do
     [[ ${f:t} == .env* && $f != */ && -f $top/$f ]] || continue
     mkdir -p -- ${tree}/${f:h} && cp -p -- $top/$f $tree/$f && print -r -- $f >> $dir/copied.txt

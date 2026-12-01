@@ -110,9 +110,11 @@ class WorkspaceTests(Repos):
         self.assertIn("gone.txt", manifest["deleted"])
         json.dumps(manifest)
 
+        (other / ".git/info/exclude").write_text("build/")  # no final newline: the line must not join it
         landed = move.land(self.out / "workspace.bundle", manifest, "sa-app-1a2b", repo=other, extras=self.out / "extras.tar")
         tree = Path(landed["tree"])
         self.assertEqual(tree, other / ".sidea-worktrees/sa-app-1a2b")
+        self.assertEqual((other / ".git/info/exclude").read_text(), "build/\n/.sidea-worktrees/\n")
         self.assertEqual(landed["folder"], str(tree / "pkg"))
         self.assertEqual(landed["branch"], "sidea/sa-app-1a2b")
         self.assertEqual(sorted(landed["env"]), [".env", "pkg/.env.local"])

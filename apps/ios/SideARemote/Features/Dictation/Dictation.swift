@@ -14,6 +14,7 @@ final class Dictation {
     struct Target {
         var text: Binding<String>
         var selection: Binding<NSRange>
+        /// The field's keyboard, which a dictation leaves up or down as it finds it.
         var focused: Binding<Bool>
         var model: AppModel
         var ask = TranscribeAsk()
@@ -23,16 +24,23 @@ final class Dictation {
 
     static let limit = TranscribeRoute.longest
     static let closing: TimeInterval = 30
-    static let bars = 40
     static let asksBeforeDiscarding: TimeInterval = 10
 
     private(set) var phase: Phase = .idle
-    private(set) var levels: [Float] = Array(repeating: 0, count: bars)
+    /// The microphone's level as last read, 0 to 1.
+    private(set) var level: Float = 0
     private(set) var elapsed: TimeInterval = 0
     private(set) var note: String?
+    /// False once a recording came back with no words, until the next one starts.
+    private(set) var heard = true
     private(set) var starts = 0
     private(set) var stops = 0
     private(set) var failures = 0
+    /// Words put in the field, and recordings that held none.
+    private(set) var landings = 0
+    private(set) var misses = 0
+    /// Where the last words went in, to fade them in as they arrive.
+    private(set) var landing: DictationLanding?
 
     var isActive: Bool { phase != .idle }
     var isBusy: Bool { phase == .recording || phase == .transcribing }
@@ -40,23 +48,43 @@ final class Dictation {
     var holdsRecording: Bool { isBusy || canRetry }
     var asksToDiscard: Bool { isBusy && elapsed > Self.asksBeforeDiscarding }
 
+    /// Asking for and reading the microphone permission, and turning a recording into words. The demo and tests give
+    /// their own, so no room is recorded and no Mac is asked.
+    struct Hardware {
+        var permission: @MainActor () -> AVAudioApplication.recordPermission
+        var request: @MainActor () async -> Bool
+        var transcribe: @MainActor (URL, TimeInterval, Target) async throws -> (String, String?)
+
+        static let phone = Hardware(permission: { AVAudioApplication.shared.recordPermission },
+                                    request: { await AVAudioApplication.requestRecordPermission() }, transcribe: Dictation.words)
+    }
+
     @ObservationIgnored var target: Target?
-    @ObservationIgnored private let recorder = DictationRecorder()
+    @ObservationIgnored private let recorder: any DictationMic
+    @ObservationIgnored private let hardware: Hardware
     @ObservationIgnored private var file: URL?
     @ObservationIgnored private var kept: String?
     @ObservationIgnored private var meter: Task<Void, Never>?
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private var noting: Task<Void, Never>?
 
-    init() {
+    init(mic: (any DictationMic)? = nil, hardware: Hardware? = nil) {
+        #if DEBUG
+        let demo = DictationDemo.state
+        recorder = mic ?? demo.map { DemoVoice(quiet: $0 == "quiet") as any DictationMic } ?? DictationRecorder()
+        self.hardware = hardware ?? demo.map(DictationDemo.hardware) ?? .phone
+        #else
+        recorder = mic ?? DictationRecorder()
+        self.hardware = hardware ?? .phone
+        #endif
         recorder.onInterrupted = { [weak self] in self?.finish() }
     }
 
     func begin() async {
         guard phase == .idle || phase == .denied, Microphone.shared.current != .call else { return }
-        switch AVAudioApplication.shared.recordPermission {
+        switch hardware.permission() {
         case .undetermined:
-            guard await AVAudioApplication.requestRecordPermission() else { return move(.refused) }
+            guard await hardware.request() else { return move(.refused) }
             // While iOS asked, an earlier recording may have been put back for Retry; recording now would lose it.
             guard phase == .idle || phase == .denied else { return }
         case .denied:
@@ -66,8 +94,9 @@ final class Dictation {
         }
         // A call that started while iOS asked holds it now.
         guard Microphone.shared.take(.dictation, for: self) else { return }
+        // The keyboard stays as it was, up or down: lowering it moved the composer and scrolled the conversation off its end.
         note = nil
-        target?.focused.wrappedValue = false
+        heard = true
         do {
             file = try recorder.start()
         } catch {
@@ -77,14 +106,14 @@ final class Dictation {
             return
         }
         elapsed = 0
-        levels = Array(repeating: 0, count: Self.bars)
+        level = 0
         move(.started)
         starts += 1
         meter = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(60))
                 guard let self, self.phase == .recording else { return }
-                self.levels = Array(self.levels.dropFirst()) + [self.recorder.level]
+                self.level = self.recorder.level
                 self.elapsed = self.recorder.time
                 if self.elapsed >= Self.limit { return self.finish() }
             }
@@ -101,14 +130,13 @@ final class Dictation {
         transcribe()
     }
 
-    func cancel(refocus: Bool = true) {
+    func cancel() {
         meter?.cancel()
         work?.cancel()
         if recorder.isRecording { recorder.stop() }
         Microphone.shared.release(self)
         discard()
         move(.cancelled)
-        if refocus { target?.focused.wrappedValue = true }
     }
 
     func adopt() {
@@ -133,10 +161,10 @@ final class Dictation {
         // The field may be another session's by the time this fails; the recording belongs to this one.
         let shelf = target.shelf
         move(.transcribe)
-        let seconds = elapsed
+        let seconds = elapsed, transcribe = hardware.transcribe
         work = Task { [self] in
             do {
-                let (words, fellBack) = try await Self.words(file, seconds: seconds, target: target)
+                let (words, fellBack) = try await transcribe(file, seconds, target)
                 guard !Task.isCancelled else { return }
                 deliver(words, fellBack: fellBack)
             } catch is CancellationError {
@@ -160,7 +188,9 @@ final class Dictation {
         let tools = target.model.tools
         let mac = target.model.mac.name
         var reason: String?
-        if !DictationPrefs.onPhone, tools.isLive, tools.can(.transcribe), target.model.mac.state == .live {
+        if !DictationPrefs.onPhone, target.model.mac.state != .live {
+            reason = unreachable(mac)
+        } else if !DictationPrefs.onPhone, tools.isLive, tools.can(.transcribe) {
             var ask = target.ask
             ask.seconds = Int(seconds.rounded())
             ask.language = language
@@ -169,30 +199,36 @@ final class Dictation {
                 return (try await tools.transcribe(audio, ask).text, nil)
             } catch is CancellationError {
                 throw CancellationError()
-            } catch let failure as RemoteFailure {
-                reason = switch failure.error.code {
-                case .transcribeNoKey: "no key on \(mac)"
-                case .transcribeKeyRefused: "\(mac)'s key was refused"
-                default: "\(mac) couldn't transcribe"
-                }
             } catch {
-                reason = "\(mac) didn't answer"
+                reason = fallback(error, mac: mac)
             }
             try Task.checkCancellation()
         }
         let words = try await PhoneTranscriber.transcribe(file, hints: target.words)
-        return (words, "Transcribed on this \(ThisDevice.kind)" + (reason.map { " · \($0)" } ?? ""))
+        return (words, fellBack(reason))
+    }
+
+    static func unreachable(_ mac: String) -> String { "\(mac) is out of reach" }
+
+    static func fellBack(_ reason: String?) -> String {
+        "Transcribed on this \(ThisDevice.kind)" + (reason.map { " · \($0)" } ?? "")
     }
 
     private func deliver(_ words: String, fellBack: String?) {
         discard()
         move(.transcribed)
         guard let target else { return }
-        defer { target.focused.wrappedValue = true }
-        guard !words.isEmpty else { return say("Didn't catch anything.") }
+        heard = !words.isEmpty
+        guard heard else {
+            misses += 1
+            return say("Didn't catch anything.")
+        }
+        landings += 1
         let placed = Self.insert(words, into: target.text.wrappedValue, at: target.selection.wrappedValue)
         target.text.wrappedValue = placed.text
         target.selection.wrappedValue = NSRange(location: placed.caret, length: 0)
+        let length = (words as NSString).length
+        landing = DictationLanding(id: landings, range: NSRange(location: placed.caret - length, length: length))
         if let fellBack { say(fellBack) }
     }
 
@@ -213,16 +249,19 @@ final class Dictation {
         kept = nil
     }
 
+    /// At the caret, and after a selection rather than over it: the keyboard went down as the recording started, hiding
+    /// what was selected, so nothing already written is ever lost to a dictation. A space either side unless one, or a
+    /// new line, is there already, or punctuation follows.
     static func insert(_ words: String, into text: String, at selection: NSRange) -> (text: String, caret: Int) {
         let whole = text as NSString
+        // A field never tapped has its caret at the start: what is said there goes on the end.
         let untouched = selection.location == 0 && selection.length == 0 && whole.length > 0
-        let start = untouched ? whole.length : min(selection.location, whole.length)
-        let end = untouched ? whole.length : min(start + selection.length, whole.length)
+        let at = untouched ? whole.length : min(selection.location + selection.length, whole.length)
         func character(_ at: Int) -> Character? { at >= 0 && at < whole.length ? Character(whole.substring(with: NSRange(location: at, length: 1))) : nil }
-        let lead = character(start - 1).map { $0.isWhitespace ? "" : " " } ?? ""
-        let trail = character(end).map { $0.isWhitespace || $0.isPunctuation ? "" : " " } ?? ""
-        let placed = whole.replacingCharacters(in: NSRange(location: start, length: end - start), with: lead + words + trail)
-        return (placed, start + ((lead + words) as NSString).length)
+        let lead = character(at - 1).map { $0.isWhitespace ? "" : " " } ?? ""
+        let trail = character(at).map { $0.isWhitespace || $0.isPunctuation ? "" : " " } ?? ""
+        let placed = whole.replacingCharacters(in: NSRange(location: at, length: 0), with: lead + words + trail)
+        return (placed, at + ((lead + words) as NSString).length)
     }
 
     /// The provider guesses better than a wrong hint, and refuses a code it doesn't list.
@@ -243,6 +282,16 @@ final class Dictation {
         "he", "hi", "hu", "is", "id", "it", "ja", "kn", "kk", "ko", "lv", "lt", "mk", "ms", "mr", "mi", "ne", "no", "fa", "pl",
         "pt", "ro", "ru", "sr", "sk", "sl", "es", "sw", "sv", "tl", "ta", "th", "tr", "uk", "ur", "vi", "cy",
     ]
+
+    /// Why the host's transcription wasn't used, after "Transcribed on this iPhone".
+    static func fallback(_ error: Error, mac: String) -> String {
+        guard let failure = error as? RemoteFailure else { return "\(mac) didn't answer" }
+        return switch failure.error.code {
+        case .transcribeNoKey: "no key on \(mac)"
+        case .transcribeKeyRefused: "\(mac)'s key was refused"
+        default: "\(mac) couldn't transcribe"
+        }
+    }
 
     static func message(_ error: Error) -> String {
         switch error {

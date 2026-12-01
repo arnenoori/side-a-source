@@ -152,7 +152,7 @@ import SideAProtocol
             if notes, status == .working || status == .waiting { abilities.insert(.note) }
         }
         if let id = live.sessionID, island.hasWaiter(id) { abilities.insert(.followUp) }
-        if status == .idle || status == .finished, abilities.isDisjoint(with: [.type, .replyInbox, .replyTerminal, .followUp]), store.remote.typer.reach(live) != nil {
+        if status == .idle || status == .finished, abilities.isDisjoint(with: [.type, .replyInbox, .replyTerminal, .followUp]), store.remote.typer.types(live) {
             abilities.insert(.replyTyped)
         }
         if store.hosted.available, HostedSessions.continueRefusal(live) == nil { abilities.insert(.continueOnPhone) }
@@ -295,12 +295,10 @@ import SideAProtocol
                 try await hosted.keys(name, (message.keys ?? []).map(\.rawValue))
                 return ReplyResult(delivery: .typed, sessionID: key)
             case .terminal(let live, let key, let text):
-                let projects = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects")
-                let transcript = live.provider == .claude ? live.sessionID.flatMap { AgentActivity.transcript(projects: projects, cwd: live.cwd, id: $0) } : nil
                 let receipts = store.remote.receipts
                 if let delivery = receipts.answer(message.idempotencyKey, text: text) { return ReplyResult(delivery: delivery, sessionID: key) }
                 receipts.expect(message.idempotencyKey, text: text, live: live)
-                do throws(TerminalTyping.Failure) { try await store.remote.typer.type(text, into: live, transcript: transcript) } catch {
+                do throws(TerminalTyping.Failure) { try await store.remote.typer.type(text, into: live) } catch {
                     receipts.forget(message.idempotencyKey)
                     throw typing(error, live: live)
                 }
@@ -382,7 +380,7 @@ import SideAProtocol
                 return .done(ReplyResult(delivery: .note, sessionID: target.key))
             }
             if state == .idle, message.mode != .keys, let inboxed = inbox(text, target: target) { return inboxed }
-            if state == .idle, message.mode == .auto || message.mode == .followUp, let live = target.live, store.remote.typer.reach(live) != nil {
+            if state == .idle, message.mode == .auto || message.mode == .followUp, let live = target.live, store.remote.typer.types(live) {
                 return .terminal(live, key: target.key, text: text)
             }
             return .failed(refused(refusal, target: target))

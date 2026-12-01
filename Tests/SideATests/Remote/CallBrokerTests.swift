@@ -13,6 +13,8 @@ import Testing
     var transcript = [TranscriptMessage(seq: 0, uuid: "u0", role: .user, text: "Fix the build"),
                       TranscriptMessage(seq: 1, uuid: "u1", role: .assistant, text: "Tests are failing in App.swift")]
     var replies: [(text: String, key: String, at: Double)] = []
+    /// Replies the reply route is still sending.
+    var going: [(text: String, at: Double)] = []
     var updates: [(update: CallUpdate, device: String)] = []
     /// As the reply route reads it; a permissive one needs Face ID.
     var mode: PermissionMode?? = .some(.default)
@@ -26,6 +28,7 @@ import Testing
             request: { [weak self] id in self?.requests[id] },
             transcript: { [weak self] _ in self?.transcript ?? [] },
             sent: { [weak self] _, text, since in self?.replies.last { $0.text == text && $0.at >= since }?.key },
+            sending: { [weak self] _, text, since in self?.going.contains { $0.text == text && $0.at >= since } ?? false },
             // `self?.mode` would flatten `.none` (no session) into a mode that can't be read.
             mode: { [weak self] _ in self.map { $0.mode } ?? .some(nil) },
             claude: { [weak self] in self?.claude })
@@ -47,14 +50,18 @@ private func failure<T>(_ result: Result<T, CallFailure>) -> CallFailure? { if c
     let suite = "callmac-\(UUID().uuidString)"
     let broker: CallBroker
     let log = RemoteLog()
+    /// With `held`, the transport whose attach and sends the test holds.
+    let held: HeldLive?
 
-    init(claude: (any CallDelegate)? = nil) async throws {
+    init(claude: (any CallDelegate)? = nil, held: Bool = false) async throws {
         live = try FakeLive()
         desk.claude = claude
         guard let defaults = UserDefaults(suiteName: suite) else { throw NoDefaults() }
         let base = try await live.base()
         let desk = desk
-        broker = CallBroker(defaults: defaults, sources: desk.sources, transport: OpenAILive(base: base, session: URLSession(configuration: .ephemeral)),
+        let transport = OpenAILive(base: base, session: URLSession(configuration: .ephemeral))
+        self.held = held ? HeldLive(transport) : nil
+        broker = CallBroker(defaults: defaults, sources: desk.sources, transport: self.held ?? transport,
                             publish: { update, device in desk.updates.append((update, device)) })
         broker.log = log
         broker.timing.tick = 0.05
@@ -365,4 +372,179 @@ private func failure<T>(_ result: Result<T, CallFailure>) -> CallFailure? { if c
     #expect(!scene.log.recent.contains { $0.contains(marker) })
     #expect(!scene.desk.updates.contains { "\($0.update)".contains(marker) })
     #expect(!scene.live.rawFrames.contains { $0.contains(marker) })
+}
+
+// MARK: What the reply route refused
+
+/// The reply route recorded a reply's words before it knew whether they went, so a reply it refused (at the plan, or in
+/// the send) read as sent a tick later: the voice said so, and the phone's own word that it failed was refused.
+@MainActor @Test func aReplyTheMacRefusesIsNeverTakenForSent() async throws {
+    for refusal in ["plan", "send"] {
+        let scene = try await GrantScene()
+        defer { scene.close() }
+        scene.broker.sources.sent = CallBroker.sent(scene.store.remote)
+        scene.store.remote.inbox.staged = []
+        scene.store.remote.typer.staged = [901: .tmux]
+        let callID = try await scene.started().callID
+        let words = "Run the check for the \(refusal) \(UUID().uuidString.prefix(8))."
+        let proposal = try #require(await scene.propose(words, id: "call_\(refusal)"))
+        #expect(proposal.handsFree == true)
+        if refusal == "plan" {
+            scene.between.set { _ = scene.broker.stopHandsFree("s1", callID, device: "d1") }
+        } else {
+            scene.store.remote.typer.refusing = .held
+        }
+        let sent = try await scene.reply(words, naming: proposal.id, callID: callID)
+        let code = GrantScene.code(sent)
+        #expect(sent.status == 409 && code == (refusal == "plan" ? "gate_changed" : "cannot_deliver"), "\(refusal): \(sent.status) \(code ?? "")")
+        let ticks = scene.broker.current?.ticks ?? 0
+        #expect(await eventually { (scene.broker.current?.ticks ?? 0) >= ticks + 3 })
+        let shown = scene.desk.proposal
+        #expect(shown?.id == proposal.id && shown?.state == .proposed, "\(refusal)")
+        let said = scene.spoken("was sent to the agent")
+        #expect(!said, "\(refusal)")
+        let failed = scene.broker.acknowledge("s1", callID, proposal.id, CallProposalAck(outcome: .failed, reason: code), device: "d1")
+        #expect((try? failed.get())?.proposal?.state == .failed, "\(refusal)")
+    }
+}
+
+/// A refused reply's words, recorded before the Mac knew, named the row a retry under a new key became, so the phone
+/// couldn't settle the retry's bubble by its id.
+@MainActor @Test func aRetryUnderANewKeyIsTheReplyItsRowNames() async throws {
+    let scene = try await GrantScene(mode: .default)
+    defer { scene.close() }
+    scene.store.remote.inbox.staged = []
+    scene.store.remote.typer.staged = [901: .tmux]
+    scene.store.remote.typer.refusing = .held
+    let tag = UUID().uuidString.prefix(8).lowercased()
+    let words = "Run the check once more \(tag)."
+    let refused = try await scene.reply(words, naming: nil, callID: "", key: "k-refused-\(tag)")
+    #expect(refused.status == 409 && GrantScene.code(refused) == "cannot_deliver")
+    scene.store.remote.typer.refusing = nil
+    #expect(try await scene.reply(words, naming: nil, callID: "", key: "k-retry-\(tag)").status == 200)
+    #expect(scene.store.remote.typer.typed.map(\.text) == [words])
+    let row = TranscriptMessage(seq: 0, uuid: "u-\(tag)", role: .user, at: Date().timeIntervalSince1970 + 1, text: words)
+    #expect(SentReplies.shared.annotate([row], conversation: "s1").first?.replyID == "k-retry-\(tag)")
+}
+
+/// A reply still on its way can move the turn on before the route answers: that is not a turn that moved on without it.
+@MainActor @Test func aReplyStillOnItsWayIsNotStale() async throws {
+    let scene = try await CallScene()
+    defer { scene.close() }
+    _ = try await scene.start()
+    scene.live.send(LiveEvents.tell("call_w", "Tag the release"))
+    #expect(await eventually { scene.desk.proposal?.state == .proposed })
+    let proposal = try #require(scene.desk.proposal)
+    scene.desk.going = [("Tag the release", Date().timeIntervalSince1970)]
+    scene.desk.session?.turnID = "t2"
+    let ticks = scene.broker.current?.ticks ?? 0
+    #expect(await eventually { (scene.broker.current?.ticks ?? 0) >= ticks + 3 })
+    #expect(scene.desk.proposal?.state == .proposed)
+    scene.desk.going = []
+    scene.desk.reply("Tag the release", key: "k-going")
+    #expect(await eventually { scene.desk.proposal?.state == .sent })
+    let said = scene.spoken("moved on before it went")
+    #expect(scene.desk.proposal?.id == proposal.id && !said)
+}
+
+// MARK: A call still starting
+
+/// `current` is nil through a start's awaits, so a phone revoked, Remote turned off, the Mac going to sleep or the key
+/// removed then stopped nothing: the revoked phone still got its call, with the session's title, folder and transcript in
+/// the voice's instructions, until the lease lapsed. Another phone revoked leaves it be.
+@MainActor @Test func whatWouldEndACallStopsOneStillStarting() async throws {
+    let causes: [(name: String, ends: Bool, cause: @MainActor (CallBroker) -> Void)] = [
+        ("another phone revoked", false, { $0.revoked("d9") }), ("revoked", true, { $0.revoked("d1") }),
+        ("remote off", true, { $0.end(.remoteOff) }), ("sleep", true, { $0.end(.sleep) }), ("key removed", true, { $0.keyRemoved() }),
+    ]
+    for (name, ends, cause) in causes {
+        let scene = try await CallScene(held: true)
+        defer { scene.close() }
+        let held = try #require(scene.held)
+        held.holdAttach()
+        let start = Task { await scene.broker.start("s1", CallStart(sdp: "v=0 offer"), device: "d1") }
+        #expect(await eventually { held.attachesHeld == 1 }, "\(name)")
+        cause(scene.broker)
+        held.releaseAttach()
+        let result = await start.value
+        guard ends else {
+            #expect((try? result.get()) != nil && scene.broker.current != nil, "\(name)")
+            continue
+        }
+        #expect(failure(result) == .off && scene.broker.current == nil, "\(name)")
+        #expect(await eventually { scene.live.hangups == ["/v1/live/sessions/live_1/hangup"] }, "\(name)")
+        #expect(await eventually { !scene.live.attached }, "\(name)")
+        let published = scene.desk.updates.count
+        #expect(published == 0, "\(name)")
+        // Nothing is left starting: the next call starts.
+        #expect((try? await scene.start()) != nil, "\(name)")
+    }
+}
+
+// MARK: The control socket
+
+@MainActor private final class PingHold {
+    var pings = 0
+    var released = false
+}
+
+/// A ping held up on the Mac between the tick that asked for it and its going out (a main thread busy elsewhere) is timed
+/// from when it goes: the time it waited is not the socket's silence, and a healthy call doesn't end as `lostMac`.
+@MainActor @Test func aPingHeldUpOnTheMacIsTimedFromWhenItGoes() async throws {
+    let scene = try await CallScene()
+    defer { scene.close() }
+    scene.broker.timing.ping = 0.2
+    // Wide enough that a pong held up on a loaded machine isn't a silent socket.
+    scene.broker.timing.gap = 2
+    let past = Int(scene.broker.timing.gap / scene.broker.timing.tick) + 10
+    let hold = PingHold()
+    scene.broker.pingWaits = { [weak broker = scene.broker] in
+        hold.pings += 1
+        guard hold.pings == 1, let call = broker?.current else { return }
+        let ticks = call.ticks
+        await eventually { call.ticks >= ticks + past || call.state != .live }
+        hold.released = true
+    }
+    _ = try await scene.start()
+    let call = try #require(scene.broker.current)
+    #expect(await eventually { hold.released })
+    let ticks = call.ticks
+    #expect(await eventually { call.ticks >= ticks + past || call.state != .live })
+    #expect(call.state == .live && call.ended == nil)
+}
+
+/// Replacing the key a call runs on, from the phone or in Settings, ends the call as removing it does: the owner changed
+/// the credential the call spends.
+@MainActor @Test func replacingTheKeyEndsACallOnTheOldOne() async throws {
+    let scene = try await CallScene()
+    defer { scene.close() }
+    let transcription = RemoteTranscription(keychain: .inMemory())
+    transcription.save("sk-test-key")
+    // As CallBroker.forApp wires the app's.
+    transcription.removed = { [weak broker = scene.broker] in broker?.keyRemoved() }
+    scene.broker.sources.key = { [weak transcription] in transcription?.credentials()?.key }
+    _ = try await scene.start()
+    transcription.save(" sk-test-key ")
+    #expect(scene.broker.current != nil, "the same key again changes nothing")
+    transcription.save("sk-test-other")
+    #expect(scene.broker.current == nil && scene.desk.updates.last?.update.ended == .keyRemoved)
+    #expect(await eventually { scene.live.commands("session.close").count == 1 })
+}
+
+/// A send still out on the old control socket when the call attached again kept the pump busy, so the new socket's pump
+/// went nowhere, and what was queued (here a function's result the voice waits for) sat until something else was said.
+@MainActor @Test func whatWasQueuedWhenTheSocketDroppedGoesOnTheNextOne() async throws {
+    let scene = try await CallScene(held: true)
+    defer { scene.close() }
+    _ = try await scene.start()
+    let held = try #require(scene.held)
+    let first = try #require(scene.broker.current?.socket)
+    held.holdSends()
+    scene.live.send(LiveEvents.call("call_q", "session_activity"))
+    #expect(await eventually { held.sendsHeld == 1 })
+    scene.live.drop()
+    #expect(await eventually { scene.broker.current?.socket.map { $0 !== first } ?? false })
+    held.releaseSends(failing: true)
+    #expect(await eventually { scene.live.outputs("call_q").count == 1 && scene.live.commands("response.create").count == 1 })
+    #expect(scene.broker.current?.state == .live)
 }

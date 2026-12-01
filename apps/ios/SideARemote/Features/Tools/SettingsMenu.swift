@@ -204,7 +204,12 @@ extension View {
 
 extension PermissionMode {
     static func offered(_ agent: AgentProvider, current: PermissionMode?) -> [PermissionMode] {
-        let modes: [PermissionMode] = agent == .codex ? [.default, .plan] : [.default, .acceptEdits, .plan, .auto, .bypassPermissions]
+        // An agent this build doesn't know is offered no mode: what each would let it do is unknown.
+        let modes: [PermissionMode] = switch agent {
+        case .claude: [.default, .acceptEdits, .plan, .auto, .bypassPermissions]
+        case .codex: [.default, .plan]
+        case .unknown: []
+        }
         guard let current, !modes.contains(current) else { return modes }
         return modes + [current]
     }

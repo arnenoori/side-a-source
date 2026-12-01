@@ -358,25 +358,128 @@ def read_toml(path):
         return {}
 
 
+REQUIREMENTS = "/etc/codex/requirements.toml"
+MANAGED_PREFERENCES = "/Library/Managed Preferences"
+# Read as allowing no reviewer but Codex's: requirements that exist but can't be read hand it every call, and the
+# hook steps aside, which is always safe.
+UNREADABLE = {"allowed_approvals_reviewers": []}
+REVIEW_KEYS = (("allowed_approvals_reviewers",), ("auto_review", "required_on_models"))
+
+
+def requirements(text):
+    try:
+        import tomllib
+    except ImportError:
+        return small_requirements(text)
+    try:
+        return tomllib.loads(text)
+    except ValueError:
+        return UNREADABLE
+
+
+def small_requirements(text):
+    """The keys required_review reads, for Pythons without tomllib (macOS's own is 3.9), from the plain shapes an
+    administrator writes: [tables], dotted bare keys, string arrays over several lines, comments. In a file that
+    names either key anything else counts as unreadable. A file that names neither can't set them."""
+    import re
+    if not any(key[-1] in text for key in REVIEW_KEYS):
+        return {}
+    if '"""' in text or "'''" in text:
+        return UNREADABLE
+    key_path = r"[A-Za-z0-9_-]+(?:\s*\.\s*[A-Za-z0-9_-]+)*"
+    header, assignment = re.compile(rf"\[\s*({key_path})\s*\]\s*(?:#.*)?"), re.compile(rf"({key_path})\s*=(.*)")
+    token = re.compile(r"""\s+|#.*|"(?:[^"\\]|\\.)*"|'[^']*'|[\[\]{},=]|[^\s\[\]{},=#"']+""")
+    def split(path):
+        return tuple(part.strip() for part in path.split("."))
+    found, table, key, value, depth = {}, (), None, [], 0
+    for raw in text.splitlines():
+        line = raw
+        if key is None:
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            match = header.fullmatch(line)
+            if match:
+                table = split(match.group(1))
+                continue
+            match = assignment.fullmatch(line)
+            if not match:
+                return UNREADABLE
+            key, line = table + split(match.group(1)), match.group(2)
+        position = 0
+        while position < len(line):
+            match = token.match(line, position)
+            if not match:
+                return UNREADABLE
+            position, part = match.end(), match.group()
+            if part.isspace() or part.startswith("#"):
+                continue
+            depth += (part in ("[", "{")) - (part in ("]", "}"))
+            value.append(part)
+        if depth or not value:
+            if depth < 0 or not value:
+                return UNREADABLE
+            continue
+        if key in REVIEW_KEYS:
+            items = value[1:-1]
+            if value[0] != "[" or value[-1] != "]" or key in found or any(part != "," for part in items[1::2]):
+                return UNREADABLE
+            strings = []
+            for part in items[0::2]:
+                if part[0] == "'":
+                    strings.append(part[1:-1])
+                    continue
+                try:
+                    strings.append(json.loads(part))
+                except ValueError:
+                    return UNREADABLE
+                if not isinstance(strings[-1], str):
+                    return UNREADABLE
+            found[key] = strings
+        elif "{" in value and any(name[-1] in " ".join(value) for name in REVIEW_KEYS):
+            return UNREADABLE
+        key, value = None, []
+    if key is not None:
+        return UNREADABLE
+    layer = {}
+    for path, strings in found.items():
+        (layer.setdefault(path[0], {}) if len(path) == 2 else layer)[path[-1]] = strings
+    return layer
+
+
+def read_requirements(path):
+    try:
+        with open(path, encoding="utf-8") as stream:
+            return requirements(stream.read())
+    except (FileNotFoundError, NotADirectoryError):
+        return {}
+    except (OSError, UnicodeDecodeError):
+        return UNREADABLE
+
+
 def managed_requirements():
     """Codex's administrator requirements on this Mac: /etc/codex/requirements.toml and the forced
     requirements_toml_base64 of the com.openai.codex managed preferences."""
     import base64
     import plistlib
-    layers = [read_toml("/etc/codex/requirements.toml")]
+    layers = [read_requirements(REQUIREMENTS)]
     user = os.environ.get("USER") or ""
-    for path in ("/Library/Managed Preferences/com.openai.codex.plist",
-                 os.path.join("/Library/Managed Preferences", user, "com.openai.codex.plist") if user else None):
+    for path in (os.path.join(MANAGED_PREFERENCES, "com.openai.codex.plist"),
+                 os.path.join(MANAGED_PREFERENCES, user, "com.openai.codex.plist") if user else None):
         if not path:
             continue
         try:
             with open(path, "rb") as stream:
                 prefs = plistlib.load(stream)
-            encoded = prefs.get("requirements_toml_base64") if isinstance(prefs, dict) else None
-            if isinstance(encoded, str):
-                layers.append(toml(base64.b64decode(encoded.strip()).decode()))
-        except (OSError, ValueError, UnicodeDecodeError, plistlib.InvalidFileException):
+        except (OSError, ValueError, plistlib.InvalidFileException):
             continue
+        encoded = prefs.get("requirements_toml_base64") if isinstance(prefs, dict) else None
+        if encoded is None:
+            continue
+        try:
+            layers.append(requirements(base64.b64decode(encoded.strip()).decode()))
+        except (AttributeError, ValueError):
+            layers.append(UNREADABLE)
     return [layer for layer in layers if layer]
 
 

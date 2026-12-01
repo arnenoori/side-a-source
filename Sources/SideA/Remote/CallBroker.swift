@@ -23,8 +23,10 @@ import SideAProtocol
         var request: @MainActor (RequestID) -> RemoteRequest?
         /// The session's recent transcript, oldest first.
         var transcript: @MainActor (SessionKey) async -> [TranscriptMessage]
-        /// The key of a reply with exactly these words the reply route took for this session at or after the time.
+        /// The key of a reply with exactly these words the reply route sent for this session at or after the time.
         var sent: @MainActor (SessionKey, String, Double) -> String?
+        /// Whether the reply route is still sending a reply with these words.
+        var sending: @MainActor (SessionKey, String, Double) -> Bool = { _, _, _ in false }
         /// The session's permission mode, as the reply route reads it: nil outside for no session, nil inside for a mode
         /// that can't be read, which needs Face ID like a permissive one.
         var mode: @MainActor (SessionKey) -> PermissionMode?? = { _ in .some(nil) }
@@ -128,9 +130,15 @@ import SideAProtocol
     #if DEBUG
     /// Runs between the plan of a reply under the grant and its send, where a test changes what the send checks again.
     @ObservationIgnored var grantedReplyPlanned: (@MainActor () -> Void)?
+    /// Runs in a ping's task before the ping goes, where a test holds it up as a main thread busy elsewhere would.
+    @ObservationIgnored var pingWaits: (@MainActor () async -> Void)?
     #endif
     @ObservationIgnored private(set) var current: Call?
-    @ObservationIgnored private var starting = false
+    /// The device whose call is starting.
+    @ObservationIgnored private var starting: String?
+    /// Bumped by whatever would end a call while one is still starting, with no `current` to end: the start reads it
+    /// before its first wait and again once attached.
+    @ObservationIgnored private var calledOff = 0
     @ObservationIgnored private var closing: [Call] = []
     @ObservationIgnored private var endedCalls: [SessionKey: (update: CallUpdate, device: String, at: Date)] = [:]
     @ObservationIgnored private var budget = LiveCallBudget()
@@ -144,6 +152,9 @@ import SideAProtocol
 
     /// The `call` capability: Calls on, and a key to call with. The key is only looked for once Calls is on.
     var offered: Bool { on && sources.key() != nil }
+
+    /// A call is on or still starting.
+    var onCall: Bool { current != nil || starting != nil }
 
     func set(_ value: Bool) {
         on = value
@@ -162,18 +173,20 @@ import SideAProtocol
     /// `handsFree`: the route checked the confirm key's signature over the grant's own subject.
     func start(_ sessionID: SessionKey, _ ask: CallStart, device: String, handsFree: Bool = false) async -> Result<CallStarted, CallFailure> {
         guard on, let key = sources.key() else { return .failure(.off) }
-        guard current == nil, !starting else { return .failure(.busy) }
+        guard current == nil, starting == nil else { return .failure(.busy) }
         guard !ask.sdp.isEmpty, ask.sdp.utf8.count <= CallRoute.largestOffer else { return .failure(.badOffer) }
         guard let session = sources.session(sessionID) else { return .failure(.noSession) }
         let left = budget.left(now: Date().timeIntervalSince1970)
         guard left >= 60 else { return .failure(.limited(retryAfter: 300)) }
-        starting = true
-        defer { starting = false }
+        starting = device
+        defer { starting = nil }
+        let generation = calledOff
         let resting = claudeBenched.map { -$0.timeIntervalSinceNow < Self.benchedFor } ?? false
         let claude = Task { [sources] in resting ? nil : await sources.claude() }
         let digest = LiveCallDigest.make(await sources.transcript(sessionID))
         let context = Self.context(session, digest: digest)
         let delegate = await claude.value
+        guard generation == calledOff else { return .failure(.off) }
         let delegation: LiveCall.Delegation = delegate == nil ? .responses : .client
         guard let body = try? LiveCall.create(context, offer: ask.sdp, voice: ask.voice ?? voice, delegation: delegation) else { return .failure(.badOffer) }
         let created: LiveCall.Created, socket: any LiveSocket
@@ -191,6 +204,13 @@ import SideAProtocol
             Task { await transport.hangup(created.id, key: key) }
             log("call refused (couldn't attach) for session \(sessionID.prefix(8)), device \(device.prefix(6))")
             return .failure(error)
+        }
+        guard generation == calledOff else {
+            socket.close()
+            let transport = transport
+            Task { await transport.hangup(created.id, key: key) }
+            log("call for session \(sessionID.prefix(8)), device \(device.prefix(6)) called off while it started; hung up")
+            return .failure(.off)
         }
         let call = Call(id: "call_" + String(UInt64.random(in: 1...UInt64.max), radix: 16), session: sessionID, device: device, live: created.id,
                         key: key, lease: Date().addingTimeInterval(timing.lease))
@@ -274,13 +294,19 @@ import SideAProtocol
 
     // MARK: Ending
 
-    /// Whatever call is up, for a reason that isn't about one call: Remote off, sleep, the key gone, Calls off.
+    /// Whatever call is up or starting, for a reason that isn't about one call: Remote off, sleep, the key gone, Calls off.
     func end(_ reason: CallEndReason) {
-        if let current { end(current, reason) }
+        if let current { end(current, reason) } else if let starting { callOff(starting, reason) }
     }
 
     func revoked(_ device: String) {
-        if let current, current.device == device { end(current, .revoked) }
+        if let current, current.device == device { end(current, .revoked) } else if starting == device { callOff(device, .revoked) }
+    }
+
+    /// A call still starting has no `current` to end: its start sees this once its waits are over, and hangs up.
+    private func callOff(_ device: String, _ reason: CallEndReason) {
+        calledOff += 1
+        log("call starting for device \(device.prefix(6)) called off (\(reason.rawValue))")
     }
 
     func keyRemoved() { end(.keyRemoved) }
@@ -424,8 +450,12 @@ import SideAProtocol
     func pump(_ call: Call) {
         guard !call.pumping, let socket = call.socket else { return }
         call.pumping = true
-        call.tasks.append(Task {
-            defer { call.pumping = false }
+        call.tasks.append(Task { [weak self] in
+            defer {
+                call.pumping = false
+                // A socket attached while this one's send was out found the pump busy and left what's queued to it.
+                if call.socket != nil, call.socket !== socket, !call.outbox.isEmpty { self?.pump(call) }
+            }
             while call.socket === socket, !call.outbox.isEmpty {
                 let next = call.outbox.removeFirst()
                 call.sent += 1
@@ -466,11 +496,17 @@ import SideAProtocol
         }
     }
 
+    /// Timed from when it goes, not from the tick that asked for it: a main thread busy in between is not the socket's
+    /// silence. `pinged` spaces them out meanwhile.
     private func ping(_ call: Call, _ socket: any LiveSocket) {
-        let sent = Date()
-        call.pinged = sent
-        call.pingSent = sent
+        call.pinged = Date()
         Task {
+            #if DEBUG
+            await pingWaits?()
+            #endif
+            guard call.socket === socket else { return }
+            let sent = Date()
+            call.pingSent = sent
             // A ping that fails is the read loop's to notice.
             do { try await socket.ping() } catch { return }
             if call.socket === socket, call.pingSent == sent { call.pingSent = nil }

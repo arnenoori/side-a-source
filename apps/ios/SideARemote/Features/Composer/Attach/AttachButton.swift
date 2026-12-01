@@ -51,9 +51,10 @@ struct AttachButton: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.attachHeld) private var sheetHeld
+    @Environment(\.displayScale) private var scale
     @State private var showsMenu = false
     @State private var sections: [[AttachAction]] = []
-    /// Run once the menu has gone, so a picker or the drawer isn't asked up while the popover is still leaving.
+    /// Run once the menu has gone, so a picker or the camera isn't asked up while the popover is still leaving.
     @State private var pending: AttachAction?
     @State private var press = AttachPress.idle
     @State private var holding: Task<Void, Never>?
@@ -63,7 +64,7 @@ struct AttachButton: View {
     private static let holdAfter = Duration.milliseconds(350)
 
     var body: some View {
-        let open = surface.drawer.isOpen || surface.strip.isShown
+        let open = surface.strip.isShown
         Image(systemName: "plus")
             .font(.system(size: glyph, weight: .medium))
             .rotationEffect(.degrees(open ? 45 : 0))
@@ -86,7 +87,7 @@ struct AttachButton: View {
             }
             .accessibilityElement()
             .accessibilityAddTraits(.isButton)
-            .accessibilityLabel(surface.drawer.isOpen ? "Show keyboard" : surface.strip.isShown ? "Close recent photos" : label)
+            .accessibilityLabel(open ? "Close recent photos" : label)
             .accessibilityHint(open ? "" : "Photos, files and more")
             .accessibilityAction { if isEnabled { tap() } }
             .accessibilityAction(named: "Recent Photos") {
@@ -124,7 +125,9 @@ struct AttachButton: View {
             switch effect {
             case .pressBegins:
                 surface.strip.pressing = true
-                surface.strip.prepare()
+                surface.pressed()
+                surface.strip.prepare(scale: scale)
+                PickerWarmup.warm(in: surface.window)
                 holding?.cancel()
                 holding = Task { @MainActor in
                     try? await Task.sleep(for: Self.holdAfter)
@@ -143,40 +146,44 @@ struct AttachButton: View {
     }
 
     private func tap() {
-        if surface.drawer.isOpen { return surface.drawer.showKeyboard() }
-        if surface.strip.isShown || surface.strip.closedJustNow { return surface.strip.close() }
+        if surface.strip.isShown || surface.strip.closedJustNow {
+            PickerWarmup.cool()
+            return surface.strip.close()
+        }
         openMenu()
     }
 
+    /// Without the whole library to list (refused, or limited to what was shared), the hold opens the system's picker, which
+    /// needs no access at all.
     private func hold(fingerDown: Bool) async {
-        if surface.drawer.isOpen {
-            pressed(.gaveUp, at: .zero)
-            return surface.drawer.showKeyboard()
-        }
         guard surface.room(key, tools: tools) > 0 else {
             pressed(.gaveUp, at: .zero)
             return openMenu()
         }
-        surface.strip.onPick = { [surface, key, tools] asset, image in surface.attach(asset, thumbnail: image, key: key, tools: tools) }
-        if await !surface.strip.show(held: fingerDown, window: surface.drawer.window) {
+        surface.strip.onPick = { [surface] asset, image in surface.attach(asset, thumbnail: image) }
+        if await !surface.strip.show(held: fingerDown, window: surface.window) {
             if press == .held { pressed(.gaveUp, at: .zero) }
-            openMenu()
+            surface.openPhotos(key: key, tools: tools)
+        } else {
+            PickerWarmup.cool()
         }
     }
 
     private func openMenu() {
+        let rows = AttachRows.make(canUpload: tools.can(.uploads), room: surface.room(key, tools: tools), hasCamera: CameraModel.available,
+                                   clipboardHasImage: UIPasteboard.general.hasImages)
         var attach: [AttachAction] = []
-        if surface.room(key, tools: tools) > 0 {
-            if surface.drawer.camera.hasCamera { attach.append(.camera) }
-            attach += [.photos, .files]
-            if UIPasteboard.general.hasImages { attach.append(.paste) }
-        }
+        if rows.camera { attach.append(.camera) }
+        if rows.photos { attach.append(.photos) }
+        if rows.files { attach.append(.files) }
+        if rows.paste { attach.append(.paste) }
         var more: [AttachAction] = []
         if onSessionFile != nil, tools.can(.files) { more.append(.sessionFile) }
         if offersScreen, tools.can(.screen) { more.append(.screen) }
         if onOptions != nil { more.append(.options) }
         sections = [attach, more].filter { !$0.isEmpty }
         if !sections.isEmpty { showsMenu = true }
+        if rows.photos { PickerWarmup.warm(in: surface.window) }
     }
 
     private var menu: some View {
@@ -194,23 +201,28 @@ struct AttachButton: View {
         .fixedSize()
         .presentationCompactAdaptation(.popover)
         .onDisappear {
+            if pending == .photos { surface.keepDimmed() } else { PickerWarmup.cool() }
             guard let action = pending else { return }
             pending = nil
             perform(action)
         }
     }
 
+    /// The menu goes at once rather than animating away: what was chosen opens only once it has gone, and waiting out the
+    /// popover's fade made the photos and the camera take over half a second to start coming up.
     private func choose(_ action: AttachAction) {
         pending = action
-        showsMenu = false
+        var instantly = Transaction()
+        instantly.disablesAnimations = true
+        withTransaction(instantly) { showsMenu = false }
     }
 
     private func perform(_ action: AttachAction) {
         switch action {
-        case .camera: surface.openCamera(key: key, tools: tools, reduceMotion: reduceMotion)
-        case .photos: surface.open(key: key, tools: tools, reduceMotion: reduceMotion, photosOnly: true)
+        case .camera: surface.openCamera(key: key, tools: tools)
+        case .photos: surface.openPhotos(key: key, tools: tools)
         case .files: surface.showsFiles = true
-        case .paste: if !surface.pasteImage(key: key, tools: tools) { DrawerFeedback.warning() }
+        case .paste: if !surface.pasteImage(key: key, tools: tools) { AttachFeedback.warning() }
         case .sessionFile: onSessionFile?()
         case .screen: Task { screen = await tools.screen(hosted: hosted) }
         case .options: onOptions?()

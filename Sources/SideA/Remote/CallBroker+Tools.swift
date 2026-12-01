@@ -184,9 +184,11 @@ extension CallBroker {
     private func followProposals(_ call: Call, _ session: RemoteSession, _ now: Date) {
         if let pending = call.proposals.pending {
             // The phone's reply may have landed before its acknowledgement (or instead of it): the reply route's own record says.
+            // One still on its way can move the turn on itself, so it isn't stale: the route's answer, or the phone's, settles it.
             if let key = sources.sent(call.session, pending.text, pending.at - 1) {
                 if case .success(let sent) = call.proposals.acknowledge(pending.id, .sent, key: key) { settled(call, sent) }
-            } else if LiveCallProposals.stale(pending.seen, in: session), let moved = call.proposals.movedOn() {
+            } else if !sources.sending(call.session, pending.text, pending.at - 1), LiveCallProposals.stale(pending.seen, in: session),
+                      let moved = call.proposals.movedOn() {
                 settled(call, moved)
             } else if now.timeIntervalSince1970 - pending.at > timing.proposalWait,
                       case .success(let lapsed) = call.proposals.acknowledge(pending.id, .failed, reason: "Not sent in time.") {

@@ -214,8 +214,9 @@ Apps tool another reviewer (an app's own reviewer, `user` included, wins over th
 tool name has no connector id, so an app matches when the name is its key or starts with its key and
 `_`), or when the administrator's requirements (`/etc/codex/requirements.toml` or the
 `com.openai.codex` managed preferences) don't allow the user to review or require review for the
-model. The `config.toml` and requirements checks need Python 3.11's `tomllib`; without it the island
-asks as before. A hook can't send Codex "for this session", so the island offers it for a patch that
+model. The `config.toml` check needs Python 3.11's `tomllib`; without it the island asks as before.
+Without `tomllib` the hook reads the two requirement keys from plain TOML itself, and requirements it
+can't read (malformed, unreadable, or in a shape it doesn't follow) count as requiring review. A hook can't send Codex "for this session", so the island offers it for a patch that
 deletes nothing, and the hook keeps it in `runtime/state/codex-approved/<thread>.json` for 12 hours:
 a later patch touching only covered files (resolved in the turn's folder) is allowed without asking.
 Commands are never kept: the hook gets the turn's folder, not the command's `workdir` or sandbox

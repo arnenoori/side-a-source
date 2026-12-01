@@ -88,6 +88,9 @@ private struct CallCover: ViewModifier {
                     .environment(model)
                     // Clear, so pulling the call down shows the page it goes back to.
                     .presentationBackground(.clear)
+            } else {
+                // Its Mac is gone: a screen with nothing on it couldn't be closed.
+                Color.clear.onAppear { calls.showing = false }
             }
         }
     }

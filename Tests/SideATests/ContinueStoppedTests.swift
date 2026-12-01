@@ -68,7 +68,13 @@ import Testing
     #expect(!commands.abilities(live, status: .idle).contains(.replyTyped))
     await #expect(throws: SessionCommands.Failure.self) { try await commands.reply("s-stopped", .init(text: "hello")) }
 
+    // A Ghostty tab's screen can't be read, so a draft in its prompt would go with the message: nothing is typed there.
     store.remote.typer.staged = [931: .ghostty]
+    #expect(!commands.abilities(live, status: .idle).contains(.replyTyped))
+    await #expect(throws: SessionCommands.Failure.self) { try await commands.reply("s-stopped", .init(text: "hello")) }
+    #expect(store.remote.typer.typed.isEmpty)
+
+    store.remote.typer.staged = [931: .tmux]
     #expect(commands.abilities(live, status: .idle).contains(.replyTyped) && !commands.abilities(live, status: .working).contains(.replyTyped))
     #expect(try await commands.reply("s-stopped", .init(text: "hello")).delivery == .typed)
     let now = Date().timeIntervalSince1970

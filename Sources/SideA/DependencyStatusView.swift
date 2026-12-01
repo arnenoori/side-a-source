@@ -16,7 +16,7 @@ struct DependencyStatusView: View {
                         .font(.system(size: 12)).foregroundStyle(.secondary)
                 }
                 row(store.dependencies.python, url: URL(string: "https://www.python.org/downloads/macos/")!)
-                row(store.dependencies.agent(provider), url: provider.setupURL)
+                if let url = provider.setupURL { row(store.dependencies.agent(provider), url: url) }
                 if !compact && store.dependencies.tmux.state == .ready { tmuxRow(store.dependencies.tmux) }
                 if !store.dependencies.ready(for: provider) {
                     Button(store.checkingDependencies ? "Checking…" : "Check again") { Task { await store.refreshDependencies() } }

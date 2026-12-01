@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import pty
 import socket
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -212,6 +213,25 @@ class LauncherTests(unittest.TestCase):
         self.assertIn('Not in a git repository', failed.stderr)
         self.assertEqual(len(self.tmux('list-sessions', '-F', '#{session_name}').split()), 1)
 
+    def test_a_worktree_adds_its_exclude_line_on_a_line_of_its_own(self):
+        """The line went straight after the user's last pattern when the file had no final newline, merging the two,
+        and nowhere at all when .git/info was missing."""
+        repo = self.project
+        git = lambda *a: subprocess.run(['git', '-C', str(repo), *a], capture_output=True, text=True, check=True).stdout
+        git('init', '-q', '-b', 'main')
+        (repo / 'a.txt').write_text('a\n')
+        git('add', '-A'); git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'init')
+        exclude = repo / '.git/info/exclude'
+        exclude.write_text('build/')
+        start = lambda: self.run_launcher('host', 'claude', '--detach', '--cwd', str(repo), '--worktree', 'HEAD', '--')
+        self.assertEqual(start().returncode, 0)
+        self.assertEqual(exclude.read_text(), 'build/\n/.sidea-worktrees/\n')
+        shutil.rmtree(repo / '.git/info')
+        self.assertEqual(start().returncode, 0)
+        self.assertEqual(exclude.read_text(), '/.sidea-worktrees/\n')
+        self.assertEqual(start().returncode, 0)
+        self.assertEqual(exclude.read_text(), '/.sidea-worktrees/\n')
+
     def test_a_finished_agent_leaves_its_pane_with_the_status(self):
         name = self.run_launcher('host', 'claude', '--detach', '--', '--exit').stdout.strip()
         end = time.time() + 10
@@ -382,6 +402,30 @@ class HostTerminalTests(unittest.TestCase):
         self.assertIn(bridge.SHELL_MARK, rc.read_text())
         bridge.set_shell(self.root, False)
         self.assertEqual(rc.read_text(), "alias claude='claude --dangerously-skip-permissions'\n")
+
+    def test_any_alias_shape_reaches_the_real_cli_without_calling_itself(self):
+        """An alias whose first word isn't the agent's name (an env prefix, noglob, a compound) used to call the
+        wrapper function again until zsh gave up with "maximum nested function level reached"."""
+        (self.bin / 'claude').write_text('#!/bin/sh\necho "real claude [${FOO:-}] $*"\n')
+        wrapper = self.bin / 'claude-wrap'
+        wrapper.write_text('#!/bin/sh\nexec claude --wrapped "$@"\n'); wrapper.chmod(0o755)
+        rc = self.home / '.zshrc'
+        shapes = {'FOO=1 claude': '[1] -p x', 'noglob claude': '[] -p x', 'FOO=1 noglob claude --model opus': '[1] --model opus -p x',
+                  f'{self.bin}/claude --path': '[] --path -p x', str(wrapper): '[] --wrapped -p x', 'cd / && claude': '[] -p x',
+                  'claude --dangerously-skip-permissions': '[] --dangerously-skip-permissions -p x'}
+        for alias, expected in shapes.items():
+            with self.subTest(alias=alias):
+                rc.write_text(f"alias claude='{alias}'\n")
+                bridge.set_host_terminal(self.root, True)
+                out = self.shell('claude -p x; claude --version', terminal=False)
+                self.assertNotIn('nested', out)
+                self.assertIn(f'real claude {expected}\n', out)
+                self.assertIn(f"real claude {expected.replace('-p x', '--version')}\n", out)
+                bridge.set_host_terminal(self.root, False)
+        rc.write_text("alias claude='FOO=1 claude'\n")
+        bridge.set_host_terminal(self.root, True)
+        self.assertIn('hosted host claude', self.shell('claude'))
+        self.assertIn('real claude [1] \n', self.shell(f"rm '{self.root}/runtime/host-terminal'; claude"))
 
     def test_a_stale_wrapper_line_or_missing_flag_is_repaired(self):
         rc = self.home / '.zshrc'

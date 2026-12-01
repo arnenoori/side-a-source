@@ -137,7 +137,9 @@ public actor SessionBridge {
     }
 
     private func ended(_ finished: Process) {
-        if finished === process { process = nil; input = nil }
+        // One `stop` let go of may exit late, when what waits is its replacement's; `stop` failed its own requests already.
+        guard finished === process else { return }
+        process = nil; input = nil
         fail("The bridge stopped.")
     }
 

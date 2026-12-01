@@ -31,6 +31,6 @@ extension RemoteClient {
     /// Asks the other computer again where a move stands, for one whose outcome is `unknown`.
     public func checkMove(_ id: String) async throws -> MoveRecord {
         let request = try await request("POST", "/v1/moves/\(id)/check", idempotencyKey: UUID().uuidString.lowercased())
-        return try JSONDecoder().decode(MoveRecord.self, from: try await send(request).0)
+        return try JSONDecoder.reader().decode(MoveRecord.self, from: try await send(request).0)
     }
 }

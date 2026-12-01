@@ -254,6 +254,28 @@ final class LensTests: XCTestCase {
         try await eventually("the second pairs") { run.phase == .paired(mac) }
     }
 
+    /// The keychain has the pairing once "Connected" shows: Cancel then, or during the accent step, still adds the Mac to
+    /// the app, once, however the flow ends.
+    func testAPairingSavedBeforeCancelIsStillHandedOver() async throws {
+        let model = LensModel()
+        let run = PairingRun(invitation: PairingClient.Invitation(address: "100.101.12.4:47800", fp: "k", code: "ABCD2345"))
+        let mac = mac
+        run.script = { _ in [PairingRun.Beat(after: .zero) { .paired(mac) }] }
+        model.begin(run, replacing: nil)
+        try await eventually("paired") { model.stage == .paired }
+        var handed: [PairedMac] = []
+        model.close { handed.append($0) }
+        model.close { handed.append($0) }
+        XCTAssertEqual(handed, [mac])
+        XCTAssertEqual(model.stage, .scanning)
+
+        let unfinished = PairingRun(invitation: PairingClient.Invitation(address: "100.101.12.4:47800", fp: "k", code: "ABCD2345"))
+        unfinished.script = { _ in [] }
+        model.begin(unfinished, replacing: nil)
+        model.close { handed.append($0) }
+        XCTAssertEqual(handed, [mac], "a run that hasn't paired hands nothing over")
+    }
+
     private func eventually(_ what: String, _ condition: () async -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(5)
         while ContinuousClock.now < deadline {

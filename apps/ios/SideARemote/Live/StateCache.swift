@@ -31,7 +31,7 @@ struct StateCache: Codable {
 
     static func load(_ macID: String) -> StateCache? {
         guard let url = url(macID), let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(StateCache.self, from: data)
+        return try? JSONDecoder.reader().decode(StateCache.self, from: data)
     }
 
     func save(_ macID: String) {
@@ -75,7 +75,7 @@ extension AppModel {
             // Cut at the head, the cursor for the rows before it would point at rows not kept.
             if list.count <= StateCache.keptMessages { points[id] = transcripts.resume[id] }
         }
-        let drafts = transcripts.drafts.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let drafts = transcripts.keptDrafts.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         return StateCache(sessions: sessions.sessions, finished: finished, accounts: accounts.accounts, transcripts: kept, savedAt: .now,
                           drafts: drafts.isEmpty ? nil : drafts, projects: tools.projects.isEmpty ? nil : tools.projects, options: tools.options,
                           resume: points.isEmpty ? nil : points)

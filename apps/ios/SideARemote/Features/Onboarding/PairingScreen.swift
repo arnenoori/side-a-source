@@ -54,16 +54,20 @@ struct PairingScreen: View {
     }
 
     private func close() {
-        model.release()
+        model.close(commit)
         dismiss()
     }
 
-    private func finish(_ mac: PairedMac) {
+    private func finish(_: PairedMac) {
+        model.handOver(commit)
+        dismiss()
+    }
+
+    private func commit(_ mac: PairedMac) {
         #if DEBUG
-        if model.run?.scripted == true { return dismiss() }
+        if model.run?.scripted == true { return }
         #endif
         withAnimation(Motion.smooth(reduceMotion)) { root.paired(mac) }
-        dismiss()
     }
 }
 

@@ -1,4 +1,5 @@
 import SideAProtocol
+import SideARemoteKit
 import XCTest
 @testable import SideARemote
 
@@ -41,6 +42,24 @@ final class DeviceKeysTests: XCTestCase {
         DeviceKeys.promote(for: mac)
         let after = try await signedBy(new.unlock)
         XCTAssertTrue(after)
+    }
+
+    /// iOS unlocks the phone for a notification's Reply, so the app's own lock, up in a background launch, doesn't stop it.
+    func testANotificationReplyIsSignedWhileTheAppIsLocked() async throws {
+        guard let keys = DeviceKeys.create(for: mac) else { throw XCTSkip("no keys on this simulator") }
+        DeviceKeys.promote(for: mac)
+        DeviceKeys.appLocked = true
+        defer { DeviceKeys.appLocked = false }
+        let paired = PairedMac(endpoint: Endpoint(macID: mac, baseURL: URL(string: "https://100.64.0.9:47800")!, serverKeyHash: "k", name: "Studio"),
+                               deviceID: "d1", deviceName: "iPhone")
+        let reply = RemoteReply(text: "go on", turnID: "t1")
+        let signed = await NotificationAnswer.signature(reply, to: "s1", mac: paired)
+        let header = try XCTUnwrap(signed)
+        let subject = try ConfirmMessage.subject(action: .reply, target: "s1", body: reply)
+        XCTAssertTrue(try XCTUnwrap(ConfirmSignature(header: header)).verify(publicKey: keys.unlock, macID: mac, deviceID: "d1", purpose: .action,
+                                                                            subject: subject, now: Date.now.timeIntervalSince1970))
+        let inApp = await paired.sign(.unlock, purpose: .action, subject: subject)
+        XCTAssertNil(inApp)
     }
 
     func testForgettingTheMacDeletesItsKeys() throws {

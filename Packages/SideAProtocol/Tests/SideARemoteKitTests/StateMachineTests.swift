@@ -131,6 +131,20 @@ private let body = RemoteReply(text: "Ship it", mode: .note, attachments: ["up1"
     #expect(await again.flights(for: "mac2").isEmpty)
 }
 
+@Test func anUnpairedMacsQueueGoesWithIt() async throws {
+    let (outbox, _) = try temporaryOutbox()
+    let flight = ReplyFlight(session: "s", turn: "t", body: body, at: 1, phase: .unsent(reason: "No."))
+    for mac in ["mac1", "mac2"] {
+        try await outbox.enqueue(.answer("r-\(mac)", .allow(confirmDestructive: false), macID: mac, now: 1))
+        await outbox.setFlight(flight, item: "f-\(mac)", mac: mac)
+    }
+    await outbox.forget(mac: "mac1")
+    #expect(await outbox.items(for: "mac1").isEmpty)
+    #expect(await outbox.flights(for: "mac1").isEmpty)
+    #expect(await outbox.items(for: "mac2").count == 1)
+    #expect(await outbox.flights(for: "mac2").count == 1)
+}
+
 @Test func aReplyGoesUnderTheKeyItsFlightRecorded() async throws {
     let mac = FakeMac()
     let (outbox, _) = try temporaryOutbox()

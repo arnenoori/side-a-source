@@ -33,7 +33,6 @@ struct CallLoopback: View {
                 Section("Audio session") {
                     row("Before", run.routeBefore)
                     row("During", run.routeDuring)
-                    row("Speaker on", run.routeSpeaker)
                 }
                 if let failure = run.failure { Section("Failed") { Text(failure) } }
             }
@@ -61,7 +60,6 @@ struct CallLoopback: View {
         var levels = CallLevels.silent
         var routeBefore = WebCallTransport.audioRoute
         var routeDuring: String?
-        var routeSpeaker: String?
         var failure: String?
         @ObservationIgnored private var transport: WebCallTransport?
 
@@ -103,8 +101,6 @@ struct CallLoopback: View {
                 failure = "\(error)"
                 return
             }
-            transport.setSpeaker(true)
-            routeSpeaker = WebCallTransport.audioRoute
             while !Task.isCancelled {
                 stats = await transport.loopbackStats()
                 try? await Task.sleep(for: .seconds(1))

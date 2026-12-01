@@ -53,7 +53,12 @@ else
   ./scripts/check.sh --sha "$sha"
   require_same_head
   if ! local_check_settled; then
-    echo "merge-pr.sh: the checks passed but no local-check success is on $sha (is gh signed in?). Not merging." >&2
+    if [[ -f "$(git rev-parse --path-format=absolute --git-common-dir)/sidea-local-check/$sha" ]]; then
+      why="the pass is recorded here, but its status didn't reach GitHub. Check gh auth status, then run scripts/check.sh --post $sha"
+    else
+      why="check.sh recorded no pass for $sha; its \"not recording a pass\" line above says why"
+    fi
+    echo "merge-pr.sh: the checks passed but no local-check success is on $sha: $why. Not merging." >&2
     exit 1
   fi
 fi

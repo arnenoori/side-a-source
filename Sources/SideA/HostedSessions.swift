@@ -414,7 +414,7 @@ final class HostedSessions {
             try await paste(text, into: name)
         }
         // Enter goes separately: with the text, Claude reads it as a newline and Codex folds it into the paste.
-        guard let expected = await ComposerWay.owned(text, agent: agent, pasted: way != .leftover, screen: { await self.capture(name) }) else {
+        guard let expected = await ComposerWay.owned(text, photos: !images.isEmpty, agent: agent, pasted: way != .leftover, screen: { await self.capture(name) }) else {
             // Its own text isn't what the composer shows, so neither Enter nor Tab: either could submit someone else's
             // words or answer a dialog that just opened.
             onAttention?(name, Attention(kind: "unsent", text: "It's typed in but wasn't sent.", reply: reply))

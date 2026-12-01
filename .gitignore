@@ -12,7 +12,8 @@ design/SideA.iconset/
 *.p12
 *.p8
 *.keychain-db
-node_modules/
+# No slash: check.sh --sha links relay/node_modules into its tree, and a symlink isn't a directory to git.
+node_modules
 site/src/generated/
 site/public/player.png
 site/.wrangler/

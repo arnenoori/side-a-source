@@ -55,7 +55,8 @@ sw core . test --skip-build
 if ! command -v tmux >/dev/null || ! command -v python3 >/dev/null; then
   step "installing tmux, python3 and procps"
   apt_get="apt-get"; [[ "$(id -u)" == 0 ]] || apt_get="sudo apt-get"
-  $apt_get update -qq && DEBIAN_FRONTEND=noninteractive $apt_get install -y -qq --no-install-recommends tmux python3 procps lsof >/dev/null
+  $apt_get update -qq
+  DEBIAN_FRONTEND=noninteractive $apt_get install -y -qq --no-install-recommends tmux python3 procps lsof >/dev/null
 fi
 tmux -V
 

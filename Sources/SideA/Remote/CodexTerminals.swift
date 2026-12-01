@@ -321,18 +321,10 @@ final class CodexTerminals {
     private func dequeued(_ thread: String, _ link: Link) {
         guard let client = link.client else { return }
         Task { [weak self] in
-            var waiting = Set<String>()
-            var cursor: CodexAppServer.JSON = .null
-            var seen: Set<String> = []
-            // A daemon that keeps handing out cursors would page for ever; with the list unfinished, nothing has left it.
-            for _ in 0..<20 {
-                guard let page = try? await client.call("thread/queue/list", .object(["threadId": .string(thread), "cursor": cursor])) else { return }
-                waiting.formUnion(page["data"]?.array?.compactMap { $0["clientUserMessageId"]?.string } ?? [])
-                cursor = page["nextCursor"] ?? .null
-                if cursor == .null || !seen.insert(Self.key(cursor)).inserted { break }
-            }
-            guard cursor == .null else { return }
-            guard self != nil, link.client === client, let queued = link.threads[thread]?.queued else { return }
+            let listed = await Self.paged { cursor in try? await client.call("thread/queue/list", .object(["threadId": .string(thread), "cursor": cursor])) }
+            // With the list unfinished, nothing has left it.
+            guard listed.finished, self != nil, link.client === client, let queued = link.threads[thread]?.queued else { return }
+            let waiting = Set(listed.data.compactMap { $0["clientUserMessageId"]?.string })
             for (id, entry) in queued where !waiting.contains(id) {
                 link.threads[thread]?.queued[id] = nil
                 link.threads[thread]?.sent[id] = (entry.text, Date())
@@ -479,14 +471,10 @@ final class CodexTerminals {
         guard let client = link.client, !threads.isEmpty else { return }
         link.attaching.formUnion(threads)
         Task { [weak self] in
-            var loaded = Set<String>()
-            var cursor: CodexAppServer.JSON = .null
-            repeat {
-                guard let page = try? await client.call("thread/loaded/list", .object(["cursor": cursor])) else { break }
-                loaded.formUnion(page["data"]?.array?.compactMap(\.string) ?? [])
-                cursor = page["nextCursor"] ?? .null
-            } while cursor != .null
+            // As far as the list got, should it stop short.
+            let listed = await Self.paged { cursor in try? await client.call("thread/loaded/list", .object(["cursor": cursor])) }
             guard let self, link.client === client else { return }
+            let loaded = Set(listed.data.compactMap(\.string))
             link.loaded = loaded
             for thread in threads {
                 guard loaded.contains(thread) else { link.attaching.remove(thread); continue }
@@ -619,6 +607,21 @@ final class CodexTerminals {
             link.client?.respond(id, decision)
         }
         link.approvals[key] = (pending, approval.threadID)
+    }
+
+    /// One of the daemon's cursor-paged lists, page by page. A daemon that keeps handing out cursors would page for ever,
+    /// so at most `pages` of them and never the same cursor twice; `finished` is false when it stopped short that way or
+    /// a page failed.
+    static func paged(pages: Int = 20, _ page: (CodexAppServer.JSON) async -> CodexAppServer.JSON?) async -> (data: [CodexAppServer.JSON], finished: Bool) {
+        var data: [CodexAppServer.JSON] = [], cursor = CodexAppServer.JSON.null, seen: Set<String> = []
+        for _ in 0..<pages {
+            guard let next = await page(cursor) else { return (data, false) }
+            data += next["data"]?.array ?? []
+            cursor = next["nextCursor"] ?? .null
+            if cursor == .null { return (data, true) }
+            guard seen.insert(key(cursor)).inserted else { return (data, false) }
+        }
+        return (data, false)
     }
 
     private static func key(_ id: CodexAppServer.JSON) -> String {

@@ -4,13 +4,16 @@ import SideACore
 
 /// Types a message into a session's own terminal tab: the last way in for a session idle in a terminal Side A doesn't
 /// host, with no hook waiting and no app server to reach it through. What's typed is the user's own message to the
-/// agent, the same as if they had typed it there.
+/// agent, the same as if they had typed it there. Only where the screen can be read: typed blind, a message lands after
+/// whatever is in the prompt and goes with it.
 enum TerminalTyping {
     enum Reach: Equatable, Sendable {
         /// A pane on the user's own tmux server: its screen can be read, so the composer is checked first.
         case tmux
-        /// Ghostty's own scripting, which finds the tab by its tty and takes text and keys.
+        /// Ghostty's own scripting finds the tab by its tty but can't read its screen, so nothing is typed there.
         case ghostty
+
+        var types: Bool { self == .tmux }
     }
 
     struct Failure: Error, Equatable {
@@ -48,16 +51,12 @@ enum TerminalTyping {
 
     /// Types the text and presses Enter. Refused unless the session is what its terminal shows in front, so nothing
     /// is typed at a shell or into a program the session started.
-    /// `transcript`: the session's own, when known; a tab whose screen can't be read is checked against it.
-    static func type(_ text: String, into pid: Int, agent: Hosting.Agent, transcript: URL? = nil) async throws(Failure) {
+    static func type(_ text: String, into pid: Int, agent: Hosting.Agent) async throws(Failure) {
         let text = Hosting.clean(text)
         guard !text.isEmpty else { return }
-        guard let reach = reach(pid: pid) else { throw Failure(message: "Side A can't type into this session's terminal.") }
+        guard reach(pid: pid)?.types == true else { throw Failure(message: "Side A can't type into this session's terminal.") }
         guard inFront(pid) else { throw Failure(message: "The session isn't what its terminal shows right now.") }
-        switch reach {
-        case .tmux: try await tmux(text, pid: pid, agent: agent)
-        case .ghostty: try await ghostty(text, pid: pid, transcript: transcript)
-        }
+        try await tmux(text, pid: pid, agent: agent)
     }
 
     static func inFront(_ pid: Int) -> Bool { TerminalFocus.inFront(pid) }
@@ -130,53 +129,6 @@ enum TerminalTyping {
         }
         if await verdict() == .pressEnter { throw Failure(message: "It's typed in but wasn't sent.") }
     }
-
-
-    /// Finds the tab by its tty. With text, pastes it and presses Enter a moment later: sent together, Claude Code
-    /// reads the Enter as a line break and Codex folds it into the paste. Without, only presses Enter.
-    static let ghosttyScript = """
-    on run argv
-        tell application "Ghostty"
-            repeat with t in terminals
-                if tty of t is (item 1 of argv) then
-                    if (count of argv) > 1 then
-                        input text (item 2 of argv) to t
-                        delay 0.4
-                    end if
-                    send key "enter" to t
-                    return
-                end if
-            end repeat
-        end tell
-        error "no terminal has that tty" number 1000
-    end run
-    """
-
-    /// Ghostty's screen can't be read, so the session's transcript says whether the message went in: it grows the
-    /// moment a prompt is taken. Enter is pressed once more only while it hasn't, when no turn can have opened a dialog.
-    private static func ghostty(_ text: String, pid: Int, transcript: URL?) async throws(Failure) {
-        guard let tty = TerminalFocus.host(of: pid)?.tty else { throw Failure(message: "The session's terminal tab could not be found.") }
-        let size = { transcript.flatMap { (try? FileManager.default.attributesOfItem(atPath: $0.path))?[.size] as? Int } }
-        let before = size()
-        try await script([tty, text])
-        guard let before else { return }
-        for attempt in 0..<2 {
-            for _ in 0..<12 {
-                try? await Task.sleep(for: .milliseconds(250))
-                if size() != before { return }
-            }
-            if attempt == 0, inFront(pid) { try await script([tty]) }
-        }
-        throw Failure(message: "It's typed in but may not have been sent.")
-    }
-
-    private static func script(_ arguments: [String]) async throws(Failure) {
-        let run = await ProcessRunner.run("/usr/bin/osascript", ["-e", ghosttyScript] + arguments, timeout: 30)
-        if run.launchError != nil { throw Failure(message: "The terminal could not be reached.") }
-        guard run.status != 0 else { return }
-        let message = String(data: run.errors, encoding: .utf8) ?? ""
-        throw Failure(message: message.contains("-1743") ? TerminalFocus.automationDenied : "The session's terminal tab could not be found.")
-    }
 }
 
 /// A store's way to type into terminals: what each running session's terminal takes, remembered for a moment so a
@@ -204,7 +156,10 @@ enum TerminalTyping {
         return reach
     }
 
-    func type(_ text: String, into live: LiveSession, transcript: URL? = nil) async throws(TerminalTyping.Failure) {
+    /// Whether a message can be typed into the session's terminal: one whose screen Side A reads.
+    func types(_ live: LiveSession) -> Bool { reach(live)?.types == true }
+
+    func type(_ text: String, into live: LiveSession) async throws(TerminalTyping.Failure) {
         #if DEBUG
         if staged != nil {
             if let refusing { throw refusing }
@@ -212,6 +167,6 @@ enum TerminalTyping {
             return
         }
         #endif
-        try await TerminalTyping.type(text, into: live.pid, agent: live.provider == .codex ? .codex : .claude, transcript: transcript)
+        try await TerminalTyping.type(text, into: live.pid, agent: live.provider == .codex ? .codex : .claude)
     }
 }

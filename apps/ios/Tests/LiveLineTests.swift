@@ -161,6 +161,37 @@ final class LiveLineTests: XCTestCase {
         XCTAssertEqual(line.steps, 5)
     }
 
+    func testAnOpenTurnShowsItsOneRunOfStepsAsRowsNotUnderASecondHeader() throws {
+        let tools = (0..<5).map { tool("g\($0)", "pnpm test --shard \($0 + 1)/5", at: Double(2 + $0), status: $0 == 4 ? .running : .ok) }
+        let messages = [TranscriptMessage(seq: 0, uuid: "u", role: .user, at: 0, text: "Run it."),
+                        TranscriptMessage(seq: 1, uuid: "t", role: .tools, at: 2, tools: tools)]
+        let running = FoldRow.of(try liveFold(layout(messages)).items, live: true)
+        XCTAssertEqual(running.map(\.id), ["more"] + tools.suffix(3).map { TranscriptItem.tool($0).id },
+                       "the newest few, ending with the one the line is on")
+        XCTAssertEqual(running.first, .more(2))
+        XCTAssertFalse(running.contains(where: isRun), "no header besides the line")
+
+        // Words after the run, then a step: still the one run, so no second header with a count and time of its own, and still
+        // its newest few though none of it runs now.
+        let done = (0..<5).map { tool("g\($0)", "pnpm test --shard \($0 + 1)/5", at: Double(2 + $0)) }
+        let after = tool("e", "LANListener.swift", at: 12, status: .running)
+        let around = FoldRow.of(try liveFold(layout([
+            messages[0], TranscriptMessage(seq: 1, uuid: "t", role: .tools, at: 2, tools: done),
+            TranscriptMessage(seq: 2, uuid: "w", role: .assistant, at: 10, text: "One test failed."),
+            TranscriptMessage(seq: 3, uuid: "t2", role: .tools, at: 12, tools: [after]),
+        ])).items, live: true)
+        XCTAssertEqual(around.map(\.id), ["more"] + done.suffix(3).map { TranscriptItem.tool($0).id } + ["m-2", TranscriptItem.tool(after).id])
+        XCTAssertFalse(around.contains(where: isRun))
+        XCTAssertEqual(around.last?.id, TranscriptItem.tool(after).id)
+
+        let finished = layout([messages[0], TranscriptMessage(seq: 1, uuid: "t", role: .tools, at: 2, tools: done),
+                               TranscriptMessage(seq: 2, uuid: "a", role: .assistant, at: 9, text: "Green.")], working: false)
+        let fold = try XCTUnwrap(finished.lazy.compactMap { if case .turn(let fold) = $0 { fold } else { nil } }.first)
+        XCTAssertEqual(FoldRow.of(fold.items, live: false).map(\.id), done.map { TranscriptItem.tool($0).id }, "a finished turn shows every step")
+    }
+
+    private func isRun(_ row: FoldRow) -> Bool { if case .item(.group) = row { true } else { false } }
+
     func testLeftOutStepsCountAndTheSessionsStepLineStandsInForThem() throws {
         let messages = [TranscriptMessage(seq: 0, uuid: "u", role: .user, at: 0, text: "Migrate."),
                         TranscriptMessage(seq: 1, uuid: "a", role: .assistant, at: 1, text: "Migrating."),

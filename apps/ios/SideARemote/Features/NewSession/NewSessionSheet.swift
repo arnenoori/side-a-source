@@ -222,7 +222,7 @@ struct NewSessionSheet: View {
             if launch == nil {
                 notices
                 if attach.strip.isShown {
-                    RecentStripView(strip: attach.strip, window: attach.drawer.window)
+                    RecentStripView(strip: attach.strip)
                         .padding(.horizontal, Space.m)
                         .transition(reduceMotion ? .opacity : .asymmetric(
                             insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .bottomLeading)), removal: .opacity))
@@ -278,7 +278,8 @@ struct NewSessionSheet: View {
                 }
                 ComposerField(text: Bindable(form).prompt, selection: $promptSelection, isFocused: $focused, placeholder: "What should \(agent.title) do?",
                               label: "Prompt", minLines: 3, maxLines: maxLines, insets: UIEdgeInsets(top: 12, left: Space.m, bottom: 2, right: Space.m),
-                              drawer: attach.drawer, paste: attach.target)
+                              field: attach.field, paste: attach.target, landing: dictation.landing)
+                    .heldWhileDictating(dictation)
                     // A long prompt scrolls under the card's edge rather than stopping half a line into it. The first line
                     // sits below the fade until it scrolls.
                     .mask {
@@ -304,10 +305,9 @@ struct NewSessionSheet: View {
     private var maxLines: Int { max(3, Int((room - 160) / 24)) }
 
     private var bar: some View {
-        ComposerBar {
+        ComposerBar(dictation: dictation) {
             if canAttach {
                 AttachButton(surface: attach, key: draft, tools: tools, diameter: 44, label: "Attach photos", bare: true)
-                    .attachPopover(attach)
                     .disabled(photoRoom == 0)
                     .needsMac()
             }
@@ -438,7 +438,7 @@ struct NewSessionSheet: View {
             Group {
                 if launch == nil {
                     Button("Cancel", systemImage: "xmark") { hasDraft ? (discarding = true) : leave() }
-                        .keyboardShortcut(attach.drawer.isOpen ? nil : .cancelAction)
+                        .keyboardShortcut(.cancelAction)
                 } else {
                     // Back to the list; the start goes on.
                     Button("Back", systemImage: "chevron.backward", action: hide)
@@ -517,7 +517,7 @@ extension NewSessionSheet {
     private func leave() {
         startTask?.cancel()
         // Thrown away, not finished: closing the sheet would otherwise send what's being said.
-        dictation.cancel(refocus: false)
+        dictation.cancel()
         let form = root.newSession, photos = draft, tray = attachments, app = root, requests = keys, undoable = hasDraft
         app.newSession = NewSessionForm()
         dismiss()
@@ -594,7 +594,7 @@ extension NewSessionSheet {
                 model.transcripts.started(hosted.name, prompt: text, at: tapped, id: shown.turn.id)
                 _ = attachments.take(draft, for: shown.turn.id)
                 NewSessionStart.chips[hosted.name] = shown.chip
-                dictation.cancel(refocus: false)
+                dictation.cancel()
                 ListPrefsStore.recordNewSession(agent: request.agent, modelID: choice.modelID, effort: choice.effort, worktree: worktree,
                                                 mac: model.macID)
                 ListPrefsStore.setLastHost(model.macID)
@@ -693,8 +693,7 @@ extension NewSessionSheet {
         if arguments.contains("--dictate") { await dictation.begin() }
         if let mode = value("--drawer") {
             try? await Task.sleep(for: .milliseconds(900))
-            attach.open(key: draft, tools: tools, reduceMotion: reduceMotion)
-            if mode == "large" { try? await Task.sleep(for: .milliseconds(900)); attach.drawer.toggleDetent() }
+            if mode == "camera" { attach.openCamera(key: draft, tools: tools) } else { attach.openPhotos(key: draft, tools: tools) }
         }
     }
     #endif

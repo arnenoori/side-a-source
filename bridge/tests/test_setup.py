@@ -120,6 +120,16 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(setup.hooks(), [])
         self.assertEqual((setup.skills(), setup.agents()), ([], []))
 
+    def test_mcp_servers_in_a_shape_other_than_an_object_are_passed_over(self):
+        """A project's .mcp.json with mcpServers as a list made the whole Setup panel fail."""
+        self.write(self.project / '.mcp.json', {'mcpServers': [{'name': 'x', 'command': 'npx'}]})
+        self.write(self.home / '.claude.json', {'mcpServers': ['docs'], 'projects': {'/code/web': {'mcpServers': 'sim'}}})
+        self.write(self.home / '.codex/config.toml', 'mcp_servers = ["eraser"]\n')
+        self.sessions_db(str(self.project))
+        self.assertEqual(setup.mcp_servers(self.root), [])
+        self.write(self.project / '.mcp.json', {'mcpServers': {'local': {'type': 'sse', 'url': 'http://localhost:9/sse'}}})
+        self.assertEqual([s['name'] for s in setup.overview(self.root)['mcpServers']], ['local'])
+
     def test_hooks_mark_side_a_and_truncate(self):
         long = 'x' * 300
         self.write(self.home / '.claude/settings.json', {

@@ -12,10 +12,8 @@ extension CallBroker {
                 controller?.store?.island.pending.first { $0.id.uuidString.lowercased() == id.lowercased() }.map(WireBuilders.request)
             },
             transcript: { [weak controller] id in await transcript(id, controller) },
-            sent: { [weak controller] id, text, since in
-                guard let store = controller?.store, let conversation = RemoteRoutes.conversation(id, store: store) else { return nil }
-                return SentReplies.shared.key(conversation: conversation, text: text, since: since)
-            },
+            sent: sent(controller),
+            sending: sending(controller),
             mode: { [weak controller] id in controller?.store.flatMap { SessionCommands(store: $0).permissionMode(id) } ?? .some(nil) },
             claude: { [weak controller] in await ClaudeCallDelegate.forApp(controller?.store) })
         // swiftlint:disable:next user_defaults_standard -- the broker owns the Calls switch
@@ -26,6 +24,21 @@ extension CallBroker {
         controller.transcription.removed = { [weak broker] in broker?.keyRemoved() }
         broker.grantEnded = ungranting(controller)
         return broker
+    }
+
+    /// The reply route's record of the replies it sent (`SentReplies`), as a call's proposals read it.
+    static func sent(_ controller: RemoteController) -> @MainActor (SessionKey, String, Double) -> String? {
+        { [weak controller] id, text, since in
+            guard let store = controller?.store, let conversation = RemoteRoutes.conversation(id, store: store) else { return nil }
+            return SentReplies.shared.key(conversation: conversation, text: text, since: since)
+        }
+    }
+
+    static func sending(_ controller: RemoteController) -> @MainActor (SessionKey, String, Double) -> Bool {
+        { [weak controller] id, text, since in
+            guard let store = controller?.store, let conversation = RemoteRoutes.conversation(id, store: store) else { return false }
+            return SentReplies.shared.sending(conversation: conversation, text: text, since: since)
+        }
     }
 
     /// What a call's grant ending does to the follow-ups it queued.

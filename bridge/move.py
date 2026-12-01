@@ -427,10 +427,12 @@ def land(bundle, manifest, name, repo=None, landing=None, extras=None):
             git("worktree", "add", "--quiet", "--no-track", "-b", branch, str(tree), manifest["base"], cwd=home)
             exclude = place["common"] / "info" / "exclude"
             line = f"/{WORKTREES}/"
-            if not exclude.exists() or line not in exclude.read_text(errors="replace").splitlines():
-                exclude.parent.mkdir(exist_ok=True)
+            text = exclude.read_text(errors="replace") if exclude.exists() else ""
+            if line not in text.splitlines():
+                exclude.parent.mkdir(parents=True, exist_ok=True)
+                # On a line of its own: a file that doesn't end in a newline would join it to the user's last pattern.
                 with open(exclude, "a") as handle:
-                    handle.write(line + "\n")
+                    handle.write(("\n" if text and not text.endswith("\n") else "") + line + "\n")
         git("read-tree", "-u", "--reset", manifest["commit"], cwd=tree)
         git("read-tree", f"{manifest['commit']}^", cwd=tree)
         verify_landing(tree, manifest)

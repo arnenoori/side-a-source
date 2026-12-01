@@ -342,10 +342,17 @@ permission, a plan or a mode by voice; stale turns are refused; and one proposal
   `event_id`, keeps each delegation's and tool call's outcome by its id for the life of the call, and never re-runs one
   whose outcome is unknown. A gap longer than the replay ends the call (`lostMac`).
 - A call has a lease the phone renews over Remote. The Mac closes the session (`session.close`) when the lease lapses,
-  the phone is revoked, the key is removed, Calls is turned off, the Mac is about to sleep, or the call passes its
-  maximum length. The phone ends its side when the Mac stops answering, so audio never runs with no broker behind it.
-  A Mac that crashes cannot close anything: the phone's own timer is what stops the minutes then.
+  the phone is revoked, the key is removed or replaced (from the phone or in Settings: the owner changed the credential
+  the call spends; the phone hears `keyRemoved`), Calls or Remote is turned off, the Mac is about to sleep, or the call
+  passes its maximum length. Any of those but the lease and the length while the call is still starting (creating the
+  session, attaching) stops the start: the phone gets 503 `call_off` and the Mac hangs up the session it made. The
+  phone ends its side when the Mac stops answering, so audio never runs with no broker behind it. A Mac that crashes
+  cannot close anything: the phone's own timer is what stops the minutes then.
 - A proposal not sent within 2 minutes is `failed`; a reply that went anyway is still recorded as sent.
+- A lost acknowledgement is found in the reply route's own record of what it sent (`SentReplies`), which holds only
+  replies that went: one the Mac refused, at the plan (`gate_changed`, a turn that moved on) or in the send (a draft in
+  the prompt), is never taken for sent, so the voice doesn't say it went and the phone's `failed` is taken. A reply
+  still on its way doesn't make its proposal stale when the turn it starts moves the session on.
 - Limits are best effort, not a spending ceiling: 60 minutes an hour, 20 minutes a call, 60 delegations or tool calls a
   call.
 - **A call that doesn't start says why** on its end screen, with the fix where there is one: the microphone off (Open
@@ -408,8 +415,8 @@ permission, a plan or a mode by voice; stale turns are refused; and one proposal
 - **Settings › Calls**, per Mac that has `call.setup` (the root of Settings with one Mac, the Mac's page with several):
   a Calls switch (on asks Face ID, off doesn't), and while on, Voice (opens the picker) and OpenAI Key, Saved, with
   Replace Key and Remove Key behind it. Removing asks for confirmation and Face ID, and stops Dictation too. With no key
-  on the Mac, one Set Up button. Turning calls off from any phone ends a call in progress, as the Mac's own switch
-  does. The demo shows every state with `--demo-call-setup <state>` (`DemoCallSetup.swift`).
+  on the Mac, one Set Up button. Turning calls off, or replacing or removing the key, from any phone ends a call in
+  progress, as doing it on the Mac does. The demo shows every state with `--demo-call-setup <state>` (`DemoCallSetup.swift`).
 - **Call screen** (full-screen cover, like Screen, always dark): the session's title and live status line; an orb of
   light in the accent, lit from inside with its edge melting into its glow, its colour always flowing and its light
   breathing, with a look of its own for each state (connecting, listening, you speaking and the voice speaking, each
@@ -418,7 +425,7 @@ permission, a plan or a mode by voice; stale turns are refused; and one proposal
   a region under it, whole turns only, each word staying where it lands; the last instruction with its real delivery
   state, Take Back while the agent hasn't read it and Retry after a failure; Send and Discard only when Face ID is
   needed; Allow/Deny when the agent asks, with the whole command; Answer when the agent asks a question, which opens
-  the session; Mute, Speaker (a route menu once a headset is connected) and a red End in one capsule. A card always
+  the session; Mute, Audio (the system's route picker) and a red End in one capsule. A card always
   shows what it asks and its answers: the orb gives way first, then the captions, and past that its words scroll, with
   Review in place of Allow until all of it is on screen. Swiping down or the chevron keeps the call going behind a pill,
   which shows its state and time, while the app is in the foreground. The prototype's calls are foreground-only:
@@ -443,10 +450,16 @@ permission, a plan or a mode by voice; stale turns are refused; and one proposal
   the call as dropped on any interruption of it. Two sessions that don't mix interrupt each other, so WebKit starting
   its own ends such a call before its offer is made: the likeliest reason every call on the owner's iPhone died at once,
   with no start reaching the Mac and no start signature in the phone's log (to be confirmed on a device). The app now
-  only sets the category (for the route controls to read) and never activates it for a call; what ends a call is what
-  the page reports. A simulator can't
-  show this: WebKit records from a mock microphone there and fakes play-and-record as playback. Whether Speaker and the
-  route menu, which act on the app's session, move WebKit's sound is still for a device to show.
+  only sets the category (so the route picker offers a call's routes) and never activates it for a call; what ends a
+  call is what the page reports. A simulator can't
+  show this: WebKit records from a mock microphone there and fakes play-and-record as playback.
+- **Where the sound goes is the system's.** An output override or a preferred input on the app's session reaches a
+  session WebKit doesn't play through, and Apple documents no way for an app to route a web view's audio or to read
+  its route. So the call sets nothing on the app's session, and its Audio control is `AVRoutePickerView`, named
+  "Audio" with no state of its own. WebKit plays a call that captures the microphone on the speaker unless the page
+  picks another output; `setSinkId`, the only in-page way, doesn't switch remote WebRTC audio on iOS 26 (WebKit bug
+  320087). Whether the picker moves WebKit's sound, to a headset or between speaker and receiver, is for a device to
+  show.
 
 ## Wire (additive)
 
@@ -498,9 +511,11 @@ In `docs/remote/protocol.md` (Calls) and `SideAProtocol/Call.swift`: capability 
   flight), the Mac also hangs the session up by the id from `session.started`, `POST /v1/live/sessions/{id}/hangup`
   as a call's broker does. That closing the socket alone ends a session, and that the hang-up ends one that never
   closed, still need one confirmation with a real key. A live sample is made only for a request signed by the unlock
-  key, never on the token alone, and never while a call is on. Each is made once and kept, one session at a time, at
-  most 12 an hour and 36 a day, kept in `remote/call-samples/live-samples.json` across relaunches; a voice whose
-  sample failed rests for an hour unless the user taps Retry (signed for a retry). Past those the route answers 429
+  key, never on the token alone, and never while a call is on or starting. Each is made once and kept, one session at a
+  time, at most 12 an hour and 36 a day, kept in `remote/call-samples/live-samples.json` across relaunches; a voice
+  whose sample failed rests for an hour unless the user taps Retry (signed for a retry). A date in it ahead of the
+  Mac's clock (one set back) counts as now, and a ledger that can't be read counts the hour as spent and is written
+  afresh. Past those the route answers 429
   `call_limited`. An `error` naming the voice marks it as having no sample until Side A restarts. No audio is in the repository. OpenAI shuts the speech models down on 2027-01-06: samples already kept
   still play, and new ones of the first 10 answer `call_failed`. The Live guide also lists `willow`, which the
   catalogue doesn't have yet.

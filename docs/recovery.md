@@ -7,8 +7,9 @@ app for each provider you add: Claude Code, Codex, or both. Settings > General >
 each one with its version, or an Install or Update link when it is missing or too old. Side A
 finds Python in Homebrew, `~/.local/bin` and Apple's developer tools, including versioned names
 such as `python3.14`, and uses the first 3.11 or later it finds before falling back to 3.9 or 3.10
-(on those, the island can't read Codex's `config.toml` or managed requirements, so it asks about
-calls Codex's reviewer would take). If Python goes missing, Side A checks again every minute and retries
+(on those, the island can't read Codex's `config.toml`, so it asks about calls an app's own reviewer
+would take, and it leaves every Codex call to Codex's reviewer when managed requirements are in a
+shape it can't read). If Python goes missing, Side A checks again every minute and retries
 failed readings as soon as it is back.
 
 ## Signing in

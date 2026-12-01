@@ -43,6 +43,11 @@ class Fixture(unittest.TestCase):
         self.env.pop("SIDEA_IOS_SIMULATOR", None)
         for arguments in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-qm", "base"]):
             git(self.repo, *arguments, env=self.env)
+        # origin/main is the base a pass is recorded against; commits made here stay ahead of it.
+        self.origin = base / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.origin)], env=self.env, check=True)
+        git(self.repo, "remote", "add", "origin", str(self.origin), env=self.env)
+        git(self.repo, "push", "-q", "origin", "main", env=self.env)
         for name in ("swift", "xcodegen", "xcodebuild", "swiftlint", "ruff", "shellcheck", "actionlint", "npm"):
             stub(self.tools, name, f'echo "{name} $*" >> "{self.calls}"')
         stub(self.tools, "xcrun", 'echo "{}"')
@@ -72,17 +77,17 @@ class Fixture(unittest.TestCase):
 class PostingTests(Fixture):
     def test_a_clean_full_pass_posts_success_naming_what_ran(self):
         sha = self.commit("docs/a.md")
-        result = self.check("HEAD~1")
+        result = self.check()
         self.assertEqual(result.returncode, 0, result.stderr)
         (post,) = self.posts()
         self.assertIn(f"api repos/{{owner}}/{{repo}}/statuses/{sha} -f state=success -f context=local-check", post)
-        self.assertIn("description=check.sh vs HEAD~1: public-scan", post)
+        self.assertIn("description=check.sh vs origin/main: public-scan", post)
         self.assertTrue(self.marker(sha).exists())
 
     def test_a_dirty_tree_posts_and_records_nothing(self):
         sha = self.commit("docs/a.md")
         (self.repo / "scratch.txt").write_text("uncommitted")
-        result = self.check("HEAD~1")
+        result = self.check()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.posts(), [])
         self.assertFalse(self.marker(sha).exists())
@@ -91,7 +96,7 @@ class PostingTests(Fixture):
     def test_a_skipped_gate_posts_nothing(self):
         sha = self.commit("Packages/P/A.swift")
         self.env["SIDEA_IOS_TESTS"] = "skip"
-        result = self.check("HEAD~1")
+        result = self.check()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("iOS tests were skipped", result.stdout)
         self.assertEqual(self.posts(), [])
@@ -101,7 +106,7 @@ class PostingTests(Fixture):
     def test_a_failing_gate_posts_nothing(self):
         stub(self.tools, "ruff", "exit 1")
         sha = self.commit("bridge/b.py", "")
-        result = self.check("HEAD~1")
+        result = self.check()
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.posts(), [])
         self.assertFalse(self.marker(sha).exists())
@@ -110,7 +115,7 @@ class PostingTests(Fixture):
         (self.tools / "gh").unlink()
         self.env["PATH"] = f"{self.tools}:/usr/bin:/bin"
         sha = self.commit("docs/a.md")
-        result = self.check("HEAD~1")
+        result = self.check()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("gh is not installed, so the local-check status was NOT posted", result.stderr)
         self.assertIn(f"scripts/check.sh --post {sha}", result.stderr)
@@ -119,11 +124,50 @@ class PostingTests(Fixture):
     def test_a_commit_github_does_not_have_yet_says_so_and_still_passes(self):
         self.gh("echo 'No commit found for SHA' >&2; exit 1")
         sha = self.commit("docs/a.md")
-        result = self.check("HEAD~1")
+        result = self.check()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("was NOT posted", result.stderr)
         self.assertIn("No commit found", result.stderr)
         self.assertTrue(self.marker(sha).exists())
+
+    def test_a_failing_site_step_fails_the_gate_and_posts_nothing(self):
+        """Under set -e only the last command of an && list stops the script: a failing `npm ci`, lint or test used to
+        skip the rest and still record a pass."""
+        for step in ("ci", "run lint", "test", "run build"):
+            with self.subTest(step=step):
+                self.gh_log.write_text("")
+                stub(self.tools, "npm", f'echo "npm $*" >> "{self.calls}"\n[[ "$*" != "--prefix site {step}" ]]')
+                sha = self.commit(f"site/src/{step.replace(' ', '-')}.ts")
+                result = self.check()
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertNotIn("Checks passed", result.stdout)
+                self.assertEqual(self.posts(), [])
+                self.assertFalse(self.marker(sha).exists())
+
+    def test_only_a_run_against_origin_main_records_a_pass(self):
+        """`check.sh HEAD` finds nothing to check, and a pass recorded from it let the pre-push hook and merge-pr.sh
+        take a commit no gate had run on."""
+        self.commit("bridge/b.py", "")
+        sha = self.commit("docs/c.md")
+        for base in ("HEAD", "HEAD~1"):
+            with self.subTest(base=base):
+                result = self.check(base)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"not recording a pass for {sha}: it ran against {base}, not origin/main", result.stderr)
+                self.assertEqual(self.posts(), [])
+                self.assertFalse(self.marker(sha).exists())
+        result = self.check("main~2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("description=check.sh vs main~2: ruff", self.posts()[0])
+
+    def test_a_base_that_could_not_be_brought_up_to_date_records_nothing(self):
+        sha = self.commit("docs/a.md")
+        git(self.repo, "remote", "set-url", "origin", str(self.repo.parent / "gone.git"), env=self.env)
+        result = self.check()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("origin main could not be fetched", result.stderr)
+        self.assertEqual(self.posts(), [])
+        self.assertFalse(self.marker(sha).exists())
 
     def test_a_missing_shellcheck_or_actionlint_fails_a_scripts_change(self):
         for tool in ("shellcheck", "actionlint"):
@@ -149,7 +193,7 @@ class PostAndShaTests(Fixture):
     def test_post_after_the_push_posts_for_the_recorded_commit(self):
         self.gh("exit 1")
         sha = self.commit("docs/a.md")
-        self.check("HEAD~1")
+        self.check()
         self.gh("exit 0")
         self.gh_log.write_text("")
         result = self.check("--post", sha)
@@ -158,7 +202,7 @@ class PostAndShaTests(Fixture):
 
     def test_wait_retries_until_the_commit_is_on_github(self):
         sha = self.commit("docs/a.md")
-        self.check("HEAD~1")
+        self.check()
         self.gh_log.write_text("")
         counter = self.repo.parent / "attempts"
         self.gh(f'echo x >> "{counter}"; [[ $(wc -l < "{counter}") -ge 3 ]] || exit 1')
@@ -170,7 +214,7 @@ class PostAndShaTests(Fixture):
         first = self.commit("docs/a.md")
         second = self.commit("docs/b.md")
         self.assertNotEqual(first, second)
-        result = self.check("--sha", first, "HEAD~1")
+        result = self.check("--sha", first)
         self.assertEqual(result.returncode, 0, result.stderr)
         (post,) = self.posts()
         self.assertIn(f"statuses/{first} ", post)
@@ -185,17 +229,30 @@ class PostAndShaTests(Fixture):
         self.env["SIDEA_IOS_TESTS"] = "skip"
         first = self.commit(".swiftlint.yml")
         self.commit("docs/b.md")
-        self.assertEqual(self.check("--sha", first, "HEAD~1").returncode, 0)
+        self.assertEqual(self.check("--sha", first).returncode, 0)
         (tree,) = where.read_text().splitlines()
         self.assertNotEqual(tree, str(self.repo), "it linted in a temporary tree, not this checkout")
         self.assertTrue(tree.startswith(str((self.repo / ".git").resolve())), f"{tree} is not inside the checkout's git dir")
         self.assertFalse(tree.startswith(str(Path(tempfile.gettempdir()).resolve()) + "/sidea-check"), tree)
 
+    def test_sha_records_a_pass_with_the_relays_node_modules_linked_in(self):
+        """The temporary tree links this checkout's relay/node_modules, and `node_modules/` doesn't ignore a symlink:
+        the tree counted as dirty and no pass was recorded."""
+        (self.repo / ".gitignore").write_text((ROOT / ".gitignore").read_text())
+        self.commit("relay/package.json", "{}\n")
+        (self.repo / "relay/node_modules").mkdir()
+        first = self.commit("docs/a.md")
+        self.commit("docs/b.md")
+        result = self.check("--sha", first)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("uncommitted changes", result.stderr)
+        self.assertTrue(self.marker(first).exists())
+
     def test_sha_ignores_uncommitted_files_in_this_checkout(self):
         first = self.commit("docs/a.md")
         self.commit("docs/b.md")
         (self.repo / "scratch.txt").write_text("uncommitted")
-        self.assertEqual(self.check("--sha", first, "HEAD~1").returncode, 0)
+        self.assertEqual(self.check("--sha", first).returncode, 0)
         self.assertTrue(self.marker(first).exists())
 
 
@@ -263,6 +320,21 @@ n=$(( $(cat "{self.reads}.$kind" 2>/dev/null || echo 0) + 1 )); echo $n > "{self
         self.assertIn("no local-check success", result.stderr)
         self.assertNotIn("merge", self.calls.read_text())
 
+    def test_a_missing_status_is_explained_by_what_actually_happened(self):
+        """It said "is gh signed in?" when check.sh had passed without recording a pass (a dirty tree, another base)."""
+        self.install()
+        stub(self.repo / "scripts", "check.sh", f'echo "check $*" >> "{self.calls}"')
+        result = self.merge()
+        self.assertIn("check.sh recorded no pass for abc123", result.stderr)
+        self.assertNotIn("gh signed in", result.stderr)
+        proof = self.marker("abc123")
+        proof.parent.mkdir(parents=True, exist_ok=True)
+        proof.write_text("check.sh vs origin/main: public-scan")
+        result = self.merge()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("didn't reach GitHub", result.stderr)
+        self.assertIn("scripts/check.sh --post abc123", result.stderr)
+
     def test_a_status_that_shows_up_late_is_waited_for_and_check_is_not_rerun(self):
         self.lag('''case $kind in view) printf 'OPEN\\tfalse\\tabc123\\n' ;; status) [[ $n -ge 3 ]] && echo success || echo "" ;; esac''')
         result = self.merge()
@@ -291,6 +363,59 @@ n=$(( $(cat "{self.reads}.$kind" 2>/dev/null || echo 0) + 1 )); echo $n > "{self
                 self.install(status="success", pr=pr)
                 self.assertNotEqual(self.merge().returncode, 0)
                 self.assertEqual(self.calls.read_text(), "")
+
+
+class RerunTests(Fixture):
+    """A test that fails in the full `swift test` run gets one more go on its own, only when every failure was read."""
+
+    PLAIN = "✘ Test flaky() failed after 0.001 seconds with 1 issue.\n"
+    PARAMETERIZED = "✘ Test paramFails(value:) with 3 test cases failed after 0.001 seconds with 2 issues.\n"
+    NAMED = '✘ Test "Has a display name" failed after 0.001 seconds with 1 issue.\n'
+    SUITE = "✘ Suite Things failed after 0.001 seconds with 1 issue.\n"
+
+    def run_swift(self, failures, issues, known=0):
+        """`swift test` prints these failures and the run's summary and fails; the rerun fails only for paramFails."""
+        including = f" (including {known} known issue{'s' if known != 1 else ''})" if known else ""
+        summary = f"✘ Test run with 9 tests in 2 suites failed after 0.1 seconds with {issues} issue{'s' if issues != 1 else ''}{including}.\n"
+        (self.repo.parent / "full.log").write_text(failures + summary)
+        stub(self.tools, "swift", f'''echo "swift $*" >> "{self.calls}"
+if [[ "$*" == test ]]; then cat "{self.repo.parent / "full.log"}"; exit 1; fi
+[[ "$*" != *paramFails* ]]''')
+        self.commit("bridge/b.py", "")
+        result = self.check()
+        reruns = [line for line in self.calls.read_text().splitlines() if "--filter" in line]
+        return result, reruns
+
+    def test_a_parameterized_failure_is_rerun_with_the_flaky_one_and_still_fails(self):
+        result, reruns = self.run_swift(self.PLAIN + self.PARAMETERIZED, issues=3)
+        self.assertEqual(reruns, ["swift test --skip-build --filter (flaky|paramFails)"])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.posts(), [])
+
+    def test_only_flaky_failures_are_rerun_and_pass(self):
+        result, reruns = self.run_swift(self.PLAIN + self.SUITE, issues=2, known=1)
+        self.assertEqual(reruns, ["swift test --skip-build --filter (flaky)"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_failure_without_a_function_name_fails_without_a_rerun(self):
+        result, reruns = self.run_swift(self.PLAIN + self.NAMED, issues=2)
+        self.assertEqual(reruns, [])
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_issues_the_failures_read_dont_account_for_fail_without_a_rerun(self):
+        result, reruns = self.run_swift(self.PLAIN, issues=2)
+        self.assertEqual(reruns, [])
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_a_run_without_its_summary_fails_without_a_rerun(self):
+        """A run that crashed prints no summary, so what failed can't be counted."""
+        (self.repo.parent / "full.log").write_text(self.PLAIN)
+        stub(self.tools, "swift", f'''echo "swift $*" >> "{self.calls}"
+if [[ "$*" == test ]]; then cat "{self.repo.parent / "full.log"}"; exit 1; fi''')
+        self.commit("bridge/b.py", "")
+        result = self.check()
+        self.assertEqual([line for line in self.calls.read_text().splitlines() if "--filter" in line], [])
+        self.assertNotEqual(result.returncode, 0)
 
 
 class HookTests(Fixture):
@@ -366,6 +491,25 @@ class RoutingTests(Fixture):
             [line for line in calls if line.startswith("npm")],
             ["npm --prefix site ci", "npm --prefix site run lint", "npm --prefix site test", "npm --prefix site run build"],
         )
+
+    def test_the_daemon_is_tested_when_it_or_what_it_builds_from_changes(self):
+        self.env["SIDEA_IOS_TESTS"] = "skip"
+        daemon = "swift test --package-path Daemon"
+        for path, runs in (("Daemon/Sources/A.swift", True), ("Sources/SideACore/A.swift", True), ("Packages/P/A.swift", True),
+                           ("bridge/b.py", True), ("Package.swift", True), ("Sources/SideA/View.swift", False), ("docs/a.md", False)):
+            with self.subTest(path=path):
+                self.calls.write_text("")
+                calls = self.calls_for(path, f"// {path}\n").splitlines()
+                self.assertEqual(daemon in calls, runs, calls)
+
+    def test_all_runs_the_daemon_tests_and_names_them(self):
+        self.env["SIDEA_IOS_SIMULATOR"] = "NAMED"
+        for folder in ("relay", "apps/ios"):
+            (self.repo / folder).mkdir(parents=True)
+        result = self.check("--all")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("swift test --package-path Daemon", self.calls.read_text().splitlines())
+        self.assertIn("daemon-tests", self.posts()[0])
 
     def test_a_docs_only_change_runs_no_linter(self):
         self.assertEqual(self.calls_for("docs/a.md"), "")

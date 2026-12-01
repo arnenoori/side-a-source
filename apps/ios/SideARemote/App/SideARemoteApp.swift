@@ -66,6 +66,8 @@ final class AppRoot {
     private(set) var epoch = 0
     private(set) var reviewing = false
     private let unpaired = AppModel.unpaired()
+    /// The phone's one call, which a Mac leaving the app ends. Tests give their own.
+    @ObservationIgnored var calls = Calls.shared
 
     var model: AppModel { macs.first ?? unpaired }
 
@@ -112,6 +114,13 @@ final class AppRoot {
             if arguments.contains("--demo-context") { DemoTranscriptOpen.context(model) }
             if arguments.contains("--demo-pasted") { DemoTranscriptOpen.pasted(model) }
             if arguments.contains("--demo-turn") { DemoTurn.start(model) }
+            // A photo takes this long to go up, to watch a slow upload.
+            if let index = arguments.firstIndex(of: "--demo-upload-ms"), index + 1 < arguments.count, let ms = Int(arguments[index + 1]) {
+                macs[0].tools.attachments.uploader = { _ in
+                    try await Task.sleep(for: .milliseconds(ms))
+                    return "demo-\(UUID().uuidString)"
+                }
+            }
             if arguments.contains("--demo-activity") { DemoActivity.start() }
             if let index = arguments.firstIndex(of: "--attention"), index + 1 < arguments.count {
                 let kind = HostedAttention.Kind(rawValue: arguments[index + 1])
@@ -204,7 +213,10 @@ final class AppRoot {
     }
 
     func openDemo() {
-        for mac in macs { mac.link?.stop() }
+        for mac in macs {
+            calls.macGone(mac.macID)
+            mac.link?.stop()
+        }
         macs = [.demo()]
         shown = nil
         reviewing = true
@@ -229,6 +241,7 @@ final class AppRoot {
     func forget(_ macID: String) {
         guard let index = macs.firstIndex(where: { $0.macID == macID }) else { return }
         let gone = macs.remove(at: index)
+        calls.macGone(macID)
         if shown == macID { shown = nil }
         if macs.isEmpty { epoch += 1 }
         StateCache.remove(macID)
@@ -238,6 +251,7 @@ final class AppRoot {
         guard let link = gone.link else { return }
         link.flights.forgetFlights()
         link.mac.forget()
+        PushRegistrar.shared.endActivitiesIfOff()
         link.stop()
         Task {
             Paths.forget(macID: macID)

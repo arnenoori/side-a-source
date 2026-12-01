@@ -228,9 +228,10 @@ extension RemoteRoutes {
             }
             return commands.prepare(id, message)
         }
-        if let conversation = await conversation(context) {
-            SentReplies.shared.record(conversation: conversation, key: key, text: reply.text)
-        }
+        // Before the send, whose row can show before it answers; a plan already refused sends nothing to record.
+        var recorded: String?
+        if case .failed = plan {} else { recorded = await conversation(context) }
+        if let recorded { SentReplies.shared.record(conversation: recorded, key: key, text: reply.text) }
         #if DEBUG
         if granted { await MainActor.run { context.controller.calls.grantedReplyPlanned?() } }
         #endif
@@ -239,6 +240,7 @@ extension RemoteRoutes {
             if granted, sends(plan), !context.controller.calls.grantHeld(reply, session: id, device: context.device, key: key) { throw gateChanged }
             return try await commands.send(plan, message)
         }
+        if let recorded { SentReplies.shared.settle(conversation: recorded, key: key, delivered: sent.status == 200) }
         return noted(sent, key: key, session: id)
     }
 

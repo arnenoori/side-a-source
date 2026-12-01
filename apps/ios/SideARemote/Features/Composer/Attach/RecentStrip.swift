@@ -20,7 +20,6 @@ final class RecentStrip {
     private(set) var tracking = false
     private(set) var offset: CGFloat = 0
     var pressing = false
-    var access: PhotoAccess { photos.access }
 
     /// A sheet's own pan would take a hold that slides toward the strip, so the sheet stays put while this is true.
     var holdsTouch: Bool { pressing || isShown }
@@ -28,7 +27,7 @@ final class RecentStrip {
     @ObservationIgnored var frame: CGRect = .zero
     @ObservationIgnored var images: [String: UIImage] = [:]
     @ObservationIgnored var onPick: ((PHAsset, UIImage?) -> Void)?
-    @ObservationIgnored private(set) lazy var photos = RecentPhotos()
+    @ObservationIgnored private(set) lazy var photos = RecentPhotos(limit: Self.count)
     @ObservationIgnored private var entered = false
     @ObservationIgnored private var fingerDown = false
     @ObservationIgnored private var outside: OutsideTap?
@@ -36,10 +35,16 @@ final class RecentStrip {
 
     var closedJustNow: Bool { Date().timeIntervalSince(closedAt) < 0.4 }
 
-    func prepare() {
+    /// The finger is down: the strip may be wanted in a moment, so its photos are listed and drawn while the hold is timed.
+    func prepare(scale: CGFloat) {
         guard PhotoAccess(PHPhotoLibrary.authorizationStatus(for: .readWrite)).canListRecents, !isShown else { return }
-        Task { await photos.open() }
+        Task {
+            await photos.open()
+            photos.prewarm(pixels: Self.pixels(scale: scale))
+        }
     }
+
+    static func pixels(scale: CGFloat) -> CGFloat { ceil(cell * 1.15 * scale) }
 
     func show(held: Bool, window: UIWindow?) async -> Bool {
         fingerDown = held
@@ -47,7 +52,7 @@ final class RecentStrip {
         await photos.open()
         guard photos.access.canListRecents else { return false }
         assets = Array(photos.assets.prefix(Self.count))
-        guard !assets.isEmpty || photos.access.canWiden else {
+        guard !assets.isEmpty else {
             photos.close()
             return false
         }
@@ -72,7 +77,7 @@ final class RecentStrip {
         entered = true
         let visible = frame.width
         let x = min(max(point.x - frame.minX, 0), visible)
-        let content = Self.contentWidth(cells: assets.count + (access.canWiden ? 1 : 0))
+        let content = Self.contentWidth(cells: assets.count)
         offset = content > visible ? x / visible * (content - visible) : 0
         let index = Int(((x + offset - Self.inset + Self.spacing / 2) / (Self.cell + Self.spacing)).rounded(.down))
         hovered = min(max(index, 0), assets.count - 1)
@@ -97,7 +102,7 @@ final class RecentStrip {
     func pick(_ index: Int) {
         guard assets.indices.contains(index) else { return }
         let asset = assets[index]
-        DrawerFeedback.medium()
+        AttachFeedback.medium()
         onPick?(asset, images[asset.localIdentifier])
         close()
     }
@@ -112,14 +117,6 @@ final class RecentStrip {
         outside = nil
         photos.close()
         images = [:]
-    }
-
-    func widen(from window: UIWindow?) {
-        var top = window?.rootViewController
-        while let next = top?.presentedViewController { top = next }
-        guard let top else { return }
-        close()
-        PHPhotoLibrary.shared().presentLimitedLibraryPicker(from: top)
     }
 
     /// Any tap closes it, a moment later: a tap on a photo has attached it by then, and in a sheet the window's
@@ -167,7 +164,6 @@ private final class OutsideTap: NSObject, UIGestureRecognizerDelegate {
 
 struct RecentStripView: View {
     let strip: RecentStrip
-    let window: UIWindow?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.displayScale) private var scale
     @State private var position = ScrollPosition(x: 0)
@@ -176,18 +172,7 @@ struct RecentStripView: View {
         ScrollView(.horizontal) {
             HStack(spacing: RecentStrip.spacing) {
                 ForEach(Array(strip.assets.enumerated()), id: \.element.localIdentifier) { index, asset in
-                    StripCell(asset: asset, strip: strip, index: index, pixels: ceil(RecentStrip.cell * 1.15 * scale))
-                }
-                if strip.access.canWiden {
-                    Button { strip.widen(from: window) } label: {
-                        Image(systemName: "photo.badge.plus")
-                            .font(.title3)
-                            .frame(width: RecentStrip.cell, height: RecentStrip.cell)
-                            .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: 14, style: .continuous))
-                            .contentShape(.rect(cornerRadius: 14, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Select more photos")
+                    StripCell(asset: asset, strip: strip, index: index, pixels: RecentStrip.pixels(scale: scale))
                 }
             }
             .padding(RecentStrip.inset)

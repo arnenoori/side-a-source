@@ -105,6 +105,28 @@ class SessionTests(unittest.TestCase):
                 sessions.cut(self.root, 'parent', missing)
         self.assertEqual(sorted(item.name for item in self.project.iterdir()), before)
 
+    def test_a_database_error_is_retried_and_never_skips_the_transcript(self):
+        """A locked or full database was handled like a line no parser expected: the offset jumped to the end of the
+        file, so those messages were never indexed and a new file's conversation stayed out of History."""
+        self.write('locked', [user('u1', 'Find the trigram bug', '2026-10-01T10:00:00Z')])
+        with patch.object(sessions, 'index_claude', side_effect=sqlite3.OperationalError('database is locked')):
+            self.assertEqual(sessions.index(self.root)['indexed'], 0)
+        self.assertEqual(sessions.index(self.root)['indexed'], 1)
+        self.assertEqual([s['id'] for s in sessions.search(self.root, 'trigram bug')['sessions']], ['locked'])
+
+    def test_a_slash_command_keeps_its_arguments_in_claude_codes_own_layout(self):
+        """Claude Code logs <command-message> between the name and the arguments, and the arguments were dropped:
+        `/model opus` showed as `/model` in History, search and the phone."""
+        logged = ('<command-name>/model</command-name>\n            <command-message>model</command-message>\n'
+                  '            <command-args>opus</command-args>')
+        self.assertEqual(sessions.prompt_text(logged), '/model opus')
+        self.assertEqual(sessions.prompt_text('<command-message>clear</command-message>\n<command-name>/clear</command-name>\n'
+                                              '<command-args></command-args>'), '/clear')
+        self.assertEqual(sessions.prompt_text('<command-name>/compact</command-name>\n<command-message>compact</command-message>'), '/compact')
+        self.write('cmd', [user('c1', logged, '2026-10-01T10:05:02Z')])
+        sessions.index(self.root)
+        self.assertEqual([s['id'] for s in sessions.search(self.root, '/model opus')['sessions']], ['cmd'])
+
     def test_indexes_once_titles_by_priority_and_forks_point_at_their_parent(self):
         parent = [user('u1', 'Make the menu bar gauge show Fable limits', '2026-10-01T10:00:00Z'),
                   reply('a1', 'Reading the Keychain trade code first.', '2026-10-01T10:01:00Z', [('Bash', {'command': 'git log --oneline'})]),

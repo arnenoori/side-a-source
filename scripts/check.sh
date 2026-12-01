@@ -5,9 +5,10 @@
 #   check.sh --sha SHA     check that exact commit (in a clean temporary worktree unless it is HEAD)
 #   check.sh --post [SHA]  post the `local-check` status for a commit that already passed here; add --wait to retry
 #                          until GitHub has the commit (the pre-push hook does this, since the push hasn't landed yet)
-# Proof: a run that executed every gate the change needs, on a clean tree, with nothing skipped, records the commit in
-# <git-common-dir>/sidea-local-check/<sha> (shared by all worktrees) and posts a `local-check` success status when gh can.
-# scripts/merge-pr.sh refuses a PR whose head commit lacks that status. A dirty tree or a skipped gate records nothing.
+# Proof: a run against origin/main (fetched first) or --all that executed every gate the change needs, on a clean tree,
+# with nothing skipped, records the commit in <git-common-dir>/sidea-local-check/<sha> (shared by all worktrees) and
+# posts a `local-check` success status when gh can. scripts/merge-pr.sh refuses a PR whose head commit lacks that
+# status. A dirty tree, a skipped gate or another base records nothing.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # A hook runs with GIT_DIR set, and the tests' throwaway repos would otherwise commit into this one.
@@ -82,8 +83,17 @@ head_sha="$(git rev-parse HEAD 2>/dev/null || true)"
 tree_clean=0
 if [[ -z "$(git status --porcelain 2>/dev/null)" ]]; then tree_clean=1; fi
 base="${1:-origin/main}"
-if [[ "$base" == --all ]]; then changed=$'bridge/\nSources/\nscripts/\nsite/\nrelay/\napps/\nPackages/'
-else changed="$(git diff --name-only "$(git merge-base "$base" HEAD)" HEAD)"; fi
+# Only a run against main as GitHub has it now, or --all, covers every gate a merge needs: against any other base
+# (`check.sh HEAD` finds nothing to check) a pass would let the pre-push hook and merge-pr.sh take the commit.
+unrecordable=""
+if [[ "$base" == --all ]]; then changed=$'bridge/\nSources/\nscripts/\nsite/\nrelay/\napps/\nPackages/\nDaemon/'
+else
+  if ! git fetch -q origin main 2>/dev/null; then unrecordable="origin main could not be fetched, so the base may be out of date"
+  elif [[ "$(git rev-parse -q --verify "$base^{commit}" || true)" != "$(git rev-parse origin/main)" ]]; then
+    unrecordable="it ran against $base, not origin/main"
+  fi
+  changed="$(git diff --name-only "$(git merge-base "$base" HEAD)" HEAD)"
+fi
 touches() { grep -qE "$1" <<<"$changed"; }
 
 # SIDEA_IOS_SIMULATOR names one by id. Otherwise a booted iPhone, so nothing has to start up, then the newest available.
@@ -142,10 +152,20 @@ if touches '^(bridge|Sources|Tests|Packages|Package\.)'; then
   defaults delete swiftpm-testing-helper >/dev/null 2>&1 || true
   # Hundreds of tests share this Mac with whatever else is running, and one with a wall-clock bound can lose that race
   # without being wrong. A test that fails in the full run gets one more go on its own and must pass there; an XCTest
-  # failure, or a failure whose name can't be read, fails the gate as before.
+  # failure, or a failure whose name can't be read, fails the gate as before. The issues of the failures read must add
+  # up to the run's own count (less known issues), or one (a display name, a crash) would never be rerun.
   swift_log="$(mktemp)"
   if ! swift test 2>&1 | tee "$swift_log"; then
-    failed="$(sed -nE 's/^✘ Test ([A-Za-z0-9_]+)\(\) failed.*/\1/p' "$swift_log" | sort -u | paste -sd'|' -)"
+    failed="$(python3 - "$swift_log" <<'PY'
+import re, sys
+log = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+issues = r" failed after .*? with (\d+) issues?(?: \(including (\d+) known issues?\))?\.$"
+tests = re.findall(r"^✘ Test ([A-Za-z_][A-Za-z0-9_]*)\([^)]*\)(?: with \d+ test cases?)?" + issues, log, re.M)
+runs = re.findall(r"^✘ Test run with .*?" + issues, log, re.M)
+if tests and len(runs) == 1 and sum(int(n) - int(k or 0) for _, n, k in tests) == int(runs[0][0]) - int(runs[0][1] or 0):
+    print("|".join(sorted({name for name, _, _ in tests})))
+PY
+)"
     if [[ -z "$failed" ]] || grep -Eq 'Executed [0-9]+ tests?, with [1-9]' "$swift_log"; then rm -f "$swift_log"; exit 1; fi
     rm -f "$swift_log"
     echo "check.sh: failed in the full run, now run on their own: ${failed//|/, }" >&2
@@ -155,6 +175,8 @@ if touches '^(bridge|Sources|Tests|Packages|Package\.)'; then
   ran=1; gates+=(bridge-tests swift-test)
 fi
 if touches '^Packages/'; then swift test --package-path Packages/SideAProtocol; ran=1; gates+=(package-tests); fi
+# sidead builds from the root package (SideACore, SideAProtocol) and ships and runs the bridge.
+if touches '^(Daemon/|Sources/SideACore/|Packages/|bridge/|Package\.)'; then swift test --package-path Daemon; ran=1; gates+=(daemon-tests); fi
 if touches '^apps/'; then ios_tests apps/; ran=1; gates+=(ios-tests)
 elif touches '^Packages/'; then ios_tests Packages/; ran=1; gates+=(ios-tests); fi
 if touches '^(scripts|\.github|\.githooks|\.gitattributes)'; then
@@ -170,11 +192,14 @@ if [[ -n "$changed" ]]; then
   python3 scripts/scan-public-source.py "$public"
   ran=1; gates+=(public-scan)
 fi
-if touches '^site/'; then npm --prefix site ci && npm --prefix site run lint && npm --prefix site test && npm --prefix site run build; ran=1; gates+=(site-lint site-tests site-build); fi
+# Each && chain runs in a subshell: set -e ignores a failure anywhere but the last command of a bare chain.
+if touches '^site/'; then (npm --prefix site ci && npm --prefix site run lint && npm --prefix site test && npm --prefix site run build); ran=1; gates+=(site-lint site-tests site-build); fi
 if touches '^relay/'; then (cd relay && npm run typecheck && npm run lint && npm test); ran=1; gates+=(relay-typecheck relay-lint relay-tests); fi
 if [[ "$ran" == 1 ]]; then echo "Checks passed.$skipped"; else echo "Nothing here needs checks."; fi
 
 if [[ "$partial" == 1 ]]; then echo "check.sh: not recording a pass for $head_sha: gates were skipped, so no local-check status is posted." >&2
+elif [[ -n "$unrecordable" ]]; then
+  echo "check.sh: not recording a pass for $head_sha: $unrecordable, so no local-check status is posted. Run scripts/check.sh with no revision to record one." >&2
 elif [[ "$tree_clean" != 1 ]]; then echo "check.sh: not recording a pass: the tree has uncommitted changes, so this run isn't of a commit and no local-check status is posted." >&2
 elif [[ "$head_sha" != "$(git rev-parse HEAD)" ]]; then echo "check.sh: not recording a pass: HEAD moved during the run." >&2
 else

@@ -34,7 +34,14 @@ Status: built and shipping. Where this spec and the code disagree, the code wins
   `RemoteSession`. Image ids are lowercase hex SHA-1.
 - **Open enums.** Any enum that may grow is a `RawRepresentable` string struct (see `OpenEnum`
   below), so an older client keeps the unknown value instead of failing the whole decode. Closed
-  enums (`AgentProvider`, `ReplyMode`) are ordinary enums and never gain cases within v1.
+  enums (`AgentProvider`, `ReplyMode`) are ordinary enums. An agent the phone doesn't know comes in
+  as `AgentProvider.unknown` when read with `JSONDecoder.reader()` (the phone's decoder for what a
+  computer sends: events, responses, push payloads), so one session on a new agent doesn't fail the
+  whole snapshot. The phone shows that row plainly ("Agent", a neutral glyph) and treats it as neither
+  Claude nor Codex: no permission modes to switch to, no handoff to "the other" agent, and no hosted
+  start or resume (it says to update Side A Remote). `unknown` is never parsed from a raw value, and
+  every other decoder refuses an agent it doesn't know, so a Mac or `sidead` still answers a request
+  naming one (`StartHosted`, `RestartRequest`, `MoveOffer`) with 400 `bad_json`, as before.
 - **Size caps.** JSON request bodies ≤ 1 MiB; uploads ≤ 20 MiB; recordings for `/v1/transcribe` ≤ 4 MiB, refused from `Content-Length` before the body is read (413 `too_large`; a recording over 5 minutes is 413 `transcribe_too_long`). Any single string in a list
   response or an event is cut at 64 KiB; the object then carries `truncated: true` and a full fetch
   exists for it.
@@ -187,7 +194,10 @@ public struct Cursor: Codable, Hashable, Sendable { public let raw: String }   /
 ### Moved island types
 
 ```swift
-public enum AgentProvider: String, Codable, CaseIterable, Identifiable, Sendable { case claude, codex }
+public enum AgentProvider: String, Codable, CaseIterable, Identifiable, Sendable {
+    case claude, codex
+    case unknown   // made only by JSONDecoder.reader(); not in allCases; encodes "unknown", which servers refuse
+}
 
 public enum IslandRisk: Int, Sendable, Comparable, Codable {
     case low, normal, destructive
@@ -272,8 +282,9 @@ public struct SessionAbility: OpenEnum { public let rawValue: String }
 // through Codex's shared app server: a reply shows in its terminal as the user's message),
 // .replyInbox (a Claude session outside Side A's panes, idle or finished, whose inbox hook is
 // waiting: a reply wakes it and Claude Code shows the model the text as a note, not as user input),
-// .replyTyped (idle in a terminal the Mac can type into, its own tmux pane or a Ghostty tab, with no hook
-// waiting and no app server: a reply is typed there as the user's own message and submitted),
+// .replyTyped (idle in a pane on the user's own tmux server, whose screen the Mac reads, with no hook
+// waiting and no app server: a reply is typed there as the user's own message and submitted; never a
+// Ghostty tab, whose prompt can't be seen, so the reply would go in after a draft there and with it),
 // .settingsModel "settings.model", .settingsEffort "settings.effort", .settingsMode "settings.mode",
 // .settingsFast "settings.fast" (POST …/settings takes that field now; Claude: model, effort and mode
 // while idle, in a session Side A hosts or one in a pane on the user's own tmux server, through Claude
@@ -677,17 +688,15 @@ differ. Every cell is a `ReplyResult.delivery` or an error.
   type it twice: a draft nothing can set aside, the tab not showing the session, its pane or tab not found, text
   typed in but not sent. Its message says what went wrong. A session that is asking something or isn't ready yet gets
   no hint: a retry is the answer there.
-- **Drafts.** Where the Mac reads the prompt (Side A's panes, the user's own tmux, `sidead`), a reply is never typed
-  after text already in it: pasted there, it would go to the agent as one prompt with that text. Typing into a Claude
-  session, in Side A's panes and in the user's own tmux, a draft in the prompt is set aside with Claude Code's stash
-  (Ctrl+S) and comes back once the reply is in, and the same reply left typed but unsent only gets its Enter. Text
-  Ctrl+S leaves where it was is a draft the stash couldn't take (Claude Code ignores the key while an overlay or its
-  history search has the keys, 2.1.333), unless the screen has no colour at all and the text is Claude's `Try "…"`
-  placeholder. Claude's stash holds one draft: while the row above the composer's box ends with "draft stashed"
-  (2.1.332), a draft is never stashed over it. Codex has no stash. Each of these refuses the reply, with the draft left
-  as it was (hosted, and on `sidead`: hint `composerBusy`), and the phone gets the reply back unsent. `sidead` doesn't
-  stash: any draft refuses. A Ghostty tab's prompt can't be read, so a reply typed there goes in after whatever it
-  holds; the row it becomes is still named for it (`replyID`, below).
+- **Drafts.** A reply is never typed after text already in the prompt: pasted there, it would go to the agent as one
+  prompt with that text. Typing into a Claude session, in Side A's panes and in the user's own tmux, a draft in the
+  prompt is set aside with Claude Code's stash (Ctrl+S) and comes back once the reply is in, and the same reply left
+  typed but unsent only gets its Enter. Text Ctrl+S leaves where it was is a draft the stash couldn't take (Claude Code
+  ignores the key while an overlay or its history search has the keys, 2.1.333), unless the screen has no colour at all
+  and the text is Claude's `Try "…"` placeholder. Claude's stash holds one draft: while the row above the composer's box
+  ends with "draft stashed" (2.1.332), a draft is never stashed over it. Codex has no stash. Each of these refuses the
+  reply, with the draft left as it was (hosted, and on `sidead`: hint `composerBusy`), and the phone gets the reply back
+  unsent. `sidead` doesn't stash: any draft refuses. Nothing is typed into a Ghostty tab, whose prompt can't be read.
 - A Stop hook that stopped waiting between the phone's look and the reply: the reply goes as to a finished session
   nothing waits on.
 
@@ -927,12 +936,13 @@ public struct TranscriptPage: Codable, Hashable, Sendable {
 - **One message, one row (`replies.echo`).** The Mac keeps what phones sent (reply key, words, time; 100 a session, 24
   hours, in memory) and names, once and for good, the user row each became with `replyID` (the key without a retry's
   `:r<n>`), however the words reached the agent: typed, a Stop hook's feedback, the inbox. A row whose prompt ends with
-  a reply of at least 24 characters (whitespace aside) is that reply's too: it was typed after a draft left in the
-  prompt (into a Ghostty tab, whose prompt the Mac can't see, or by an older Mac), and the agent got both as one prompt.
-  The phone then shows that row, as the agent got it, in its bubble's place; without `replyID` it settles a bubble on
-  such a row by words and time the same way. A phone settles its own bubble by that id in any stage, an offline one and
-  one a refetch crossed included, and never lets a row named for another reply settle it by words. Rows with no
-  `replyID` (an older Mac, a restart) are settled by words and time as before.
+  a reply of at least 24 characters (whitespace aside) is that reply's too: an older Mac typed it after a draft left in
+  the prompt, and the agent got both as one prompt. The phone then shows that row, as the agent got it, in its bubble's
+  place; without `replyID` it settles a bubble on such a row by words and time the same way. A phone settles its own
+  bubble by that id in any stage, an offline one and one a refetch crossed included, and never lets a row named for
+  another reply settle it by words. Rows with no `replyID` (an older Mac, a restart) are settled by words and time as
+  before. A reply is kept from before it is sent, as its row can show first, and dropped when the Mac refuses it, at the
+  plan or in the send, with any row it named meanwhile: a retry under a new key names the row it becomes.
 - **Open once, then resume.** A phone fetches the newest page once per session, pages earlier ones on scroll, and keeps what it
   has with the `generation` and the two cursors (`before` of its first row, `after` of its last). Reopening, a reset or a
   reconnect asks `after=<cursor>`: an empty page (about 200 bytes) when nothing changed, the new rows and `replaced` otherwise,

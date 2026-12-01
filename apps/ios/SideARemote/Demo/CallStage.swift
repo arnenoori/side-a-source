@@ -10,7 +10,7 @@ final class CallStage: CallTransport, CallHost {
     nonisolated deinit {}
 
     enum Moment: String, CaseIterable {
-        case connecting, idle, you, voice, thinking, sending, queued, sent, read, failed, faceid, approval, question, muted, bluetooth,
+        case connecting, idle, you, voice, thinking, sending, queued, sent, read, failed, faceid, approval, question, muted,
              reconnecting, ended, dropped, microphone
     }
 
@@ -75,7 +75,6 @@ final class CallStage: CallTransport, CallHost {
     var takesHandsFree: Bool { DemoCall.grantsByDefault }
 
     func setMuted(_ muted: Bool) {}
-    func setSpeaker(_ on: Bool) {}
     func sent(_ proposal: CallProposal, turn: String?) {}
     func discarded(_ proposal: CallProposal) { tell(proposal, .discarded) }
     func withdrawn(_ proposal: CallProposal) { tell(proposal, .withdrawn) }
@@ -98,11 +97,6 @@ final class CallStage: CallTransport, CallHost {
         switch moment {
         case .connecting, .microphone, .idle:
             return
-        case .bluetooth:
-            CallAudioRoute.shared.staged = CallAudioRoute.Device(id: "stage-headset", name: "AirPods Pro", kind: .bluetooth)
-            CallAudioRoute.shared.refresh()
-            // As picking the headset in the route menu does.
-            if call?.speaker == true { call?.toggleSpeaker() }
         case .muted:
             call?.toggleMute()
         case .you:

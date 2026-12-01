@@ -79,7 +79,8 @@ quiet for five minutes, because the move costs them their prompt cache.
 
 - **Logins stay in their CLI's Keychain items.** Claude logins live in Claude Code's default
   item and Side A's profile items; a trade can move one to another of these items. A login that is going to
-  another of your computers with a session waits in an item of Side A's own until that computer has it. Codex logins stay in
+  another of your computers with a session waits in an item of Side A's own until that computer has it, and stays here
+  if the Keychain won't take it out of its item. Codex logins stay in
   `~/.codex` or the account's profile.
 - **What it reads:** each account's access token, to call the usage and profile endpoints
   the CLIs use, and the Codex id_token, to name the account. Every read checks that the
@@ -380,7 +381,9 @@ connection that presents another key, so nothing else on the network can stand i
   output reaches the models, text in it could steer them into an ordinary-looking instruction that the phone sends
   without a tap; the voice says what it sends, and it lands in the transcript like any message. A call that can't start
   is told to the Mac in one line for its Remote log: the step it stopped at and a short error code, never what was
-  said, the offer, a title or a device's name.
+  said, the offer, a title or a device's name. Removing the phone, turning Remote or Calls off, the Mac going to sleep
+  or the key being removed or replaced ends its call, one still starting included: that start is refused and the Mac hangs up the
+  session it made.
 - **Setting calls up from the phone.** Only from a Mac with `call.setup`. Reading Calls (on or off, the voice, and
   whether the Mac has a key, never the key) needs only the pairing; turning them off or picking the voice needs the
   unlock key, and turning them on the confirm key after Face ID, as calls spend the user's OpenAI credit (never from a
@@ -411,9 +414,11 @@ connection that presents another key, so nothing else on the network can stand i
   phone goes into either. It keeps the audio (at most 1 MiB) in memory and in `remote/call-samples` in the Side A
   folder (0700, files 0600), with when live samples started and which failed (`live-samples.json`). Making a live one
   needs the phone's unlock key, signed over the voice; one already made needs only the pairing, and nothing is made
-  while a call is on. The phone fetches the page's sample, and its neighbours' only if already made, and keeps them in
-  its caches. Live samples are made at most 12 an hour and 36 a day, across relaunches, and a voice whose sample failed
-  is not tried again for an hour unless the user taps Retry (signed for a retry).
+  while a call is on or starting. The phone fetches the page's sample, and its neighbours' only if already made, and
+  keeps them in its caches. Live samples are made at most 12 an hour and 36 a day, across relaunches, and a voice whose
+  sample failed is not tried again for an hour unless the user taps Retry (signed for a retry). Setting the Mac's clock
+  back doesn't clear those limits (a date ahead of the clock counts as now), and a ledger that can't be read counts
+  that hour as spent and is written afresh.
 - **Hands-free in a session that runs without asking.** Calling a session Side A reads as running without asking
   (bypass permissions, auto, don't ask; for Codex full access, never asking, Approve for me) asks Face ID once, with a
   prompt that says what it grants: sending that call's spoken instructions to that session without confirming each
@@ -494,7 +499,7 @@ connection that presents another key, so nothing else on the network can stand i
     and category are exactly what the phone derives from the sealed payload it opened, and the long-press card shows only that
     payload. The signature names the request, not its words, so this check is on the phone.
 - **On the phone.** The app lock sits in its own window above every sheet, and a locked app signs and answers nothing; a
-  notification's answer relies on iOS's own unlock instead. The app switcher sees a cover, not a transcript. Requests show
+  notification's answer or Reply relies on iOS's own unlock instead. The app switcher sees a cover, not a transcript. Requests show
   bidi, zero-width and control characters as visible escapes, whatever the Mac sent, and one with any loses its swipe and Lock
   Screen Allow.
 - **Remove Side A** deletes the paired phones, the TLS key, the relay key, the idempotency

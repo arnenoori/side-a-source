@@ -46,3 +46,26 @@ private func row(_ seq: Int, _ text: String, at: Double, role: TranscriptRole = 
                               row(3, "and run the whole suite once more, slowly", at: 1_201)], conversation: "c")
     #expect(rows.map(\.replyID) == [nil, "k1", nil, nil], "the reply is how the row ends, and a short one needs a row of its own")
 }
+
+@Test func onlyAReplyThatWentIsTakenForSentAndOneThatDidntLeavesNothing() {
+    let sent = SentReplies()
+    sent.record(conversation: "c", key: "k1", text: "ship it", at: 1_000)
+    #expect(sent.key(conversation: "c", text: "ship it", since: 999) == nil && sent.sending(conversation: "c", text: "ship it", since: 999))
+    // Paired while it was on its way, then refused: the row is nobody's.
+    #expect(sent.annotate([row(0, "ship it", at: 1_001)], conversation: "c").first?.replyID == "k1")
+    sent.settle(conversation: "c", key: "k1", delivered: false)
+    #expect(!sent.sending(conversation: "c", text: "ship it", since: 999))
+    #expect(sent.annotate([row(0, "ship it", at: 1_001)], conversation: "c").first?.replyID == nil)
+
+    // A retry out while the first try is: the first refused leaves it, and the retry going makes the reply sent.
+    sent.record(conversation: "c", key: "k2", text: "ship it", at: 1_010)
+    sent.record(conversation: "c", key: "k2:r1", text: "ship it", at: 1_011)
+    sent.settle(conversation: "c", key: "k2", delivered: false)
+    #expect(sent.sending(conversation: "c", text: "ship it", since: 1_000))
+    sent.settle(conversation: "c", key: "k2:r1", delivered: true)
+    #expect(sent.key(conversation: "c", text: "ship it", since: 1_000) == "k2" && !sent.sending(conversation: "c", text: "ship it", since: 1_000))
+    // Once it went, a later try refused changes nothing.
+    sent.record(conversation: "c", key: "k2:r2", text: "ship it", at: 1_020)
+    sent.settle(conversation: "c", key: "k2:r2", delivered: false)
+    #expect(sent.key(conversation: "c", text: "ship it", since: 1_000) == "k2")
+}

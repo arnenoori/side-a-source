@@ -3,11 +3,21 @@ import Foundation
 import SideAProtocol
 
 /// `--demo-turn`: the LAN session's turn takes a few steps, one of them failing, writes its answer and finishes, so the live
-/// line can be watched and recorded without a Mac.
+/// line can be watched and recorded without a Mac. `--demo-turn postgres [seconds]` runs them on the long Postgres turn instead
+/// (with `--demo-long-turn`), after `seconds`, to watch steps arrive under a page that is read. `--demo-answer-first` writes
+/// the answer a moment before the turn ends, as an agent often does, rather than with its end.
 enum DemoTurn {
-    static func start(_ model: AppModel, session: SessionKey = DemoData.ID.lan) {
+    static func start(_ model: AppModel) {
+        let arguments = ProcessInfo.processInfo.arguments
+        let after = arguments.firstIndex(of: "--demo-turn").map { arguments.dropFirst($0 + 1) } ?? []
+        let postgres = after.first == "postgres"
+        let wait = postgres ? after.dropFirst().first.flatMap(Double.init) ?? 3 : 3
+        start(model, session: postgres ? DemoData.ID.postgres : DemoData.ID.lan, after: wait)
+    }
+
+    static func start(_ model: AppModel, session: SessionKey, after wait: Double) {
         Task { @MainActor in
-            try? await Task.sleep(for: .seconds(3))
+            try? await Task.sleep(for: .seconds(wait))
             guard var list = model.transcripts.messages[session] else { return }
             func now() -> Double { Date.now.timeIntervalSince1970 }
             func settle(_ status: TranscriptTool.Status = .ok) {
@@ -55,6 +65,7 @@ enum DemoTurn {
             say("LAN mode works: the Mac advertises over Bonjour, listens on a free port and pins its self-signed certificate. "
                 + "The listener tests pass, including the one that took port 8443 first.")
             show()
+            if ProcessInfo.processInfo.arguments.contains("--demo-answer-first") { try? await Task.sleep(for: .seconds(2)) }
             guard var finished = model.sessions.session(session) else { return }
             finished.status = .finished
             finished.statusAt = now()

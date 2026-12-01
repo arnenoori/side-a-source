@@ -407,6 +407,24 @@ final class CallSetupTests: XCTestCase {
         XCTAssertNil(CallVoiceLook.language(CallVoice(name: "marin")))
     }
 
+    /// A touch the system takes back (a sheet, the app leaving, the view going) never lifts: it picks nothing, and the scrub
+    /// is said over once, so the pages land and play samples again.
+    func testACancelledScrubPicksNothingAndEnds() {
+        var scrub = CallVoiceScrub()
+        XCTAssertTrue(scrub.move(over: 3, by: 0), "the first move starts the scrub")
+        XCTAssertFalse(scrub.move(over: 4, by: 20))
+        XCTAssertEqual(scrub.hovered, 4)
+        XCTAssertTrue(scrub.dragged)
+        XCTAssertTrue(scrub.cancel())
+        XCTAssertEqual(scrub, CallVoiceScrub())
+        XCTAssertFalse(scrub.cancel(), "said over once")
+        XCTAssertTrue(scrub.move(over: 2, by: 0), "the next touch starts again")
+        XCTAssertEqual(scrub.lift(over: 2, page: 5), 2)
+        XCTAssertEqual(scrub.picked, 2)
+        XCTAssertNil(scrub.hovered)
+        XCTAssertFalse(scrub.cancel(), "lifted: nothing to end")
+    }
+
     func testAFailedSampleSaysSoAndOneTheMacCantMakeOffersNone() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("samples-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: folder) }

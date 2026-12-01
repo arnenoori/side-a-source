@@ -126,17 +126,20 @@ public final class NWTransport: Transport, @unchecked Sendable {
         return Data((lines.joined(separator: "\r\n") + "\r\n\r\n").utf8)
     }
 
-    private func take(_ key: String) -> HTTPStream? {
-        lock.withLock {
+    func take(_ key: String, now: Date = Date()) -> HTTPStream? {
+        let (kept, stale) = lock.withLock { () -> (HTTPStream?, [HTTPStream]) in
             var list = idle[key] ?? []
-            list.removeAll { -$0.since.timeIntervalSinceNow > Self.idleFor || !$0.connection.usable }
+            let stale = list.filter { now.timeIntervalSince($0.since) > Self.idleFor || !$0.connection.usable }.map(\.connection)
+            list.removeAll { entry in stale.contains { $0 === entry.connection } }
             let kept = list.popLast()?.connection
             idle[key] = list
-            return kept
+            return (kept, stale)
         }
+        for stream in stale { stream.cancel() }
+        return kept
     }
 
-    private func put(_ stream: HTTPStream, _ key: String) {
+    func put(_ stream: HTTPStream, _ key: String) {
         let extra: HTTPStream? = lock.withLock {
             var list = idle[key] ?? []
             list.append((stream, Date()))
@@ -188,7 +191,10 @@ public final class NWTransport: Transport, @unchecked Sendable {
         let endpoint = dial?(url) ?? .hostPort(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: UInt16(url.port ?? 443)) ?? 443)
         let seen = SeenKey()
         let stream = HTTPStream(connection: NWConnection(to: endpoint, using: parameters(seen)), queue: queue)
-        try await stream.ready(timeout: timeout, mismatch: { seen.mismatch(self.trust.mode) })
+        do { try await stream.ready(timeout: timeout, mismatch: { seen.mismatch(self.trust.mode) }) } catch {
+            stream.cancel()
+            throw error
+        }
         if KitLog.sink != nil { Self.logEstablishment(stream.connection, KitLog.line(request ?? URLRequest(url: url))) }
         return stream
     }
@@ -245,6 +251,9 @@ final class HTTPStream: @unchecked Sendable {
 
     init(connection: NWConnection, queue: DispatchQueue) { self.connection = connection; self.queue = queue }
 
+    // A connection nobody cancels keeps its socket and handlers until the process ends.
+    deinit { connection.cancel() }
+
     var usable: Bool { !failed && connection.state == .ready }
 
     func cancel() { failed = true; connection.cancel() }
@@ -255,7 +264,9 @@ final class HTTPStream: @unchecked Sendable {
         try await cancellable { [self] once in
             // Both handlers run on `queue`.
             let denied = Flag()
-            connection.stateUpdateHandler = { [connection] state in
+            // Weak: the connection keeps this handler, and a strong capture would keep the connection.
+            connection.stateUpdateHandler = { [weak connection] state in
+                guard let connection else { return }
                 switch state {
                 case .ready: once.resume()
                 case .waiting(let error):
@@ -267,6 +278,7 @@ final class HTTPStream: @unchecked Sendable {
                     if let seen = mismatch() { return once.resume(throwing: ServerKeyChanged(seen: seen)) }
                     once.resume(throwing: Self.urlError(error))
                 case .failed(let error):
+                    connection.cancel()
                     if let seen = mismatch() { return once.resume(throwing: ServerKeyChanged(seen: seen)) }
                     once.resume(throwing: Self.urlError(error))
                 case .cancelled: once.resume(throwing: URLError(.cancelled))
@@ -332,7 +344,9 @@ final class HTTPStream: @unchecked Sendable {
     func exchange(_ request: Data, timeout: TimeInterval) async throws -> Reply {
         try await cancellable { [self] once in
             connection.send(content: request, completion: .contentProcessed { error in
-                if error != nil { once.resume(throwing: Failure.closedBeforeResponse) }
+                guard error != nil else { return }
+                self.cancel()
+                once.resume(throwing: Failure.closedBeforeResponse)
             })
             read(once, sawBytes: false)
             queue.asyncAfter(deadline: .now() + timeout) { [self] in
@@ -354,7 +368,7 @@ final class HTTPStream: @unchecked Sendable {
             guard !once.done else { return }
             if let data { buffer.append(data) }
             if complete || error != nil, parse() == nil {
-                failed = true
+                cancel()
                 return once.resume(throwing: sawBytes || !(data?.isEmpty ?? true) ? Failure.lost : Failure.closedBeforeResponse)
             }
             read(once, sawBytes: sawBytes || !(data?.isEmpty ?? true))

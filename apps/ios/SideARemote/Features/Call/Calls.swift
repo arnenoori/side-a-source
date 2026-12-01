@@ -51,6 +51,14 @@ final class Calls {
         return call
     }
 
+    /// The call's Mac left the app (unpaired, or the demo took every Mac's place): the call ends, and its screen, which
+    /// has nothing to show it from, closes.
+    func macGone(_ macID: String) {
+        guard let current, current.macID == macID else { return }
+        showing = false
+        current.end()
+    }
+
     /// The screen of a call that ended with something to say closes, and the call goes with it.
     func close() {
         if current?.state.isOver == true { current = nil }

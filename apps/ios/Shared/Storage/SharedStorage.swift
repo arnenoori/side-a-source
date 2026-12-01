@@ -40,11 +40,17 @@ public struct SharedKeychain: Sendable {
     }
 
     /// Nil deletes. Readable after first unlock, so a notification action can answer on a locked phone.
+    /// An item already there is changed in place, its access as it was: deleted and added again, another process
+    /// (an extension reading the pairings) could find it missing in between.
     @discardableResult
     public func set(_ data: Data?, for account: String) -> Bool {
         let query = base(account)
-        SecItemDelete(query as CFDictionary)
-        guard let data else { return true }
+        guard let data else {
+            let status = SecItemDelete(query as CFDictionary)
+            return status == errSecSuccess || status == errSecItemNotFound
+        }
+        let updated = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        guard updated == errSecItemNotFound else { return updated == errSecSuccess }
         var item = query
         item[kSecValueData as String] = data
         item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly

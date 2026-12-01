@@ -63,7 +63,6 @@ final class CallStartTests: XCTestCase {
         }
 
         func setMuted(_ muted: Bool) {}
-        func setSpeaker(_ on: Bool) {}
         func end() async { heard.finish() }
     }
 

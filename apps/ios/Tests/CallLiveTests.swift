@@ -109,7 +109,6 @@ final class CallLiveTests: XCTestCase {
         }
 
         func setMuted(_ muted: Bool) {}
-        func setSpeaker(_ on: Bool) {}
         func end() async {
             ended = true
             heard.finish()
@@ -289,6 +288,39 @@ final class CallLiveTests: XCTestCase {
         }
         try await eventually("queued") { call.handoffState == .queued }
         XCTAssertEqual(mac.asked("POST", "/v1/sessions/s/call/c1/proposals/p2").count, 2)
+        call.end()
+        try await eventually("ended") { call.state.isOver }
+    }
+
+    /// Retry on the card sends the call's words alone, under the proposal's turn, even when the failed reply's own flight
+    /// is gone and the words go fresh: the photo waiting in the composer's tray stays there.
+    func testRetryOnTheCardNeverTakesTheComposersPhotos() async throws {
+        let mac = ScriptedMac()
+        let (link, model, outbox) = try await linked(mac)
+        model.tools.attachments.giveBack(["photo-1"], of: "earlier", to: "s")
+        let host = MacCallHost(session: "s", tools: model.tools, link: link) { _ in .seconds(60) }
+        let call = try await dial(model, host, FakeAudio())
+        mac.call = CallUpdate(callID: "c1", sessionID: "s", state: .live, proposal: CallProposal(id: "p1", text: "Run the tests.", delivery: .now, seen: "t1"))
+        state.call = mac.call
+        link.apply(state)
+        try await eventually("queued for the Mac") { await !outbox.items(for: "callmac").isEmpty }
+        let queued = await outbox.items(for: "callmac")
+        let item = try XCTUnwrap(queued.first)
+        state.outcomes[item.id] = .failed(APIError(code: .sessionMovedOn, message: "The session moved on.", retryable: false))
+        link.apply(state)
+        try await eventually("shown as not sent") { if case .failed = call.handoffState { true } else { false } }
+        link.flights.release(item.id)
+
+        XCTAssertTrue(call.canRetry)
+        call.retry()
+        try await eventually("sent again") { await outbox.items(for: "callmac").contains { $0.id != item.id } }
+        let retried = await outbox.items(for: "callmac")
+        let again = try XCTUnwrap(retried.first { $0.id != item.id })
+        let reply = try JSONDecoder().decode(RemoteReply.self, from: again.body)
+        XCTAssertEqual(reply.text, "Run the tests.")
+        XCTAssertEqual(reply.attachments, [], "no photo from the composer's tray")
+        XCTAssertEqual(reply.seen, "t1")
+        XCTAssertEqual(model.tools.attachments.ready("s"), ["photo-1"])
         call.end()
         try await eventually("ended") { call.state.isOver }
     }

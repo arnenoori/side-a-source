@@ -248,6 +248,22 @@ final class PushOpenerTests: XCTestCase {
         XCTAssertEqual(try shown(full: nil), PushCategory.plan.rawValue)
     }
 
+    /// A notification's own copy of its decrypted payload (`<id>_<digest>`) goes with it, not a day later.
+    func testClearingARequestRemovesEveryCopyOfItsWords() throws {
+        let payload = PushPayload(t: "request", mac: "spoof-mac", sent: 0, rid: "gone-r1", sid: "s1", title: "Allow Bash", body: "swift test",
+                                  gate: .unlock, agent: .claude)
+        let content = UNMutableNotificationContent()
+        PushOpener.fill(content, with: payload, data: try JSONEncoder().encode(payload), category: .request, identifier: "gone-r1")
+        let own = "gone-r1_" + (content.userInfo["h"] as? String ?? "")
+        PushCache.store(Data("{}".utf8), for: "gone-r1_other")
+        defer { PushCache.remove(own); PushCache.remove("gone-r1_other") }
+        XCTAssertNotNil(PushCache.load(own))
+        DeliveredRequests.clear(["gone-r1"])
+        XCTAssertNil(PushCache.load("gone-r1"))
+        XCTAssertNil(PushCache.load(own))
+        XCTAssertNotNil(PushCache.load("gone-r1_other"), "another id that only starts the same stays")
+    }
+
     func testARequestPutBackAfterAFailedAnswerStillOffersAllowAndDeny() throws {
         let payload = PushPayload(t: "request", mac: "spoof-mac", sent: 0, rid: "r1", sid: "s1", title: "Allow Bash", subtitle: "side-a · Work",
                                   body: "swift test", gate: .unlock, agent: .claude)

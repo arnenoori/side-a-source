@@ -564,11 +564,16 @@ _side_a_tui() {
 
 _side_a_host() {
   local agent=$1; shift
-  if [[ -o interactive && -t 0 && -t 1 && -z ${TMUX:-} && -z ${SIDE_A_HOSTED:-} && -z ${SIDE_A_NO_HOST:-} \
+  if [[ " ${_side_a_busy-} " == *" $agent "* ]]; then
+    # Called again by the remembered alias (FOO=1 claude, noglob claude, cd x && claude): the real CLI.
+    command $agent "$@"
+  elif [[ -o interactive && -t 0 && -t 1 && -z ${TMUX:-} && -z ${SIDE_A_HOSTED:-} && -z ${SIDE_A_NO_HOST:-} \
         && -f $_side_a_hostflag && -x $_side_a_hostbin ]] && _side_a_tui $agent "$@"; then
     "$_side_a_hostbin" host $agent --cwd "$PWD" --origin terminal ${SIDE_A_PIN:+--pin} ${SIDE_A_PIN:+"$SIDE_A_PIN"} -- "$@"
   else
-    eval "${_side_a_real[$agent]:-command $agent} \"\$@\""
+    # A local is seen by functions this one calls, so the alias's own `claude` lands in the branch above.
+    local _side_a_busy="${_side_a_busy-} $agent"
+    eval "${_side_a_real[$agent]:-$agent} \"\$@\""
   fi
 }
 

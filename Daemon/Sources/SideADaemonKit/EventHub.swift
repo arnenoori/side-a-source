@@ -132,8 +132,11 @@ public actor EventHub {
     /// Replay when the ring still holds everything after `lastSeq` in this epoch; otherwise one snapshot.
     private func welcome(_ client: Client, epoch: String?, lastSeq: Int?) async {
         let greeting = await hello()
-        // Events recorded while the snapshot is built land in the ring first; `seq` is read after, so none is skipped.
-        let built = await snapshot(ring.seq, ring.epoch)
+        // The build spans awaits (reading accounts can take seconds), and an event recorded meanwhile may or may not be in
+        // it: the snapshot says where it began, and every event since follows it from the ring. Events are upserts, so one
+        // the snapshot already holds does no harm.
+        let start = ring.seq
+        let built = await snapshot(start, ring.epoch)
         guard clients[client.peer.connection.id] != nil else { return }
         client.ready = true
         let now = Date().timeIntervalSince1970
@@ -142,14 +145,17 @@ public actor EventHub {
             for event in events { client.peer.send(text: String(decoding: event, as: UTF8.self)) }
             return
         }
-        let scoped = StateSnapshot(seq: ring.seq, epoch: ring.epoch, sessions: built.sessions, finished: built.finished, requests: built.requests,
+        // More happened during the build than the ring holds: the phone reconnects with its `lastSeq` and gets another.
+        guard let since = ring.replay(epoch: ring.epoch, after: start, now: now) else { return client.peer.close(4008, "too slow") }
+        let scoped = StateSnapshot(seq: start, epoch: ring.epoch, sessions: built.sessions, finished: built.finished, requests: built.requests,
                                    hosted: built.hosted, accounts: built.accounts, mac: built.mac, incidents: built.incidents,
                                    autopilot: built.autopilot, droppedReplies: built.droppedReplies).scoped(to: client.device)
         guard let data = Self.encode(EventEnvelope(seq: nil, at: now, event: .snapshot(scoped))), data.count <= Self.snapshotLimit else {
             return send(client, .welcome(Welcome(epoch: ring.epoch, seq: ring.seq, replay: false, snapshotOverREST: true, hello: greeting)))
         }
-        send(client, .welcome(Welcome(epoch: ring.epoch, seq: ring.seq, replay: false, hello: greeting)))
+        send(client, .welcome(Welcome(epoch: ring.epoch, seq: start, replay: false, hello: greeting)))
         client.peer.send(text: String(decoding: data, as: UTF8.self))
+        for event in since { client.peer.send(text: String(decoding: event, as: UTF8.self)) }
     }
 
     private func send(_ client: Client, _ event: ServerEvent) {

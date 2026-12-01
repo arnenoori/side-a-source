@@ -23,6 +23,22 @@ struct PathsSharedTests {
         Paths.forget(macID: "mac-a"); Paths.forget(macID: "mac-b")
     }
 
+    /// Pairing over the relay makes paths of its own, which nothing forgets: once let go of, their recheck of the direct
+    /// addresses every 15 s must not keep them, and their relay socket, alive.
+    @Test func pathsLetGoOfOnTheRelayStopRechecking() async throws {
+        let relayed = Endpoint(macID: "mac-r", baseURL: URL(string: "https://127.0.0.1:9")!, serverKeyHash: "pin", name: "mac-r",
+                               relay: RelayRoute(url: URL(string: "https://relay.example")!, installID: "i", ticket: "t"))
+        var timing = Paths.Timing()
+        timing.recheck = 0.01
+        var paths: Paths? = Paths(endpoint: relayed, timing: timing, monitorNetwork: false) { "SideA-Pair i.t" }
+        await paths?.switchTo(.relay)
+        final class Watch: @unchecked Sendable { weak var paths: Paths? }
+        let watch = Watch()
+        watch.paths = paths
+        paths = nil
+        try await until("released") { watch.paths == nil }
+    }
+
     @Test func aClientHeldOverAnUnpairFindsNoPathAndStartsNothing() async {
         let paths = Paths.shared(for: endpoint("mac-c"), credentials: NoCredentials())
         let client = RemoteClient(endpoint: endpoint("mac-c"), credentials: NoCredentials(), transport: RoutedTransport(paths: paths))

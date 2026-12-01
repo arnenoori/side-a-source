@@ -329,15 +329,16 @@ extension AppModel {
         if let item = unsent.item { link?.flights.release(item) }
     }
 
-    func retryUnsent(_ session: SessionKey) {
+    /// `source`: whose words they are, so a call's Retry sends them as the call's, without the composer's photos.
+    func retryUnsent(_ session: SessionKey, from source: ReplySource = .composer) {
         guard let unsent = transcripts.unsent[session] else { return }
         transcripts.clearUnsent(session)
         if transcripts.drafts[session] == unsent.text { transcripts.drafts[session] = "" }
         if let link, let item = unsent.item {
             let turn = transcripts.send(unsent.text, to: session)
-            link.flights.retry(item: item, text: unsent.text, turn: turn.id, session: session)
+            link.flights.retry(item: item, text: unsent.text, turn: turn.id, session: session, source: source)
         } else {
-            reply(unsent.text, to: session)
+            reply(unsent.text, to: session, from: source)
         }
     }
 

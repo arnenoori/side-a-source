@@ -53,7 +53,7 @@ struct LiveLine: Equatable {
     /// What leads the line when it isn't the step: what holds the turn, else the plan step it is on.
     var headline: String? { hold?.words ?? plan?.title }
 
-    /// Open, the steps show above the line, so it says only that the turn runs.
+    /// Open, the steps show under the line, ending with the one it is on, so it says only that the turn runs.
     init(fold: TurnFold, hold: Hold?, asked: Bool = false, plan: TurnPlan?, step: String?, agent: AgentProvider, expanded: Bool = false) {
         steps = fold.stepCount
         self.hold = hold

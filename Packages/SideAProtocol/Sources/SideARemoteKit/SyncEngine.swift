@@ -633,8 +633,8 @@ public actor SyncEngine {
                 guard !Task.isCancelled else { return .stop(.idle) }
                 proven()
                 guard let text = Self.frameText(message) else { continue }
-                guard let envelope = try? JSONDecoder().decode(EventEnvelope.self, from: Data(text.utf8)) else {
-                    await skipped(Data(text.utf8))
+                guard let envelope = try? JSONDecoder.reader().decode(EventEnvelope.self, from: Data(text.utf8)) else {
+                    if let next = await skipped(Data(text.utf8)) { socket.close(code: 1000, reason: nil); return next }
                     continue
                 }
                 if let next = await handle(envelope, text) {

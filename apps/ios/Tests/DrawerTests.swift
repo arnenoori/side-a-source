@@ -27,9 +27,9 @@ final class DrawerLogicTests: XCTestCase {
         XCTAssertEqual(PasteDecision.decide(types: ["not.a.type"], room: 2), .text)
     }
 
-    func testOnlyTheStatesThatCanListRecentsListThem() {
+    func testOnlyAWholeLibraryListsRecentsAndALimitedOneLeavesThemToTheSystemsPicker() {
         XCTAssertTrue(PhotoAccess.full.canListRecents)
-        XCTAssertTrue(PhotoAccess.limited.canListRecents)
+        XCTAssertFalse(PhotoAccess.limited.canListRecents)
         XCTAssertFalse(PhotoAccess.notDetermined.canListRecents)
         XCTAssertFalse(PhotoAccess.denied.canListRecents)
     }
@@ -39,68 +39,21 @@ final class DrawerLogicTests: XCTestCase {
         for state in [PhotoAccess.full, .limited, .denied] { XCTAssertFalse(state.asksOnOpen) }
     }
 
-    func testLimitedLibrariesCanBeWidenedAndRefusalsPointToSettings() {
-        XCTAssertTrue(PhotoAccess.limited.canWiden)
-        XCTAssertFalse(PhotoAccess.full.canWiden)
-        XCTAssertTrue(PhotoAccess.denied.needsSettings)
-        XCTAssertFalse(PhotoAccess.notDetermined.needsSettings)
-    }
-
     func testTheMenuOffersWhatCanBeAttachedAndAlwaysTheOptions() {
-        let all = DrawerRows.make(canUpload: true, room: 4, hasCamera: true, clipboardHasImage: true)
-        XCTAssertEqual(all, DrawerRows(camera: true, photos: true, files: true, paste: true))
+        let all = AttachRows.make(canUpload: true, room: 4, hasCamera: true, clipboardHasImage: true)
+        XCTAssertEqual(all, AttachRows(camera: true, photos: true, files: true, paste: true))
         XCTAssertEqual(all.count, 4)
-        let none = DrawerRows.make(canUpload: false, room: 4, hasCamera: true, clipboardHasImage: true)
+        let none = AttachRows.make(canUpload: false, room: 4, hasCamera: true, clipboardHasImage: true)
         XCTAssertFalse(none.attaches)
         XCTAssertEqual(none.count, 0)
-        XCTAssertFalse(DrawerRows.make(canUpload: true, room: 0, hasCamera: true, clipboardHasImage: false).attaches)
-        XCTAssertFalse(DrawerRows.make(canUpload: true, room: 2, hasCamera: false, clipboardHasImage: false).camera)
+        XCTAssertFalse(AttachRows.make(canUpload: true, room: 0, hasCamera: true, clipboardHasImage: false).attaches)
+        XCTAssertFalse(AttachRows.make(canUpload: true, room: 2, hasCamera: false, clipboardHasImage: false).camera)
     }
 }
 
 
 @MainActor
-final class PanelLogicTests: XCTestCase {
-    private let detents = PanelDetents(base: 336, window: 874, safeTop: 62)
-
-    func testThePanelOpensAtTheKeyboardsHeightAndPullsUpToTheGrid() {
-        XCTAssertGreaterThan(detents.large, detents.base)
-        XCTAssertLessThanOrEqual(detents.large, 874 * 0.82)
-        XCTAssertEqual(PanelDetents(base: 300, window: 400, safeTop: 20).large, 300)
-    }
-
-    func testReleasingSettlesOnTheNearestRestOrCloses() {
-        XCTAssertEqual(detents.settle(height: 340, velocity: 0), .base)
-        XCTAssertEqual(detents.settle(height: detents.large - 10, velocity: 0), .large)
-        XCTAssertEqual(detents.settle(height: 340, velocity: -2000), .large, "a flick up carries on")
-        XCTAssertEqual(detents.settle(height: detents.large, velocity: 3000), .base, "a flick down from the grid comes back to the keyboard's height")
-        XCTAssertEqual(detents.settle(height: 336 - detents.dismissDistance - 20, velocity: 0), .dismiss)
-        XCTAssertEqual(detents.settle(height: 336, velocity: 1800), .dismiss)
-    }
-
-    func testPastTheLargeDetentThePanelResists() {
-        XCTAssertEqual(detents.rubberBanded(detents.large - 50), detents.large - 50)
-        XCTAssertEqual(detents.rubberBanded(detents.large + 90), detents.large + 30, accuracy: 0.001)
-    }
-
-    func testTheKeyboardsHeightIsRememberedPerOrientation() {
-        var heights = KeyboardHeights()
-        XCTAssertEqual(heights.height(landscape: false, isPad: false), 336, "a default before any keyboard was seen")
-        heights.remember(346, landscape: false)
-        heights.remember(200, landscape: true)
-        XCTAssertEqual(heights.height(landscape: false, isPad: false), 346)
-        XCTAssertEqual(heights.height(landscape: true, isPad: false), 200)
-        heights.remember(48, landscape: false)
-        XCTAssertEqual(heights.height(landscape: false, isPad: false), 346, "a shortcuts bar is not a keyboard")
-    }
-
-    func testOnlyAnIPadWithoutADockedSoftKeyboardGetsAPopover() {
-        XCTAssertEqual(PanelPresentation.decide(isPad: false, hardwareKeyboard: true, keyboardDocked: false), .keyboardArea)
-        XCTAssertEqual(PanelPresentation.decide(isPad: true, hardwareKeyboard: false, keyboardDocked: true), .keyboardArea)
-        XCTAssertEqual(PanelPresentation.decide(isPad: true, hardwareKeyboard: true, keyboardDocked: true), .popover)
-        XCTAssertEqual(PanelPresentation.decide(isPad: true, hardwareKeyboard: false, keyboardDocked: false), .popover)
-    }
-
+final class CameraLogicTests: XCTestCase {
     func testTheCameraTileDoesWhatThePermissionAllows() {
         let notYet = CameraAccess(.notDetermined, hasCamera: true)
         XCTAssertTrue(notYet.asksOnTap)
@@ -123,11 +76,6 @@ final class PanelLogicTests: XCTestCase {
         XCTAssertEqual(CameraAccess.previewAngle(for: .landscapeRight), 0)
         XCTAssertEqual(CameraAccess.previewAngle(for: .landscapeLeft), 180)
         XCTAssertEqual(CameraAccess.previewAngle(for: .portraitUpsideDown), 270)
-    }
-
-    func testAWideWindowGetsMoreColumns() {
-        XCTAssertEqual(DrawerGrid.columns(for: 370), 3)
-        XCTAssertEqual(DrawerGrid.columns(for: 700), 5)
     }
 }
 
@@ -312,55 +260,5 @@ final class ComposerFieldTests: XCTestCase {
         view.text = "x"
         view.updatePlaceholder()
         XCTAssertTrue(view.placeholderLabel.isHidden)
-    }
-}
-
-@MainActor
-final class AttachDrawerTests: XCTestCase {
-    private func hooks(room: Int = 4) -> DrawerHooks {
-        DrawerHooks(room: { room }, reserve: { _, _ in UUID() }, supply: { _, _ in }, files: {}, picker: {},
-                    pasteImage: { false })
-    }
-
-    private func open(_ drawer: AttachDrawer) {
-        drawer.toggle(rows: DrawerRows.make(canUpload: true, room: 4, hasCamera: false, clipboardHasImage: false), hooks: hooks(), reduceMotion: false)
-    }
-
-    func testThePanelOpensAtTheKeyboardsHeightAndTheSamePressBringsTheKeyboardBack() {
-        let drawer = AttachDrawer()
-        open(drawer)
-        XCTAssertTrue(drawer.isOpen)
-        let isPad = UIDevice.current.userInterfaceIdiom == .pad
-        XCTAssertEqual(drawer.height, KeyboardMetrics.shared.panelHeight(landscape: false, isPad: isPad))
-        XCTAssertEqual(drawer.height, drawer.detents.base)
-        XCTAssertFalse(drawer.isLarge)
-        open(drawer)
-        XCTAssertFalse(drawer.isOpen)
-        XCTAssertFalse(KeyboardMetrics.shared.panelIsShowing)
-    }
-
-    func testPullingUpSettlesOnTheGridAndPullingDownFarEnoughCloses() {
-        let drawer = AttachDrawer()
-        open(drawer)
-        drawer.drag(by: -300)
-        drawer.endDrag(velocity: -800)
-        XCTAssertTrue(drawer.isLarge)
-        XCTAssertEqual(drawer.height, drawer.detents.large)
-        drawer.toggleDetent()
-        XCTAssertEqual(drawer.height, drawer.detents.base)
-        drawer.drag(by: 200)
-        drawer.endDrag(velocity: 600)
-        XCTAssertFalse(drawer.isOpen, "a long pull down closes it like the keyboard")
-    }
-
-    func testTheKeyboardGoingAwayTakesThePanelWithIt() {
-        let drawer = AttachDrawer()
-        open(drawer)
-        drawer.fieldEnded()
-        XCTAssertFalse(drawer.isOpen)
-    }
-
-    func testTheCameraTileIsAGlyphWhereThereIsNoCamera() {
-        XCTAssertFalse(AttachDrawer().camera.access.showsPreview, "no camera on a simulator, and nothing needed to know")
     }
 }

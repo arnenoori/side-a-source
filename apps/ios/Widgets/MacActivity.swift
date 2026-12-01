@@ -139,7 +139,7 @@ struct ActivityWords {
 
     init(state: MacActivityAttributes.ContentState) {
         let snapshot = WidgetSnapshot.load()
-        request = state.topRequest.flatMap(PushCache.load).flatMap { try? JSONDecoder().decode(PushPayload.self, from: $0) }
+        request = state.topRequest.flatMap(PushCache.load).flatMap { try? JSONDecoder.reader().decode(PushPayload.self, from: $0) }
         limit = snapshot?.tightest
         macName = snapshot?.macName
         url = request.flatMap { request in request.rid.flatMap { URL(string: "sidea-remote://request/\(request.mac)/\($0)") } }

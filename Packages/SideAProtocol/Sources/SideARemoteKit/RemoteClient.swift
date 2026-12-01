@@ -180,7 +180,7 @@ public struct RemoteClient: Sendable {
     }
 
     public func get<T: Decodable>(_ path: String, query: [URLQueryItem] = [], as type: T.Type = T.self) async throws -> T {
-        try JSONDecoder().decode(T.self, from: try await read(try await request("GET", path, query: query)))
+        try JSONDecoder.reader().decode(T.self, from: try await read(try await request("GET", path, query: query)))
     }
 
     /// A GET's body. One the cache keeps goes out with `If-None-Match` when it has a body for it, and a 304 reuses that body.
@@ -205,7 +205,7 @@ public struct RemoteClient: Sendable {
         var request = try await request("POST", path, body: try Self.encoder.encode(body), idempotencyKey: idempotencyKey)
         if let confirm { request.setValue(confirm, forHTTPHeaderField: ConfirmSignature.header) }
         let (data, _) = try await send(request)
-        return try JSONDecoder().decode(T.self, from: data)
+        return try JSONDecoder.reader().decode(T.self, from: data)
     }
 
     func signedSend(_ method: String, _ path: String, confirm: String?) async throws {

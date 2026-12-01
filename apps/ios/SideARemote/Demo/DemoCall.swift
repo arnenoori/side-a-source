@@ -26,7 +26,6 @@ final class DemoCall: CallTransport, CallHost {
     private(set) var handsFree = false
     var grants = DemoCall.grantsByDefault
     private(set) var muted = false
-    private(set) var speaker = true
 
     static let proposal = CallProposal(id: "demo-proposal", text: "When you're done, run the full check, then open a pull request that says what changed.",
                                        delivery: .afterTurn)
@@ -72,8 +71,6 @@ final class DemoCall: CallTransport, CallHost {
     }
 
     func setMuted(_ muted: Bool) { self.muted = muted }
-
-    func setSpeaker(_ on: Bool) { speaker = on }
 
     func end() async {
         playing?.cancel()

@@ -63,11 +63,8 @@ extension Moves {
         guard Self.wellFormed(move: offer.id), Self.wellFormed(conversation: offer.conversationID) else { throw MoveFailure.refused("That move can't be received here.") }
         guard accepts() else { throw MoveFailure.refused("\(me().name) isn't accepting sessions. Turn that on in its Remote settings.") }
         guard hosted.available else { throw MoveFailure.refused("\(me().name) can't host sessions yet. Turn on hosting there first.") }
-        // A session this computer sent to the one now offering it is coming back, which is the one case where a
-        // conversation that is away may be received.
-        let sent = journal.open(for: offer.conversationID)
-        let comingBack = sent?.step == .away && sent?.peer == offer.from.id
-        guard journal.ownership(of: offer.conversationID).mayRun || comingBack, await live()?.contains(where: { $0.sessionID == offer.conversationID }) != true else {
+        // One that is away comes back from wherever it runs now: the computer it went to, or one it went on to.
+        guard journal.mayReceive(offer.conversationID), await live()?.contains(where: { $0.sessionID == offer.conversationID }) != true else {
             throw MoveFailure.refused("That session is already running on \(me().name).")
         }
         // It lands beside the checkout it left from, when it left from here.
@@ -220,7 +217,7 @@ extension Moves {
             try keep(id, known)
             // Only now does this computer say it runs: an answer of "live" lets the sender delete its login.
             try record { $0.started(id, at: now()) }
-            cameBack(known.offer.conversationID, from: known.offer.from.id)
+            cameBack(known.offer.conversationID)
             return MoveState(id: id, status: .live, session: known.session, folder: known.folder, account: known.storedEmail)
         } catch {
             // It did not start, and the sender starts it again on this answer: make sure nothing of it runs here,
@@ -236,10 +233,8 @@ extension Moves {
 
     /// The session is running here again, so the record of it being away is closed and the copy kept out of the
     /// CLI's reach while it was gone is removed: what arrived continues it.
-    private func cameBack(_ conversation: String, from peer: String) {
-        for entry in journal.all where entry.session == conversation && entry.role == .source && entry.step == .away && entry.peer == peer {
-            note { $0.returned(entry.id, at: now()) }
-        }
+    private func cameBack(_ conversation: String) {
+        note { $0.cameBack(conversation, at: now()) }
         try? FileManager.default.removeItem(at: folder.appendingPathComponent("away/\(conversation)"))
     }
 

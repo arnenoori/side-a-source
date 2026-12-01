@@ -543,3 +543,29 @@ private func settings(_ response: HTTPResponse) throws -> CallSettings { try JSO
     #expect(!String(decoding: first, as: UTF8.self).contains(key))
     #expect(!RemoteLog.shared.recent.contains { $0.contains(key) } && !scene.log.recent.contains { $0.contains(key) })
 }
+
+/// A call still starting is a call: no live sample is made beside it.
+@MainActor @Test func noSampleIsMadeWhileACallIsStarting() async throws {
+    let scene = try SetupScene()
+    defer { scene.close() }
+    scene.key = "sk-test-key"
+    let live = try FakeLive()
+    defer { live.stop() }
+    let held = HeldLive(OpenAILive(base: try await live.base(), session: URLSession(configuration: .ephemeral)))
+    let desk = CallDesk()
+    let suite = scene.suite + ".calls"
+    guard let defaults = UserDefaults(suiteName: suite) else { throw NoDefaults() }
+    defer { UserDefaults().removePersistentDomain(forName: suite) }
+    let broker = CallBroker(defaults: defaults, sources: desk.sources, transport: held, publish: { _, _ in })
+    broker.set(true)
+    scene.store.remote.calls = broker
+    held.holdAttach()
+    let start = Task { await broker.start("s1", CallStart(sdp: "v=0 offer"), device: "d1") }
+    #expect(await eventually { held.attachesHeld == 1 })
+    let signed = try scene.header(ConfirmMessage.subject(sample: "pearl", retry: false), signer: .unlock)
+    #expect(code(await scene.call("GET", "v1/call/voices/pearl/sample", confirm: signed)) == "call_busy")
+    #expect(scene.livened.isEmpty)
+    held.releaseAttach()
+    #expect((try? await start.value.get()) != nil)
+    #expect(code(await scene.call("GET", "v1/call/voices/pearl/sample", confirm: signed)) == "call_busy")
+}

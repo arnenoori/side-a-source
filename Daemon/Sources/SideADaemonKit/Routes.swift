@@ -39,9 +39,10 @@ extension SideADaemon {
                 return known ? HTTPResponse(status: 204) : .apiError(404, .notFound, "Side A didn't send that test.")
             },
             DaemonRoute("GET", "v1/state") { context in
+                // The sequence first: an event recorded while the parts are read is then applied after this, not skipped.
+                let seq = await context.daemon.hub.seq
                 let parts = await context.daemon.parts()
-                let hub = context.daemon.hub
-                let snapshot = StateSnapshot(seq: await hub.seq, epoch: context.daemon.epoch, sessions: parts.sessions, finished: parts.finished,
+                let snapshot = StateSnapshot(seq: seq, epoch: context.daemon.epoch, sessions: parts.sessions, finished: parts.finished,
                                              requests: parts.requests, hosted: parts.hosted, accounts: parts.accounts)
                 return Wire.json(200, snapshot.scoped(to: context.device))
             },

@@ -26,10 +26,10 @@ final class NewSessionAttachTests: XCTestCase {
     }
 
     func testTheSheetsMenuHasOnlyWaysToAttach() {
-        let rows = DrawerRows.make(canUpload: true, room: 4, hasCamera: true, clipboardHasImage: true)
+        let rows = AttachRows.make(canUpload: true, room: 4, hasCamera: true, clipboardHasImage: true)
         XCTAssertEqual(rows.count, 4)
         XCTAssertTrue(rows.attaches)
-        XCTAssertEqual(DrawerRows.make(canUpload: false, room: 4, hasCamera: true, clipboardHasImage: true).count, 0)
+        XCTAssertEqual(AttachRows.make(canUpload: false, room: 4, hasCamera: true, clipboardHasImage: true).count, 0)
     }
 
     func testANewSessionStartsOnTheComputerTheListShowsThenTheLastOneUsedAndNeverOneThatCantHost() {

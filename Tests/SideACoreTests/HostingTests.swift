@@ -222,3 +222,16 @@ private let slider = """
     #expect(Hosting.trustFolder(screen: question) == "/Users/you/scratch/l4e/proj")
     #expect(Hosting.trustFolder(screen: claude("❯\u{00A0}")) == nil)
 }
+
+@Test func aComposerHoldingOnlyPhotosIsToldApartFromOneWithWordsInIt() {
+    let typed = "'/Users/a/Side A/runtime/uploads/20261018/79f1d249.jpg' '/Users/a/Side A/runtime/uploads/20261018/5406.JPG'"
+    #expect(Hosting.onlyAttachments(.claude, screen: claude("❯\u{00A0}" + typed)) == typed)
+    #expect(Hosting.onlyAttachments(.claude, screen: claude("❯\u{00A0}[Image #1] [Image #2]")) == "[Image #1] [Image #2]")
+    #expect(Hosting.onlyAttachments(.codex, screen: codex("› [Image #1]")) == "[Image #1]")
+    #expect(Hosting.onlyAttachments(.claude, screen: claude("❯\u{00A0}[Image #1] and a word")) == nil)
+    #expect(Hosting.onlyAttachments(.claude, screen: claude("❯\u{00A0}someone's draft")) == nil)
+    #expect(Hosting.onlyAttachments(.claude, screen: claude("❯\u{00A0}'/Users/x/notes.txt'")) == nil)
+    #expect(Hosting.onlyAttachments(.claude, screen: claude("❯\u{00A0}\u{1B}[2mTry \"fix lint errors\"\u{1B}[0m")) == nil)
+    // A photo-only reply finds no leftover of itself, so a composer that still holds one is set aside like any draft.
+    #expect(Hosting.way(.claude, sending: "", screen: claude("❯\u{00A0}[Image #1]")) == .draft("[Image #1]"))
+}

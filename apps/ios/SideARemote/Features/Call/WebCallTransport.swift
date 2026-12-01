@@ -21,7 +21,6 @@ final class WebCallTransport: NSObject, CallTransport {
     private var loaded: CheckedContinuation<Void, Error>?
     private var captions = CallCaptionLines()
     private var muted = false
-    private var speaker = true
     private var started = false
     private var connected = false
     private var over = false
@@ -77,22 +76,11 @@ final class WebCallTransport: NSObject, CallTransport {
         answeredAt = .now
         watch(within: limits.connect)
         apply(muted: muted)
-        setSpeaker(speaker)
     }
 
     func setMuted(_ muted: Bool) {
         self.muted = muted
         apply(muted: muted)
-    }
-
-    /// The receiver unless asked for the speaker, as the Phone app does. This reaches the app's own audio session, which
-    /// isn't the one WebKit plays through on a device, so whether it moves the call's sound is a thing a device has to show.
-    func setSpeaker(_ on: Bool) {
-        speaker = on
-        guard started, !over else { return }
-        do { try AVAudioSession.sharedInstance().overrideOutputAudioPort(on ? .speaker : .none) } catch {
-            RemoteLog.error(.app, "The call's speaker couldn't be set: \(error)")
-        }
     }
 
     func end() async {
@@ -115,7 +103,8 @@ final class WebCallTransport: NSObject, CallTransport {
 
     // MARK: Audio session
 
-    /// Play-and-record for the call's route controls to read, never activated: WebKit's process activates its own.
+    /// Play-and-record, so the system's route picker offers this iPhone's receiver and speaker as a call's; never
+    /// activated, and nothing routed on it: WebKit's process activates its own and plays the call there.
     private func prepareAudio() {
         do { try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP]) } catch {
             RemoteLog.error(.app, "The call's audio category couldn't be set: \(error)")

@@ -51,7 +51,8 @@ if [[ -z "$package" ]]; then
   docker run -d --name "$name" --platform "linux/$arch" -p "127.0.0.1:$port:$port" -v "$PWD":/src:ro -v "$volume":/work swift:6.2-noble sleep infinity >/dev/null
   docker exec "$name" bash -c '
     set -euo pipefail
-    apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends tmux python3 procps lsof >/dev/null
+    apt-get update -qq
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends tmux python3 procps lsof >/dev/null
     cd /work
     find . -mindepth 1 -maxdepth 1 ! -name .build -exec rm -rf {} +
     tar -C /src --exclude=.build --exclude=./.git --exclude=./site --exclude=./relay --exclude=./apps --exclude=node_modules -cf - . | tar -C /work -xf -
@@ -59,12 +60,14 @@ if [[ -z "$package" ]]; then
     mkdir -p /root/work /root/userhome /root/state'
 else
   [[ -f "$package" ]] || { echo "linux-e2e.sh: $package isn't a file." >&2; exit 1; }
-  package="$(cd "$(dirname "$package")" && pwd)/$(basename "$package")"
+  folder="$(cd "$(dirname "$package")" && pwd)"
+  package="$folder/$(basename "$package")"
   step "a clean ubuntu:24.04 ($arch) with tmux and python3, and the package installed with its install.sh"
   docker run -d --name "$name" --platform "linux/$arch" -p "127.0.0.1:$port:$port" -v "$PWD":/src:ro -v "$package":/package.tar.gz:ro ubuntu:24.04 sleep infinity >/dev/null
   docker exec "$name" bash -c '
     set -euo pipefail
-    apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends tmux python3 procps lsof ca-certificates >/dev/null
+    apt-get update -qq
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends tmux python3 procps lsof ca-certificates >/dev/null
     mkdir -p /root/work /root/userhome /root/state /tmp/pkg
     tar -C /tmp/pkg -xzf /package.tar.gz
     cd /tmp/pkg/side-a-daemon-*

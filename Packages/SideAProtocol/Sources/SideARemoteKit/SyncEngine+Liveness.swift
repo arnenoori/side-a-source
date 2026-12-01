@@ -4,13 +4,24 @@ import SideAProtocol
 extension SyncEngine {
     /// A frame that doesn't decode still took its place in the sequence: without its seq the next frame reads as a gap,
     /// and the Mac replays this one again. Its change is lost, so the state is read afresh over REST.
-    func skipped(_ data: Data) async {
-        struct Sequence: Decodable { var seq: Int? }
-        guard let seq = (try? JSONDecoder().decode(Sequence.self, from: data))?.seq, recon.undecodable(seq: seq) else { return }
+    /// Returns what to do when the socket must be dropped: a welcome or snapshot has no `seq` to place it by, and without
+    /// it the connection never goes live, or every later event waits for a snapshot that has been and gone.
+    func skipped(_ data: Data) async -> Next? {
+        struct Frame: Decodable { var type: String?; var seq: Int? }
+        let frame = try? JSONDecoder().decode(Frame.self, from: data)
+        if let type = frame?.type, ["welcome", "snapshot"].contains(type) {
+            KitLog.log(.sync, "\(type) did not decode; connecting again")
+            return .backoff("Couldn't read the state from \(endpoint.name)")
+        }
+        guard let seq = frame?.seq, recon.undecodable(seq: seq) else { return nil }
         KitLog.log(.sync, "event \(seq) did not decode; refreshing state")
         do { try await refresh() } catch {
-            KitLog.log(.sync, "refresh after event \(seq) failed: \(error)")
+            // Counted as had, the next hello's `lastSeq` would skip it for good: a lost `request.add` would never show.
+            KitLog.log(.sync, "refresh after event \(seq) failed: \(error); asking for it again")
+            recon.unskip(seq)
+            return .now
         }
+        return nil
     }
 
     func keepalive(_ socket: any SocketConnection, _ generation: Int) async {

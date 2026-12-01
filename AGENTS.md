@@ -47,7 +47,7 @@ Run everything below, and every check, lint and test, outside any command sandbo
 ## The gate
 
 - `scripts/check.sh` runs the gates the changed files need (against `origin/main`; `--all` runs every one). The pre-push hook (`.githooks/pre-push`) runs it; `scripts/setup-hooks.sh` installs the hook and `dev.sh` and `check.sh` call it. Hosted CI runs only on manual dispatch.
-- A pass on a clean tree with nothing skipped posts a `local-check` status on the commit. `scripts/merge-pr.sh <number>` refuses a pull request without it and squash-merges. Merge only that way, squash only, and never use `--no-verify` or `gh pr merge`.
+- A pass against `origin/main` (fetched first) or `--all`, on a clean tree with nothing skipped, posts a `local-check` status on the commit. `scripts/merge-pr.sh <number>` refuses a pull request without it and squash-merges. Merge only that way, squash only, and never use `--no-verify` or `gh pr merge`.
 - Landing a branch from a worktree: merge `origin/main`, confirm a clean tree, run `scripts/check.sh origin/main` there, push, `scripts/check.sh --post <sha>`, then `scripts/merge-pr.sh <n>`. Without a status it re-checks the commit in a tree under the git directory, where a fresh checkout has no `relay/node_modules`: check a relay change where they are installed.
 - `CHANGELOG.md` merges by union locally (`.gitattributes`), which GitHub does not apply: a PR can show as conflicting until `origin/main` is merged into the branch locally.
 - A terminal Side A launched in pool mode breaks the gate (three bridge tests fail): run `scripts/check.sh`, and a `git push` (its hook runs it), as `env -u SIDE_A_POOL -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_SECURESTORAGE_CONFIG_DIR ...`.

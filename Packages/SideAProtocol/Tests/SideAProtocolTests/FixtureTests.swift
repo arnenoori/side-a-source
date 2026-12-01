@@ -209,3 +209,30 @@ func comparisonCodesMatchTheKnownAnswers(_ name: String) throws {
     #expect(!String(decoding: try encoder.encode(old), as: UTF8.self).contains("os"))
     #expect(Set([HostOS.macos, .linux, .windows, .wsl].map(\.rawValue)) == ["macos", "linux", "windows", "wsl"])
 }
+
+/// A newer Mac may run an agent this build doesn't know. Its reader keeps that row, as `unknown`, which is neither Claude
+/// nor Codex, instead of failing the whole snapshot; a server still refuses a request naming an agent it can't run.
+@Test func anAgentThisBuildDoesNotKnowIsUnknownToAReaderAndRefusedByAServer() throws {
+    let data = try Fixtures.data("future/ServerEvent.snapshot-unknown-agent")
+    guard case .snapshot(let state) = try JSONDecoder.reader().decode(ServerEvent.self, from: data) else {
+        Issue.record("not a snapshot")
+        return
+    }
+    #expect(state.sessions.map(\.agent) == [.claude, .unknown])
+    #expect(state.accounts.map(\.provider) == [.unknown] && state.requests.map(\.agent) == [.unknown])
+    #expect(state.hosted.map(\.agent) == [.unknown])
+    #expect(try JSONDecoder.reader().decode(StateSnapshot.self, from: encoder.encode(state)) == state, "the phone's own cache reads it back")
+    #expect(AgentProvider.allCases == [.claude, .codex] && AgentProvider(rawValue: "unknown") == nil)
+    #expect(AgentProvider.unknown.title != AgentProvider.claude.title && AgentProvider.unknown.title != AgentProvider.codex.title)
+
+    #expect(throws: DecodingError.self) { try JSONDecoder().decode(ServerEvent.self, from: data) }
+    for (type, name) in [(StartHosted.self as any Decodable.Type, "StartHosted.worktree"), (RestartRequest.self, "RestartRequest.agent"),
+                         (MoveOffer.self, "MoveOffer.minimal")] {
+        let known = try Fixtures.data(name)
+        _ = try JSONDecoder().decode(type, from: known)
+        for agent in ["pilot", "unknown"] {
+            let named = String(decoding: known, as: UTF8.self).replacing(#/"agent": "(claude|codex)"/#, with: "\"agent\": \"\(agent)\"")
+            #expect(throws: DecodingError.self, "\(name) naming \(agent)") { try JSONDecoder().decode(type, from: Data(named.utf8)) }
+        }
+    }
+}

@@ -45,7 +45,8 @@ build() {
 
     name="side-a-daemon-$VERSION-linux-$ARCH"
     stage="/tmp/$name"
-    rm -rf "$stage" && mkdir -p "$stage/bin" "$stage/share/side-a" "$stage/lib/systemd/user"
+    rm -rf "$stage"
+    mkdir -p "$stage/bin" "$stage/share/side-a" "$stage/lib/systemd/user"
     install -m 755 "$bin" "$stage/bin/sidead"
     mkdir "$stage/share/side-a/bridge"
     cp bridge/*.py "$stage/share/side-a/bridge/"
@@ -55,7 +56,8 @@ build() {
     tar -C /tmp --owner=0 --group=0 -czf "/out/$name.tar.gz" "$name"
 
     deb="/tmp/deb"
-    rm -rf "$deb" && mkdir -p "$deb/DEBIAN" "$deb/usr/bin" "$deb/usr/share/side-a" "$deb/usr/lib/systemd/user"
+    rm -rf "$deb"
+    mkdir -p "$deb/DEBIAN" "$deb/usr/bin" "$deb/usr/share/side-a" "$deb/usr/lib/systemd/user"
     install -m 755 "$bin" "$deb/usr/bin/sidead"
     cp -R "$stage/share/side-a/bridge" "$deb/usr/share/side-a/bridge"
     sed "s|@BIN@|/usr/bin/sidead|" Daemon/Packaging/sidead.service > "$deb/usr/lib/systemd/user/sidead.service"

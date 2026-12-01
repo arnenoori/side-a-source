@@ -33,9 +33,17 @@ class MoveLoginTests(unittest.TestCase):
         reader.cache_clear = lambda: None
         owner = lambda root, blob: '' if not (blob or {}).get('claudeAiOauth') else blob['claudeAiOauth']['accessToken'].split('-')[0] + '@example.com'
 
+        # A fake `security`: never the real Keychain. Items in `stuck` won't delete; one that isn't there is its 44.
+        self.stuck = {}
+
         def security(command, **_):
             if command[:2] == ['security', 'delete-generic-password']:
-                self.keychain.pop(command[command.index('-s') + 1], None)
+                service = command[command.index('-s') + 1]
+                if service in self.stuck:
+                    if self.stuck[service] == 'timeout':
+                        raise move_login.subprocess.TimeoutExpired(command, 15)
+                    return MagicMock(returncode=self.stuck[service], stdout='', stderr='')
+                return MagicMock(returncode=0 if self.keychain.pop(service, None) is not None else 44, stdout='', stderr='')
             return MagicMock(returncode=0, stdout='', stderr='')
         for target, name, value in ((common, 'read_secret', reader), (common, 'token_email', owner),
                                     (common, 'write_secret', MagicMock(side_effect=self.keychain.__setitem__)),
@@ -61,6 +69,53 @@ class MoveLoginTests(unittest.TestCase):
         self.assertEqual(self.keychain[slot], claude_login('work'))
         self.assertNotIn(move_login.held_service(self.work), self.keychain)
         self.assertEqual(self.ask('login-restore', self.work), {'restored': False})
+
+    def test_a_keychain_that_wont_delete_keeps_the_login_here_and_sends_nothing(self):
+        """The result of `security delete-generic-password` was ignored, so a Keychain that didn't answer left the login
+        in its slot here while it went to the other computer: both renewed it, and one was signed out."""
+        slot = common.profile_service(self.root, self.work['id'])
+        for service in (slot, common.backup_service(self.work)):
+            for failure in (36, 'timeout'):
+                with self.subTest(service=service, failure=failure):
+                    self.keychain[slot] = claude_login('work')
+                    self.keychain[common.backup_service(self.work)] = claude_login('work')
+                    self.stuck = {service: failure}
+                    answer = self.ask('login-hold', self.work)
+                    self.assertIn("stays on this computer", answer.get('refused', ''))
+                    self.assertEqual(self.keychain[slot], claude_login('work'))
+                    self.assertNotIn(move_login.held_service(self.work), self.keychain)
+        self.stuck = {}
+        del self.keychain[common.backup_service(self.work)]
+        self.assertEqual(self.ask('login-hold', self.work)['login'], claude_login('work'), "a backup that isn't there is gone already")
+
+    def test_a_rescued_backup_newer_than_the_slot_leaves_with_the_session(self):
+        """A save that failed left the only unspent refresh token in the backup; forgetting it lost the login."""
+        slot = common.profile_service(self.root, self.work['id'])
+        newer = {'accessToken': 'work-at2', 'refreshToken': 'work-rt2', 'expiresAt': 4102444900000}
+        self.keychain[common.backup_service(self.work)] = {'claudeAiOauth': newer, 'rescued': True}
+        sent = self.ask('login-hold', self.work)['login']
+        self.assertEqual(sent, {**claude_login('work'), 'claudeAiOauth': newer})
+        self.assertEqual(self.keychain[move_login.held_service(self.work)], sent)
+        self.assertNotIn(slot, self.keychain)
+        self.assertNotIn(common.backup_service(self.work), self.keychain)
+        self.assertEqual(self.ask('login-restore', self.work), {'restored': True})
+        self.assertEqual(self.keychain[slot], sent)
+        older = {'accessToken': 'work-at0', 'refreshToken': 'work-rt0', 'expiresAt': 4102444700000}
+        self.keychain[common.backup_service(self.work)] = {'claudeAiOauth': older, 'rescued': True}
+        self.assertEqual(self.ask('login-hold', self.work)['login'], sent)
+        self.assertNotIn(common.backup_service(self.work), self.keychain)
+
+    def test_removing_an_arrived_login_keeps_a_newer_rescued_backup(self):
+        slot = common.profile_service(self.root, self.work['id'])
+        newer = {'claudeAiOauth': {'accessToken': 'work-at2', 'refreshToken': 'work-rt2', 'expiresAt': 4102444900000}, 'rescued': True}
+        self.keychain[common.backup_service(self.work)] = newer
+        self.assertEqual(self.ask('login-remove', self.work), {'removed': True})
+        self.assertNotIn(slot, self.keychain)
+        self.assertEqual(self.keychain[common.backup_service(self.work)], newer)
+        self.stuck = {common.backup_service(self.work): 36}
+        self.keychain[slot] = claude_login('work')
+        self.keychain[common.backup_service(self.work)] = claude_login('work')
+        self.assertIn('refused', self.ask('login-remove', self.work))
 
     def test_a_released_login_is_nowhere_on_the_sender(self):
         self.ask('login-hold', self.work)

@@ -42,3 +42,18 @@ import Testing
     let result = await Run.process("/bin/sleep", ["30"], timeout: 0.3)
     #expect(result.timedOut && result.status != 0)
 }
+
+@Test func aProgramThatNeverReadsItsInputStillTimesOut() async throws {
+    let started = Date()
+    // Far more than a pipe holds, as `tmux load-buffer -` is given, to a program that never reads it.
+    let result = await Run.process("/bin/sleep", ["30"], input: Data(count: 1 << 20), timeout: 0.3)
+    #expect(result.timedOut && result.status != 0)
+    #expect(Date().timeIntervalSince(started) < 10)
+}
+
+@Test func aProgramThatIgnoresTheStopSignalIsKilled() async throws {
+    let started = Date()
+    let result = await Run.process("/bin/sh", ["-c", "trap '' TERM; exec sleep 30"], timeout: 0.3)
+    #expect(result.timedOut && result.status == 128 + SIGKILL)
+    #expect(Date().timeIntervalSince(started) < 10)
+}

@@ -142,9 +142,9 @@ interface State {
 
 const buffer = (bytes: Uint8Array) => bytes.slice().buffer;
 
-// The token, app and host a challenge went to. A proof only counts for the route it was sent on.
-const routeOf = (device: { apns_token: string | null; bundle: string; environment: string }) =>
-  `${device.apns_token} ${device.bundle} ${device.environment}`;
+// The token, app and host a challenge went to. A proof only counts for the route it was sent on, which `settle` moves with a flip.
+const routeOf = (device: { apns_token: string | null; bundle: string; environment: string }, environment = device.environment) =>
+  `${device.apns_token} ${device.bundle} ${environment}`;
 
 // Made before the object reads its state: see `mac`.
 interface Fresh {
@@ -436,7 +436,9 @@ export class Install extends DurableObject<Env> {
     for (const { target, outcome } of reports) {
       const { deviceId, kind, delivery } = target;
       if (outcome.result === 'ok' && outcome.environment) {
-        this.sql.exec('UPDATE devices SET environment = ? WHERE id = ? AND apns_token = ?', outcome.environment, deviceId, delivery.token);
+        const device = this.device(deviceId);
+        const route = device && device.challenge_route === routeOf(device) ? routeOf(device, outcome.environment) : device?.challenge_route ?? null;
+        this.sql.exec('UPDATE devices SET environment = ?, challenge_route = ? WHERE id = ? AND apns_token = ?', outcome.environment, route, deviceId, delivery.token);
       }
       if (outcome.result === 'ok' && target.kind === 'activity' && target.ending) {
         this.sql.exec('DELETE FROM activities WHERE id = ? AND update_token = ?', target.activityId, delivery.token);

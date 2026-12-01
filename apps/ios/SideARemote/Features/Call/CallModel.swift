@@ -16,7 +16,6 @@ final class CallModel: Identifiable {
 
     private(set) var state: CallPhase = .idle
     private(set) var muted = false
-    private(set) var speaker = true
     private(set) var captions: [CallCaption] = []
     private(set) var levels = CallLevels.silent
     private(set) var handoff: CallHandoff?
@@ -119,7 +118,6 @@ final class CallModel: Identifiable {
             Task { [weak self] in for await update in line.host.updates { self?.apply(update) } },
         ]
         line.transport.setMuted(muted)
-        line.transport.setSpeaker(speaker)
         let host = line.host
         let reason = host.takesHandsFree ? handsFreeReason : nil
         askingHandsFree = reason != nil
@@ -259,8 +257,10 @@ final class CallModel: Identifiable {
         let line = line
         Task { [weak self] in
             await line?.transport.end()
-            await line?.host.hangUp()
+            // Over once the audio is: an unreachable Mac would hold "Ending…" for its request's whole timeout. Its lease
+            // ends the call there if the hang-up never lands.
             self?.move(.ended(reason))
+            await line?.host.hangUp()
         }
     }
 
@@ -280,12 +280,6 @@ final class CallModel: Identifiable {
         muted.toggle()
         if muted { levels.you = 0 }
         line?.transport.setMuted(muted)
-    }
-
-    func toggleSpeaker() {
-        guard !state.isOver else { return }
-        speaker.toggle()
-        line?.transport.setSpeaker(speaker)
     }
 
     /// Tapped on the notice: from now on each instruction waits on its card for Send, as without the grant. The host hears
@@ -360,7 +354,7 @@ final class CallModel: Identifiable {
     func retry() {
         guard let model, var handoff, canRetry else { return }
         let before = Set((model.transcripts.outgoing[sessionID] ?? []).map(\.id))
-        model.retryUnsent(sessionID)
+        model.retryUnsent(sessionID, from: .call(seen: handoff.proposal.seen, tapped: true))
         sent(&handoff, as: newTurn(after: before))
     }
 

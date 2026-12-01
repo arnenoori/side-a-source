@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+## 0.5.68 — 2026-12-01
+
+On a call from Side A Remote, the voice no longer says an instruction was sent when your Mac refused it or couldn't type it, and the call screen shows it as not sent so you can send it again.
+Replacing the OpenAI key, from your iPhone or in Settings, now ends a call using the old key, as removing it does.
+A reply from your iPhone with photos and no text is now sent to a session in Side A's terminals, instead of being left in its prompt and called unsent.
+Restarting a session no longer ends it when the new one stops as it starts, for example because Claude Code doesn't take the model or effort you picked: the old session keeps running and the restart says what the new one said.
+A session moved to a second computer and on to a third can be moved straight back to the first, which used to refuse it as already running there. The same holds on Linux with `sidead`.
+On a Mac whose administrator sets Codex requirements, the island no longer asks about a Codex request those requirements give to Codex's reviewer when Side A runs on Python 3.9 or 3.10.
+With Host terminal sessions on, a `claude` or `codex` alias in `~/.zshrc` such as `alias claude='FOO=1 claude'` or `alias claude='noglob claude'` no longer makes the command fail with "maximum nested function level reached". Side A updates its line in `~/.zshrc` when it starts; terminals already open pick it up when they next start.
+A Claude Code or Codex session started with an empty argument, such as `claude ""`, is no longer counted against the wrong account.
+Turning the island on no longer undoes a model you chose with `/model` in Claude Code while it was being turned on.
+A slash command with arguments, such as `/model opus`, keeps them in History, in search and on your iPhone instead of showing as `/model`.
+Messages that arrive while Side A's History index is busy or the disk is full are indexed on a later pass instead of being left out of History and search for good.
+Side A no longer types replies into a session in a Ghostty tab, since it can't see what is already in that tab's prompt; continue the session on your iPhone, or run it in tmux, to reply to it there.
+
 ## 0.5.67 — 2026-11-30
 
 A reply from your iPhone to a session in Side A's terminals or your own tmux is no longer typed after something already sitting in its prompt, where the session got both as one message: if Side A can't set the draft aside, the reply comes back to your iPhone unsent and the draft stays as it was. The same holds on Linux with `sidead`.

@@ -147,6 +147,12 @@ extension SessionCommands {
         let name = try await start(StartHosted(cwd: cwd, agent: live.provider, model: body.model ?? body.handoff.model, effort: body.effort,
                                                accountID: body.accountID ?? body.handoff.accountID, prompt: prompt,
                                                permissionMode: body.permissionMode), images: images, key: key, origin: origin)
+        // tmux made the pane; a CLI that refuses the model, account or effort exits a moment later, and then nothing would be left.
+        guard await store.hosted.survivedStartup(name) else {
+            let said = await store.hosted.lastWords(name).map { " It said: \($0)" } ?? ""
+            throw Failure(status: 409, code: .cannotDeliver, message: "\(live.provider.title) stopped as it started, so the session is still running.\(said)",
+                          details: ["agent": live.provider.rawValue])
+        }
         if let old = live.hosted, store.hosted.sessions.contains(where: { $0.name == old }) {
             do { try await store.hosted.end(old) } catch {
                 RemoteLog.shared("couldn't end \(old) after handing it off: \(error.localizedDescription)")

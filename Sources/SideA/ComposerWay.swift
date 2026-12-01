@@ -54,11 +54,14 @@ import SideACore
     }
 
     /// What the composer shows of `text` once it is in, for the verdict to compare against; nil when it never shows as
-    /// Side A's own within about 1.5 s. `pasted`: it went in just now, so the first look waits for the redraw.
-    static func owned(_ text: String, agent: Hosting.Agent, pasted: Bool, screen: () async -> String) async -> String? {
+    /// Side A's own within about 1.5 s. `pasted`: it went in just now, so the first look waits for the redraw. `photos`:
+    /// images were pasted ahead of it; with no text, the row holding only their attachments is Side A's.
+    static func owned(_ text: String, photos: Bool = false, agent: Hosting.Agent, pasted: Bool, screen: () async -> String) async -> String? {
         for attempt in 0..<25 {
             if attempt > 0 || pasted { try? await Task.sleep(for: .milliseconds(60)) }
-            if let owned = Hosting.owned(sent: text, agent: agent, screen: await screen()) { return owned }
+            let shown = await screen()
+            if text.isEmpty, photos, let attachments = Hosting.onlyAttachments(agent, screen: shown) { return attachments }
+            if let owned = Hosting.owned(sent: text, agent: agent, screen: shown) { return owned }
         }
         return nil
     }

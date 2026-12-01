@@ -41,7 +41,6 @@ final class CallHandsFreeTests: XCTestCase {
         }
         func stopHandsFree() { stops += 1 }
         func setMuted(_ muted: Bool) {}
-        func setSpeaker(_ on: Bool) {}
         func end() async {
             heard.finish()
             told.finish()

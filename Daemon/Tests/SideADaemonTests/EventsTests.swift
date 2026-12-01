@@ -72,6 +72,64 @@ private func connect(_ daemon: SideADaemon, token: String) async throws -> TestC
     }
 }
 
+/// Holds each snapshot until the test lets it go, as a slow read of the accounts does.
+private actor Gate {
+    private var open = true
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private(set) var entered = 0
+
+    func close() { open = false }
+    func release() { open = true; waiting.forEach { $0.resume() }; waiting = [] }
+    func pass() async {
+        entered += 1
+        if open { return }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+}
+
+private struct HeldSnapshot: DaemonServices {
+    let gate: Gate
+    var capabilities: Set<Capability> { [] }
+    var routes: [DaemonRoute] { [] }
+    func snapshot(into parts: StateParts) async -> StateParts {
+        await gate.pass()
+        return parts
+    }
+}
+
+@Test func anEventRecordedWhileTheSnapshotIsBuiltStillReachesThePhone() async throws {
+    let gate = Gate()
+    try await withDaemon(services: HeldSnapshot(gate: gate)) { daemon, _ in
+        let paired = try await FakePhone().pair(with: daemon, pin: daemon.identity.spkiHash)
+        await gate.close()
+        let socket = try await connect(daemon, token: paired.token)
+        try await socket.send(text: hello())
+        #expect(await eventually { await gate.entered == 1 })
+        // A permission request arrives while the snapshot is still being read.
+        await daemon.hub.record(.finishedResolve(sessionID: "during", reason: "replied"))
+        await gate.release()
+        let welcome = try await socket.event(), snapshot = try await socket.event()
+        #expect((welcome["data"] as? [String: Any])?["seq"] as? Int == 0)
+        #expect(snapshot["type"] as? String == "snapshot" && (snapshot["data"] as? [String: Any])?["seq"] as? Int == 0)
+        await daemon.hub.record(.finishedResolve(sessionID: "after", reason: "replied"))
+        let during = try await socket.event(), after = try await socket.event()
+        #expect(during["seq"] as? Int == 1 && (during["data"] as? [String: Any])?["sessionID"] as? String == "during")
+        #expect(after["seq"] as? Int == 2)
+        await socket.close()
+
+        // The same for the snapshot read over REST: it is labelled with the seq from before it was built.
+        await gate.close()
+        let connection = try await TestConnection.open(port: daemon.port, pin: daemon.identity.spkiHash)
+        async let answer = connection.request("GET", "/v1/state", headers: ["Authorization": "Bearer \(paired.token)"])
+        #expect(await eventually { await gate.entered == 2 })
+        await daemon.hub.record(.finishedResolve(sessionID: "while", reason: "replied"))
+        await gate.release()
+        let state = try await answer.json(StateSnapshot.self)
+        #expect(state.seq == 2)
+        await connection.close()
+    }
+}
+
 @Test func aSocketNeedsAPairedTokenAndSaysHelloInFiveSeconds() async throws {
     try await withDaemon { daemon, _ in
         let stranger = try await TestConnection.open(port: daemon.port, pin: daemon.identity.spkiHash)

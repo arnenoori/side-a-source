@@ -24,7 +24,7 @@ final class MergedReplyTests: XCTestCase {
         XCTAssertEqual(TranscriptLayout.rows(items, echoes: store.echoes(in: "s")).map(\.id), ["o-\(turn.id)"], "one row, in the bubble's place")
     }
 
-    /// Typed into a Ghostty tab, whose prompt the Mac can't see: the Mac names the merged prompt's row for the reply.
+    /// The Mac names the merged prompt's row for the reply it typed.
     func testARowTheMacNamesForTheReplyTakesItsBubbleWithWhatTheAgentGot() {
         let store = TranscriptStore([:])
         let turn = store.send(reply, to: "s", at: Date(timeIntervalSince1970: 1_000))

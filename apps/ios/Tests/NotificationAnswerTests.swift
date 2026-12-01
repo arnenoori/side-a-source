@@ -30,6 +30,35 @@ final class NotificationAnswerTests: XCTestCase {
         }
     }
 
+    func testADenyAfterAQueuedAllowIsTheAnswerThatGoes() async throws {
+        let outbox = try outbox()
+        let client = RemoteClient(endpoint: endpoint, credentials: NoToken(), transport: Silent())
+        let now = Date.now.timeIntervalSince1970
+        let allow = NotificationAnswer.item(.allow(confirmDestructive: false), to: "r1", macID: endpoint.macID, now: now, confirm: nil)
+        let deny = NotificationAnswer.item(.deny(message: nil), to: "r1", macID: endpoint.macID, now: now + 1, confirm: nil)
+        let first = await NotificationAnswer.post(allow, in: outbox, via: client, mac: "Studio")
+        XCTAssertEqual(first, .queued(mac: "Studio"))
+        let second = await NotificationAnswer.post(deny, in: outbox, via: client, mac: "Studio")
+        XCTAssertEqual(second, .queued(mac: "Studio"))
+        let queued = await outbox.items(for: endpoint.macID).map(\.id)
+        XCTAssertEqual(queued, [deny.id])
+    }
+
+    func testAnAnswerAfterOneBeingSentIsNotSaidToSettle() async throws {
+        let outbox = try outbox()
+        let client = RemoteClient(endpoint: endpoint, credentials: NoToken(), transport: Silent())
+        let now = Date.now.timeIntervalSince1970
+        let allow = NotificationAnswer.item(.allow(confirmDestructive: false), to: "r1", macID: endpoint.macID, now: now, confirm: nil)
+        try await outbox.enqueue(allow)
+        let claimed = await outbox.claim(for: endpoint.macID, by: "app", now: now)
+        XCTAssertEqual(claimed?.id, allow.id)
+        let deny = NotificationAnswer.item(.deny(message: nil), to: "r1", macID: endpoint.macID, now: now + 1, confirm: nil)
+        let result = await NotificationAnswer.post(deny, in: outbox, via: client, mac: "Studio")
+        XCTAssertFalse(result.settles)
+        let queued = await outbox.items(for: endpoint.macID).map(\.id)
+        XCTAssertEqual(queued, [allow.id])
+    }
+
     func testAQueueDropFromTheMacGivesBackWhatWasQueued() async throws {
         let model = AppModel.unpaired()
         let link = LiveLink(mac: PairedMac(endpoint: endpoint, deviceID: "d", deviceName: "iPhone"), outbox: try outbox(), transport: Silent())

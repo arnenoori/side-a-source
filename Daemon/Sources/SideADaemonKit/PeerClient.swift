@@ -131,8 +131,8 @@ enum PeerHTTP {
         throw PeerFailure.unreachable
     }
 
-    /// The whole answer in `data`, or nil while more is to come.
-    static func parse(_ data: Data, closed: Bool) -> PeerResponse? {
+    /// The whole answer in `data`, or nil while more is to come. A length that isn't a plain number is no answer.
+    static func parse(_ data: Data, closed: Bool) throws -> PeerResponse? {
         guard let end = data.range(of: Data("\r\n\r\n".utf8)) else { return nil }
         let head = String(decoding: data[data.startIndex..<end.lowerBound], as: UTF8.self)
         var lines = head.split(separator: "\r\n", omittingEmptySubsequences: false).map(String.init)
@@ -144,7 +144,11 @@ enum PeerHTTP {
             headers[line[..<colon].lowercased()] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
         }
         let start = end.upperBound
-        if let length = headers["content-length"].flatMap(Int.init) {
+        if let value = headers["content-length"] {
+            // Digits only, as the server's own parser takes them: `Int` would read "-3" and "+3".
+            guard !value.isEmpty, value.utf8.count <= 12, value.utf8.allSatisfy({ (48...57).contains($0) }), let length = Int(value) else {
+                throw PeerFailure.noAnswer
+            }
             guard data.count - (start - data.startIndex) >= length else { return nil }
             return PeerResponse(status: status, headers: headers, body: Data(data[start..<(start + length)]))
         }
@@ -173,14 +177,17 @@ final class PeerReader: @unchecked Sendable {
     func add(_ bytes: [UInt8]) {
         lock.lock()
         data.append(contentsOf: bytes)
-        let too = data.count > PeerHTTP.maxAnswer
-        let answer = too ? nil : PeerHTTP.parse(data, closed: false)
+        let answer: Result<PeerResponse?, any Error> = data.count > PeerHTTP.maxAnswer ? .failure(PeerFailure.noAnswer) : Result { try PeerHTTP.parse(data, closed: false) }
         lock.unlock()
-        if too { fail(PeerFailure.noAnswer) } else if let answer { succeed(answer) }
+        switch answer {
+        case .success(let whole?): succeed(whole)
+        case .success(nil): break
+        case .failure(let error): fail(error)
+        }
     }
 
     func closed() {
-        lock.lock(); let answer = PeerHTTP.parse(data, closed: true); lock.unlock()
+        lock.lock(); let answer = try? PeerHTTP.parse(data, closed: true); lock.unlock()
         if let answer { succeed(answer) } else { fail(PeerFailure.noAnswer) }
     }
 

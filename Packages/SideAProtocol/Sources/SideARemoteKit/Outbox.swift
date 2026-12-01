@@ -233,6 +233,21 @@ public actor Outbox {
         return done && removed
     }
 
+    /// Withdraws the other answers to `answer`'s request still waiting, so the one tapped last is the one that goes: the
+    /// queue sends a target's oldest first, and an earlier Allow would otherwise beat a later Deny. False when one is being
+    /// sent right now (or this couldn't be written): it may reach the Mac first, so `answer` must not be said to have.
+    public func withdrawOtherAnswers(like answer: Item, now: Timestamp) -> Bool {
+        guard answer.answering != nil else { return true }
+        var inFlight = false
+        let done = attempt("withdraw answers") {
+            let others = "mac = ? AND target = ? AND answer = 1 AND id != ?"
+            let keys: [Value] = [.text(answer.macID), .text(answer.target), .text(answer.id)]
+            try run("DELETE FROM outbox WHERE \(others) AND (claimedBy IS NULL OR claimedAt < ?)", values: keys + [.real(now - Self.claimLifetime)])
+            try run("SELECT 1 FROM outbox WHERE \(others) LIMIT 1", values: keys) { _ in inFlight = true }
+        }
+        return done && !inFlight
+    }
+
     /// A reply's record beside its item, by that item's id; nil removes it.
     public func setFlight(_ flight: ReplyFlight?, item: String, mac: String) {
         attempt("flight") {
@@ -256,6 +271,14 @@ public actor Outbox {
 
     public func removeFlights(for macID: String) {
         attempt("flights") { try run("DELETE FROM reply_flight WHERE mac = ?", .text(macID)) }
+    }
+
+    /// The Mac was unpaired: what waited for it goes too, so nothing queued before reaches it if it is paired again.
+    public func forget(mac macID: String) {
+        attempt("forget") {
+            try run("DELETE FROM outbox WHERE mac = ?", .text(macID))
+            try run("DELETE FROM reply_flight WHERE mac = ?", .text(macID))
+        }
     }
 
     /// Unacked input frames of one terminal view, with the epoch they were sent under; oldest first.

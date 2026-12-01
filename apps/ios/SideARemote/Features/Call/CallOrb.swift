@@ -2,16 +2,18 @@ import SideARemoteShared
 import SwiftUI
 import UIKit
 
-/// The call as one light in the accent, lit from inside: brightest in its middle and at its rim, its edge melting into the
-/// light round it, colour drifting through it all the time. It swells and brightens with the voice, gathers in and pales
-/// while you talk, turns colour round its core while the answer is worked out, and turns amber while something waits for
-/// you. Under Reduce Motion each mood is a still look.
+/// The call as a ball of glass in the accent, lit from inside, its edge melting into the light round it: a fine cloud of
+/// light deep in it, big soft masses of light nearer, and a core. It swells and brightens with the voice, gathers in and
+/// pales while you talk, turns colour round its core while the answer is worked out, turns amber while something waits
+/// for you, and fades and comes back while the line is found again. Under Reduce Motion each mood is a still look.
 ///
-/// Drawn from gradients only, light added to light, in one canvas the GPU draws: nothing is blurred. Its colours flow on a
-/// slow clock of their own, over six to ten seconds, and the light round it breathes every three or four; the voices'
-/// levels, eased to rise in about 60 ms and fall in about 140, change only its size and brightness. The frames stop when
-/// nothing moves, when Reduce Motion is on and when the app isn't active; they come 60 a second while a voice or colour
-/// moves it, 30 in the calm moods.
+/// Drawn by a shader (`CallOrbShader`) on the GPU, or, until that is compiled or if it can't be, from gradients in a
+/// canvas. Its colours flow on a slow clock of their own, over six to ten seconds, each orb at its own place on it, and
+/// the light round it breathes every three or four; the voices' levels, eased to rise in about 60 ms and fall in about
+/// 250 (`CallOrbSwell`), swell it, its outline round all the while, and brighten it. The frames stop when nothing moves,
+/// when Reduce Motion is on, when the app isn't active and when it is scrolled out of sight; they come 60 a second while
+/// a voice or colour moves it, 30 in the calm moods and in Low Power Mode, which also leaves out the cloud's finest wisps
+/// and the tilt.
 struct CallOrb: View {
     let look: CallOrbLook
     let levels: CallLevels
@@ -21,14 +23,14 @@ struct CallOrb: View {
     @Environment(\.scenePhase) private var scenePhase
     /// `Color.accentColor` mixed into a gradient resolves to the asset's blue, not the tint the user picked.
     @AppStorage(Accent.key, store: SharedStorage.defaults) private var accent = Accent.blue
-    @State private var you = CallLevelFollower()
-    @State private var voice = CallLevelFollower()
-    /// Nil until the first change: the look it opened with, as it is.
-    @State private var morph: CallOrbMorph?
+    /// Where the morph and the levels are, read by every frame without the view being drawn again.
+    @State private var driver = CallOrbDriver()
     /// The morph to a still look has finished, so the frames can stop.
     @State private var settled = false
-
-    private var paused: Bool { reduceMotion || scenePhase != .active || (look.still && settled) }
+    @State private var onScreen = true
+    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+    @State private var hot = CallOrbPacing.hot(ProcessInfo.processInfo.thermalState)
+    private let gpu = CallOrbGPU.shared
 
     static let briskRate: Double = 60
     static let calmRate: Double = 30
@@ -36,39 +38,119 @@ struct CallOrb: View {
     /// Brisk while a voice or colour moves it (`CallOrbLook.brisk`); calm otherwise, and in Low Power Mode.
     static func framesPerSecond(_ look: CallOrbLook, lowPower: Bool) -> Double { look.brisk && !lowPower ? briskRate : calmRate }
 
+    private var pacing: CallOrbPacing {
+        CallOrbPacing(look: look, reduceMotion: reduceMotion, active: scenePhase == .active, settled: settled, onScreen: onScreen, lowPower: lowPower,
+                      hot: hot)
+    }
+
     var body: some View {
         let palettes = CallOrbPalettes.of(accent, turn: hueTurn)
-        let rate = Self.framesPerSecond(look, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
-        TimelineView(.animation(minimumInterval: 1 / rate, paused: paused)) { context in
-            CallOrbDrawing(frame: frame(at: context.date), palettes: palettes)
+        let pacing = pacing
+        let path = CallOrbPath.choose(gpu.stage, canvasAsked: CallOrbDebug.canvas)
+        ZStack {
+            switch path {
+            case .shader:
+                CallOrbShaderView(driver: driver, look: look, palettes: palettes, pacing: pacing, still: reduceMotion)
+                    .transition(.opacity)
+            case .canvas:
+                TimelineView(.animation(minimumInterval: 1 / pacing.framesPerSecond, paused: !pacing.running)) { context in
+                    CallOrbDrawing(frame: driver.frame(at: context.date, look: look, still: reduceMotion), palettes: palettes)
+                }
+                .transition(.opacity)
+            }
         }
-        // It changes only through its own morph: an animation around it would cross-fade two orbs.
+        // The first frames may come from the canvas while the shader compiles: it gives way gently. Otherwise it changes
+        // only through its own morph: an animation around it would cross-fade two orbs.
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: path)
         .transaction { $0.animation = nil }
         .aspectRatio(1, contentMode: .fit)
-        .onChange(of: levels, initial: true) {
-            let now = Date.now
-            you.aim(Double(levels.you), at: now)
-            voice.aim(Double(levels.voice), at: now)
-        }
-        .onChange(of: look) { old, new in
-            var next = morph ?? CallOrbMorph(old)
-            next.go(to: new, at: .now)
-            morph = next
-        }
+        .onChange(of: levels, initial: true) { driver.aim(levels) }
+        .onChange(of: look) { old, new in driver.go(from: old, to: new, at: .now) }
         .task(id: look) {
             settled = false
             guard look.still else { return }
             try? await Task.sleep(for: .seconds(CallOrbMorph.length + 0.1))
             settled = !Task.isCancelled
         }
+        .task {
+            gpu.prepare()
+            for await _ in NotificationCenter.default.notifications(named: .NSProcessInfoPowerStateDidChange).map({ _ in () }) {
+                lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+            }
+        }
+        .task {
+            for await _ in NotificationCenter.default.notifications(named: ProcessInfo.thermalStateDidChangeNotification).map({ _ in () }) {
+                hot = CallOrbPacing.hot(ProcessInfo.processInfo.thermalState)
+            }
+        }
+        // Scrolled out of sight, as a voice picker's other pages are, it draws nothing.
+        .onScrollVisibilityChange(threshold: 0.01) { onScreen = $0 }
+    }
+}
+
+/// Where the orb's morph and levels are. An object, so a frame reads them as it draws without the view being drawn again.
+///
+/// The morph and the swells run on a clock of its own that moves on by a frame's time but never more than a thirtieth
+/// of a second at once, so a frame that comes late, or the first after a pause, carries on from where it was rather than
+/// jumping: from thinking to speaking it grows from the size it is.
+final class CallOrbDriver {
+    nonisolated deinit {}
+
+    /// The levels last heard, a dozen times a second, which the swells follow frame by frame.
+    private var heard = CallLevels.silent
+    private var you = CallOrbSwell()
+    private var voice = CallOrbSwell()
+    /// Nil until the first change: the look it opened with, as it is.
+    private var morph: CallOrbMorph?
+    /// Its own clock, and the moment of the last frame it was moved on for.
+    private var clock: Date?
+    private var lastFrame: Date?
+    /// Where on its slow clock this orb starts, so orbs side by side don't move as one.
+    let phase: Double
+
+    init(phase: Double = .random(in: 0..<600)) {
+        self.phase = phase
     }
 
-    private func frame(at date: Date) -> CallOrbFrame {
-        // Reduce Motion: the mood's own still look, at once.
-        if reduceMotion { return CallOrbFrame(form: look.form, you: 0, voice: 0, time: CallOrbFrame.restingTime) }
+    func aim(_ levels: CallLevels) {
+        heard = levels
+    }
+
+    func go(from old: CallOrbLook, to new: CallOrbLook, at date: Date) {
+        var next = morph ?? CallOrbMorph(old)
+        next.go(to: new, at: clock ?? date)
+        morph = next
+    }
+
+    /// `still`: Reduce Motion, which shows the mood's own still look at once.
+    func frame(at date: Date, look: CallOrbLook, still: Bool) -> CallOrbFrame {
+        let time = (date.timeIntervalSinceReferenceDate + phase).truncatingRemainder(dividingBy: 3600)
+        if still { return CallOrbFrame(form: look.form, you: look.rest.you, voice: look.rest.voice, time: look.rest.time) }
+        let seconds = tick(to: date)
+        #if DEBUG
+        if let cycled = CallOrbDebug.cycle(at: clock ?? date) {
+            you.follow(cycled.you, for: seconds)
+            voice.follow(cycled.voice, for: seconds)
+            return CallOrbFrame(form: cycled.form, you: you.value, voice: voice.value, time: time)
+        }
+        #endif
+        you.follow(min(1, max(0, Double(heard.you))), for: seconds)
+        voice.follow(min(1, max(0, Double(heard.voice))), for: seconds)
         let morph = morph ?? CallOrbMorph(look)
-        return CallOrbFrame(form: morph.form(at: date), you: you.value(at: date), voice: voice.value(at: date),
-                            time: date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3600))
+        return CallOrbFrame(form: morph.form(at: clock ?? date), you: you.value, voice: voice.value, time: time)
+    }
+
+    /// Moves its clock on to a frame at `date`, by no more than a thirtieth of a second, and says by how much.
+    private func tick(to date: Date) -> Double {
+        guard let clock, let lastFrame else {
+            self.clock = date
+            lastFrame = date
+            return 0
+        }
+        let seconds = min(max(date.timeIntervalSince(lastFrame), 0), CallOrbSwell.longest)
+        self.clock = clock.addingTimeInterval(seconds)
+        self.lastFrame = max(lastFrame, date)
+        return seconds
     }
 }
 
@@ -79,8 +161,8 @@ struct CallOrbFrame {
     var voice: Double
     var time: Double
 
-    /// The moment Reduce Motion shows, with working's colours part way round.
-    static let restingTime = 0.9
+    /// The moment Reduce Motion shows unless a mood has its own (`CallOrbRest`), with working's colours part way round.
+    static let restingTime = 13.0
 }
 
 /// The orb's colours in the accent, in amber and in grey, which a frame blends by its form.
@@ -91,8 +173,9 @@ struct CallOrbPalettes: Equatable {
 
     init(accent: UIColor) {
         self.accent = CallOrbPalette(accent)
-        // Amber's neighbours are red and green, which say other things: it keeps closer to its own hue.
-        amber = CallOrbPalette(UIColor(named: "Amber") ?? .systemOrange, spread: 0.35)
+        // Amber's neighbours are red and green, which say other things: it keeps closer to its own hue. A dark orange is
+        // bronze or brown, so its deep shades darken less than other colours'.
+        amber = CallOrbPalette(UIColor(named: "Amber") ?? .systemOrange, spread: 0.35, depth: 0.5)
         // A cool grey: a neutral one turns a blue's light shades teal as it drains.
         grey = CallOrbPalette(UIColor(red: 0.5, green: 0.52, blue: 0.6, alpha: 1))
     }
@@ -108,10 +191,18 @@ struct CallOrbPalettes: Equatable {
         return palettes
     }
 
-    private static func turned(_ color: UIColor, by turn: Double) -> UIColor {
+    /// The hue alone turned by a share of the wheel, as the voice picker gives each voice its own light; brightness and
+    /// depth stay the accent's. A red as saturated as the accents reads as an error, and coral as red: near red it softens.
+    static func turned(_ color: UIColor, by turn: Double) -> UIColor {
         var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
         color.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark)).getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
-        return UIColor(hue: (hue + turn + 1).truncatingRemainder(dividingBy: 1), saturation: saturation, brightness: brightness, alpha: alpha)
+        let shifted = (Double(hue) + turn).truncatingRemainder(dividingBy: 1)
+        let wheel = shifted < 0 ? shifted + 1 : shifted
+        // How near red, in degrees from a red a touch toward orange, out to thirty.
+        var fromRed = abs(wheel * 360 - 8)
+        if fromRed > 180 { fromRed = 360 - fromRed }
+        let red = max(0, 1 - fromRed / 30)
+        return UIColor(hue: wheel, saturation: Double(saturation) * (1 - 0.38 * red), brightness: brightness, alpha: alpha)
     }
 
     func blend(_ form: CallOrbForm) -> CallOrbPalette {
@@ -127,8 +218,12 @@ struct CallOrbPalette: Equatable {
     var rim: SIMD4<Double>
     var core: SIMD4<Double>
     var turn: [SIMD4<Double>]
+    /// The deepest shade, at the limb of the shader's ball: its hue turned toward the darker neighbour, as the core's is
+    /// toward the lighter, so the light inside it runs warm to cool within the one family.
+    var limb: SIMD4<Double>
 
-    init(_ color: UIColor, spread: Double = 1) {
+    /// `spread`: how far round the wheel its shades turn. `depth`: how much its deep shades darken.
+    init(_ color: UIColor, spread: Double = 1, depth: Double = 1) {
         // The call screen is always dark.
         let resolved = color.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark))
         var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
@@ -137,30 +232,34 @@ struct CallOrbPalette: Equatable {
             let shifted = (Double(hue) + turn * spread + 1).truncatingRemainder(dividingBy: 1)
             return Self.rgba(UIColor(hue: shifted, saturation: min(1, Double(saturation) * saturate), brightness: min(1, Double(brightness) * brighten), alpha: 1))
         }
+        // Which way round the wheel the hue darkens: blue toward indigo, amber toward red, pink toward magenta.
+        let deeper: Double = CallOrbColor.lch(shade(0.06, 1, 1)).x < CallOrbColor.lch(shade(-0.06, 1, 1)).x ? 1 : -1
         // Short of full brightness, so the light added in its middle and at its rim brightens it without washing it out.
-        let light = shade(0.005, 0.55, 1.05), bright = shade(0, 0.8, 0.92), middle = shade(0, 0.95, 0.8), deep = shade(0.03, 1, 0.64)
+        let light = shade(0.005, 0.55, 1.05), bright = shade(0, 0.8, 0.92), middle = shade(0, 0.95, 1 - 0.2 * depth)
+        let deep = shade(0.03 * deeper, 1, 1 - 0.36 * depth)
         // Lighter in the middle and no side darker than another, so nothing about it says where a light shines from.
         mesh = [bright, deep, middle,
                 middle, light, deep,
                 deep, middle, bright]
         glow = shade(0, 1, 1.05)
-        rim = shade(-0.02, 0.45, 1.4)
-        core = shade(0.01, 0.25, 1.5)
+        rim = shade(-0.02 * deeper, 0.45, 1.4)
+        core = shade(-0.025 * deeper, 0.28, 1.5)
         turn = [shade(0.1, 0.9, 1.2), shade(-0.08, 0.75, 1.3)]
+        limb = shade(0.06 * deeper, 1, 1 - 0.5 * depth)
     }
 
-    private init(mesh: [SIMD4<Double>], glow: SIMD4<Double>, rim: SIMD4<Double>, core: SIMD4<Double>, turn: [SIMD4<Double>]) {
-        self.mesh = mesh; self.glow = glow; self.rim = rim; self.core = core; self.turn = turn
+    private init(mesh: [SIMD4<Double>], glow: SIMD4<Double>, rim: SIMD4<Double>, core: SIMD4<Double>, turn: [SIMD4<Double>], limb: SIMD4<Double>) {
+        self.mesh = mesh; self.glow = glow; self.rim = rim; self.core = core; self.turn = turn; self.limb = limb
     }
 
-    /// Mixed by lightness, colourfulness and hue, as the eye sees colour, rather than by red, green and blue: blue to amber
-    /// that way passes through grey-beige, and blue to grey through olive.
+    /// Mixed by lightness, colourfulness and hue, as the eye sees colour (`CallOrbColor`), rather than by red, green and
+    /// blue: blue to amber that way passes through grey-beige, and blue to grey through olive.
     func mixed(with other: CallOrbPalette, by amount: Double) -> CallOrbPalette {
         guard amount > 0 else { return self }
         guard amount < 1 else { return other }
         func mix(_ a: SIMD4<Double>, _ b: SIMD4<Double>) -> SIMD4<Double> { CallOrbColor.mix(a, b, by: amount) }
         return CallOrbPalette(mesh: zip(mesh, other.mesh).map(mix), glow: mix(glow, other.glow), rim: mix(rim, other.rim), core: mix(core, other.core),
-                              turn: zip(turn, other.turn).map(mix))
+                              turn: zip(turn, other.turn).map(mix), limb: mix(limb, other.limb))
     }
 
     /// Toward white, as light let in.
@@ -168,7 +267,9 @@ struct CallOrbPalette: Equatable {
         guard amount > 0 else { return self }
         let white = SIMD4<Double>(1, 1, 1, 1)
         func pale(_ color: SIMD4<Double>) -> SIMD4<Double> { color + (white - color) * amount }
-        return CallOrbPalette(mesh: mesh.map(pale), glow: glow + (white - glow) * amount * 0.4, rim: rim, core: pale(core), turn: turn.map(pale))
+        // The limb pales least, so even taking you in it stays a ball rather than a white disc.
+        return CallOrbPalette(mesh: mesh.map(pale), glow: glow + (white - glow) * amount * 0.4, rim: rim, core: pale(core), turn: turn.map(pale),
+                              limb: limb + (white - limb) * amount * 0.35)
     }
 
     static func color(_ rgba: SIMD4<Double>, opacity: Double = 1) -> Color {
@@ -187,15 +288,12 @@ private struct CallOrbDrawing: View {
     let frame: CallOrbFrame
     let palettes: CallOrbPalettes
 
-    /// How far past its square the canvas reaches, for the light round it.
-    static let reach = 1.8
-
     var body: some View {
         GeometryReader { proxy in
             let side = min(proxy.size.width, proxy.size.height)
             let light = CallOrbLight(frame: frame, palette: palettes.blend(frame.form), side: side)
             Canvas { context, size in light.draw(in: &context, size: size) }
-                .frame(width: side * Self.reach, height: side * Self.reach)
+                .frame(width: side * CallOrbScene.reach, height: side * CallOrbScene.reach)
                 .opacity(frame.form.opacity)
                 .frame(width: proxy.size.width, height: proxy.size.height)
         }
@@ -231,12 +329,7 @@ struct CallOrbLight {
 
         var body = context
         body.opacity = 0.72 + 0.28 * steady
-        // The finest wobble: an ellipse a percent or so off round, turning slowly.
-        let wobble = (0.006 + 0.008 * form.life) * sin(time * 0.9)
         body.translateBy(x: center.x, y: center.y)
-        body.rotate(by: .radians(time * 0.2))
-        body.scaleBy(x: 1 + wobble, y: 1 - wobble)
-        body.rotate(by: .radians(-time * 0.2))
         inside(&body, radius: radius, steady: steady, you: you, voice: voice, breathing: breathing)
     }
 
@@ -251,10 +344,10 @@ struct CallOrbLight {
         let end = 1 + step * 5
         var stops: [Gradient.Stop] = [.init(color: CallOrbPalette.color(palette.glow, opacity: strength), location: 0),
                                       .init(color: CallOrbPalette.color(palette.glow, opacity: strength), location: 0.9 / end)]
-        // Out to nothing at its end with no corner in the falloff, which a fine eye or a screen's dithering would pick out
-        // as a ring.
+        // Out to nothing before its end with no corner in the falloff, which a fine eye or a screen's dithering would pick
+        // out as a ring.
         for steps in [0.0, 0.5, 1, 1.6, 2.3, 3.1, 3.9, 4.5] {
-            stops.append(.init(color: CallOrbPalette.color(palette.glow, opacity: strength * exp(-steps) * (1 - pow(steps / 5, 2))), location: (1 + step * steps) / end))
+            stops.append(.init(color: CallOrbPalette.color(palette.glow, opacity: strength * exp(-steps) * CallOrbScene.haloFade(steps)), location: (1 + step * steps) / end))
         }
         stops.append(.init(color: CallOrbPalette.color(palette.glow, opacity: 0), location: 1))
         // A disc a little past where the light ends, not at it: one cut where the light is all but gone still shows its
@@ -318,8 +411,9 @@ struct CallOrbLight {
         }
         // Light at the rim, brighter than the middle, fading out past the edge into the glow.
         // Broad, so it reads as the light being stronger there, not as a ring drawn round it.
-        // The voice brightens it all over, its middle most, rather than its rim alone, which would read as a ring.
-        let rim = min(1, 0.42 * form.rim + 0.1 * voice) * steady * (1 - 0.6 * form.soft)
+        // The voice brightens it all over, its middle most, rather than its rim alone, which would read as a ring; while
+        // it speaks the rim fades, so a swell never rings it twice.
+        let rim = min(1, 0.42 * form.rim * (1 - 0.85 * form.voiceGain)) * steady * (1 - 0.6 * form.soft)
         guard rim > 0.01 else { return }
         context.blendMode = .plusLighter
         // Out past the edge only as far as the edge melts, so the rim doesn't blur what the mask keeps in focus.

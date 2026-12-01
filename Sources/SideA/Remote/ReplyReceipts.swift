@@ -161,6 +161,7 @@ import SideAProtocol
         case .codex:
             let codexHome = store?.remote.codex.home(of: live).map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".codex")
             return CodexInputEvidence.rollout(sessions: codexHome.appendingPathComponent("sessions"), id: id)
+        case .unknown: return nil
         }
     }
 
@@ -227,6 +228,7 @@ import SideAProtocol
                 // Walking back, the last prompt seen before `task_started` is the turn's first.
                 if let started = CodexInputEvidence.started(line) { return Turn(id: started.id, text: prompt ?? "", at: started.at) }
                 if let words = CodexInputEvidence.prompt(line) { prompt = words }
+            case .unknown: return nil
             }
         }
         return nil

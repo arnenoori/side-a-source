@@ -144,6 +144,25 @@ class ShipTests(unittest.TestCase):
         self.assertFalse(self.remote_tag(self.origin))
         self.assertNotIn(["publish-site"], calls)
 
+    def test_a_failing_site_mirror_step_fails_after_saying_the_release_is_out(self):
+        """`npm ci && npm run build && publish-site.py` under set -e skipped the publish on a failure and still said
+        Shipped, exiting 0."""
+        published = dict(release="published", feed_build=self.build, runs=[{"id": 7, "sha": self.head, "ok": True}])
+        tools = Path(self.env["PATH"].split(":")[0])
+        for failing in ("ci", "run build", "publish-site"):
+            with self.subTest(failing=failing):
+                self.log.unlink(missing_ok=True)
+                fails = f'[ "$*" = "--prefix site {failing}" ] && exit 1\nexit 0'
+                (tools / "npm").write_text(LOGGED + fails + "\n")
+                site = 'import json, os, sys\nopen(os.environ["SHIP_LOG"], "a").write(json.dumps(["publish-site"]) + "\\n")\n'
+                (self.repo / "scripts/publish-site.py").write_text(site + ("sys.exit(1)\n" if failing == "publish-site" else ""))
+                result, calls = self.ship(**published)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("Shipped", result.stdout)
+                self.assertIn(f"{self.tag} is released", result.stderr)
+                self.assertIn("python3 scripts/publish-site.py", result.stderr)
+                self.assertEqual(["publish-site"] in calls, failing == "publish-site")
+
     def test_uncommitted_site_changes_stop_it_before_anything_runs(self):
         (self.repo / "site/index.html").write_text("edited\n")
         result, calls = self.ship()

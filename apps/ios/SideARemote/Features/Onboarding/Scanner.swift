@@ -72,7 +72,7 @@ struct ScannerScreen: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", systemImage: "xmark") {
-                        model.release()
+                        model.close(commit)
                         dismiss()
                     }
                 }
@@ -91,7 +91,7 @@ struct ScannerScreen: View {
         .onChange(of: scanning) { _, scanning in if !scanning, torch { torch = false } }
         .onDisappear {
             if torch { Torch.set(false) }
-            model.release()
+            model.close(commit)
         }
         .alert(otherTailnet?.title ?? "", isPresented: Binding { otherTailnet != nil } set: { if !$0 { otherTailnet = nil } },
                presenting: otherTailnet) { warning in
@@ -198,12 +198,16 @@ struct ScannerScreen: View {
         model.release()
     }
 
-    private func finish(_ mac: PairedMac) {
+    private func finish(_: PairedMac) {
+        model.handOver(commit)
+        dismiss()
+    }
+
+    private func commit(_ mac: PairedMac) {
         #if DEBUG
-        if model.run?.scripted == true { return dismiss() }
+        if model.run?.scripted == true { return }
         #endif
         withAnimation(Motion.smooth(reduceMotion)) { root.paired(mac) }
-        dismiss()
     }
 }
 

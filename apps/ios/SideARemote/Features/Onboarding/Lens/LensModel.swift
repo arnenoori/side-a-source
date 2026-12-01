@@ -21,6 +21,7 @@ final class LensModel {
     @ObservationIgnored private var codeID: UUID?
     @ObservationIgnored private var payload: String?
     @ObservationIgnored private var hold: Task<Void, Never>?
+    @ObservationIgnored private var handedOver = false
     @ObservationIgnored let haptics = LensHaptics()
 
     var stage: LensStage { LensStage(locked: code != nil, holding: holding, phase: run?.phase) }
@@ -55,6 +56,7 @@ final class LensModel {
     /// Starts `run` on the locked code (or with none, from a link). The camera freezes once the corners have held.
     func begin(_ run: PairingRun, replacing old: PairedMac?) {
         self.run = run
+        handedOver = false
         if !holding, code != nil { frozen = true }
         run.start(replacing: old)
     }
@@ -72,6 +74,21 @@ final class LensModel {
         holding = false
         frozen = false
         haptics.cancel()
+    }
+
+    /// The pairing the run saved, once, to `commit`: the flow's end, a Cancel and a dismissal each hand it over, whichever
+    /// comes first, so a Mac already in the keychain is in the app too. The beat on "Connected" and the accent step are
+    /// presentation only.
+    func handOver(_ commit: (PairedMac) -> Void) {
+        guard !handedOver, case .paired(let mac)? = run?.phase else { return }
+        handedOver = true
+        commit(mac)
+    }
+
+    /// Ends the flow from wherever the lens is: what the run saved is handed over, then `release`.
+    func close(_ commit: (PairedMac) -> Void) {
+        handOver(commit)
+        release()
     }
 
     /// The haptic, and what VoiceOver hears, as the lens moves from `old` to `new`.

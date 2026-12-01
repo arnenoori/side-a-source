@@ -106,7 +106,7 @@ final class PushRegistrar {
 
     private func watch(_ activity: Activity<MacActivityAttributes>) {
         let macID = activity.attributes.macID
-        if Self.endsWhenOff(macID: macID, enabled: NotificationPrefs.stored(for: macID).liveActivity) { return endActivitiesIfOff() }
+        if Self.ends(activity: macID, macs: PairedMac.all()) { return endActivitiesIfOff() }
         activityMacs[activity.id] = macID
         Task {
             for await token in activity.pushTokenUpdates {
@@ -127,17 +127,24 @@ final class PushRegistrar {
     }
 
     func endActivitiesIfOff() {
+        let macs = PairedMac.all()
         Task {
             for activity in Activity<MacActivityAttributes>.activities {
                 let macID = activity.attributes.macID
-                guard Self.endsWhenOff(macID: macID, enabled: NotificationPrefs.stored(for: macID).liveActivity) else { continue }
+                guard Self.ends(activity: macID, macs: macs) else { continue }
                 await activity.end(nil, dismissalPolicy: .immediate)
             }
         }
         onChange()
     }
 
-    static func endsWhenOff(macID: String, enabled: Bool) -> Bool { !enabled && macID != NotificationAnswer.demoMac }
+    /// A card ends when its Mac's switch is off or its Mac is no longer paired. Its attributes name the Mac by a hash of
+    /// the relay install (`RelayDevice.activityMacID`), and the switch is under the Mac's own id.
+    static func ends(activity macID: String, macs: [PairedMac], defaults: UserDefaults = .standard) -> Bool {
+        guard macID != NotificationAnswer.demoMac else { return false }
+        guard let mac = RelayDevice.mac(activity: macID, in: macs) else { return true }
+        return !NotificationPrefs.stored(for: mac.endpoint.macID, in: defaults).liveActivity
+    }
 
     /// The relay drops these with a new device token and refuses them until the device is proven, so this runs after both.
     func reportActivities() async {
@@ -240,7 +247,7 @@ enum RelayDevice {
         Data(SHA256.hash(data: Data("SideA macID v1\n\(install)".utf8)).prefix(12)).base64URL
     }
 
-    private static func mac(activity macID: String, in macs: [PairedMac]) -> PairedMac? {
+    static func mac(activity macID: String, in macs: [PairedMac]) -> PairedMac? {
         macs.first { $0.relayInstallID.map(activityMacID(install:)) == macID }
     }
 

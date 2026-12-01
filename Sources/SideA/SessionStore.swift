@@ -655,8 +655,8 @@ final class SessionStore {
     private func mailFile(_ session: LiveSession) -> URL? {
         switch session.provider {
         case .claude: return mailFolder.appendingPathComponent("\(session.pid).json")
-        case .codex:
-            guard let thread = session.sessionID, !thread.isEmpty, thread.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }) else { return nil }
+        case .codex, .unknown:
+            guard session.provider == .codex, let thread = session.sessionID, !thread.isEmpty, thread.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }) else { return nil }
             return mailFolder.appendingPathComponent("codex/\(thread).json")
         }
     }
@@ -667,7 +667,7 @@ final class SessionStore {
         guard let identity = identities[session.pid], identity.started == session.started else { return nil }
         switch agent {
         case .claude: return identity.slot.flatMap(store.accountID(inSlot:))
-        case .codex: return identity.codexHome.flatMap(store.accountID(codexHome:))
+        case .codex, .unknown: return agent == .codex ? identity.codexHome.flatMap(store.accountID(codexHome:)) : nil
         }
     }
 

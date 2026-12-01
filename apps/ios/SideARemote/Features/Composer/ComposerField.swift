@@ -56,6 +56,78 @@ final class ComposerTextView: UITextView {
         placeholderLabel.isHidden = !text.isEmpty
     }
 
+    /// Words a dictation just put in, faded in a few characters at a time in reading order while the glow's beam carries
+    /// on under the card, so the beam ends as the last of them arrives. Read off the characters rather than their laid-out
+    /// places: asking the layout where each one stands stalled the frames the fade needs.
+    private var arriving: (range: NSRange, since: CFTimeInterval)?
+    private var arrivalLink: CADisplayLink?
+    /// While they arrive, how far into them the caret shows: at the front of what has come in, not at the end ahead of it.
+    private var arrivedCaret: Int?
+
+    func fadeIn(_ range: NSRange) {
+        guard range.length > 0, NSMaxRange(range) <= textStorage.length, markedTextRange == nil else { return }
+        arriving = (range, CACurrentMediaTime())
+        arrivalLink?.invalidate()
+        let link = CADisplayLink(target: self, selector: #selector(arrive))
+        link.add(to: .main, forMode: .common)
+        arrivalLink = link
+        showArrival()
+    }
+
+    @objc private func arrive() { showArrival() }
+
+    private func showArrival() {
+        guard let arriving, markedTextRange == nil, NSMaxRange(arriving.range) <= textStorage.length else { return endArrival() }
+        let progress = DictationArrival.progress(CACurrentMediaTime() - arriving.since)
+        let count = arriving.range.length
+        paint(arriving.range) { DictationArrival.alpha(of: $0, in: count, at: progress) }
+        if progress >= 1 { return endArrival() }
+        let caret = DictationArrival.caret(in: count, at: progress)
+        if caret != arrivedCaret {
+            arrivedCaret = caret
+            showCaret()
+        }
+    }
+
+    func endArrival() {
+        arrivalLink?.invalidate()
+        arrivalLink = nil
+        if arrivedCaret != nil {
+            arrivedCaret = nil
+            showCaret()
+        }
+        guard let arriving else { return }
+        self.arriving = nil
+        if NSMaxRange(arriving.range) <= textStorage.length { paint(arriving.range) { _ in 1 } }
+    }
+
+    /// The caret the words left at their end is drawn at the front of those that have arrived; the selection itself, and
+    /// so where typing goes, is already at their end.
+    override func caretRect(for position: UITextPosition) -> CGRect {
+        guard let arriving, let arrivedCaret, offset(from: beginningOfDocument, to: position) == NSMaxRange(arriving.range),
+              let shown = self.position(from: beginningOfDocument, offset: arriving.range.location + arrivedCaret) else {
+            return super.caretRect(for: position)
+        }
+        return super.caretRect(for: shown)
+    }
+
+    private func showCaret() {
+        for case let display as UITextSelectionDisplayInteraction in interactions { display.setNeedsSelectionUpdate() }
+    }
+
+    /// Each character's colour at the opacity `alpha` gives for its place in the range.
+    private func paint(_ range: NSRange, alpha: (Int) -> Double) {
+        let saved = selectedRange
+        textStorage.beginEditing()
+        for offset in 0..<range.length {
+            let character = NSRange(location: range.location + offset, length: 1)
+            let color = textStorage.attribute(.foregroundColor, at: character.location, effectiveRange: nil) as? UIColor ?? .label
+            textStorage.addAttribute(.foregroundColor, value: color.withAlphaComponent(alpha(offset)), range: character)
+        }
+        textStorage.endEditing()
+        if selectedRange != saved { selectedRange = saved }
+    }
+
     /// The words that are commands, tinted; everything else the text colour. Only the colour changes, so no glyph moves and
     /// the caret stays where it was; and never while the user is composing, when the text is not yet theirs to restyle.
     /// What is typed next is plain, so a word typed after a command doesn't join it.
@@ -71,6 +143,7 @@ final class ComposerTextView: UITextView {
         textStorage.endEditing()
         typingAttributes = [.font: font ?? UIFont.preferredFont(forTextStyle: .body), .foregroundColor: UIColor.label]
         if selectedRange != saved { selectedRange = saved }
+        if arriving != nil { showArrival() }
     }
 }
 
@@ -83,11 +156,14 @@ struct ComposerField: UIViewRepresentable {
     var minLines = 1
     var maxLines: Int? = 6
     var insets = UIEdgeInsets(top: 13, left: Space.m, bottom: 13, right: 0)
-    var drawer: AttachDrawer?
+    var field: FieldHandle?
     var paste: AttachTarget?
     var onKey: (HardwareKey) -> Bool = { _ in false }
     var highlights: (String) -> [NSRange] = { _ in [] }
+    /// Words a dictation just put in, faded in as they arrive.
+    var landing: DictationLanding?
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// UIKit doesn't see SwiftUI's tint: the user's accent comes from here.
     @AppStorage(Accent.key, store: SharedStorage.defaults) private var accent = Accent.blue
 
@@ -133,7 +209,7 @@ struct ComposerField: UIViewRepresentable {
         hint.lineBreakMode = .byTruncatingTail
         hint.numberOfLines = 1
         hint.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        drawer?.field.view = view
+        field?.view = view
         context.coordinator.view = view
         return view
     }
@@ -151,10 +227,13 @@ struct ComposerField: UIViewRepresentable {
         }
         view.tintColor = accent.uiColor
         coordinator.apply(text: text, selection: selection, to: view)
+        if let landing, landing != coordinator.landed {
+            coordinator.landed = landing
+            if !reduceMotion { view.fadeIn(landing.range) }
+        }
         view.restyle(highlights(view.text), tint: accent.uiColor)
         view.updatePlaceholder()
         coordinator.syncFocus(isFocused, of: view)
-        coordinator.syncPanel(of: view, drawer: drawer)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView view: ComposerTextView, context: Context) -> CGSize? {
@@ -170,18 +249,21 @@ struct ComposerField: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
+    final class Coordinator: NSObject, UITextViewDelegate {
         nonisolated deinit {}
 
         var parent: ComposerField
         weak var view: ComposerTextView?
         private var applying = false
-        private var panel: PanelInputView?
         private var focusTask: Task<Void, Never>?
         private var editableTask: Task<Void, Never>?
 
+        /// The last words faded in: a field made again for a composer that comes back doesn't fade them a second time.
+        var landed: DictationLanding?
+
         init(_ parent: ComposerField) {
             self.parent = parent
+            landed = parent.landing
             super.init()
         }
 
@@ -198,6 +280,8 @@ struct ComposerField: UIViewRepresentable {
         }
 
         func textViewDidChange(_ textView: UITextView) {
+            // Typing as words arrive: they are all in at once.
+            (textView as? ComposerTextView)?.endArrival()
             (textView as? ComposerTextView)?.updatePlaceholder()
             (textView as? ComposerTextView)?.restyle(parent.highlights(textView.text), tint: parent.accent.uiColor)
             guard !applying else { return }
@@ -216,7 +300,6 @@ struct ComposerField: UIViewRepresentable {
 
         func textViewDidEndEditing(_ textView: UITextView) {
             if parent.isFocused { parent.isFocused = false }
-            parent.drawer?.fieldEnded()
         }
 
         /// Editing turned off while the field has the keyboard resigns it there and then, and inside SwiftUI's update that
@@ -245,130 +328,5 @@ struct ComposerField: UIViewRepresentable {
                 if wanted { view.becomeFirstResponder() } else { view.resignFirstResponder() }
             }
         }
-
-        func syncPanel(of view: ComposerTextView, drawer: AttachDrawer?) {
-            guard let drawer else { return }
-            let wanted = drawer.takesKeyboard
-            if wanted {
-                let panel = panel ?? PanelInputView(drawer: drawer)
-                self.panel = panel
-                drawer.heightSink = { [weak panel] height, animated in panel?.setHeight(height, animated: animated) }
-                panel.onShrink = { [weak view] in view?.reloadInputViews() }
-                if view.inputView !== panel {
-                    panel.setHeight(drawer.height, animated: false)
-                    view.inputView = panel
-                    if view.isFirstResponder {
-                        view.reloadInputViews()
-                    } else {
-                        Task { @MainActor [weak view] in _ = view?.becomeFirstResponder() }
-                    }
-                }
-            } else if view.inputView != nil {
-                view.inputView = nil
-                if view.isFirstResponder { view.reloadInputViews() }
-                drawer.heightSink = nil
-            }
-            installTapIfNeeded(on: view)
-        }
-
-        private var tap: UITapGestureRecognizer?
-
-        private func installTapIfNeeded(on view: ComposerTextView) {
-            guard tap == nil else { return }
-            let recognizer = UITapGestureRecognizer(target: self, action: #selector(tapped))
-            recognizer.cancelsTouchesInView = false
-            recognizer.delegate = self
-            view.addGestureRecognizer(recognizer)
-            tap = recognizer
-        }
-
-        @objc private func tapped() {
-            guard let drawer = parent.drawer, drawer.takesKeyboard else { return }
-            drawer.showKeyboard()
-        }
-
-        nonisolated func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
     }
-}
-
-/// The panel as the keyboard: an input view in the keyboard's own style, as tall as the keyboard it replaced, holding the
-/// SwiftUI panel. Its height is the one thing it is told; the system lays the rest of the screen out around it, which is why
-/// the composer rides it exactly as it rides the keyboard.
-@MainActor
-final class PanelInputView: UIInputView, UIGestureRecognizerDelegate {
-    nonisolated deinit {}
-
-    private let drawer: AttachDrawer
-    private var heightConstraint: NSLayoutConstraint?
-    private var lastHeight: CGFloat?
-    /// Asks the field to lay its keyboard out again, which is how a shorter panel is noticed.
-    var onShrink: (() -> Void)?
-
-    init(drawer: AttachDrawer) {
-        self.drawer = drawer
-        super.init(frame: CGRect(x: 0, y: 0, width: 0, height: drawer.height), inputViewStyle: .keyboard)
-        allowsSelfSizing = true
-        translatesAutoresizingMaskIntoConstraints = false
-        let height = heightAnchor.constraint(equalToConstant: drawer.height)
-        height.priority = .required
-        height.isActive = true
-        heightConstraint = height
-
-        let content = UIHostingConfiguration { AttachPanel(drawer: drawer) }.margins(.all, 0).makeContentView()
-        content.translatesAutoresizingMaskIntoConstraints = false
-        content.backgroundColor = .clear
-        // The keyboard style's own backdrop blurs whatever is behind the keyboard, and the app's chrome ghosts through it.
-        backgroundColor = .systemGray5
-        addSubview(content)
-        NSLayoutConstraint.activate([
-            content.leadingAnchor.constraint(equalTo: leadingAnchor),
-            content.trailingAnchor.constraint(equalTo: trailingAnchor),
-            content.topAnchor.constraint(equalTo: topAnchor),
-            content.bottomAnchor.constraint(equalTo: bottomAnchor)
-        ])
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
-        pan.delegate = self
-        addGestureRecognizer(pan)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("PanelInputView is made in code") }
-
-    func setHeight(_ height: CGFloat, animated: Bool) {
-        guard heightConstraint?.constant != height else { return }
-        heightConstraint?.constant = height
-        invalidateIntrinsicContentSize()
-        let layout = { [self] in
-            setNeedsLayout()
-            superview?.setNeedsLayout()
-            window?.layoutIfNeeded()
-        }
-        // A taller input view is noticed by the keyboard's layout; a shorter one is not, until it is asked to look again.
-        let shrinking = height < (lastHeight ?? height)
-        lastHeight = height
-        defer { if shrinking { onShrink?() } }
-        guard animated else { return layout() }
-        UIView.animate(withDuration: 0.4, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: layout)
-    }
-
-    @objc private func panned(_ pan: UIPanGestureRecognizer) {
-        switch pan.state {
-        case .changed: drawer.drag(by: pan.translation(in: self).y)
-        case .ended, .cancelled, .failed: drawer.endDrag(velocity: pan.velocity(in: self).y)
-        default: break
-        }
-    }
-
-    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return true }
-        let velocity = pan.velocity(in: self)
-        guard abs(velocity.y) > abs(velocity.x), !drawer.camera.shooting else { return false }
-        if let region = drawer.dragRegion, pan.location(in: self).y > region { return false }
-        if drawer.showsGrid { return velocity.y > 0 && drawer.gridScrolled <= 1 }
-        return true
-    }
-
-    nonisolated func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                                       shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 }

@@ -39,7 +39,8 @@ release() {
       archive="$work/runner.tar.gz"
       curl -fsSL -o "$archive" "https://github.com/actions/runner/releases/download/$version/actions-runner-$arch-${version#v}.tar.gz"
       echo "$sum  $archive" | shasum -a 256 -c --quiet || { echo "The runner download doesn't match GitHub's SHA-256." >&2; exit 1; }
-      mkdir -p "$runner" && tar xzf "$archive" -C "$runner"
+      mkdir -p "$runner"
+      tar xzf "$archive" -C "$runner"
       echo "Installed GitHub's runner $version at $runner."
     fi
     if [[ ! -f "$runner/.runner" ]]; then
@@ -122,5 +123,10 @@ elif [[ "$pushed" != "$(git rev-parse "refs/tags/$tag")" ]]; then
 fi
 if git ls-remote -q --exit-code "$remote" "refs/tags/$tag" >/dev/null; then echo "Source for $tag is already public."
 else ./scripts/publish-source.sh "$tag"; fi
-npm --prefix site ci && npm --prefix site run build && python3 scripts/publish-site.py
+# The release is out by now, so a failure in the site mirror must say so as it stops, with the way to publish just that.
+trap 'echo "ship.sh: $tag is released and the update feed offers it, but the site mirror was not published. Fix it, then publish just the mirror: npm --prefix site ci && npm --prefix site run build && python3 scripts/publish-site.py (or run ship.sh again, which skips what already happened)." >&2' ERR
+npm --prefix site ci
+npm --prefix site run build
+python3 scripts/publish-site.py
+trap - ERR
 echo "Shipped $tag. Running copies of Side A show \"Update to ${tag#v}\" in the menu."

@@ -21,7 +21,7 @@ final class RemoteTranscription {
     @ObservationIgnored private let keychain: RemoteKeychain
     @ObservationIgnored private var key: String?
     @ObservationIgnored private var loaded = false
-    /// The key was removed: a call made with it ends.
+    /// The key was removed, or replaced by another from the phone or in Settings: a call made with it ends.
     @ObservationIgnored var removed: (@MainActor () -> Void)?
 
     init(keychain: RemoteKeychain) {
@@ -51,6 +51,7 @@ final class RemoteTranscription {
     func save(_ entered: String) {
         let trimmed = entered.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        let replaced = key != nil && key != trimmed
         do {
             try keychain.writeTranscriptionKey(trimmed)
             key = trimmed
@@ -59,8 +60,10 @@ final class RemoteTranscription {
             test = .idle
         } catch {
             self.error = error.localizedDescription
+            return shown()
         }
         shown()
+        if replaced { removed?() }
     }
 
     func remove() {

@@ -5,51 +5,59 @@ import UIKit
 import XCTest
 @testable import SideARemote
 
-@MainActor
-final class CallModelTests: XCTestCase {
-    /// Both ends of a call, recording what the call asked of them.
-    private final class FakeLine: CallTransport, CallHost {
-        nonisolated deinit {}
+/// Both ends of a call, recording what the call asked of them.
+private final class FakeLine: CallTransport, CallHost {
+    nonisolated deinit {}
 
-        let events: AsyncStream<CallTransportEvent>
-        let updates: AsyncStream<CallUpdate>
-        let heard: AsyncStream<CallTransportEvent>.Continuation
-        let told: AsyncStream<CallUpdate>.Continuation
-        var answers: [String] = []
-        var ends = 0
-        var hangUps = 0
-        var decisions: [Bool] = []
-        var sentTurns: [String?] = []
-        var muted = false
-        var speaker = false
+    let events: AsyncStream<CallTransportEvent>
+    let updates: AsyncStream<CallUpdate>
+    let heard: AsyncStream<CallTransportEvent>.Continuation
+    let told: AsyncStream<CallUpdate>.Continuation
+    var answers: [String] = []
+    var ends = 0
+    var hangUps = 0
+    var decisions: [Bool] = []
+    var sentTurns: [String?] = []
+    var muted = false
 
-        init() {
-            (events, heard) = AsyncStream.makeStream(of: CallTransportEvent.self)
-            (updates, told) = AsyncStream.makeStream(of: CallUpdate.self)
-        }
-
-        func start(exchange: @escaping @MainActor (String) async throws -> String) async throws { answers.append(try await exchange("offer")) }
-        func exchange(_ offer: String) async throws -> String { "answer to \(offer)" }
-        func setMuted(_ muted: Bool) { self.muted = muted }
-        func setSpeaker(_ on: Bool) { speaker = on }
-        func end() async {
-            ends += 1
-            heard.finish()
-            told.finish()
-        }
-        func sent(_ proposal: CallProposal, turn: String?) {
-            decisions.append(true)
-            sentTurns.append(turn)
-        }
-        func discarded(_ proposal: CallProposal) { decisions.append(false) }
-        var withdrawals: [String] = []
-        func withdrawn(_ proposal: CallProposal) { withdrawals.append(proposal.id) }
-        var takesRetry = true
-        func hangUp() async { hangUps += 1 }
-
-        var line: CallLine { CallLine(transport: self, host: self) }
+    init() {
+        (events, heard) = AsyncStream.makeStream(of: CallTransportEvent.self)
+        (updates, told) = AsyncStream.makeStream(of: CallUpdate.self)
     }
 
+    func start(exchange: @escaping @MainActor (String) async throws -> String) async throws { answers.append(try await exchange("offer")) }
+    func exchange(_ offer: String) async throws -> String { "answer to \(offer)" }
+    func setMuted(_ muted: Bool) { self.muted = muted }
+    func end() async {
+        ends += 1
+        heard.finish()
+        told.finish()
+    }
+    func sent(_ proposal: CallProposal, turn: String?) {
+        decisions.append(true)
+        sentTurns.append(turn)
+    }
+    func discarded(_ proposal: CallProposal) { decisions.append(false) }
+    var withdrawals: [String] = []
+    func withdrawn(_ proposal: CallProposal) { withdrawals.append(proposal.id) }
+    var takesRetry = true
+    /// A host that doesn't answer: its hang-up waits until `answerHangUp`.
+    var holdsHangUp = false
+    private var heldHangUp: CheckedContinuation<Void, Never>?
+    func hangUp() async {
+        hangUps += 1
+        if holdsHangUp { await withCheckedContinuation { heldHangUp = $0 } }
+    }
+    func answerHangUp() {
+        heldHangUp?.resume()
+        heldHangUp = nil
+    }
+
+    var line: CallLine { CallLine(transport: self, host: self) }
+}
+
+@MainActor
+final class CallModelTests: XCTestCase {
     private func until(_ what: String, within attempts: Int = 1000, _ condition: () -> Bool) async throws {
         for _ in 0..<attempts {
             if condition() { return }
@@ -65,6 +73,20 @@ final class CallModelTests: XCTestCase {
         fake.heard.yield(.connected)
         try await until("live") { call.state.isLive }
         return call
+    }
+
+    /// Hanging up at a Mac that can't be reached runs out its request's time; the call is over for the phone at once,
+    /// mic, dictation and Call button and all, and the lease ends it at the Mac.
+    func testEndingDoesNotWaitForTheHostToAnswer() async throws {
+        let fake = FakeLine()
+        fake.holdsHangUp = true
+        let call = try await live(fake)
+        call.end()
+        try await until("hung up at the host") { fake.hangUps == 1 }
+        try await until("over") { call.state.isOver }
+        XCTAssertEqual(call.state, .ended(.hungUp))
+        XCTAssertEqual(fake.ends, 1)
+        fake.answerHangUp()
     }
 
     // MARK: Transitions
@@ -210,7 +232,6 @@ final class CallModelTests: XCTestCase {
         let call = try await live(fake) { clock }
         var ended = 0
         call.onEnd = { _ in ended += 1 }
-        XCTAssertTrue(fake.speaker, "the transport hears the call's speaker choice before it starts")
         clock += 65
         XCTAssertEqual(call.elapsed(at: clock), 65)
         call.end()
@@ -667,6 +688,34 @@ final class CallModelTests: XCTestCase {
         XCTAssertEqual(call.state, .ended(.left))
         XCTAssertNil(calls.current)
         XCTAssertFalse(calls.showing)
+    }
+
+    /// Nothing can show a call whose Mac has left the app: it ends, and its screen closes rather than stay up blank.
+    func testUnpairingTheCallsMacEndsItAndClosesItsScreen() async throws {
+        let root = AppRoot(arguments: ["--demo", "--demo-macs", "2"])
+        let calls = Calls()
+        root.calls = calls
+        let fake = FakeLine()
+        calls.connect = { _, _ in { .success(fake.line) } }
+        let second = root.macs[1]
+        let call = try XCTUnwrap(calls.start("s", on: second))
+        try await until("answered") { !fake.answers.isEmpty }
+        root.forget(root.macs[0].macID)
+        XCTAssertTrue(calls.showing, "another Mac's going leaves the call alone")
+        root.forget(second.macID)
+        XCTAssertFalse(calls.showing)
+        try await until("ended") { call.state.isOver }
+        XCTAssertNil(calls.current)
+
+        let demo = AppRoot(arguments: ["--demo"])
+        demo.calls = calls
+        let again = FakeLine()
+        calls.connect = { _, _ in { .success(again.line) } }
+        let other = try XCTUnwrap(calls.start("s", on: demo.macs[0]))
+        try await until("answered again") { !again.answers.isEmpty }
+        demo.openDemo()
+        XCTAssertFalse(calls.showing)
+        try await until("ended by the demo") { other.state.isOver }
     }
 
     func testAnEndWithSomethingToSayWaitsForClose() async throws {

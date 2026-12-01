@@ -39,6 +39,24 @@ import Testing
     #expect(ProcessEnvironment.arguments(pid: getpid()).count == CommandLine.arguments.count)
 }
 
+@Test func anEmptyArgumentCostsTheEnvironmentNothing() {
+    // `claude ""`: argv ends in an empty string, so two NULs run together before the environment.
+    var procargs = Data([2, 0, 0, 0])
+    procargs.append(Data("/usr/local/bin/claude\0\0\0claude\0\0CLAUDE_CONFIG_DIR=/Users/you/.claude-work\0TERM=xterm\0\0".utf8))
+    #expect(ProcessEnvironment.arguments(procargs) == ["claude", ""])
+    #expect(ProcessEnvironment.parse(procargs) == ["CLAUDE_CONFIG_DIR": "/Users/you/.claude-work", "TERM": "xterm"])
+    #expect(ProcessEnvironment.claudeSlot(ProcessEnvironment.parse(procargs)) == ".claude-work")
+    // And one in the middle.
+    procargs = Data([3, 0, 0, 0])
+    procargs.append(Data("/usr/local/bin/claude\0\0\0claude\0\0--resume\0CLAUDE_CONFIG_DIR=/x/work\0\0".utf8))
+    #expect(ProcessEnvironment.arguments(procargs) == ["claude", "", "--resume"])
+    #expect(ProcessEnvironment.parse(procargs) == ["CLAUDE_CONFIG_DIR": "/x/work"])
+    // Cut short before argv ends: no environment rather than arguments read as one.
+    procargs = Data([3, 0, 0, 0])
+    procargs.append(Data("/usr/local/bin/claude\0\0claude\0".utf8))
+    #expect(ProcessEnvironment.parse(procargs).isEmpty)
+}
+
 @Test func originNamesTheScriptAShellOrInterpreterRuns() {
     #expect(ProcessEnvironment.origin(["/bin/bash", "/x/notes/releases-weekly.sh"]) == "releases-weekly.sh")
     #expect(ProcessEnvironment.origin(["/bin/sh", "-c", "FOO=1 /usr/local/bin/sweep.sh --all"]) == "sweep.sh")

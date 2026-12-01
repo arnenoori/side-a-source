@@ -3,33 +3,42 @@ import SwiftUI
 
 /// The row along a composer's foot: + and the model chip on the leading edge, the mic and the round button on the
 /// trailing one. A session's composer and New Session draw the same row, so the bar a session starts from is the bar it
-/// is answered with.
+/// is answered with. While a dictation runs, its controls take the row, each where the bar's own was: swapped at once, in
+/// the same update as the words going into the field, so the two rows are never seen together.
 struct ComposerBar<Leading: View, Trailing: View>: View {
+    var dictation: Dictation?
     @ViewBuilder var leading: Leading
     @ViewBuilder var trailing: Trailing
 
     var body: some View {
-        HStack(spacing: Space.xxs) {
-            leading
-            Spacer(minLength: 0)
-            trailing
+        let dictating = dictation?.isActive == true
+        ZStack {
+            if let dictation, dictating {
+                DictationControls(dictation: dictation)
+            } else {
+                HStack(spacing: Space.xxs) {
+                    leading
+                    Spacer(minLength: 0)
+                    trailing
+                        .keepsGlowShort()
+                }
+                // One row at every size: past this the model chip outgrew the card. The field above keeps the reader's size.
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            }
         }
+        .transaction(value: dictating) { $0.animation = nil }
         .padding(.horizontal, 2)
         .padding(.bottom, 2)
-        // One row at every size: past this the model chip outgrew the card. The field above keeps the reader's size.
-        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 }
 
-/// The round button at the composer's trailing edge: Send, Stop, Save, Start, or the bare mic of an empty field.
+/// The round button at the composer's trailing edge: Send, Stop, Save or Start.
 struct ComposerRound<Fill: ShapeStyle>: View {
     let symbol: String
     var size: CGFloat = 15
     var weight: Font.Weight = .semibold
     let foreground: AnyShapeStyle
     let fill: Fill
-    /// Off, the glyph stands alone; the circle stays, clear, so it fades in rather than appearing.
-    var filled = true
 
     var body: some View {
         Image(systemName: symbol)
@@ -38,7 +47,7 @@ struct ComposerRound<Fill: ShapeStyle>: View {
             .foregroundStyle(foreground)
             .frame(width: 36, height: 36)
             .background {
-                Circle().fill(fill).opacity(filled ? 1 : 0)
+                Circle().fill(fill)
             }
             // Glass renders what's on it vibrant; the send circle stays solid.
             .compositingGroup()
@@ -47,7 +56,7 @@ struct ComposerRound<Fill: ShapeStyle>: View {
     }
 }
 
-/// The mic beside the round button, for when that button is taken by something else.
+/// The mic beside the round button, whatever the field holds.
 struct ComposerMic: View {
     let dictation: Dictation
     @State private var microphone = Microphone.shared
@@ -101,11 +110,15 @@ struct ModelChipLabel: View {
     }
 }
 
+enum ComposerCard {
+    static let radius: CGFloat = 26
+}
+
 extension View {
     /// The glass a composer's field and bar sit on.
     func composerCard() -> some View {
         frame(minHeight: 48)
-            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 26, style: .continuous))
+            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: ComposerCard.radius, style: .continuous))
     }
 }
 

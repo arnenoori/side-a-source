@@ -382,6 +382,8 @@ final class TranscriptStore {
 
     var outgoing: [SessionKey: [Outgoing]] = [:]
     var unsent: [SessionKey: Unsent] = [:]
+    /// A queued message being edited in a session's composer, kept here so leaving the session doesn't end the edit.
+    var editing: [SessionKey: Editing] = [:]
     var drafts: [SessionKey: String] = [:] {
         didSet { if drafts != oldValue { onDraftsChanged?() } }
     }

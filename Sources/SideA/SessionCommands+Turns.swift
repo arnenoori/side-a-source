@@ -11,6 +11,7 @@ extension SessionCommands {
                 throw Failure(status: 404, code: .turnNotFound, message: "Side A has no changes for that turn.")
             }
             return TurnDiff(sessionID: target.key, turnID: turn, files: diff.files, running: diff.running)
+        case .unknown: throw .noSession
         }
     }
 
@@ -20,6 +21,7 @@ extension SessionCommands {
         case .claude: try await claudeCompact(live)
         case .codex:
             do throws(CodexTerminals.Failure) { try await store.remote.codex.compact(live) } catch { throw .codex(error) }
+        case .unknown: throw .noSession
         }
     }
 
@@ -32,6 +34,7 @@ extension SessionCommands {
         case .claude: try await claudeReview(live)
         case .codex:
             do throws(CodexTerminals.Failure) { try await store.remote.codex.review(live) } catch { throw .codex(error) }
+        case .unknown: throw .noSession
         }
     }
 

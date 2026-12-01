@@ -120,7 +120,7 @@ final class PairingRun {
                                 app: info.version, build: info.build, capabilities: info.capabilities)
         let keys = invitation.macID.flatMap(DeviceKeys.create(for:))
         if keys == nil { RemoteLog.error(.pairing, "pairing without device keys") }
-        let client = PairingClient(invitation: invitation, device: device, replaces: old?.deviceID,
+        let client = PairingClient(invitation: invitation, device: device, replaces: PairedMac.replacedDevice(invitation, current: old),
                                    confirmKey: keys?.confirm, unlockKey: keys?.unlock)
         RemoteLog.log(.pairing, "start \(invitation.addresses.joined(separator: ", "))"
                       + " replacing \(old == nil ? "none" : "a pairing")")

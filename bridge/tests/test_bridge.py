@@ -607,6 +607,43 @@ class BridgeTests(unittest.TestCase):
         with patch.object(island_hook,'managed_requirements',return_value=[{'auto_review':{'required_on_models':['gpt-6']}}]):
             self.assertTrue(island_hook.required_review('openai/gpt-6')); self.assertFalse(island_hook.required_review('gpt-5'))
 
+    def test_managed_requirements_are_read_without_tomllib_and_unreadable_ones_step_aside(self):
+        """macOS's own Python 3.9 has no tomllib: the requirements used to read as empty there, so a call the
+        administrator gave to Codex's reviewer could reach the island. Requirements that exist but can't be read now
+        count as giving every call to the reviewer; a missing file asks nothing."""
+        import base64
+        import plistlib
+        island_hook=self.hook()
+        requirements=self.root/'requirements.toml'; prefs=self.root/'Managed Preferences'; prefs.mkdir()
+        cases=[('allowed_approvals_reviewers = ["auto_review"]\n','gpt-5',True),
+               ('allowed_approvals_reviewers = [\n  "user", # people\n  \'auto_review\',\n]\n','gpt-5',False),
+               ('[auto_review]\nrequired_on_models = ["gpt-6"]\n','openai/gpt-6',True),
+               ('[auto_review]\nrequired_on_models = ["gpt-6"]\n','gpt-5',False),
+               ('auto_review.required_on_models = ["gpt-6"]\n','gpt-6',True),
+               ('[other]\nallowed_approvals_reviewers = ["auto_review"]\n','gpt-5',False),
+               ('allowed_sandbox_modes = [\n "read-only",\n]\n[auto_review] # tables\nenabled = true\nrequired_on_models = [] # none\n','gpt-5',False),
+               ('auto_review = { required_on_models = ["gpt-6"] }\n','gpt-6',True),
+               ('allowed_sandbox_modes = ["read-only"]\n','gpt-5',False),
+               ('allowed_approvals_reviewers = ["auto_review"\n','gpt-5',True),
+               ('allowed_approvals_reviewers = [ = ]\n','gpt-5',True),
+               ('allowed_approvals_reviewers = "user"\nallowed_approvals_reviewers = ["user"]\n','gpt-5',True),
+               ('allowed_approvals_reviewers = ["user"]\nnot toml at all [\n','gpt-5',True)]
+        modules=({},{'tomllib':None})
+        with patch.object(island_hook,'REQUIREMENTS',str(requirements)), patch.object(island_hook,'MANAGED_PREFERENCES',str(prefs)):
+            for text,model,required in cases:
+                for without in modules:
+                    with self.subTest(text=text,model=model,without_tomllib=bool(without)), patch.dict(sys.modules,without):
+                        requirements.write_text(text)
+                        self.assertEqual(island_hook.required_review(model),required)
+            requirements.unlink()
+            self.assertFalse(island_hook.required_review('gpt-5'))
+            for text,required in (('allowed_approvals_reviewers = [',True),('allowed_approvals_reviewers = ["user"]',False)):
+                with (prefs/'com.openai.codex.plist').open('wb') as stream:
+                    plistlib.dump({'requirements_toml_base64':base64.b64encode(text.encode()).decode()},stream)
+                for without in modules:
+                    with self.subTest(managed=text,without_tomllib=bool(without)), patch.dict(sys.modules,without):
+                        self.assertEqual(island_hook.required_review('gpt-5'),required)
+
     @unittest.skipUnless(importlib.util.find_spec('tomllib'),'tomllib is Python 3.11+; without it the island asks as before')
     def test_codex_apps_follow_their_own_reviewer(self):
         island_hook=self.hook()
@@ -698,6 +735,20 @@ class BridgeTests(unittest.TestCase):
         calls=iter([False,True])
         self.assertIsNone(island_hook.ask(str(sock),{'v':1},lambda: next(calls)))
         self.assertTrue(closed.wait(5))
+
+    def test_turning_the_island_on_keeps_a_model_saved_while_claude_versions_are_read(self):
+        """claude --version runs up to 5 s a binary; it ran between reading settings.json and writing the old copy
+        back, so a /model saved meanwhile was lost."""
+        home=self.root/'home'; (home/'.claude').mkdir(parents=True)
+        path=home/'.claude/settings.json'; path.write_text('{"theme": "dark"}\n')
+        def versions():
+            bridge.atomic_json(path,{**bridge.read_json(path),'model':'opus'})
+            return [(2,1,303)]
+        with patch.object(Path,'home',return_value=home), patch.object(bridge,'claude_versions',side_effect=versions):
+            bridge.set_island(self.root,'claude',True)
+        settings=bridge.read_json(path)
+        self.assertEqual((settings['model'],settings['theme']),('opus','dark'))
+        self.assertIn('PostModelSwitch',settings['hooks'])
 
     def test_claude_hooks_record_the_mode_a_model_switch_and_background_work_for_the_row(self):
         home=self.root/'home'; (home/'.claude').mkdir(parents=True)
@@ -928,6 +979,20 @@ export SIDE_A_PIN=studio; rm '%s'/studio; show
         pinned=str(bridge.profile_dir(root,a['id']))
         self.assertEqual(out,[pinned,'/profiles/default','/profiles/default','/profiles/default'])
 
+    def test_a_pin_is_replaced_whole_never_rewritten_in_place(self):
+        """A terminal reads its pin with $(<f) on every command: one caught mid-write read it empty, which selects
+        the Mac's own login."""
+        root=self.root/'Side A'; (root/'runtime').mkdir(parents=True)
+        a=account('Studio')
+        with patch.object(bridge,'read_secret',return_value=None), patch.object(bridge,'mac_email',return_value=''):
+            bridge.write_pins(root,{'accounts':[a]})
+            pin=bridge.pins_path(root)/'studio'; before=pin.stat().st_ino
+            pin.write_text('/stale\n')
+            bridge.write_pins(root,{'accounts':[a]})
+        self.assertEqual(pin.read_text(),str(bridge.profile_dir(root,a['id']))+'\n')
+        self.assertNotEqual(pin.stat().st_ino,before)
+        self.assertEqual(sorted(p.name for p in bridge.pins_path(root).iterdir()),['studio'])
+
     def test_paid_usage_reads_in_dollars_from_the_live_shape(self):
         # Shapes as the usage endpoint returned them: spend in minor units, extra_usage in cents.
         capped={'extra_usage':{'is_enabled':False,'monthly_limit':1000,'used_credits':0.0,'currency':'USD'},
@@ -1117,6 +1182,19 @@ export SIDE_A_PIN=studio; rm '%s'/studio; show
         try:
             time.sleep(0.2)
             self.assertEqual(bridge.process_environment(child.pid)[1].get('CLAUDE_SECURESTORAGE_CONFIG_DIR'),'/real dir')
+        finally:
+            child.kill(); child.wait()
+    def test_an_empty_argument_keeps_every_environment_variable(self):
+        """KERN_PROCARGS2 split on runs of NULs lost the empty argument of `claude ""`, and the first environment
+        variable was read as an argument in its place: the session counted as the wrong account."""
+        raw=(3).to_bytes(4,'little')+b'/usr/local/bin/claude\0\0\0\0'+b'claude\0\0--resume\0'+b'CLAUDE_CONFIG_DIR=/a\0SIDE_A_PIN=p\0\0executable_path=/x\0'
+        self.assertEqual(bridge.procargs(raw),('claude',{'CLAUDE_CONFIG_DIR':'/a','SIDE_A_PIN':'p','executable_path':'/x'}))
+        self.assertEqual(bridge.procargs((0).to_bytes(4,'little')+b'/bin/x\0\0HOME=/h\0'),('/bin/x',{'HOME':'/h'}))
+        self.assertIsNone(bridge.procargs((3).to_bytes(4,'little')+b'/bin/x\0\0a\0'))
+        child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(5)',''],env={'CLAUDE_CONFIG_DIR':'/a','CODEX_HOME':'/c'})
+        try:
+            env=bridge.process_environment(child.pid)[1]
+            self.assertEqual((env.get('CLAUDE_CONFIG_DIR'),env.get('CODEX_HOME')),('/a','/c'))
         finally:
             child.kill(); child.wait()
     def test_a_sessions_own_limit_error_names_the_full_account(self):

@@ -13,7 +13,8 @@ git archive "$tag" | tar -x -C "$work/mirror"
 python3 scripts/scan-public-source.py "$work/mirror"
 git -C "$work/mirror" add -A
 if git -C "$work/mirror" rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
-  echo "Source for $tag is already public." && exit 0
+  echo "Source for $tag is already public."
+  exit 0
 fi
 git -C "$work/mirror" -c user.name="Arne Noori" -c user.email="19876710+arnenoori@users.noreply.github.com" \
   commit -q --allow-empty -m "Side A ${tag#v}"

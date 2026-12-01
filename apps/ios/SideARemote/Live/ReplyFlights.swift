@@ -156,9 +156,10 @@ final class ReplyFlights {
     }
 
     /// It carries what it did and signs again, since a signature is good for its moment only.
-    func retry(item: String, text: String, turn: String, session: SessionKey) {
+    func retry(item: String, text: String, turn: String, session: SessionKey, source: ReplySource = .composer) {
         guard var flight = flights[item] else {
-            return reply(text, turn: turn, to: session, mode: model?.replyMode(session) ?? .auto, key: refused(item) ? nil : Self.retryKey(item))
+            return reply(text, turn: turn, to: session, mode: model?.replyMode(session) ?? .auto, photos: source.photos,
+                         key: refused(item) ? nil : Self.retryKey(item), seen: source.seen)
         }
         model?.tools.attachments.carry(from: flight.turn, to: turn)
         flight.turn = turn
@@ -337,12 +338,13 @@ final class ReplyFlights {
         track(state)
     }
 
+    /// Unpair: what waits to be retried goes, and with it everything queued for the Mac.
     func forgetFlights() {
         flights = [:]
         let previous = flightWrites
         flightWrites = Task { [outbox, mac] in
             await previous?.value
-            await outbox.removeFlights(for: mac.endpoint.macID)
+            await outbox.forget(mac: mac.endpoint.macID)
         }
     }
 

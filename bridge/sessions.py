@@ -162,7 +162,8 @@ def text_of(content):
     return "\n".join(part.get("text", "") for part in content or [] if isinstance(part, dict) and part.get("type") in ("text", "input_text", "output_text"))
 
 
-COMMAND = re.compile(r"<command-name>(.*?)</command-name>.*?(?:<command-args>(.*?)</command-args>)?", re.S)
+# <command-message> sits between the name and the arguments in what Claude Code logs.
+COMMAND = re.compile(r"<command-name>(.*?)</command-name>(?:.*?<command-args>(.*?)</command-args>)?", re.S)
 
 
 # A reply from Side A reaches Claude Code as hook feedback (a Stop follow-up, or the inbox): the user's words follow
@@ -915,7 +916,8 @@ def _index(root, seconds, paths=None):
                 session, offset, state = index_claude(db, path, offset, state)
             else:
                 session, offset, state = index_codex(db, path, offset, state, threads)
-        except OSError:
+        except (OSError, sqlite3.Error):
+            # The file or the index wasn't there to write (a locked or full database): tried again from the same place.
             db.rollback()
             continue
         except Exception:

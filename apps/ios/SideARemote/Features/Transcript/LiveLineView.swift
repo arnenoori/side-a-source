@@ -3,7 +3,7 @@ import SideARemoteShared
 import SwiftUI
 
 /// One quiet element for a running turn: what it does now, or the plan step it is on, and under it the step, the step count
-/// and the clock. Tapping it shows the steps, and the plan, above it.
+/// and the clock. Tapping it opens the plan and the steps over it; the line stays where it is and keeps the count and clock.
 struct LiveLineView: View {
     let line: LiveLine
     let started: Date?
@@ -16,10 +16,17 @@ struct LiveLineView: View {
     /// The step on screen, which a newer one replaces only once it has been readable for a moment.
     @State private var shown: LiveLine?
     @State private var shownAt = Date.distantPast
+    @State private var shownOpen = false
+    /// The step whose words last slid in: what a tap opened or closed changes in place.
+    @State private var slid: LiveLine?
 
     private static let dwell: TimeInterval = 0.8
 
-    private var current: LiveLine { shown ?? line }
+    /// Opened or closed and not yet shown: the line reads what the tap made of it straight away, so the step it named isn't
+    /// on screen twice, as a row and as the line, while the steps open.
+    private var tapped: Bool { shown != nil && shownOpen != expanded }
+    private var current: LiveLine { tapped ? line : shown ?? line }
+    private var lastSlid: LiveLine { slid ?? current }
     private var moving: Bool { current.tone == .working && frozenAt == nil }
     /// Large text gives the step a second line rather than cutting it to its verb.
     private var roomy: Bool { typeSize >= .xLarge }
@@ -32,7 +39,7 @@ struct LiveLineView: View {
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(accessibilityText)
                     .accessibilityValue(expanded ? "expanded" : "collapsed")
-                    .accessibilityHint(expanded ? "Hides the steps" : current.plan != nil ? "Shows the plan and the steps" : "Shows the steps")
+                    .accessibilityHint(expanded ? "Hides steps" : current.plan != nil ? "Shows the plan and steps" : "Shows steps")
             } else {
                 content
                     .accessibilityElement(children: .ignore)
@@ -40,8 +47,8 @@ struct LiveLineView: View {
             }
         }
         .accessibilityAddTraits(.updatesFrequently)
-        .animation(Motion.snappy(reduceMotion), value: current.key)
-        .animation(Motion.snappy(reduceMotion), value: current.headline)
+        .animation(Motion.snappy(reduceMotion), value: slid?.key)
+        .animation(Motion.snappy(reduceMotion), value: slid?.headline)
         .task(id: line) { await show(line) }
     }
 
@@ -56,13 +63,15 @@ struct LiveLineView: View {
                     Image(systemName: current.symbol)
                         .font(.subheadline)
                         .foregroundStyle(tint ?? AnyShapeStyle(.secondary))
-                        .contentTransition(.symbolEffect(.replace))
+                        // A tap's change shows at once, as the words beside it do.
+                        .contentTransition(current.key == lastSlid.key ? .symbolEffect(.replace) : .identity)
                 }
             }
             .frame(width: 22)
+            .transaction(value: expanded) { $0.animation = nil }
             VStack(alignment: .leading, spacing: 1) {
                 HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
-                    swapping(current.headline ?? current.key) {
+                    swapping(lastSlid.headline ?? lastSlid.key) {
                         Shimmer(active: moving && !reduceMotion) { headline }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -76,12 +85,15 @@ struct LiveLineView: View {
                 }
                 detail
             }
+            // In place, in the tap's own moment: carried by the steps' motion, the words were revealed a letter at a time as
+            // their room grew.
+            .transaction(value: expanded) { $0.animation = nil }
             if canExpand {
-                // Shut, it points on like any row; open, toward the steps it showed above it.
+                // Turns down toward the steps it opened, as a finished turn's line does.
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary)
-                    .rotationEffect(.degrees(expanded ? -90 : 0))
+                    .rotationEffect(.degrees(expanded ? 90 : 0))
             }
         }
         .padding(.vertical, Space.xxs)
@@ -89,14 +101,21 @@ struct LiveLineView: View {
         .contentShape(.rect)
     }
 
-    /// A new step slides in from below as the last one leaves; with Reduce Motion they cross-fade.
+    /// A new step slides in from below as the last one leaves; with Reduce Motion they cross-fade. The words pass over the
+    /// line's place, which the two of them take while they pass, rather than in it: laid out, sliding words moved the line's
+    /// baseline and stood it a row taller while they passed, and the page under it jumped.
     private func swapping(_ key: String, @ViewBuilder _ content: () -> some View) -> some View {
-        ZStack(alignment: .leading) {
-            content()
-                .id(key)
-                .transition(reduceMotion ? .opacity : .push(from: .bottom))
-        }
-        .clipped()
+        let words = content().contentTransition(.identity)
+        return ZStack(alignment: .leading) { words.id(key).transition(.opacity) }
+            .hidden()
+            .overlay(alignment: .leading) {
+                ZStack(alignment: .leading) {
+                    words
+                        .id(key)
+                        .transition(reduceMotion ? .opacity : .push(from: .bottom))
+                }
+            }
+            .clipped()
     }
 
     @ViewBuilder private var headline: some View {
@@ -118,21 +137,22 @@ struct LiveLineView: View {
             .foregroundStyle(current.tone == .failed ? AnyShapeStyle(Color.destructive) : AnyShapeStyle(.secondary))
         guard let target = current.target else { return verb }
         let object = Text(target).font(current.mono ? font.monospaced() : font).foregroundStyle(.secondary)
-        return Text("\(verb) \(object)")
+        // The space between takes the font too: in the body's, it stood the line taller than a verb alone.
+        return Text("\(verb) \(object)").font(font)
     }
 
     /// Under the lead: the step when the lead is the plan or a hold, then the step count and the clock. With large text the
     /// step takes a line of its own, so it isn't cut down to its verb.
     @ViewBuilder private var detail: some View {
         let lead = current.headline != nil
-        let steps = !expanded && current.steps > 0
+        let steps = current.steps > 0
         if lead && roomy {
-            swapping(current.key) { phrase(.footnote).lineLimit(2).truncationMode(.middle) }
+            swapping(lastSlid.key) { phrase(.footnote).lineLimit(2).truncationMode(.middle) }
             if steps || started != nil { meta(steps: steps) }
         } else if lead || steps || started != nil {
             HStack(spacing: 0) {
                 if lead {
-                    swapping(current.key) { phrase(.footnote).lineLimit(1).truncationMode(.middle) }
+                    swapping(lastSlid.key) { phrase(.footnote).lineLimit(1).truncationMode(.middle) }
                     if steps || started != nil { Text(" · ").fixedSize() }
                 }
                 meta(steps: steps)
@@ -192,13 +212,20 @@ struct LiveLineView: View {
     }
 
     private func show(_ next: LiveLine) async {
-        if let shown, shown.key != next.key || shown.headline != next.headline {
+        let tapped = self.tapped
+        let changed = shown?.key != next.key || shown?.headline != next.headline
+        // A step's own words wait until the last ones have been readable a moment; what a tap opened or closed reads at once.
+        if shown != nil, changed, !tapped {
             let wait = Self.dwell - Date.now.timeIntervalSince(shownAt)
             if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
             guard !Task.isCancelled else { return }
         }
-        if shown?.key != next.key || shown?.headline != next.headline { shownAt = .now }
+        if changed {
+            shownAt = .now
+            if !tapped { slid = next }
+        }
         shown = next
+        shownOpen = expanded
     }
 }
 

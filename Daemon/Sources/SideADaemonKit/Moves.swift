@@ -252,6 +252,7 @@ actor DaemonMoves {
 
     private func carry(_ plan: Plan, to peer: any MovePeer) async throws -> MoveState {
         let id = plan.offer.id, row = plan.row, agent = plan.agent
+        var stopped = false
         do {
             var entry = MoveJournal.Entry(id: id, role: .source, session: plan.conversation, agent: agent.rawValue, peer: peer.id, peerName: peer.name,
                                           step: .prepared, at: now(), folder: plan.cwd, name: plan.name)
@@ -269,12 +270,15 @@ actor DaemonMoves {
                 }
                 _ = await engine.tmux.end(plan.name)
                 guard await gone(row) else { throw MoveFailure.refused("It didn't quit, so it's still running here.") }
+                stopped = true
                 await engine.refresh(force: true)
             }
             try record { $0.advance(id, to: .held, at: now()) }
         } catch {
             note { $0.returned(id, at: now()) }
             _ = try? await peer.abort(id)
+            // Stopped for the move and the move went no further: it runs here again.
+            if stopped { await comeBack(id, plan: plan) }
             throw MoveFailure.refused(Self.sentence(error, peer: nil))
         }
         var login: MoveLogin?

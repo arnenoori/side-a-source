@@ -193,20 +193,26 @@ def codex_servers():
         return {}
 
 
+def named(holder, key):
+    """The name: settings pairs under `key`; any other shape (a list someone wrote by hand) is passed over."""
+    value = holder.get(key) if isinstance(holder, dict) else None
+    return value.items() if isinstance(value, dict) else ()
+
+
 def mcp_servers(root=None):
     home = Path.home()
     servers = []
     config = read_json(home / ".claude.json") or {}
-    for name, value in (config.get("mcpServers") or {}).items():
+    for name, value in named(config, "mcpServers"):
         servers.append(server(name, "user", value))
     projects = config.get("projects") if isinstance(config.get("projects"), dict) else {}
     for project, data in projects.items():
-        for name, value in ((data or {}).get("mcpServers") or {}).items() if isinstance(data, dict) else ():
+        for name, value in named(data, "mcpServers"):
             servers.append(server(name, "project", value, project))
     for project in session_projects(root):
-        for name, value in ((read_json(Path(project) / ".mcp.json") or {}).get("mcpServers") or {}).items():
+        for name, value in named(read_json(Path(project) / ".mcp.json"), "mcpServers"):
             servers.append(server(name, "project", value, project))
-    for name, value in codex_servers().items():
+    for name, value in named({"mcp_servers": codex_servers()}, "mcp_servers"):
         servers.append(server(name, "codex", value))
     return servers
 

@@ -121,7 +121,7 @@ the field.
 | | Stop, Interrupt and Send | as hosted Claude, when Codex shows the steer back in its prompt (not checked live); a Tab-queued one is left for its turn | nothing back: the rollout decides, as above |
 | | Tab (`queued`) | receipt left out until `read` or `unsent` | |
 | Unhosted Claude, hooks | note → PreToolUse/PostToolUse hook; follow-up → Stop waiter | `mail` empties; Stop waiter's answer | a note is read only at a tool boundary: none while Claude only writes text |
-| Unhosted Claude, own tab | typed into its terminal (idle only) | receipts as hosted | Ghostty tabs have no screen check |
+| Unhosted Claude, own tab | typed into its own tmux pane (idle only) | receipts as hosted | never a Ghostty tab: its prompt can't be seen |
 | Codex, shared app server | `turn/start` idle, `turn/steer` mid-turn, or `thread/queue/add` | receipt `typed`, by `clientUserMessageId` | |
 | | held | `turn/steer` answered `{turnId}`: the running turn holds it until its step ends | |
 | | read | `item/completed` `userMessage` with its `clientId`; out of Codex's queue, the text if the id is gone | |

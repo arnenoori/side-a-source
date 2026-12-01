@@ -355,3 +355,41 @@ private final class Box<Value>: @unchecked Sendable {
 private func code(_ response: HTTPResponse) -> String? {
     (try? JSONDecoder().decode(ErrorBody.self, from: response.body))?.error.code.rawValue
 }
+
+/// Setting the Mac's clock back put every start ahead of now, and the ledger dropped those: the hour's and the day's
+/// limits were gone. A date ahead of now counts as now, and a failed voice rests an hour from there, not from the future.
+@MainActor @Test func aClockSetBackKeepsTheLiveSampleLimits() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("livesample-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let ledger = CallSampleLedger(folder: folder)
+    let now = Date(timeIntervalSince1970: 2_000_000_000)
+    for _ in 0..<LiveCall.liveSamplesAnHour { ledger.started(at: now) }
+    ledger.ended("halo", failed: true, at: now)
+    let back = now.addingTimeInterval(-3 * 86_400)
+    #expect(ledger.refusal("pearl", at: back, retry: false) == .hour, "a clock set back three days")
+    #expect(CallSampleLedger(folder: folder).refusal("pearl", at: back, retry: false) == .hour, "and across a relaunch")
+    #expect(ledger.refusal("halo", at: back, retry: false) == .resting)
+    let later = back.addingTimeInterval(max(3_600, LiveCall.liveSampleCoolDown))
+    #expect(ledger.refusal("pearl", at: later, retry: false) == nil && ledger.refusal("halo", at: later, retry: false) == nil,
+            "an hour on from where the clock is now")
+}
+
+/// A ledger that can't be read started empty, giving back the hour's and the day's samples. It counts the hour it was
+/// found in as spent (fail closed) and is written afresh; no ledger at all is a fresh start.
+@MainActor @Test func anUnreadableLiveSampleLedgerCountsTheHourAsSpent() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("livesample-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let file = folder.appendingPathComponent("live-samples.json")
+    let now = Date(timeIntervalSince1970: 2_000_000_000)
+    #expect(CallSampleLedger(folder: folder).refusal("pearl", at: now, retry: false) == nil)
+    for damage in ["garbled", "unreadable"] {
+        try Data((damage == "garbled" ? "not a ledger" : "{\"starts\":[],\"failed\":{}}").utf8).write(to: file)
+        if damage == "unreadable" { try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path) }
+        let ledger = CallSampleLedger(folder: folder)
+        #expect(ledger.refusal("pearl", at: now, retry: false) == .hour, "\(damage)")
+        #expect(CallSampleLedger(folder: folder).refusal("pearl", at: now, retry: false) == .hour, "\(damage): written afresh, spent")
+        #expect(ledger.refusal("pearl", at: now.addingTimeInterval(3_600), retry: false) == nil, "\(damage): for the hour it was found in")
+        try FileManager.default.removeItem(at: file)
+    }
+}

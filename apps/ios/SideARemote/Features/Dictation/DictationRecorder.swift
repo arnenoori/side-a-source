@@ -2,7 +2,18 @@ import AVFoundation
 import SideARemoteShared
 import UIKit
 
-final class DictationRecorder {
+/// What a dictation records with: the phone's microphone, or in the demo and tests a voice of their own.
+protocol DictationMic: AnyObject {
+    var onInterrupted: () -> Void { get set }
+    var isRecording: Bool { get }
+    var time: TimeInterval { get }
+    /// 0 to 1, from about -50 dB to -5 dB.
+    var level: Float { get }
+    func start() throws -> URL
+    func stop()
+}
+
+final class DictationRecorder: DictationMic {
     /// Nonisolated for the iOS 26 abort in the README. A Dictation freed mid-recording would otherwise leave the mic on
     /// and other apps' audio ducked.
     nonisolated deinit {

@@ -113,6 +113,12 @@ public actor Paths {
         if monitorNetwork { Task { await self.watchNetwork() } }
     }
 
+    // Gone with its last client: its relay socket closes with it.
+    deinit {
+        rechecking?.cancel()
+        bridge?.close()
+    }
+
     private static let lock = NSLock()
     nonisolated(unsafe) private static var shared: [String: Paths] = [:]
 
@@ -291,7 +297,7 @@ public actor Paths {
         endpoint = endpoint.updated(with: endpoints)
     }
 
-    private func switchTo(_ path: Path) async {
+    func switchTo(_ path: Path) async {
         // A race that outlived `stop()` would otherwise bring the path, its recheck and the relay back.
         guard path != current, !stopped else { return }
         let moving = current != nil
@@ -307,7 +313,7 @@ public actor Paths {
         streak = [:]
         if case .direct = path { directMissed = false }
         rechecking?.cancel()
-        if path.isRelay { rechecking = Task { await self.recheckWhileRelayed() } } else { Task { await self.warmRelay() } }
+        if path.isRelay { rechecking = Self.recheck(self, every: timing.recheck) } else { Task { await self.warmRelay() } }
         for listener in listeners.values { listener(path) }
     }
 
@@ -462,21 +468,33 @@ public actor Paths {
         }
     }
 
-    private func recheckWhileRelayed() async {
-        while !Task.isCancelled {
-            try? await Task.sleep(for: .seconds(timing.recheck))
-            guard !Task.isCancelled, current == .relay else { return }
-            for case .direct(let url) in candidates {
-                let (reached, error) = await Self.reach(url, direct: direct, timing: timing)
-                if error == nil {
-                    let successes = (streak[url] ?? 0) + 1
-                    streak[url] = successes
-                    if successes >= timing.promoteAfter { return await switchTo(.direct(reached)) }
-                } else {
-                    streak[url] = 0
-                }
+    /// Weakly: paths nothing forgets, as pairing over the relay makes, stop with the last client that held them.
+    private static func recheck(_ paths: Paths, every seconds: TimeInterval) -> Task<Void, Never> {
+        Task { [weak paths] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(seconds))
+                guard !Task.isCancelled, let paths, await paths.recheckWhileRelayed() else { return }
             }
         }
+    }
+
+    /// One look at the direct addresses; false once there's nothing more to check.
+    private func recheckWhileRelayed() async -> Bool {
+        guard current == .relay else { return false }
+        for case .direct(let url) in candidates {
+            let (reached, error) = await Self.reach(url, direct: direct, timing: timing)
+            if error == nil {
+                let successes = (streak[url] ?? 0) + 1
+                streak[url] = successes
+                if successes >= timing.promoteAfter {
+                    await switchTo(.direct(reached))
+                    return false
+                }
+            } else {
+                streak[url] = 0
+            }
+        }
+        return true
     }
 
     private func watchNetwork() {

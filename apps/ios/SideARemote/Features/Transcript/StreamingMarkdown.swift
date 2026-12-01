@@ -32,6 +32,7 @@ struct StreamingMarkdown: View {
             }
             MarkdownView(String(visible.dropFirst(split)), sourceID: "\(sourceID)-tail", fading: fading(upTo: visible.count))
         }
+        .modifier(Growing())
         .background {
             if running {
                 TimelineView(.animation) { context in
@@ -73,4 +74,47 @@ private struct FrozenMarkdown: View, Equatable {
     let sourceID: String
 
     var body: some View { MarkdownView(text, sourceID: sourceID) }
+}
+
+/// Words that stream in grow their room over a moment rather than a line at a time: at the page's end the page went up by
+/// a line in one frame each time one began.
+private struct Growing: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var height: CGFloat?
+
+    func body(content: Content) -> some View {
+        GrowLayout(height: height) {
+            content.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { natural in
+                if let height, natural > height, !reduceMotion {
+                    withAnimation(.smooth(duration: 0.25)) { self.height = natural }
+                } else {
+                    height = natural
+                }
+            }
+        }
+        .clipped()
+    }
+}
+
+/// Lays its content out whole and shows `height` of it from the top, no more than all of it, frame by frame as `height`
+/// moves.
+private struct GrowLayout: Layout {
+    var height: CGFloat?
+
+    var animatableData: CGFloat {
+        get { height ?? 0 }
+        set { height = newValue }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let content = subviews.first else { return .zero }
+        let size = content.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return CGSize(width: proposal.width ?? size.width, height: height.map { min($0, size.height) } ?? size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let content = subviews.first else { return }
+        let size = content.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+        content.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: size.height))
+    }
 }

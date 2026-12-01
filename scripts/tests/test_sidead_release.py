@@ -27,6 +27,15 @@ if args[:2] == ["release", "list"]:
 '''
 
 
+FAKE_DOCKER = r'''#!/usr/bin/env python3
+"""Runs the container's `bash -c` script here, with /usr/ inside FAKE_ROOT and fake tools first on PATH."""
+import os, subprocess, sys
+args = sys.argv[1:]
+script = args[args.index("-c") + 1].replace("/usr/", os.environ["FAKE_ROOT"] + "/usr/")
+sys.exit(subprocess.run(["bash", "-c", script], env={**os.environ, "PATH": os.environ["FAKE_BIN"] + ":" + os.environ["PATH"]}).returncode)
+'''
+
+
 def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -133,6 +142,46 @@ class ShipSideadTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("up-to-date main", result.stderr)
         self.assertEqual(calls, [])
+
+    def test_the_changelog_needs_an_entry_for_this_version_or_unreleased_text(self):
+        """`grep "^## $version\\b\\|^## Unreleased"` matched any changelog with an Unreleased heading, empty or not."""
+        for changelog, ok in (("# Changelog\n\n## Unreleased\n\n## 0.5.67 — 2026-11-30\n\nA change.\n", False),
+                              (f"# Changelog\n\n## Unreleased\n\n## {VERSION}0 — 2026-11-30\n\nA change.\n", False),
+                              (f"# Changelog\n\n## Unreleased\n\n## {VERSION} — 2026-11-30\n\nsidead {VERSION}.\n", True),
+                              ("# Changelog\n\n## Unreleased\n\nA change.\n\n## 0.5.67\n", True)):
+            with self.subTest(changelog=changelog):
+                (self.repo / "CHANGELOG.md").write_text(changelog)
+                result, _ = self.ship()
+                self.assertEqual(result.returncode == 0, ok, result.stderr)
+                if not ok:
+                    self.assertIn(f"CHANGELOG.md has no entry for {VERSION}", result.stderr)
+
+    def test_a_package_missing_a_file_or_an_apt_update_that_fails_stops_the_check(self):
+        """`test -f a && test -f b` followed by more commands couldn't fail under set -e when `a` was missing, and
+        `apt-get update && apt-get install` went on past a failed update."""
+        base = Path(self.temporary.name)
+        tools, root = base / "fake-bin", base / "fake-root"
+        tools.mkdir()
+        for name, body in (("docker", FAKE_DOCKER), ("sidead", f"#!/bin/sh\necho 'sidead {VERSION}'\n"),
+                           ("dpkg", f"#!/bin/sh\necho 'Version: {VERSION}'\n"), ("tmux", "#!/bin/sh\necho 'tmux 3.4'\n")):
+            (tools / name).write_text(body)
+            (tools / name).chmod(0o755)
+        (self.repo / "scripts/linux-e2e.sh").write_text("#!/bin/sh\nexit 0\n")
+        (self.repo / "scripts/linux-e2e.sh").chmod(0o755)
+        files = ("usr/lib/systemd/user/sidead.service", "usr/share/side-a/bridge/hostos.py")
+        for missing, update in ((None, 0), (files[0], 0), (files[1], 0), (None, 1)):
+            with self.subTest(missing=missing, update=update):
+                shutil.rmtree(root, ignore_errors=True)
+                for name in files:
+                    if name != missing:
+                        (root / name).parent.mkdir(parents=True, exist_ok=True)
+                        (root / name).write_text("x")
+                (tools / "apt-get").write_text(f'#!/bin/sh\n[ "$1" = update ] && exit {update}\nexit 0\n')
+                (tools / "apt-get").chmod(0o755)
+                result = subprocess.run(["bash", "scripts/ship-sidead.sh", "--skip-build", "--out", str(self.out)], cwd=self.repo,
+                                        env={**self.env, "FAKE_ROOT": str(root), "FAKE_BIN": str(tools), "PATH": f"{tools}:{self.env['PATH']}"},
+                                        capture_output=True, text=True, check=False)
+                self.assertEqual(result.returncode == 0, missing is None and update == 0, result.stdout + result.stderr)
 
 
 class InstallScriptTests(unittest.TestCase):

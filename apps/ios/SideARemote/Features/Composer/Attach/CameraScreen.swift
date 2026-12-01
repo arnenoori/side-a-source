@@ -1,43 +1,46 @@
 import SwiftUI
 
-struct CameraViewfinder: View {
-    let drawer: AttachDrawer
-    let size: CGSize
+/// The camera over everything, up at once and black until the session's first frame: starting capture takes hundreds of
+/// milliseconds on a phone, so the session starts once the screen is showing and stops as it goes.
+struct CameraScreen: View {
+    let surface: AttachSurface
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var baseZoom: CGFloat = 1
     @State private var flashing = false
 
-    private var camera: CameraModel { drawer.camera }
-
     var body: some View {
-        let open = camera.shooting
-        let rect = open ? CGRect(origin: .zero, size: size) : drawer.tileRect
-        ZStack {
-            CameraSurface(camera: camera)
-                .frame(width: rect.width, height: rect.height)
-                .overlay {
-                    Color.white.opacity(flashing ? 0.9 : 0).allowsHitTesting(false)
+        GeometryReader { proxy in
+            ZStack {
+                Color.black.ignoresSafeArea()
+                if let camera = surface.camera {
+                    CameraSurface(camera: camera)
+                        .frame(width: proxy.size.width, height: min(proxy.size.width * 4 / 3, proxy.size.height))
+                        .overlay { Color.white.opacity(flashing ? 0.9 : 0).allowsHitTesting(false) }
+                        .clipShape(.rect(cornerRadius: 20, style: .continuous))
+                        .gesture(MagnifyGesture()
+                            .onChanged { camera.setZoom(baseZoom * $0.magnification) }
+                            .onEnded { _ in baseZoom = camera.zoom })
+                        .transition(.opacity)
+                    controls(camera)
+                } else {
+                    controls(nil)
                 }
-                .clipShape(.rect(cornerRadius: open ? 20 : 14, style: .continuous))
-                .gesture(MagnifyGesture()
-                    .onChanged { camera.setZoom(baseZoom * $0.magnification) }
-                    .onEnded { _ in baseZoom = camera.zoom })
-                .position(x: rect.midX, y: rect.midY)
-            controls
-                .opacity(open ? 1 : 0)
-                .allowsHitTesting(open)
+            }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: surface.camera == nil)
         }
-        .frame(width: size.width, height: size.height)
-        .animation(reduceMotion ? .easeOut(duration: 0.2) : .spring(duration: 0.42, bounce: 0.05), value: open)
-        .onChange(of: open) { baseZoom = 1 }
+        .environment(\.colorScheme, .dark)
+        .statusBarHidden()
+        .task { await surface.cameraAppeared() }
+        .onDisappear { surface.cameraGone() }
     }
 
-    private var controls: some View {
+    private func controls(_ camera: CameraModel?) -> some View {
         VStack {
             HStack {
-                glassButton("xmark", label: "Close camera") { drawer.closeCamera() }
+                glassButton("xmark", label: "Close camera") { surface.showsCamera = false }
+                    .keyboardShortcut(.cancelAction)
                 Spacer()
-                if camera.hasFlash && !camera.front {
+                if let camera, camera.hasFlash, !camera.front {
                     glassButton(camera.flash.symbol, label: "Flash, \(camera.flash.title)") { camera.cycleFlash() }
                 }
             }
@@ -45,18 +48,17 @@ struct CameraViewfinder: View {
             .padding(.top, 14)
             Spacer()
             ZStack {
-                shutter
+                shutter(camera)
                 HStack {
                     Spacer()
-                    if camera.canFlip {
+                    if let camera, camera.canFlip {
                         glassButton("arrow.triangle.2.circlepath.camera", label: "Switch camera") { camera.flip() }
                     }
                 }
                 .padding(.horizontal, 22)
             }
-            .padding(.bottom, max(drawer.window?.safeAreaInsets.bottom ?? 0, 0) + 18)
+            .padding(.bottom, 18)
         }
-        .frame(width: size.width, height: size.height)
     }
 
     private func glassButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
@@ -72,14 +74,14 @@ struct CameraViewfinder: View {
         .accessibilityLabel(label)
     }
 
-    private var shutter: some View {
+    private func shutter(_ camera: CameraModel?) -> some View {
         Button {
             withAnimation(.easeOut(duration: 0.08)) { flashing = true }
             Task {
                 try? await Task.sleep(for: .milliseconds(90))
                 withAnimation(.easeOut(duration: 0.2)) { flashing = false }
             }
-            drawer.shutter()
+            surface.shutter()
         } label: {
             Circle()
                 .fill(.white)
@@ -89,7 +91,7 @@ struct CameraViewfinder: View {
                 .shadow(color: .black.opacity(0.25), radius: 6)
         }
         .buttonStyle(ShutterStyle())
-        .disabled(camera.capturing || camera.interrupted)
+        .disabled(camera.map { $0.capturing || !$0.isLive } ?? true)
         .accessibilityLabel("Take photo")
     }
 }

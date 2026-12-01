@@ -77,7 +77,7 @@ extension RemoteRoutes {
         let ask: CallSamples.Ask = refused != nil ? .ifMade : retry ? .retry : .make
         return await onMainAsync(context) { _ in
             let controller = context.controller
-            switch await controller.callSetup.sample(voice, ask: ask, callOn: controller.calls.current != nil) {
+            switch await controller.callSetup.sample(voice, ask: ask, callOn: controller.calls.onCall) {
             case .success(let audio):
                 return HTTPResponse(status: 200, headers: HTTPHeaders([("Content-Type", CallSampleAudio.contentType(audio)),
                                                                             ("Cache-Control", "private, max-age=86400")]), body: audio)

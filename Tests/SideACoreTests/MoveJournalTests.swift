@@ -212,3 +212,26 @@ private struct Pair {
     let read = try JSONDecoder().decode(MoveJournal.self, from: old)["m2"]
     #expect(read?.step == .held && read?.ended == nil)
 }
+
+@Test func aSessionThatLeftComesBackFromWhereverItRunsNowButNotWhileAMoveOfItIsOpen() {
+    var journal = MoveJournal()
+    journal.begin(MoveJournal.Entry(id: "m1", role: .source, session: "s1", agent: "claude", peer: "mini", peerName: "Mac mini", step: .prepared, at: now))
+    for step in [MoveJournal.Step.held, .sent, .committing, .unknown] {
+        journal.advance("m1", to: step, at: now)
+        // Stopped here and not yet known to run there: this computer may start it again on the answer.
+        #expect(!journal.mayReceive("s1"), "\(step)")
+    }
+    journal.advance("m1", to: .away, at: now)
+    // It runs on the Mac mini, or wherever the Mac mini sent it on to: the computer offering it is the one it runs on.
+    #expect(journal.mayReceive("s1"))
+    let received = journal.receive(MoveJournal.Entry(id: "m2", role: .destination, session: "s1", agent: "claude", peer: "studio", peerName: "Mac Studio",
+                                                     step: .staging, at: now + 1))
+    #expect(received && !journal.mayReceive("s1"))
+    let staged = journal.staged("m2", folder: "/landed", name: "sa-app-1a2b", at: now + 1), verdict = journal.commit("m2", at: now + 1)
+    #expect(staged && verdict == .start)
+    journal.started("m2", at: now + 1)
+    #expect(journal.ownership(of: "s1") == .away(peer: "mini"))
+    journal.cameBack("s1", at: now + 1)
+    #expect(journal["m1"]?.step == .returned)
+    #expect(journal.ownership(of: "s1") == .here && journal.mayReceive("s1"))
+}

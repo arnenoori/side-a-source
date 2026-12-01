@@ -64,6 +64,12 @@ struct Reconciler {
         return true
     }
 
+    /// `undecodable(seq:)` taken back, when nothing has moved the sequence since: its repair failed, so the Mac is asked
+    /// for it again.
+    mutating func unskip(_ seq: Int) {
+        if state.seq == seq { state.seq = seq - 1 }
+    }
+
     /// A snapshot read over REST replaces everything, unless the stream is already further along in the same epoch.
     mutating func refreshed(_ snapshot: StateSnapshot) -> Bool {
         guard snapshot.epoch != state.epoch || snapshot.seq >= state.seq else { return false }

@@ -201,8 +201,9 @@ struct StepGroupRow: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .frame(width: 22)
-                // Running, it sits in a turn whose own line already says it is working.
-                Text(group.running ? LiveLine.steps(group.tools.count) : group.title)
+                // It sits in a turn whose own line says how long the turn took: a time for this run alone read as the two
+                // disagreeing.
+                Text(LiveLine.steps(group.tools.count))
                     .font(.subheadline.monospacedDigit())
                     .fontWeight(.medium)
                     .foregroundStyle(.secondary)

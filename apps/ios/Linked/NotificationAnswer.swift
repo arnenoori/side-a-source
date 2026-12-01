@@ -69,12 +69,7 @@ enum NotificationAnswer {
         // The push's turn is the finished turn's id, one of `ReplyMark.marks`. The flight keeps this body, so a held
         // reply goes again with the `seen` it was signed with.
         if mac.capabilities?.contains(.repliesSeen) == true { reply.seen = turnID }
-        // The Reply action unlocks the phone first, so the unlock key signs. A session the Mac wants Face ID for refuses
-        // it, and the app, which can ask, is where that reply goes.
-        var confirm: String?
-        if let subject = try? ConfirmMessage.subject(action: .reply, target: session, body: reply) {
-            confirm = await mac.sign(.unlock, purpose: .action, subject: subject)
-        }
+        let confirm = await signature(reply, to: session, mac: mac)
         let now = Date.now.timeIntervalSince1970
         let item = Outbox.Item.reply(session, reply, macID: macID, now: now, confirm: confirm)
         // If this process ends before the Mac answers, the flight lets the app settle it as one of its own.
@@ -120,6 +115,14 @@ enum NotificationAnswer {
         }
     }
 
+    /// The Reply action unlocks the phone first, so the unlock key signs, whatever the app's own lock (SECURITY.md: a
+    /// notification relies on iOS's unlock). A session the Mac wants Face ID for refuses it, and the app, which can ask,
+    /// is where that reply goes.
+    static func signature(_ reply: RemoteReply, to session: SessionKey, mac: PairedMac) async -> String? {
+        guard let subject = try? ConfirmMessage.subject(action: .reply, target: session, body: reply) else { return nil }
+        return await mac.sign(.unlock, purpose: .action, subject: subject, fromNotification: true)
+    }
+
     private static func settle(_ item: Outbox.Item, in outbox: Outbox) async {
         await outbox.remove(item.id)
         await outbox.setFlight(nil, item: item.id, mac: item.macID)
@@ -132,9 +135,16 @@ enum NotificationAnswer {
         }
         guard let mac = PairedMac.load(item.macID),
               let file = SharedStorage.database, let outbox = try? Outbox(file: file) else { return .noMac }
+        return await post(item, in: outbox, via: RemoteClient(endpoint: mac.endpoint, credentials: KeychainCredentials()), mac: mac.endpoint.name)
+    }
+
+    static func post(_ item: Outbox.Item, in outbox: Outbox, via client: RemoteClient, mac: String) async -> Result {
+        // An earlier answer still queued (Allow while the Mac was away) would go first and win.
+        guard await outbox.withdrawOtherAnswers(like: item, now: Date.now.timeIntervalSince1970) else {
+            return .failed("Your earlier answer is on its way to \(mac). Open to see which one it took.")
+        }
         // Unsaved, it can still go now; but if that fails too it is in no queue, and saying "queued" would be false.
         let saved = (try? await outbox.enqueue(item)) != nil
-        let client = RemoteClient(endpoint: mac.endpoint, credentials: KeychainCredentials())
         do {
             var request = try await client.request(item.method, item.path, body: item.body, idempotencyKey: item.id)
             if let confirm = item.confirm { request.setValue(confirm, forHTTPHeaderField: ConfirmSignature.header) }
@@ -145,7 +155,7 @@ enum NotificationAnswer {
             await outbox.remove(item.id)
             return failure.error.code == .alreadyResolved ? .answeredElsewhere : .failed(failure.error.message)
         } catch {
-            return saved ? .queued(mac: mac.endpoint.name) : .failed("Couldn't send it. Open Side A Remote to try again.")
+            return saved ? .queued(mac: mac) : .failed("Couldn't send it. Open Side A Remote to try again.")
         }
     }
 }
@@ -156,7 +166,7 @@ extension PushPayload {
     init?(userInfo: [AnyHashable: Any]) {
         guard let object = userInfo["p"], JSONSerialization.isValidJSONObject(object),
               let data = try? JSONSerialization.data(withJSONObject: object),
-              let payload = try? JSONDecoder().decode(PushPayload.self, from: data) else { return nil }
+              let payload = try? JSONDecoder.reader().decode(PushPayload.self, from: data) else { return nil }
         self = payload
     }
 }

@@ -484,3 +484,24 @@ private func sealedPush(_ call: StubRelay.Call, _ daemon: SideADaemon, _ deviceI
         throw error
     }
 }
+
+@Test func aRequestIsResolvedOnceWhenTwoPassesOverTheSessionsOverlap() async throws {
+    let rig = try ApprovalRig()
+    defer { rig.clean() }
+    try await withDaemon(services: ApprovalServices(approvals: rig.approvals)) { daemon, _ in
+        for connection in 1...20 {
+            let line = try JSONSerialization.data(withJSONObject: rig.message(pid: 5000 + connection, session: "sdk-\(connection)", headless: true))
+            await rig.approvals.received(UInt64(connection), line)
+        }
+        #expect(await rig.approvals.list().count == 20)
+        let added = await daemon.hub.seq
+        // Every request is past its hand-back time, and the session list is read again before one pass has finished.
+        let later = Date().addingTimeInterval(600)
+        async let first: Void = rig.approvals.sync([], now: later)
+        async let second: Void = rig.approvals.sync([], now: later)
+        async let third: Void = rig.approvals.sync([], now: later)
+        _ = await (first, second, third)
+        #expect(await rig.approvals.list().isEmpty)
+        #expect(await daemon.hub.seq == added + 20)
+    }
+}

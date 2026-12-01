@@ -259,6 +259,8 @@ actor Approvals {
         if titles.count > 256 { titles = titles.filter { key, _ in items.contains { $0.request.sessionID == key } } }
         let sessions = rows.map { IslandSession(pid: $0.pid, sessionID: $0.id, status: $0.status, since: Date(timeIntervalSince1970: ($0.since ?? 0) > 1e11 ? ($0.since ?? 0) / 1000 : ($0.since ?? 0))) }
         for item in items {
+            // Settled meanwhile: each `finish` awaits, and an answer or another pass may have come in then.
+            guard items.contains(where: { $0.id == item.id }) else { continue }
             if let at = item.handBackAt, at <= now {
                 socket?.reply(item.connection, IslandAnswer.terminal.line)
                 await finish(item, by: .handedBack, answer: nil, notify: false)

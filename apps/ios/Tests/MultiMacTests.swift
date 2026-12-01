@@ -1,3 +1,4 @@
+import os
 import SideAProtocol
 import SideARemoteKit
 import SideARemoteShared
@@ -67,6 +68,45 @@ final class MultiMacTests: XCTestCase {
         PairedMac.load("m1")?.forget()
         Revocations.cancel("m1")
         XCTAssertTrue(Revocations.pending().isEmpty)
+    }
+
+    /// Saving the new pairing drops a revocation still waiting for the Mac, so the new one names the device it replaces,
+    /// or the Mac lists this phone twice.
+    func testPairingAgainBeforeTheRevocationReplacesTheForgottenDevice() {
+        store([mac("m1", tailnet: nil), mac("m2", tailnet: nil)])
+        keychain.set(Data("t1".utf8), for: "token.m1")
+        PairedMac.load("m1")?.forget()
+        let again = PairingClient.Invitation(address: "100.64.0.1:47800", fp: "km1", macName: "MacBook Pro", macID: "m1", code: "ABCD2345")
+        XCTAssertEqual(PairedMac.replacedDevice(again, current: PairedMac.matching(again)), "dm1")
+        let current = PairingClient.Invitation(address: "100.64.0.2:47800", fp: "km2", macName: "Mac mini", macID: "m2", code: "ABCD2345")
+        XCTAssertEqual(PairedMac.replacedDevice(current, current: PairedMac.matching(current)), "dm2", "Pair Again replaces the pairing in use")
+        Revocations.cancel("m1")
+        XCTAssertNil(PairedMac.replacedDevice(again, current: nil), "revoked already: nothing to replace")
+    }
+
+    /// The app and its extensions read the pairings while another process writes them: a write replaces the item in place,
+    /// so a reader never finds no Macs between a delete and an add.
+    func testAKeychainWriteNeverLeavesTheItemMissing() async {
+        let shared = SharedKeychain(service: "test.multimac.\(UUID().uuidString)")
+        defer { shared.set(nil, for: "macs") }
+        shared.set(Data("a".utf8), for: "macs")
+        let done = OSAllocatedUnfairLock(initialState: false)
+        let reader = Task.detached {
+            var missing = 0
+            while !done.withLock({ $0 }) {
+                if shared.data("macs") == nil { missing += 1 }
+            }
+            return missing
+        }
+        for round in 0..<300 { shared.set(Data(round.isMultiple(of: 2) ? "b".utf8 : "a".utf8), for: "macs") }
+        done.withLock { $0 = true }
+        let missing = await reader.value
+        XCTAssertEqual(missing, 0)
+        XCTAssertEqual(shared.data("macs"), Data("a".utf8))
+        XCTAssertTrue(shared.set(nil, for: "macs"))
+        XCTAssertNil(shared.data("macs"))
+        XCTAssertTrue(shared.set(Data("c".utf8), for: "macs"), "added again once gone")
+        XCTAssertEqual(shared.data("macs"), Data("c".utf8))
     }
 
     func testDifferentTailnetsWarnOnlyWithoutTheRelay() {

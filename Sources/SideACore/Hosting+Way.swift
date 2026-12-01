@@ -27,6 +27,13 @@ extension Hosting {
         }
     }
 
+    /// The composer once photos alone went in: their quoted paths, or the chips Claude turns them into, and nothing typed.
+    /// Nil while it shows anything else. Not part of `owned`, which `way` also asks: an empty reply owns no leftover.
+    public static func onlyAttachments(_ agent: Agent, screen: String) -> String? {
+        guard case .text(let shown) = composer(agent, screen: screen), withoutAttachments(shown).trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+        return shown
+    }
+
     /// Claude Code's stash holds one draft, and a second Ctrl+S would put a new one in its place. While it holds one, the
     /// row just above the composer's box ends with "draft stashed", after any other status text (2.1.332). The notice
     /// stays until the draft comes back.

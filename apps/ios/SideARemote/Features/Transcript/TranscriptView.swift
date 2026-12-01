@@ -21,6 +21,12 @@ struct TranscriptView: View {
 
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var atBottom = true
+    @State private var hold = TranscriptHold()
+    @State private var endInView = true
+    @State private var following = false
+    @State private var dragging = false
+    /// Nothing scrolls the page, the reader or an animated scroll to a row or the end.
+    @State private var scrollIdle = true
     @State private var showsInfo = false
     @State private var choosingModel = false
     @State private var reviewingHandoff = false
@@ -34,6 +40,11 @@ struct TranscriptView: View {
     @State private var page: CGFloat = 600
     @State private var watching = false
     @State private var finishes = 0
+    /// Turns that ran on screen: their answer shows inside their row, under their line, where their newest words go as they end.
+    @State private var ranHere: Set<String> = []
+    /// Replies that streamed in on screen.
+    @State private var streamed: Set<Int> = []
+    @State private var joined = JoinedRows(atEnd: true)
 
     private var session: RemoteSession? { model.sessions.session(sessionID) }
     private var openRequests: [RemoteRequest] { session?.openRequests.compactMap(model.requests.request) ?? [] }
@@ -72,6 +83,10 @@ struct TranscriptView: View {
         let echoes = self.echoes
         let items = layout()
         let ended = items.endedTurns
+        let answers = items.answers.filter { ranHere.contains($0.key) }
+        let carried = Set(answers.values.map { echoes.id(of: $0) })
+        let rows = TranscriptLayout.rows(items, echoes: echoes)
+        let joining = joined.joining(rows.map(\.id))
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 if let session, let link = model.handoffs.link(for: session), link.resumed != true, (model.transcripts.earlier[sessionID] ?? 0) == 0,
@@ -79,10 +94,10 @@ struct TranscriptView: View {
                     HandoffHeader(session: session, link: link)
                         .padding(.bottom, Space.s)
                 }
-                ForEach(TranscriptLayout.rows(items, echoes: echoes)) { lazyRow in
+                ForEach(rows) { lazyRow in
                     VStack(alignment: .leading, spacing: 0) {
-                        ForEach(lazyRow.items.map { Shown(id: echoes.id(of: $0), item: $0) }) { shown in
-                            row(shown.item, ended: ended)
+                        ForEach(lazyRow.items.map { Shown(id: echoes.id(of: $0), item: $0) }.filter { !carried.contains($0.id) }) { shown in
+                            row(shown.item, ended: ended, answers: answers)
                                 // A sent message's bubble becomes the session's copy of it under the same id. The two look
                                 // alike, so an animation going on at the time would only cross-fade them.
                                 .transaction(value: shown.item.isSessionCopy) { $0.animation = nil }
@@ -98,12 +113,23 @@ struct TranscriptView: View {
                                 .transition(.opacity)
                         }
                     }
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(TranscriptHold.page)).minY } action: { [id = lazyRow.id] top in
+                        // Only under a still page: a scroll under way is going somewhere, and would stop where it was.
+                        guard let y = hold.row(id, at: top), scrollIdle else { return }
+                        withTransaction(\.disablesAnimations, true) { position.scrollTo(y: y) }
+                    }
+                    .onDisappear { [id = lazyRow.id] in _ = hold.row(id, at: nil) }
+                    // A new row comes in by its height, which the page follows frame by frame: put in whole, a turn's answer
+                    // moved the page by its height at once and the rows under it slid back down after.
+                    .modifier(Arriving(arrives: joining.contains(lazyRow.id), edge: .top))
+                    .transition(.asymmetric(insertion: .identity, removal: .unfold(from: .top)))
                 }
                 if let flag = session?.flag, flag.kind != .bloated, flag.kind != .unsent {
                     HealthCard(flag: flag, session: session, canNote: session?.abilities.contains(.note) == true) {
                         presenter.note = NoteTarget(session: sessionID)
                     }
                     .padding(.top, Space.m)
+                    .transition(.unfold(from: .top))
                 }
             }
             .padding(.horizontal, Space.m)
@@ -111,7 +137,11 @@ struct TranscriptView: View {
             // The slot over the composer brings its own margin.
             .padding(.bottom, dock == nil ? Space.xl : Space.s)
             .readableWidth()
-            .animation(.easeOut(duration: 0.2), value: items.last.map { echoes.id(of: $0) })
+            // As a turn ending moves its own rows, so that the turn ending and its answer coming in under it are one motion.
+            .animation(Motion.smooth(reduceMotion), value: items.last.map { echoes.id(of: $0) })
+            .allowsHitTesting(!following)
+            .coordinateSpace(.named(TranscriptHold.page))
+            .onChange(of: rows.map(\.id), initial: true) { _, ids in joined.saw(ids) }
         }
         .overlay {
             if model.link != nil, subagent == nil, items.isEmpty, model.transcripts.messages[sessionID] == nil {
@@ -131,16 +161,33 @@ struct TranscriptView: View {
         .defaultScrollAnchor(.bottom, for: .sizeChanges)
         // The bar under the title has its own material; the edge fade would dim the row below it as well.
         .scrollEdgeEffectHidden(usage != nil, for: .top)
+        // Under the composer down to the screen's edge, rows read sharp between the card and the edge.
+        .scrollEdgeEffectStyle(.hard, for: .bottom)
         .scrollDismissesKeyboard(.interactively)
         .simultaneousGesture(TapGesture().onEnded { SelectableText.clearSelection() })
-        .onScrollPhaseChange { _, phase in if phase == .interacting { scrolled = true } }
-        .onScrollGeometryChange(for: Bool.self) { geometry in
-            return geometry.contentOffset.y + geometry.contentInsets.top + geometry.containerSize.height >= geometry.contentSize.height - 40
-        } action: { _, isAtBottom in
+        .onScrollPhaseChange { _, phase in
+            if phase == .interacting {
+                scrolled = true
+                hold.readerScrolled()
+            }
+            dragging = phase == .interacting || phase == .decelerating
+            scrollIdle = phase == .idle
+        }
+        .onScrollGeometryChange(for: Bool.self, of: TranscriptHold.endInView) { _, inView in endInView = inView }
+        .onScrollGeometryChange(for: TranscriptHold.End.self, of: TranscriptHold.End.init) { old, new in
+            hold.latest = new
+            // Asked during a drag as well: a scroll is how the hold learns whether the reader left the end.
+            guard let y = hold.target(from: old, to: new), !dragging else { return }
+            // In step with the rows, frame by frame: animated, the scroll would run behind them.
+            withTransaction(\.disablesAnimations, true) { position.scrollTo(y: y) }
+        }
+        .onScrollGeometryChange(for: Bool.self, of: TranscriptHold.atEnd) { _, isAtBottom in
             atBottom = isAtBottom
             if isAtBottom { seenCount = items.count }
         }
-        .onChange(of: LiveTurn.liveID(items)) { was, _ in
+        .onChange(of: streamingSeq, initial: true) { _, seq in if let seq { streamed.insert(seq) } }
+        .onChange(of: LiveTurn.liveID(items), initial: true) { was, live in
+            if let live { ranHere.insert(live) }
             guard watching, scenePhase == .active, LiveTurn.finished(was: was, in: layout()) else { return }
             finishes += 1
         }
@@ -286,7 +333,7 @@ struct TranscriptView: View {
     }
 
     private func composer(count: Int) -> some View {
-        SessionComposer(sessionID: sessionID, focused: $composerFocused, showsFollow: !atBottom, follow: followBadge(count: count),
+        SessionComposer(sessionID: sessionID, focused: $composerFocused, showsFollow: !endInView && !hold.quiet && !following, follow: followBadge(count: count),
                         onFollow: { scrollToBottom(count: count) }, lastTitle: lastTitle, lastSession: lastSession, replaced: $replaced,
                         onNote: { presenter.note = NoteTarget(session: sessionID) }, choosingModel: $choosingModel) {
             Task { @MainActor in
@@ -336,19 +383,19 @@ struct TranscriptView: View {
         model.transcripts.messages[sessionID]?.last(where: { $0.role == .assistant })
     }
 
-    @ViewBuilder private func row(_ item: TranscriptItem, ended: Set<Int>) -> some View {
+    @ViewBuilder private func row(_ item: TranscriptItem, ended: Set<Int>, answers: [String: TranscriptItem]) -> some View {
         if case .turn(let fold) = item {
             let asked = dock?.asks == true
             let live = fold.live ? LiveTurnContext(hold: LiveLine.Hold.of(session, requests: openRequests, docked: asked), asked: asked,
                                                    plan: session?.plan, step: session?.step, agent: session?.agent ?? .claude) : nil
-            TurnFoldRow(fold: fold, expanded: unfolded.contains(fold.id), live: live) {
-                unfolded.formSymmetricDifference([fold.id])
+            TurnFoldRow(fold: fold, answer: answers[fold.id], expanded: unfolded.contains(fold.id), live: live) { above in
+                withAnimation(Motion.smooth(reduceMotion)) { hold.toggle(fold.id, in: &unfolded, above: above, endInView: endInView) }
             } step: { step in
                 // Its words so far are no reply yet: copying and forking wait for the turn's end.
                 self.step(step, ended: fold.live ? ended.union(fold.latestWords.map { [$0.seq] } ?? []) : ended)
             }
-            // A turn ending swaps its line for what it took in place; faded, the two layouts would sit on each other.
-            .transaction(value: fold.live) { $0.animation = nil }
+            // A turn ending is one motion with its answer coming in, whatever else changed with it.
+            .transaction(value: fold.live) { $0.animation = Motion.smooth(reduceMotion) }
         } else {
             step(item, ended: ended)
         }
@@ -394,16 +441,19 @@ struct TranscriptView: View {
                 UserBubble(sessionID: sessionID, message: message)
             }
         case .assistant(let message):
-            if message.seq == streamingSeq {
-                StreamingMarkdown(model.transcripts.text(message, in: sessionID) ?? "", sourceID: "m\(message.seq)",
-                                  startEmpty: (message.at ?? 0) > openedAt.timeIntervalSince1970)
-            } else {
-                VStack(alignment: .leading, spacing: Space.xs) {
+            let streaming = message.seq == streamingSeq
+            VStack(alignment: .leading, spacing: Space.xs) {
+                // Words that streamed in on screen keep the view they streamed in. Changed for another as newer words came or
+                // the turn ended, they were drawn over each other, or laid out again from one line and grown back.
+                if streaming || streamed.contains(message.seq) {
+                    StreamingMarkdown(model.transcripts.text(message, in: sessionID) ?? "", sourceID: "m\(message.seq)",
+                                      startEmpty: streaming && (message.at ?? 0) > openedAt.timeIntervalSince1970)
+                } else {
                     MarkdownView(model.transcripts.text(message, in: sessionID) ?? "", sourceID: "m\(message.seq)")
-                    CutMessageFooter(sessionID: sessionID, message: message)
-                    if latestReply?.seq == message.seq, !ended.contains(message.seq) {
-                        MessageActions(sessionID: sessionID, message: message)
-                    }
+                }
+                CutMessageFooter(sessionID: sessionID, message: message)
+                if latestReply?.seq == message.seq, !ended.contains(message.seq) {
+                    MessageActions(sessionID: sessionID, message: message)
                 }
             }
         case .tool(let tool):
@@ -492,7 +542,9 @@ struct TranscriptView: View {
     }
 
     private func scrollToBottom(count: Int) {
-        withAnimation(Motion.smooth(reduceMotion)) { position.scrollTo(edge: .bottom) }
+        // Until the page is there, a second tap where the button was lands on nothing, not on a row the scroll brought under it.
+        following = true
+        withAnimation(Motion.smooth(reduceMotion)) { position.scrollTo(edge: .bottom) } completion: { following = false }
         seenCount = count
     }
 

@@ -48,9 +48,25 @@ def held_file(root, account):
 
 
 def delete_item(service):
-    subprocess.run(["security", "delete-generic-password", "-a", common.keychain_user(), "-s", service],
-                   capture_output=True, timeout=15, check=False)
+    """Deletes a Keychain item, or refuses: a login left in place while it also goes elsewhere signs one computer out.
+    An item that isn't there (security's 44, errSecItemNotFound) is deleted already."""
+    try:
+        result = subprocess.run(["security", "delete-generic-password", "-a", common.keychain_user(), "-s", service],
+                                capture_output=True, timeout=15, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        result = None
+    finally:
+        common.read_secret.cache_clear()
+    if result is None or result.returncode not in (0, 44):
+        raise Refused("The Keychain didn't let Side A take the login out, so it stays on this computer.")
+
+
+def rescued(account, login):
+    """The backup when a renewal whose save failed left it there with a newer login than `login`: the only copy of
+    the unspent refresh token, which must not be deleted."""
     common.read_secret.cache_clear()
+    backup = common.read_secret(common.backup_service(account))
+    return backup if (backup or {}).get("rescued") and common.expiry_of(backup) > common.expiry_of(login) else None
 
 
 def write_private(path, value):
@@ -95,10 +111,20 @@ def hold(root, identifier):
         with common.selection_lock(root), common.claude_refresh_lock(Path(folder)):
             common.read_secret.cache_clear()
             login = common.owned_login(root, account, idle_ok=True)
+            backup = rescued(account, login)
+            if backup:
+                # The live refresh token leaves with the session, not the spent one in the slot.
+                login = {**login, "claudeAiOauth": backup["claudeAiOauth"]}
             common.write_secret(held_service(account), login)
-            delete_item(service)
-            # A backup would be put back into the empty slot by the next repair.
-            common.forget_backup(account)
+            try:
+                delete_item(service)
+                # A backup would be put back into the empty slot by the next repair.
+                delete_item(common.backup_service(account))
+            except Refused:
+                common.write_secret(service, login)
+                with contextlib.suppress(Refused):
+                    delete_item(held_service(account))
+                raise
     return {"provider": common.provider_of(account), "email": account.get("email", ""), "name": account["name"], "login": login}
 
 
@@ -130,7 +156,9 @@ def restore(root, identifier):
     if not login:
         return {"restored": False}
     store(root, account, login)
-    forget_held(root, account)
+    # Back in its slot, the login is restored; a held copy the Keychain kept is read by nothing.
+    with contextlib.suppress(Refused):
+        forget_held(root, account)
     return {"restored": True}
 
 
@@ -183,8 +211,12 @@ def remove(root, identifier):
             codex_file(root, account).unlink(missing_ok=True)
     elif common.home_slot(root, account) != "mac":
         # Never this computer's own login, whatever account the request names.
-        delete_item(common.home_service(root, account))
-        common.forget_backup(account)
+        service = common.home_service(root, account)
+        common.read_secret.cache_clear()
+        keep = rescued(account, common.read_secret(service))
+        delete_item(service)
+        if not keep:
+            delete_item(common.backup_service(account))
     return {"removed": True}
 
 

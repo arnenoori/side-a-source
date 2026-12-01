@@ -7,30 +7,39 @@ import UIKit
 final class RecentPhotos: NSObject, PHPhotoLibraryChangeObserver {
     nonisolated deinit {}
 
+    /// A fetch's answer, handed back from the thread that asked the library: PhotoKit's results may be read from any thread.
+    struct Listed: @unchecked Sendable {
+        let result: PHFetchResult<PHAsset>?
+        let assets: [PHAsset]
+    }
+
     private(set) var assets: [PHAsset] = []
     private(set) var access = PhotoAccess(PHPhotoLibrary.authorizationStatus(for: .readWrite))
 
     @ObservationIgnored private var result: PHFetchResult<PHAsset>?
     @ObservationIgnored private let caching = PHCachingImageManager()
     @ObservationIgnored private var observing = false
-    static let limit = 240
+    @ObservationIgnored let limit: Int
+    /// Runs off the main thread: a library of tens of thousands of photos takes its time to sort, and the strip must not wait on it.
+    @ObservationIgnored var lister: @Sendable (Int) -> Listed = RecentPhotos.newest
 
-    /// Called as the sheet opens. Lists what can be listed, and asks first if the system hasn't been asked.
-    /// `asking` is told when the system's question goes up and when it is answered. Choosing Limit Access in it raises
-    /// the system's own picker under the drawer's window, so the drawer steps aside for the whole question.
-    func open(asking: (Bool) -> Void = { _ in }) async {
+    init(limit: Int) {
+        self.limit = limit
+        super.init()
+    }
+
+    /// Lists what can be listed, and asks first if the system hasn't been asked.
+    func open() async {
         access = PhotoAccess(PHPhotoLibrary.authorizationStatus(for: .readWrite))
         if access.asksOnOpen {
-            asking(true)
             access = PhotoAccess(await PHPhotoLibrary.requestAuthorization(for: .readWrite))
-            asking(false)
         }
         guard access.canListRecents else { return }
         if !observing {
             observing = true
             PHPhotoLibrary.shared().register(self)
         }
-        reload()
+        await reload()
     }
 
     func close() {
@@ -41,18 +50,34 @@ final class RecentPhotos: NSObject, PHPhotoLibraryChangeObserver {
         caching.stopCachingImagesForAllAssets()
     }
 
-    private func reload() {
+    func reload() async {
+        let lister = lister
+        let limit = limit
+        let listed = await Task.detached(priority: .userInitiated) { lister(limit) }.value
+        result = listed.result
+        assets = listed.assets
+    }
+
+    /// Has the library make the strip's pictures before the strip asks for them.
+    func prewarm(pixels: CGFloat) {
+        let options = PHImageRequestOptions()
+        options.deliveryMode = .opportunistic
+        options.resizeMode = .fast
+        options.isNetworkAccessAllowed = false
+        caching.startCachingImages(for: assets, targetSize: CGSize(width: pixels, height: pixels), contentMode: .aspectFill, options: options)
+    }
+
+    nonisolated private static func newest(_ limit: Int) -> Listed {
         let options = PHFetchOptions()
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-        options.fetchLimit = Self.limit
+        options.fetchLimit = limit
         let fetched = PHAsset.fetchAssets(with: .image, options: options)
-        result = fetched
-        assets = fetched.objects(at: IndexSet(0..<fetched.count))
+        return Listed(result: fetched, assets: fetched.objects(at: IndexSet(0..<fetched.count)))
     }
 
     nonisolated func photoLibraryDidChange(_ change: PHChange) {
         Task { @MainActor in
-            if let result, change.changeDetails(for: result) != nil { reload() }
+            if let result, change.changeDetails(for: result) != nil { await reload() }
             access = PhotoAccess(PHPhotoLibrary.authorizationStatus(for: .readWrite))
         }
     }

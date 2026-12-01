@@ -84,6 +84,21 @@ final class ComposerAttachments {
         }
     }
 
+    /// A picture for a tile still waiting on its bytes; once they are prepared, the tile shows what will be sent.
+    func show(_ preview: UIImage, for id: UUID, in session: SessionKey) {
+        if let other = followed[id] { return other.show(preview, for: id, in: session) }
+        guard let index = pending[session]?.firstIndex(where: { $0.id == id }), pending[session]?[index].data.isEmpty == true else { return }
+        pending[session]?[index].preview = preview
+    }
+
+    nonisolated static func thumbnail(of data: Data) -> UIImage {
+        guard let image = UIImage(data: data) else { return UIImage() }
+        let longest = max(image.size.width, image.size.height)
+        guard longest > 400 else { return image }
+        let scale = 400 / longest
+        return image.preparingThumbnail(of: CGSize(width: image.size.width * scale, height: image.size.height * scale)) ?? image
+    }
+
     func fail(_ id: UUID, _ reason: String, in session: SessionKey) {
         if let other = followed.removeValue(forKey: id) { return other.fail(id, reason, in: session) }
         set(id, in: session, .failed(reason))
@@ -259,12 +274,12 @@ struct AttachmentTray: View {
             .resizable()
             .scaledToFill()
             .frame(width: 64, height: 64)
+            .background(Color(.tertiarySystemFill))
             .clipShape(.rect(cornerRadius: 14, style: .continuous))
             .overlay {
                 switch item.state {
                 case .uploading:
-                    RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.black.opacity(0.35))
-                    ProgressView().tint(.white)
+                    UploadingVeil()
                 case .failed where item.data.isEmpty && item.refetch == nil:
                     RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.black.opacity(0.5))
                     Image(systemName: "exclamationmark.triangle.fill").font(.headline).foregroundStyle(.white)
@@ -304,6 +319,23 @@ struct AttachmentTray: View {
         case .uploading: "Photo, uploading"
         case .ready: "Photo"
         case .failed(let reason): "Photo, not uploaded. \(reason)"
+        }
+    }
+}
+
+/// Most photos are up in a moment: the veil waits, so a quick upload doesn't flash a spinner over the picture.
+private struct UploadingVeil: View {
+    @State private var shown = false
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.black.opacity(0.35))
+            ProgressView().tint(.white)
+        }
+        .opacity(shown ? 1 : 0)
+        .task {
+            try? await Task.sleep(for: .milliseconds(300))
+            withAnimation(.easeOut(duration: 0.15)) { shown = true }
         }
     }
 }

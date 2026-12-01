@@ -12,12 +12,11 @@ enum CallTransportEvent: Hashable, Sendable {
 }
 
 /// The phone's end of the audio. It makes the offer, which `exchange` trades through the host for the answer, and
-/// owns the microphone and the speaker for the call's length.
+/// owns the microphone and plays the call for its length; where the sound goes is the system's route picker's.
 protocol CallTransport: AnyObject {
     var events: AsyncStream<CallTransportEvent> { get }
     func start(exchange: @escaping @MainActor (_ offer: String) async throws -> String) async throws
     func setMuted(_ muted: Bool)
-    func setSpeaker(_ on: Bool)
     func end() async
 }
 

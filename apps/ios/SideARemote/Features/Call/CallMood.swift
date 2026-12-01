@@ -59,9 +59,12 @@ struct CallOrbLook: Hashable {
     /// Moved by a voice, or by colour going round: thirty frames a second would look stepped beside captions that move
     /// at the screen's own rate. The calm moods drift slowly enough for thirty.
     var brisk: Bool
+    /// What Reduce Motion holds it at.
+    var rest = CallOrbRest()
 
     init(_ mood: CallMood, muted: Bool = false, waiting: Bool = false) {
         var form = CallOrbForm()
+        rest = CallOrbRest(mood)
         switch mood {
         case .connecting:
             form.size = 0.62; form.opacity = 0.75; form.life = 0.5; form.drain = 0.4; form.rim = 0.3; form.glow = 0.22; form.halo = 0.6
@@ -78,7 +81,8 @@ struct CallOrbLook: Hashable {
             form.life = 0.45; form.rim = 0.6; form.glow = 0.45; form.halo = 0.9; form.core = 0.35; form.warm = 1; form.beacon = 1
             form.youGain = 1
         case .reconnecting:
-            form.size = 0.72; form.opacity = 0.7; form.life = 0.3; form.drain = 0.7; form.rim = 0.25; form.glow = 0.14; form.halo = 0.6
+            // Keeping a little of its colour, and a light going round its rim, so it never looks like muted.
+            form.size = 0.72; form.opacity = 0.7; form.life = 0.3; form.drain = 0.55; form.rim = 0.25; form.glow = 0.14; form.halo = 0.6
             form.core = 0.35; form.flicker = 1
         case .ended:
             form.size = 0.5; form.opacity = 0.45; form.drain = 0.85; form.rim = 0.1; form.glow = 0.06; form.halo = 0.5; form.core = 0.2
@@ -87,7 +91,7 @@ struct CallOrbLook: Hashable {
         // Whatever it is doing, something on screen still waits for you: it stays amber until that is answered.
         if waiting, [.hearing, .thinking, .speaking].contains(mood) { form.warm = 1 }
         var brisk = [.hearing, .thinking, .speaking].contains(mood)
-        // Muted, it can't hear you: drained, dim and soft-edged, and deaf to the microphone.
+        // Muted, it can't hear you: drained, dim and still, its glass as crisp as ever, and deaf to the microphone.
         if muted, [.listening, .hearing, .needsYou].contains(mood) {
             form.drain = max(form.drain, 0.75)
             form.opacity = min(form.opacity, 0.8)
@@ -100,8 +104,8 @@ struct CallOrbLook: Hashable {
             form.core = min(form.core, 0.15)
             form.breath = 0
             form.pale = 0
-            form.soft = max(form.soft, 0.4)
             brisk = false
+            rest = CallOrbRest(time: 33)
         }
         self.form = form
         self.brisk = brisk
@@ -109,6 +113,33 @@ struct CallOrbLook: Hashable {
 
     /// Nothing left to move: the timeline can stop.
     var still: Bool { form.life == 0 && form.spin == 0 && form.forming == 0 && form.breath == 0 && form.beacon == 0 && form.flicker == 0 }
+}
+
+/// The moment and the levels a mood is held at under Reduce Motion: each mood a moment of its own, so no two hold the
+/// light inside in the same pose, and hearing you and speaking at a voice's middling level, so they show what they do.
+struct CallOrbRest: Hashable {
+    var time = CallOrbFrame.restingTime
+    var you = 0.0
+    var voice = 0.0
+
+    init(time: Double = CallOrbFrame.restingTime, you: Double = 0, voice: Double = 0) {
+        self.time = time
+        self.you = you
+        self.voice = voice
+    }
+
+    init(_ mood: CallMood) {
+        switch mood {
+        case .connecting: self.init(time: 5)
+        case .listening: self.init(time: 13)
+        case .hearing: self.init(time: 21, you: 0.5)
+        case .thinking: self.init(time: 13)
+        case .speaking: self.init(time: 29, voice: 0.5)
+        case .needsYou: self.init(time: 9)
+        case .reconnecting: self.init(time: 17)
+        case .ended: self.init(time: 25)
+        }
+    }
 }
 
 /// The orb's numbers, which go from one mood's to the next over a moment rather than jumping. Each is 0 to 1 unless it
@@ -156,6 +187,22 @@ struct CallOrbForm: Hashable {
         }
         var form = self
         for path in Self.parts { mix(path, into: &form) }
+        // Going grey, its light goes as quickly as its colour does (`CallOrbColor.mix`), and coming back it returns with
+        // it, so the way between is never a bright ball with its colour gone: a pale, washed-out beige.
+        let draining = other.drain - drain
+        if abs(draining) > 0.2 {
+            let eased = draining > 0 ? 1 - (1 - amount) * (1 - amount) : amount * amount
+            for path in [\CallOrbForm.core, \.glow, \.beacon] {
+                form[keyPath: path] = self[keyPath: path] * (1 - eased) + other[keyPath: path] * eased
+            }
+        }
+        // Its paleness goes first and comes back last: a ball still pale has a brighter edge for the light round it to
+        // start from, so with the next mood's stronger light on it the way between flared brighter than either end.
+        let paling = other.pale - pale
+        if abs(paling) > 0.2 {
+            let eased = paling < 0 ? 1 - (1 - amount) * (1 - amount) : amount * amount
+            form.pale = pale * (1 - eased) + other.pale * eased
+        }
         return form
     }
 

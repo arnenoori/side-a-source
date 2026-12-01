@@ -249,6 +249,7 @@ final class MacTools {
     /// The key is the caller's, made once per sheet, so a second tap on Start, or a resend while the Mac is out of reach,
     /// is a replay, not a second session.
     func start(_ start: StartHosted, key: String, waiting: @escaping () -> Void = {}) async throws -> HostedSession {
+        guard start.agent != .unknown else { throw ToolError.unknownAgent }
         #if DEBUG
         if isDemo, ProcessInfo.processInfo.arguments.contains("--demo-start") {
             let name = "sa-demo-\(key.prefix(4))"
@@ -301,7 +302,7 @@ final class MacTools {
 
     func otherAgent(for session: RemoteSession) -> AgentOptions? {
         guard can(.restartAgent), can(.hosted), session.cwd != nil, session.conversationID != nil, !session.headless else { return nil }
-        guard let options = agent(session.agent == .claude ? .codex : .claude), options.installed, options.signedIn == true,
+        guard let other = session.agent.other, let options = agent(other), options.installed, options.signedIn == true,
               !options.models.isEmpty else { return nil }
         return options
     }
@@ -708,6 +709,7 @@ final class MacTools {
         case ToolError.locked: "Unlock your \(ThisDevice.kind) to do this."
         case ToolError.pairAgain: "Pair this \(ThisDevice.kind) again to do this from it."
         case ToolError.oldMac: "Update Side A on \(fleet.your()) to open its files here."
+        case ToolError.unknownAgent: "Update Side A Remote to start this agent."
         default: (error as NSError).localizedDescription
         }
     }
@@ -731,4 +733,6 @@ enum ToolError: Error {
     case locked
     case pairAgain
     case oldMac
+    /// A newer Mac's agent this build doesn't know (`AgentProvider.unknown`): never sent back to be started.
+    case unknownAgent
 }

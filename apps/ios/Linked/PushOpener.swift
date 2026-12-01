@@ -29,7 +29,7 @@ enum PushOpener {
     /// A payload sealed for another device, category, request or Mac doesn't open.
     static func open(_ sealed: String, key: PushKey, deviceID: String, macID: String, category: PushCategory, collapseID: String) -> Opened {
         guard let data = try? PushEnvelope.open(sealed, with: key, category: category, collapseID: collapseID, deviceID: deviceID),
-              let payload = try? JSONDecoder().decode(PushPayload.self, from: data),
+              let payload = try? JSONDecoder.reader().decode(PushPayload.self, from: data),
               payload.mac == macID else { return .unreadable }
         return .opened(payload, data)
     }
@@ -82,7 +82,7 @@ enum PushOpener {
     }
 
     static func cached(_ id: String) -> PushPayload? {
-        PushCache.load(id).flatMap { try? JSONDecoder().decode(PushPayload.self, from: $0) }
+        PushCache.load(id).flatMap { try? JSONDecoder.reader().decode(PushPayload.self, from: $0) }
     }
 
     /// The payload a notification action may act on: the one this phone opened from a sealed push, never the
@@ -93,7 +93,7 @@ enum PushOpener {
         let info = request.content.userInfo
         #if DEBUG
         if let p = info["p"] as? [String: Any], p["mac"] as? String == demoMac,
-           let data = try? JSONSerialization.data(withJSONObject: p) { return try? JSONDecoder().decode(PushPayload.self, from: data) }
+           let data = try? JSONSerialization.data(withJSONObject: p) { return try? JSONDecoder.reader().decode(PushPayload.self, from: data) }
         #endif
         // A paired Mac's, or the review demo's own request ("demo"): only this app and its Service Extension write the
         // cache, and a sealed push opens only with its own Mac's id, never the demo's.

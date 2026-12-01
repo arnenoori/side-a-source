@@ -17,6 +17,6 @@ extension RemoteClient {
         var request = try await request("POST", "/v1/standby/\(conversationID)/copy", idempotencyKey: idempotencyKey)
         request.setValue(confirm, forHTTPHeaderField: ConfirmSignature.header)
         request.timeoutInterval = Self.copyWaits
-        return try JSONDecoder().decode(MoveState.self, from: try await send(request).0)
+        return try JSONDecoder.reader().decode(MoveState.self, from: try await send(request).0)
     }
 }

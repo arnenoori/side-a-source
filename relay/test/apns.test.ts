@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { providerToken } from '../src/apns';
-import { FakeApns, alert, nth, call, paired, phoneCall, signed, type Mac, type Phone } from './helpers';
+import { FakeApns, alert, nth, call, newMac, newPhone, paired, phoneCall, putDevice, register, signed, type Mac, type Phone } from './helpers';
 import { env } from 'cloudflare:test';
 
 afterEach(() => vi.restoreAllMocks());
@@ -54,6 +54,21 @@ describe('APNs responses', () => {
     apns.clear();
     await send(mac, phone);
     expect(apns.last(phone.apnsToken)!.host).toBe('api.sandbox.push.apple.com');
+  });
+
+  it('lets a phone whose stated environment was wrong verify the challenge that reached it in the other one', async () => {
+    const apns = new FakeApns();
+    const mac = await newMac();
+    await register(mac);
+    const phone = newPhone(mac);
+    apns.answer(phone.apnsToken, { status: 400, reason: 'BadDeviceToken' });
+    expect((await putDevice(mac, phone)).status).toBe(201);
+    expect(apns.to(phone.apnsToken).map(push => push.host)).toEqual(['api.push.apple.com', 'api.sandbox.push.apple.com']);
+    const challenge = apns.last(phone.apnsToken)?.body.verify.challenge;
+    expect((await phoneCall(phone, 'POST', '/v1/device/verify', { challenge })).status).toBe(204);
+    apns.clear();
+    expect((await send(mac, phone)).result).toBe('ok');
+    expect(apns.last(phone.apnsToken)?.host).toBe('api.sandbox.push.apple.com');
   });
 
   it('re-mints the provider token once on 403', async () => {

@@ -34,6 +34,12 @@ struct PairedMac: Codable, Hashable {
         invitation.macID.flatMap { load($0, keychain: keychain) }
     }
 
+    /// The device a pairing from `invitation` takes the place of on the Mac: the pairing in use, or one forgotten while
+    /// the Mac was away, whose revocation saving the new pairing drops (`Revocations.cancel`).
+    static func replacedDevice(_ invitation: PairingClient.Invitation, current: PairedMac?, keychain: SharedKeychain = .shared) -> String? {
+        current?.deviceID ?? Revocations.pending(keychain).first { $0.mac.endpoint.macID == invitation.macID }?.mac.deviceID
+    }
+
     static func identityWarning(_ invitation: PairingClient.Invitation, keychain: SharedKeychain = .shared) -> String? {
         let macs = all(keychain)
         if let same = macs.first(where: { $0.endpoint.macID == invitation.macID }) {

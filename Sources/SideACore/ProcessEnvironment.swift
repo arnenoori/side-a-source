@@ -23,10 +23,25 @@ public enum ProcessEnvironment {
     }
 
     public static func arguments(_ procargs: Data) -> [String] {
-        guard procargs.count > 4 else { return [] }
+        (layout(procargs)?.argv ?? []).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    /// KERN_PROCARGS2's argv, as many of its `argc` as are there, and what follows it. An argument may be empty, so argv
+    /// is read one NUL at a time: splitting on runs of NULs would take an environment entry for the missing argument.
+    private static func layout(_ procargs: Data) -> (argc: Int, argv: [Data], rest: Data)? {
+        guard procargs.count > 4 else { return nil }
         let argc = Int(procargs.prefix(4).withUnsafeBytes { $0.loadUnaligned(as: Int32.self) })
-        guard argc >= 0 else { return [] }
-        return procargs.dropFirst(4).split(separator: 0).dropFirst().prefix(argc).map { String(decoding: $0, as: UTF8.self) }
+        let body = procargs.dropFirst(4)
+        guard argc >= 0, let path = body.firstIndex(of: 0) else { return nil }
+        // The executable path ends in NULs that pad it; argv starts at the first byte after them.
+        var cursor = body[path...].firstIndex { $0 != 0 } ?? body.endIndex
+        var argv: [Data] = []
+        while argv.count < argc, cursor < body.endIndex {
+            let end = body[cursor...].firstIndex(of: 0) ?? body.endIndex
+            argv.append(Data(body[cursor..<end]))
+            cursor = end < body.endIndex ? body.index(after: end) : end
+        }
+        return (argc, argv, Data(body[cursor...]))
     }
 
     /// What a process runs, by name: the script a shell or interpreter runs, else the program.
@@ -49,12 +64,9 @@ public enum ProcessEnvironment {
 
     /// KERN_PROCARGS2: argc, the executable path, padding, argv, then the environment, all NUL-separated.
     public static func parse(_ procargs: Data) -> [String: String] {
-        guard procargs.count > 4 else { return [:] }
-        let argc = Int(procargs.prefix(4).withUnsafeBytes { $0.loadUnaligned(as: Int32.self) })
-        let parts = procargs.dropFirst(4).split(separator: 0)
-        guard argc >= 0, parts.count > argc + 1 else { return [:] }
+        guard let layout = layout(procargs), layout.argv.count == layout.argc else { return [:] }
         var environment: [String: String] = [:]
-        for entry in parts.dropFirst(argc + 1) {
+        for entry in layout.rest.split(separator: 0) {
             let text = String(decoding: entry, as: UTF8.self)
             guard let equals = text.firstIndex(of: "=") else { continue }
             environment[String(text[..<equals])] = String(text[text.index(after: equals)...])

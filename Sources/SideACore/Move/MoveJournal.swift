@@ -303,6 +303,24 @@ public struct MoveJournal: Codable, Equatable, Sendable {
         return .here
     }
 
+    /// Whether a move of `session` offered by another computer may be taken in: it is here, or it left from here and is
+    /// away, on the computer it went to or on one it went on to from there. Every move is a hand-over, so the computer
+    /// offering it is the one it runs on. Leaving, unknown or arriving, a move of it is still open here, and taking another
+    /// in could start it twice. The caller still refuses one that runs here.
+    public func mayReceive(_ session: String) -> Bool {
+        switch ownership(of: session) {
+        case .here, .away: true
+        case .leaving, .arriving, .unknown: false
+        }
+    }
+
+    /// A move of `session` started it here: wherever this computer last saw it go, it is back.
+    public mutating func cameBack(_ session: String, at: Double) {
+        for entry in entries.values where entry.session == session && entry.role == .source && entry.step == .away {
+            advance(entry.id, to: .returned, at: at)
+        }
+    }
+
     /// The entry that says where `session` is, when it is not simply here.
     public func open(for session: String) -> Entry? {
         entries.values.filter { $0.session == session && ![.prepared, .live, .gone, .returned, .discarded].contains($0.step) }
