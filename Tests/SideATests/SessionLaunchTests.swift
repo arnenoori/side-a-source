@@ -4,7 +4,7 @@ import SideAProtocol
 import Testing
 
 private func live(_ pid: Int, hosted: String?, id: String?) -> LiveSession {
-    var session = LiveSession(pid: pid, sessionID: id, name: nil, title: nil, cost: nil, cwd: "/r/app", status: "busy", waitingFor: nil, since: nil)
+    var session = LiveSession(pid: pid, sessionID: id, name: nil, title: nil, cost: nil, cwd: "/r/app", status: .busy, waitingFor: nil, since: nil)
     session.hosted = hosted
     return session
 }

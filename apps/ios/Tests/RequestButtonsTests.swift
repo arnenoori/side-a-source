@@ -1,4 +1,6 @@
+import CoreText
 import SideAProtocol
+import UIKit
 import XCTest
 @testable import SideARemote
 
@@ -171,5 +173,36 @@ final class RequestButtonsTests: XCTestCase {
 
         let long = NSAttributedString(string: String(repeating: "a-", count: 20), attributes: [.inlineCode: true])
         XCTAssertFalse(InlineCodeBreaks.joins(long, at: 10))
+    }
+
+    /// A card's command breaks only between its words, as the transcript keeps inline code whole: `--filter` isn't cut
+    /// after its dashes. Nothing shows that isn't in the command, and a word too long for a line still breaks.
+    func testACardsCommandBreaksOnlyBetweenItsWords() {
+        let command = "swift test --filter SyncEngineTests"
+        let font = UIFont.monospacedSystemFont(ofSize: 17, weight: .regular)
+        let width = ("swift test --fil" as NSString).size(withAttributes: [.font: font]).width + 0.5
+        func lines(_ text: String) -> [String] {
+            let typesetter = CTTypesetterCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
+            let utf16 = text as NSString
+            var lines: [String] = []
+            var start = 0
+            while start < utf16.length {
+                let count = CTTypesetterSuggestLineBreak(typesetter, start, Double(width))
+                lines.append(utf16.substring(with: NSRange(location: start, length: count))
+                    .replacingOccurrences(of: "\u{2060}", with: "").trimmingCharacters(in: .whitespaces))
+                start += count
+            }
+            return lines
+        }
+        XCTAssertEqual(lines(command), ["swift test --", "filter", "SyncEngineTests"], "where it broke before")
+        let unbroken = RequestPayload.unbroken(command)
+        XCTAssertEqual(lines(unbroken), ["swift test", "--filter", "SyncEngineTests"])
+        XCTAssertEqual(unbroken.replacingOccurrences(of: "\u{2060}", with: ""), command)
+        XCTAssertEqual(RequestPayload.unbroken("rm -rf ./build\nls"), "rm -\u{2060}rf .\u{2060}/\u{2060}build\nls", "a line break stays one")
+        // Too long for a line, a word breaks where the line ends, with nothing added that shows.
+        let long = String(repeating: "a-", count: 20)
+        let broken = RequestPayload.unbroken(long, longest: 32)
+        XCTAssertTrue(broken.contains("\u{200B}"))
+        XCTAssertEqual(broken.replacingOccurrences(of: "\u{200B}", with: ""), long)
     }
 }

@@ -57,9 +57,10 @@ final class ReplyFlights {
     }
 
     /// `seen`: the turn the words were meant for, when it isn't the one this phone sees now (a call's proposal).
-    /// `ceiling`: `.unlock` when nobody tapped Send (`ReplyFlight.ceiling`).
+    /// `ceiling`: `.unlock` when nobody tapped Send (`ReplyFlight.ceiling`). `call`: the call proposal they are, sent under
+    /// the call's hands-free grant.
     func reply(_ text: String, turn: String, to session: SessionKey, mode: ReplyMode, submit: ReplySubmit? = nil, photos: Photos = .fromTray,
-               key: String? = nil, promotes: String? = nil, seen given: String? = nil, ceiling: ConfirmLevel? = nil) {
+               key: String? = nil, promotes: String? = nil, seen given: String? = nil, ceiling: ConfirmLevel? = nil, call: CallReply? = nil) {
         // An unsent reply's photos ride only on its own words sent again (never its key: the Mac answers a reused key
         // without typing). Under another message they'd go where nobody put them, so they return to the tray instead.
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -85,6 +86,8 @@ final class ReplyFlights {
         var body = RemoteReply(text: text, mode: mode, attachments: attachments, turnID: state.finished[session]?.turnID, submit: submit)
         body.seen = seen(session, given)
         body.promotes = promotes
+        // An older Mac would refuse the signature over a field it doesn't decode.
+        body.call = state.macCan(.callHandsFree) ? call : nil
         fly(body, turn: turn, session: session, key: key, ceiling: ceiling)
     }
 
@@ -94,8 +97,10 @@ final class ReplyFlights {
     }
 
 
+    /// A reply naming a call proposal is signed as the call's grant lets it be; the Mac decides whether the grant covers it.
     func signingLevel(_ body: RemoteReply, session: SessionKey, asked: ConfirmLevel?) -> ConfirmLevel? {
-        asked ?? (state.macCan(.confirmActions) ? ConfirmPolicy.reply(body, sessionMode: state.sessions[session]?.settings?.mode) : nil)
+        asked ?? (state.macCan(.confirmActions)
+            ? ConfirmPolicy.reply(body, sessionMode: state.sessions[session]?.settings?.mode, granted: body.call != nil) : nil)
     }
 
     /// `signature` would ask for Face ID to sign this now.

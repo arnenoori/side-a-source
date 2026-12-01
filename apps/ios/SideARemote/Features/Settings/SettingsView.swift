@@ -33,7 +33,6 @@ struct SettingsView: View {
                     PrefToggle("Limit warnings", .limits, mac: mac.macID) { mac.link?.reportPush() }
                     NavigationLink("More", value: SettingsPage.mac(mac.macID))
                 }
-                .tint(.green)
             }
             Section("Appearance") {
                 Picker("Theme", selection: $theme) {
@@ -62,7 +61,6 @@ struct SettingsView: View {
             Section("Security") {
                 Toggle("Require \(Biometry.current.name)", isOn: $requireFaceID)
             }
-            .tint(.green)
             Section("Terminal") {
                 Stepper(value: $fontSize, in: 10...18) {
                     LabeledContent("Font size") { Text("\(fontSize) pt").monospacedDigit() }
@@ -97,14 +95,7 @@ struct SettingsView: View {
             switch page {
             case .privacy: PrivacyView()
             case .acknowledgements: AcknowledgementsView()
-            case .mac(let id), .name(let id), .test(let id):
-                if let mac = root.model(for: id) {
-                    switch page {
-                    case .name: MacNameView(mac: mac.mac, macID: id)
-                    case .test: if let link = mac.link { TestConnectionView(link: link) } else { TestConnectionView(demo: mac.mac.name) }
-                    default: MacDetailView(model: mac)
-                    }
-                }
+            case .mac, .name, .test: MacPage(page: page)
             }
         }
         .fullScreenCover(isPresented: $pairing) { ScannerScreen(title: "Pair Another \(root.macs.map(\.mac.kind).shared.titleNoun)") }
@@ -179,62 +170,7 @@ private struct MacRow: View {
     }
 }
 
-struct MacDetailView: View {
-    let model: AppModel
-    @Environment(AppRoot.self) private var root
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var confirmsForget = false
-
-    private var link: LiveLink? { model.link }
-
-    var body: some View {
-        Form {
-            Section {
-                NavigationLink(value: SettingsPage.name(model.macID)) { LabeledContent("Name", value: model.mac.name) }
-                LabeledContent("Connection", value: model.mac.shown == .live ? model.mac.route?.title ?? "Connected" : model.mac.shown.title)
-                if let link {
-                    LabeledContent("Address", value: (link.state.address ?? link.mac.endpoint.baseURL).host() ?? "")
-                    if let hello = link.state.hello {
-                        LabeledContent("Side A", value: hello.versionLine)
-                    }
-                    LabeledContent("This \(ThisDevice.kind)", value: link.mac.deviceName)
-                    LabeledContent("Security key") {
-                        Text(String(link.mac.endpoint.serverKeyHash.prefix(8)) + "…").monospaced()
-                    }
-                }
-            }
-            MacNotificationSections(macID: model.macID, host: model.mac.kind)
-            Section {
-                NavigationLink("Test Connection", value: SettingsPage.test(model.macID))
-            }
-            if link != nil {
-                Section {
-                    Button("Forget This \(model.mac.kind.titleNoun)", role: .destructive) { confirmsForget = true }
-                }
-            }
-        }
-        .navigationTitle(model.mac.name)
-        .navigationBarTitleDisplayMode(.inline)
-        .onDisappear { link?.reportPush() }
-        .onChange(of: scenePhase) { if $1 != .active { link?.reportPush() } }
-        .confirmationDialog("Forget \(model.mac.name)?", isPresented: $confirmsForget, titleVisibility: .visible) {
-            Button("Forget This \(model.mac.kind.titleNoun)", role: .destructive) {
-                let macID = model.macID, animation = Motion.smooth(reduceMotion)
-                dismiss()
-                Task { [root] in
-                    try? await Task.sleep(for: .milliseconds(400))
-                    withAnimation(animation) { root.forget(macID) }
-                }
-            }
-        } message: {
-            Text("You'll need to pair again to use it.")
-        }
-    }
-}
-
-private struct MacNameView: View {
+struct MacNameView: View {
     let mac: MacConnection
     let macID: String
     @Environment(\.dismiss) private var dismiss
@@ -270,7 +206,7 @@ private struct MacNameView: View {
     }
 }
 
-private struct MacNotificationSections: View {
+struct MacNotificationSections: View {
     let macID: String, host: HostOS
     @Environment(\.scenePhase) private var scenePhase
     @State private var notificationsDenied = false
@@ -299,7 +235,6 @@ private struct MacNotificationSections: View {
         } header: {
             Text("Notifications")
         }
-        .tint(.green)
         .task(id: scenePhase) {
             notificationsDenied = await NotificationsCard.denied()
             notificationsUndetermined = await NotificationsCard.undetermined()
@@ -307,7 +242,6 @@ private struct MacNotificationSections: View {
         Section("Live Activity") {
             PrefToggle("On the Lock Screen", .liveActivity, mac: macID) { PushRegistrar.shared.endActivitiesIfOff() }
         }
-        .tint(.green)
     }
 }
 

@@ -104,6 +104,25 @@ private func fakeSampler(_ folder: URL) -> HangSampler {
     #expect(left.count == 4 && left.contains("remote.log") && !left.contains("hang-2026-01-01-000000-a.txt"))
 }
 
+@Test func aSampleThatNeverStartedLeavesTheHourFree() async throws {
+    let dir = try folder()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let tool = dir.appendingPathComponent("bin/sample")
+    let queue = DispatchQueue(label: "test.unlaunchable"), lines = Lines()
+    let sampler = HangSampler(folder: dir.appendingPathComponent("logs"), tool: tool.path) { [$0.path] }
+    queue.async { sampler.sample("main-thread", on: queue, done: lines.add) }
+    #expect(await eventually { lines.all.count == 1 })
+    #expect(lines.all.first?.hasPrefix("stall: couldn't sample:") == true, "\(lines.all)")
+
+    // The tool is there now: the next stall is sampled, not turned away for the hour the failed run never used.
+    try FileManager.default.createDirectory(at: tool.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data("#!/bin/sh\necho report > \"$1\"\n".utf8).write(to: tool)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+    queue.async { sampler.sample("main-thread", on: queue, done: lines.add) }
+    #expect(await eventually { lines.all.count == 2 })
+    #expect(lines.all.last?.hasPrefix("stall: sampled into hang-") == true, "\(lines.all)")
+}
+
 /// The real tool, with the app's own arguments, on a child this test starts: sampling the test process itself would
 /// pause every other test for as long.
 @Test func sampleReadsAProcessOfTheSameUser() async throws {

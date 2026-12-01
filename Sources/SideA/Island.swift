@@ -58,8 +58,9 @@ final class Island {
         }
         /// Who queued it, and what they proved. Nil from the Mac itself, whoever is at it being its owner.
         struct Origin: Sendable, Equatable {
-            let device: String
-            let proven: ConfirmProof
+            let device: String, proven: ConfirmProof
+            /// The call whose hands-free grant it went under: Face ID while that grant holds (`Island.proven`). Never saved.
+            var grantCall: String?
         }
         case waiting(String, from: Origin? = nil)
         case delivered
@@ -603,7 +604,7 @@ final class Island {
             next.removeFirst()
             queued[session] = next.isEmpty ? nil : next
             saveQueued()
-            if let origin, origin.proven < queuedNeeds(session) {
+            if let origin, proven(origin, session) < queuedNeeds(session) {
                 reportDropped(session, text, .outranked, from: origin)
                 continue
             }
@@ -790,10 +791,10 @@ final class Island {
         let gone = ready.filter { row in row.finish.agent == .claude && row.finish.pid.map { !ProcessCheck.alive($0) } ?? false }
         if !gone.isEmpty { leave(gone, .released) }
         if let event, event.kind == .waiting, let pid = event.pid,
-           !ProcessCheck.alive(pid) || sessions.first(where: { $0.pid == pid }).map({ $0.status != "waiting" }) ?? true {
+           !ProcessCheck.alive(pid) || sessions.first(where: { $0.pid == pid }).map({ !$0.status.isWaiting }) ?? true {
             dismissEvent()
         }
-        resumed(Set(sessions.filter { $0.status == "busy" }.compactMap(\.sessionID)))
+        resumed(Set(sessions.filter(\.status.isWorking).compactMap(\.sessionID)))
         return unsure
     }
 

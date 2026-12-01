@@ -178,7 +178,7 @@ struct DemoData {
         for index in live.indices where [ID.postgres, ID.spec].contains(live[index].id) {
             live[index].limit = SessionLimit(window: "five_hour", accountID: "studio", until: t + 40 * 60)
         }
-        sessions = Self.withNewRows(live, at: t)
+        sessions = Self.withNewRows(Self.permissive(live), at: t)
 
         extras = [
             ID.syncTest: SessionExtras(startedAt: started(38), lastReply: "I found the race. The engine resumes before the snapshot lands."),

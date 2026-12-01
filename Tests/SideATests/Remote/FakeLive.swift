@@ -272,6 +272,10 @@ enum LiveEvents {
     static func heard(_ text: String, event: String, at: Int = 1) -> String {
         #"{"type":"session.input_transcript.delta","start_ms":\#(at),"end_ms":\#(at + 200),"delta":"\#(text)","event_id":"\#(event)"}"#
     }
+    /// The voice's words, a piece of 200 ms of its audio, as the transcript of what it says.
+    static func said(_ text: String, event: String, at: Int = 1) -> String {
+        #"{"type":"session.output_transcript.delta","start_ms":\#(at),"end_ms":\#(at + 200),"delta":"\#(text)","event_id":"\#(event)"}"#
+    }
     /// A client delegation, as the API sent one on 2026-11-28.
     static func delegated(_ id: String, at: Int = 1, event: String? = nil) -> String {
         #"{"type":"session.delegation.created","offset_ms":\#(at),"delegation":{"id":"\#(id)","type":"delegation","target":"client"},"event_id":"\#(event ?? "ev_" + id)"}"#

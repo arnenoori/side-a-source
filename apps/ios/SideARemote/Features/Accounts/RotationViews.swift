@@ -90,7 +90,6 @@ struct RotationControls: View {
                         if model.isDemo { demo { $0.copy(allowAuto: enabled) } } else { try await model.tools.setAuto(account, enabled) }
                     }
                 }))
-                    .tint(.green)
                 Picker("Priority", selection: Binding(get: { priority }, set: { level in
                     change {
                         if model.isDemo { demo { $0.copy(priority: level) } } else { try await model.tools.setPriority(account, level) }

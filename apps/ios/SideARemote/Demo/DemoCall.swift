@@ -4,7 +4,8 @@ import SideARemoteShared
 
 /// `--demo`'s call, scripted: it plays the voice model (levels and captions) and the Mac (a proposal, then what the
 /// agent did with it). The phone sends the proposal hands-free through the demo's own reply path; on a session whose
-/// replies need Face ID it waits on the card for Send.
+/// replies need Face ID it waits on the card for Send, unless the call took the hands-free grant (`--hands-free`, with
+/// `--permissive` for a session that runs without asking).
 final class DemoCall: CallTransport, CallHost {
     nonisolated deinit {}
 
@@ -21,6 +22,9 @@ final class DemoCall: CallTransport, CallHost {
     enum Answer: Equatable { case sent, discarded }
 
     private(set) var answer: Answer?
+    /// The hands-free grant the phone asked for at the start, taken as the Mac would; tests set `grants` themselves.
+    private(set) var handsFree = false
+    var grants = DemoCall.grantsByDefault
     private(set) var muted = false
     private(set) var speaker = true
 
@@ -43,6 +47,24 @@ final class DemoCall: CallTransport, CallHost {
     func exchange(_ offer: String) async throws -> String {
         try await Task.sleep(for: beat * 1.5)
         return "v=0 demo answer"
+    }
+
+    func exchange(_ offer: String, handsFree reason: String?) async throws -> CallAnswer {
+        let sdp = try await exchange(offer)
+        handsFree = reason != nil && grants
+        return CallAnswer(sdp: sdp, handsFree: handsFree)
+    }
+
+    func stopHandsFree() { handsFree = false }
+
+    var takesHandsFree: Bool { grants }
+
+    static var grantsByDefault: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains("--hands-free")
+        #else
+        false
+        #endif
     }
 
     func setMuted(_ muted: Bool) { self.muted = muted }
@@ -71,7 +93,8 @@ final class DemoCall: CallTransport, CallHost {
     private func tell(_ proposal: CallProposal, _ state: CallProposalState) {
         var proposal = proposal
         proposal.state = state
-        told.yield(CallUpdate(callID: Self.callID, sessionID: session, state: .live, proposal: proposal))
+        proposal.handsFree = handsFree ? true : nil
+        told.yield(CallUpdate(callID: Self.callID, sessionID: session, state: .live, proposal: proposal, handsFree: handsFree ? true : nil))
     }
 
     func hangUp() async {}
@@ -150,22 +173,67 @@ final class DemoCall: CallTransport, CallHost {
         model.sessions.replace(sessions, finished: [:])
     }
 
-    /// Word by word under one id, as the voice model's transcript arrives, with levels for whoever speaks.
+    /// Word by word under one id, as the voice model's transcript arrives, with levels for whoever speaks as often as the
+    /// transport sends them, the way speech goes: up and down again for each syllable, about five a second, some louder
+    /// than others, and almost nothing for a moment at a comma or a stop.
     private func say(_ speaker: CallSpeaker, _ text: String) async -> Bool {
         let words = text.split(separator: " ")
         let id = UUID().uuidString
+        var syllable = 0
+        func level(_ level: Double) {
+            heard.yield(.levels(speaker == .you ? CallLevels(you: Float(level), voice: 0) : CallLevels(you: 0, voice: Float(level))))
+        }
         for count in 1...words.count {
-            let level = Float(0.35 + 0.45 * abs(sin(Double(count) * 1.7)))
-            heard.yield(.levels(speaker == .you ? CallLevels(you: level, voice: 0) : CallLevels(you: 0, voice: level)))
             heard.yield(.caption(CallCaption(id: id, speaker: speaker, text: words.prefix(count).joined(separator: " "), final: count == words.count)))
-            guard await pause(0.17) else { return false }
+            let word = words[count - 1]
+            for _ in 0..<Self.syllables(word) {
+                let peak = 0.45 + 0.5 * abs(sin(Double(syllable) * 2.3))
+                syllable += 1
+                for share in [1, 0.3] {
+                    level(peak * share)
+                    guard await pause(0.1) else { return false }
+                }
+            }
+            if let last = word.last, ",.?!".contains(last) {
+                level(0.03)
+                guard await pause(0.15) else { return false }
+            }
         }
         heard.yield(.levels(.silent))
         return await pause(0.7)
     }
 
+    /// Near enough: its runs of vowels.
+    static func syllables(_ word: Substring) -> Int {
+        var count = 0
+        var inVowel = false
+        for character in word.lowercased() {
+            let vowel = "aeiouy".contains(character)
+            if vowel, !inVowel { count += 1 }
+            inVowel = vowel
+        }
+        return max(1, count)
+    }
+
     private func pause(_ beats: Double) async -> Bool {
         do { try await Task.sleep(for: beat * beats) } catch { return false }
         return !Task.isCancelled
+    }
+}
+
+extension DemoData {
+    /// `--permissive`: Ship runs without asking, so a call's hands-free grant (`--hands-free`) can be looked at.
+    static func permissive(_ rows: [RemoteSession]) -> [RemoteSession] {
+        #if DEBUG
+        guard ProcessInfo.processInfo.arguments.contains("--permissive") else { return rows }
+        return rows.map { row in
+            guard row.id == ID.ship else { return row }
+            var row = row
+            row.settings = SessionSettings(model: row.settings?.model, effort: row.settings?.effort, mode: .bypassPermissions)
+            return row
+        }
+        #else
+        rows
+        #endif
     }
 }

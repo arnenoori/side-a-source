@@ -374,9 +374,37 @@ connection that presents another key, so nothing else on the network can stand i
   an ordinary reply, by itself unless the reply needs Face ID (a `!` command, or a permissive session or one whose
   mode Side A can't read), which waits for you on the phone. Side A reads a session's mode only from what the agent
   recorded (Claude's transcript and hooks, Codex's app server or rollout); one it can't read is never taken for a safe
-  one. Nothing is approved by voice. Because the session's own
+  one. Nothing is approved by voice: not permissions, plans, mode changes or stop. Because the session's own
   output reaches the models, text in it could steer them into an ordinary-looking instruction that the phone sends
-  without a tap; the voice says what it sends, and it lands in the transcript like any message. `remote.log` records a
+  without a tap; the voice says what it sends, and it lands in the transcript like any message.
+- **Hands-free in a session that runs without asking.** Calling a session Side A reads as running without asking
+  (bypass permissions, auto, don't ask; for Codex full access, never asking, Approve for me) asks Face ID once, with a
+  prompt that says what it grants: sending that call's spoken instructions to that session without confirming each
+  one (the session's title shown as one plain line, without quotes). Granted, the Mac lets each instruction the voice
+  hands over be sent with the unlock key instead of Face ID, but only for that call, that session and that phone; only
+  for the one instruction waiting on the call, with exactly those characters, from the turn it was made in; only in a
+  form that doesn't reach the agent before the voice said it would (one for after the agent's turn never goes as a note
+  or into the running turn); only once, under the first request that names it; only while the Mac still reads the
+  session as running without asking; and only on words of your own that reached the Mac in the last 15 seconds, on a
+  clock that can't be set back, at the end of a turn the voice handed over, one instruction per turn. Words the voice
+  answered before the point in the call its hand-over names don't count; words it answered after that point still do,
+  for those 15 seconds. Nor do words heard while the voice was still speaking when it went on more than a
+  second after them (its own speech coming back through the speaker). The grant is held in memory, never stored, and
+  ends with the call (which ends when the app leaves the foreground or the phone locks), when you tap "Sends without
+  confirming" on the call screen, or when the Mac reads the session's mode (every second, and at each instruction and
+  reply) and can't find the session, can't read the mode, or reads one that asks before it acts; once ended it never
+  comes back during that call. A mode that changes and changes back between two of those readings isn't seen. An
+  instruction it queued for the end of the agent's turn is saved as signed with the unlock key and goes only while that
+  call's grant still holds; otherwise you get it back unsent. `!` commands (also with a mark or an invisible character
+  joined to the `!`), `/` commands (such as `/logout`), text with hidden characters, keystrokes, a session whose mode
+  can't be read, and any tap on the phone still take Face ID. What it does not protect against: it can't tell who is
+  speaking, so anyone else in the room, or a voice on a TV that isn't the call's own, counts as you, and so can the
+  voice's own words picked up as it finishes a sentence or just after; and it can't tell whether an instruction matches
+  what you said, so text in the session's
+  output can still make the voice propose an instruction of its own after you speak, and in a session that runs
+  without asking the agent acts on it with no prompt of its own. The voice says what it sends, and each instruction
+  stays on the call screen with Take Back until the agent reads it. Decline the Face ID, or tap the notice, for any call
+  where that isn't acceptable. `remote.log` records a
   call's start and end, its length and billed seconds, each delegation's action name and timing, and each proposal's
   id and state; never audio, what was said, or an instruction's words. A call ends when its phone stops renewing it,
   the phone is removed, the key is removed, Calls or Remote is turned off, the Mac is about to sleep, after 20
@@ -458,10 +486,12 @@ means the confirm key only.
 | Allow while switching mode, or Always | Unlock; Face ID if it enters a permissive mode |
 | Change a session's settings | Unlock; Face ID if it enters a permissive mode (`bypassPermissions`, `auto`, `dontAsk`, or any mode Side A doesn't know) |
 | Reply, restart or continue | Unlock; Face ID if the session is permissive or Side A can't read its mode (for Codex: no sandbox, never asking, Approve for me, or a sandbox that lets it write outside its folder or reach the network) |
-| Reply starting with `!` | Face ID |
+| Reply starting with `!` (its first character past spaces and invisible ones, a mark joined to it or not) | Face ID |
 | Keystrokes (`keys`) | Face ID, always |
 | Start a session | Unlock; Face ID for a permissive mode or a prompt starting with `!` |
 | Start a voice call | Unlock, over the session and the exact offer |
+| Start a voice call that sends its instructions without confirming each one | Face ID, over the session, the exact offer and the grant |
+| Reply with an instruction a call's hands-free grant covers | Unlock, only from the phone holding that call, once, for the instruction waiting on it with the same characters, never a `!` or `/` command |
 | Quit, quit idle, end a hosted session, stop a server, open a preview, compact, review, Mac settings, archive, restore, remove a worktree, move now, rekey push | Unlock |
 
 These need only the token, and why:
@@ -492,9 +522,9 @@ index keeps only the link (conversation ids, agents, models, time and the file's
 text, and nothing of a session's content goes into the logs.
 - **Close a preview, push diagnostics, check for an update, remove this device:** each changes only
   the phone's own link, and runs nothing.
-- **Renew, read back or end a voice call, or tell the Mac what became of a proposal:** only from the device that
-  started the call, and none of them sends anything to the session: an instruction reaches it only as that phone's
-  signed reply.
+- **Renew, read back or end a voice call, tell the Mac what became of a proposal, or turn a call's hands-free off:**
+  only from the device that started the call, and none of them sends anything to the session: an instruction reaches
+  it only as that phone's signed reply. Turning hands-free off only takes the grant away.
 - **Register push:** the phone sends this on every connection, including background refresh on a locked
   phone, where its unlock key can't sign. So a stolen token can silence that phone's notifications or
   change what it wants to hear about, until you revoke it. It runs nothing and reads nothing.

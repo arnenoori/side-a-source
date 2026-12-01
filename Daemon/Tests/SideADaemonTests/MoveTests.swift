@@ -127,12 +127,12 @@ struct Running {
         let name = try await engine.tmux.start(start)
         var row: LiveRow?
         let answered = await eventually(30) {
-            row = await engine.live().first { $0.hosted == name && $0.id != nil && $0.status == "idle" }
+            row = await engine.live().first { $0.hosted == name && $0.id != nil && $0.status == .idle }
             return row.map { transcript(of: $0, account: account)?.contains("Echo: \(prompt)") == true } ?? false
         }
         #expect(answered)
         // Idle again after the answer was written, not before the prompt was read.
-        #expect(await eventually(10) { await engine.live().contains { $0.hosted == name && $0.status == "idle" } })
+        #expect(await eventually(10) { await engine.live().contains { $0.hosted == name && $0.status == .idle } })
         return try #require(await engine.live().first { $0.hosted == name })
     }
 
@@ -490,7 +490,7 @@ private func codexAuth(_ email: String) -> Data {
             #expect(await b.running(conversation) == nil)
             #expect(FileManager.default.contents(atPath: credentials.path) == login)
             var again: LiveRow?
-            #expect(await eventually(30) { again = await a.running(conversation); return again?.status == "idle" })
+            #expect(await eventually(30) { again = await a.running(conversation); return again?.status == .idle })
             #expect(await a.engine.tmux.account(of: try #require(again?.hosted)) == work.id)
             #expect(await a.moves.journal.all.first { $0.session == conversation }?.step == .returned)
 

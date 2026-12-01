@@ -87,7 +87,7 @@ private final class Calls: @unchecked Sendable {
     store.remote = remote
     store.hostTerminal = false
     store.island.installed[.claude] = true
-    store.sessions.live = [LiveSession(pid: 931, sessionID: "s-work", name: nil, title: nil, cost: nil, cwd: "/tmp/app", status: "busy",
+    store.sessions.live = [LiveSession(pid: 931, sessionID: "s-work", name: nil, title: nil, cost: nil, cwd: "/tmp/app", status: .busy,
                                        waitingFor: nil, since: nil, agent: "claude")]
 
     let target = ComposerTarget("s-work", store: store)

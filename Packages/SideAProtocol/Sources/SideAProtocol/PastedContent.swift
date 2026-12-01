@@ -20,7 +20,9 @@ public enum PastedContent {
     /// still open at the end lost its closing tag rather than never having one.
     public static func unwrapped(_ text: String, truncated: Bool = false) -> String {
         guard text.contains(opening) else { return text }
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        // Split on the scalar, as Python does: "\r\n" is one Character, so a line typed with it would hide the tag line after
+        // it. A "\r" stays with the user's line; a tag line with one isn't a shape Claude Code writes.
+        let lines = text.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false).map(Substring.init)
         var dropped = Set<Int>()
         var block: (line: Int, id: Substring)?
         var nested = 0

@@ -20,7 +20,7 @@ extension Island {
     func releaseStranded(_ live: [LiveSession], now: Date) {
         for session in queued.keys {
             let key = "idle:" + session
-            guard let running = live.first(where: { $0.sessionID == session }), running.status == "idle", running.hosted == nil,
+            guard let running = live.first(where: { $0.sessionID == session }), running.status.isIdle, running.hosted == nil,
                   !hasWaiter(session) else {
                 queuedGoneSince[key] = nil
                 continue
@@ -47,7 +47,7 @@ extension Island {
         queued[session] = nil
         saveQueued()
         for case .waiting(let text, let origin) in items {
-            if let origin, origin.proven < queuedNeeds(session) {
+            if let origin, proven(origin, session) < queuedNeeds(session) {
                 reportDropped(session, text, .outranked, from: origin)
             } else {
                 kept.append((text, origin))

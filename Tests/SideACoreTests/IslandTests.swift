@@ -196,7 +196,7 @@ func commandsThatDeleteOrRunUnseenCodeNeedAClick(command: String, expected: Isla
     let request = IslandRequest(agent: .claude, sessionID: "s1", cwd: "/r", tool: "AskUserQuestion", action: .question([]), pid: 42)
     func verdict(_ status: String, at since: Double, now: Double = 1010, pid: Int = 42, alive: Bool = true,
                  for request: IslandRequest = request) -> IslandSession.Verdict {
-        IslandSession.verdict(request, arrived: arrived, in: [IslandSession(pid: pid, sessionID: "s1", status: status, since: Date(timeIntervalSince1970: since))],
+        IslandSession.verdict(request, arrived: arrived, in: [IslandSession(pid: pid, sessionID: "s1", status: LiveStatus(rawValue: status), since: Date(timeIntervalSince1970: since))],
                               alive: { _ in alive }, now: Date(timeIntervalSince1970: now))
     }
     #expect(verdict("waiting", at: 999.9) == .open)

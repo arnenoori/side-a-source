@@ -334,7 +334,7 @@ func aHostedReplyGetsPastWhatsInThePromptWhereNothingIsLost() async throws {
 @Test(.enabled(if: ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux"].contains { FileManager.default.isExecutableFile(atPath: $0) }))
 func worktreeSessionsCleanUpAfterThemselvesAndAmbiguityIsRaisedNotPressed() async throws {
     let fixture = try HostedFixture()
-    let running = LiveSession(pid: 1, sessionID: "S-live", name: nil, title: nil, cost: nil, cwd: fixture.project.path, status: "idle", waitingFor: nil, since: nil)
+    let running = LiveSession(pid: 1, sessionID: "S-live", name: nil, title: nil, cost: nil, cwd: fixture.project.path, status: .idle, waitingFor: nil, since: nil)
     let hosted = HostedSessions(root: fixture.root, environment: fixture.environment, bridge: fixture.bridge, live: { [running] })
     var attention: [(String, HostedSessions.Attention)] = []
     hosted.onAttention = { attention.append(($0, $1)) }
@@ -424,7 +424,7 @@ func endStopsAnAgentThatOutlivesTheHangup() async throws {
 
 @Test func continueOnPhoneIsOfferedOnlyWhenEndingItLosesNothing() {
     func session(_ status: String, agent: String = "claude", kind: String? = "interactive", hosted: String? = nil, id: String? = "S1") -> LiveSession {
-        var live = LiveSession(pid: 10, sessionID: id, name: nil, title: nil, cost: nil, cwd: "/tmp", status: status, waitingFor: nil, since: nil)
+        var live = LiveSession(pid: 10, sessionID: id, name: nil, title: nil, cost: nil, cwd: "/tmp", status: LiveStatus(rawValue: status), waitingFor: nil, since: nil)
         live.agent = agent; live.kind = kind; live.hosted = hosted
         return live
     }
@@ -475,7 +475,7 @@ private final class ContinueScene {
         if let args = try? String(contentsOf: submitted.appendingPathExtension("args"), encoding: .utf8), args.contains("'S1'"),
            let pid = (try? String(contentsOf: submitted.appendingPathExtension("pid"), encoding: .utf8)).flatMap(Int.init),
            let name = hosted.sessions.first?.name {
-            var row = LiveSession(pid: pid, sessionID: "S1", name: nil, title: nil, cost: nil, cwd: fixture.project.path, status: "idle", waitingFor: nil, since: nil)
+            var row = LiveSession(pid: pid, sessionID: "S1", name: nil, title: nil, cost: nil, cwd: fixture.project.path, status: .idle, waitingFor: nil, since: nil)
             row.hosted = name
             rows.append(row)
         }
@@ -489,7 +489,7 @@ private final class ContinueScene {
             + (stubborn ? " stubborn" : "") + " >/dev/null 2>&1 & echo $!"
         let pid = try #require(Int(await HostedSessions.process("/bin/sh", ["-c", command], timeout: 5).output.trimmingCharacters(in: .whitespacesAndNewlines)))
         #expect(await eventually { FileManager.default.fileExists(atPath: self.registry.appendingPathComponent("\(pid).json").path) })
-        mac = LiveSession(pid: pid, sessionID: "S1", name: nil, title: nil, cost: nil, cwd: fixture.project.path, status: "idle", waitingFor: nil, since: nil)
+        mac = LiveSession(pid: pid, sessionID: "S1", name: nil, title: nil, cost: nil, cwd: fixture.project.path, status: .idle, waitingFor: nil, since: nil)
         mac.agent = "claude"; mac.kind = "interactive"
         mac.started = ProcessCheck.startTime(pid)?.rounded(.down)
     }

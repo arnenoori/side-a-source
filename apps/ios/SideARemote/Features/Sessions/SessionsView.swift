@@ -35,8 +35,7 @@ struct SessionsView: View {
     private var showsCapsule: Bool {
         guard !everyMac, !model.coversAsleep else { return false }
         if case .offline(let reason) = model.mac.shown, reason.needsPairing, model.sessions.sessions.isEmpty { return false }
-        guard model.mac.shown == .live || faded else { return false }
-        return ConnectionNotice(model.mac.shown, mac: model.mac.name, needsKeys: model.tools.needsKeys) != nil
+        return ConnectionNotice.shown(for: model, faded: faded) != nil
     }
 
     var body: some View {
@@ -136,13 +135,7 @@ struct SessionsView: View {
             }
         }
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                if root.macs.count > 1 {
-                    MacsMenu(namesState: false) { showsMac = MacPick(id: $0) }
-                } else {
-                    MacChip(mac: model.mac) { showsMac = MacPick(id: model.macID) }
-                }
-            }
+            ToolbarItem(placement: .topBarLeading) { MacsMenu(namesState: false) }
             ToolbarItem(placement: .topBarTrailing) { Button("Search", systemImage: "magnifyingglass") { searching = true } }
             ToolbarSpacer(.fixed, placement: .topBarTrailing)
             ToolbarItem(placement: .topBarTrailing) { SheetButton(sheet: .settings) }
@@ -162,9 +155,7 @@ struct SessionsView: View {
                 await mac.tools.loadPast()
             }
         }
-        .sheet(item: $showsMac) { pick in
-            if let mac = root.model(for: pick.id) { MacSheet().environment(mac) }
-        }
+        .macPanel(isPresented: Binding { showsMac != nil } set: { if !$0 { showsMac = nil } }, focus: showsMac?.id)
         .sessionActions()
         .environment(model)
         .accessibilityRotor("Needs you", entries: root.visible.flatMap { $0.sessions.rows(.needsYou) }, entryID: \.id, entryLabel: \.title)
@@ -461,156 +452,6 @@ private struct PairAgainCover: ViewModifier {
     }
 }
 
-extension MacConnection.Offline {
-    var symbol: String {
-        switch self {
-        case .tailscaleOff: "network.slash"
-        case .macAsleep: "moon.zzz"
-        case .relayRefused: "iphone.slash"
-        case .noNetwork: "wifi.slash"
-        case .notResponding: "exclamationmark.triangle"
-        default: "wifi.exclamationmark"
-        }
-    }
-
-    func message(mac: String) -> String {
-        switch self {
-        case .tailscaleOff: "Tailscale is off on this \(ThisDevice.kind)"
-        case .macUnreachable: "Can't reach \(mac). It may be asleep or Side A is closed."
-        case .macAsleep: "\(mac) is asleep"
-        case .relayRefused: RelayRefused().localizedDescription
-        case .noNetwork: "This \(ThisDevice.kind) has no internet connection"
-        case .revoked: "This \(ThisDevice.kind) was removed from \(mac)"
-        case .keyChanged: "\(mac) has a new security key, so this \(ThisDevice.kind) has to pair again."
-        case .incompatible(let installed?): "Update Side A on \(mac) from \(installed) to use it with this \(ThisDevice.kind)"
-        case .incompatible(nil): "Update Side A on \(mac) to use it with this \(ThisDevice.kind)"
-        case .appOutdated: "Update Side A Remote to use it with \(mac)"
-        case .notResponding: "Side A on \(mac) isn't responding. Quit it and open it again."
-        }
-    }
-}
-
-struct MacChip: View {
-    let mac: MacConnection
-    let action: () -> Void
-    @Environment(\.sidebarSelection) private var sidebarSelection
-    @State private var slow = false
-
-    private var showsProgress: Bool {
-        mac.shown == .connecting && slow
-    }
-
-    var body: some View {
-        Button(action: action) {
-            MacChipLabel(state: mac.shown, symbol: mac.symbol, namesState: false) {
-                MacChipName(name: mac.name, inSidebar: sidebarSelection != nil)
-                if showsProgress {
-                    Image(systemName: "ellipsis").font(.caption).symbolEffect(.variableColor.iterative, options: .repeat(.continuous))
-                }
-            }
-            .padding(.horizontal, 6)
-            .fixedSize(horizontal: sidebarSelection == nil, vertical: false)
-            // The iPad sidebar's toolbar shares its column with New Session, which the bar would otherwise fold into
-            // an overflow menu; the name gives way instead.
-            .frame(maxWidth: sidebarSelection == nil ? nil : 150, alignment: .leading)
-        }
-        .chipTypeSize()
-        .task(id: mac.state == .connecting) {
-            slow = false
-            guard mac.state == .connecting else { return }
-            try? await Task.sleep(for: .milliseconds(600))
-            slow = true
-        }
-        .accessibilityLabel("\(mac.name), \(mac.status)")
-        .accessibilityHint("Shows \(mac.kind.the(mac.name))'s status")
-    }
-
-}
-
-struct MacsMenu: View {
-    var allowsAll = true
-    /// False where a capsule under the chip already says the connection's state.
-    var namesState = true
-    /// Opens the sheet of the one Mac shown; with every Mac shown, each one's section header does.
-    var status: ((String) -> Void)?
-    @Environment(AppRoot.self) private var root
-    @Environment(\.sidebarSelection) private var sidebarSelection
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var shown: Binding<String?> {
-        Binding { allowsAll ? root.shown : root.current.macID } set: { root.shown = $0 }
-    }
-
-    var body: some View {
-        Menu {
-            // Toggles rather than a picker: a menu shows a toggle's subtitle, the Mac's status.
-            if allowsAll { pick(nil) { Text("All \(root.macs.map(\.mac.kind).shared.titlePlural)") } }
-            ForEach(root.macs, id: \.macID) { mac in
-                pick(mac.macID) {
-                    Label(mac.mac.name, systemImage: mac.mac.symbol)
-                    Text(mac.mac.status)
-                }
-            }
-            if let status, let mac = Self.statusMac(shown: shown.wrappedValue, in: root) {
-                Section {
-                    Button("Status…", systemImage: "info.circle") { status(mac.macID) }
-                }
-            }
-        } label: {
-            MacChipLabel(state: state, symbol: shown.wrappedValue.flatMap(root.model(for:))?.mac.symbol ?? "display.2", namesState: namesState) {
-                Text(shown.wrappedValue.flatMap(root.model(for:))?.mac.name ?? "All \(root.macs.map(\.mac.kind).shared.titlePlural)")
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(1)
-                    .contentTransition(.opacity)
-            }
-            .padding(.horizontal, 6)
-            // As MacChip: in the iPad sidebar the name gives way so New Session keeps its place in the bar.
-            .fixedSize(horizontal: sidebarSelection == nil, vertical: false)
-            .frame(maxWidth: sidebarSelection == nil ? nil : 150, alignment: .leading)
-            .animation(Motion.smooth(reduceMotion), value: state)
-        }
-        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-        .accessibilityLabel(shown.wrappedValue.flatMap(root.model(for:)).map { "\($0.mac.name), \($0.mac.status)" } ?? "All \(root.macs.map(\.mac.kind).shared.titlePlural)")
-        .accessibilityHint("Chooses which \(root.macs.map(\.mac.kind).shared.plural) to show")
-    }
-
-    /// The Mac whose sheet Status… opens: none while every Mac is shown.
-    static func statusMac(shown: String?, in root: AppRoot) -> AppModel? { shown.flatMap(root.model(for:)) }
-
-    /// The menu's toggles tick on their own, so picking a Mac adds no haptic.
-    private func pick(_ id: String?, @ViewBuilder label: () -> some View) -> some View {
-        Toggle(isOn: Binding { shown.wrappedValue == id } set: { if $0 { withAnimation(Motion.smooth(reduceMotion)) { shown.wrappedValue = id } } }, label: label)
-    }
-
-    private var state: MacConnection.State {
-        let states = (allowsAll ? root.visible : [root.current]).map(\.mac.shown)
-        if states.allSatisfy({ $0 == .live }) { return .live }
-        if let offline = states.first(where: \.isOffline) { return offline }
-        return states.first { if case .reconnecting = $0 { true } else { false } } ?? .connecting
-    }
-}
-
-/// A dropped connection reads in the chip itself; a banner for a blip of a second made the list jump.
-struct MacChipLabel<Name: View>: View {
-    let state: MacConnection.State
-    let symbol: String
-    var namesState = true
-    @ViewBuilder var name: Name
-
-    var body: some View {
-        HStack(spacing: 6) {
-            if case .reconnecting = state, namesState {
-                ProgressView().controlSize(.mini)
-                Text("Reconnecting…").font(.subheadline.weight(.medium)).lineLimit(1)
-            } else {
-                Image(systemName: symbol).font(.footnote.weight(.medium)).foregroundStyle(.secondary)
-                name
-                ConnectionDot(state: state)
-            }
-        }
-    }
-}
-
 struct ConnectionDot: View {
     let state: MacConnection.State
 
@@ -619,18 +460,6 @@ struct ConnectionDot: View {
         case .live: Circle().fill(.green).frame(width: 7, height: 7)
         case .offline: Circle().strokeBorder(.red, lineWidth: 1.5).frame(width: 7, height: 7)
         default: Circle().strokeBorder(.secondary, lineWidth: 1.5).frame(width: 7, height: 7)
-        }
-    }
-}
-
-extension MacConnection.State {
-    var title: String {
-        switch self {
-        case .live: "Connected"
-        case .connecting: "Connecting…"
-        case .reconnecting: "Reconnecting…"
-        case .offline(.notResponding): "Not responding"
-        case .offline: "Offline"
         }
     }
 }

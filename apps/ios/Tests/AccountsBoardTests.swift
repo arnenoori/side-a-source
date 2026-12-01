@@ -221,7 +221,7 @@ final class AccountsBoardTests: XCTestCase {
         XCTAssertEqual(stuck.kind, .stuck)
         XCTAssertEqual(stuck.title, "No free account to move to")
         XCTAssertEqual(AutopilotSummary.next(NextMove(id: "w", from: "Work", to: nil, atPercent: 95), several: true).title, "No free account after Work")
-        XCTAssertEqual(AutopilotSummary.estimate(120), "2h")
+        XCTAssertEqual(Formatting.minutes(120), "2h")
         XCTAssertEqual(Formatting.until(Date(timeIntervalSince1970: t + 7200), now: now), "in 2h", "one duration style everywhere")
     }
 

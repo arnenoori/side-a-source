@@ -8,7 +8,14 @@ struct RequestPayload: View {
     var lines: Int?
     /// Told whether all of it shows within `lines`.
     var whole: Binding<Bool>?
+    /// Its text can be selected and copied. A card's can't, so there a command's flags and names keep whole on a line.
+    var selectable = true
     @State private var heights = Heights()
+    /// A line of its code, and one character of it, as laid out: how many characters a line holds.
+    @State private var lineWidth: CGFloat = 0
+    @State private var advance: CGFloat = 0
+
+    private var perLine: Int? { advance > 0 && lineWidth > 0 ? max(1, Int((lineWidth + 0.5) / advance)) : nil }
 
     private struct Heights: Equatable {
         var shown: CGFloat = 0
@@ -34,7 +41,7 @@ struct RequestPayload: View {
                 }
                 block(Self.patch(text))
             default:
-                block(Self.styled(request.detail, mark: ""))
+                block(Self.styled(request.detail, mark: "", unbroken: selectable ? nil : perLine ?? InlineCodeBreaks.longest))
             }
         }
         .privacySensitive()
@@ -63,11 +70,22 @@ struct RequestPayload: View {
         return Text(shown)
             .font(.callout.monospaced())
             .lineLimit(lines)
-            .textSelection(.enabled)
+            .modifier(Copyable(enabled: selectable))
             // Up to `lines`, whatever height a dock or a call offers: squeezed, it would cut sooner than it says.
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights.shown = $0 }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { lineWidth = $0 }
+            .background {
+                // Measured off the text as drawn, which a type size read here can disagree with.
+                if !selectable {
+                    Text(String(repeating: "0", count: 10))
+                        .font(.callout.monospaced())
+                        .fixedSize()
+                        .hidden()
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width / 10 } action: { advance = $0 }
+                }
+            }
             .background(alignment: .top) {
                 if lines != nil {
                     Text(shown)
@@ -108,10 +126,43 @@ struct RequestPayload: View {
         return text
     }
 
-    static func styled(_ line: String, mark: String) -> AttributedString {
+    /// A command's words kept whole on a line: `--filter` broken after its dashes reads as two things. A word joiner
+    /// goes either side of each mark inside a word that fits on a line. One longer than `longest` characters can't, and
+    /// breaks where the line ends, as a terminal breaks it: left to itself the system would hyphenate it, adding a dash
+    /// the command doesn't have. Only for text that can't be copied, which would carry the joiners with it.
+    static func unbroken(_ text: String, longest: Int = InlineCodeBreaks.longest) -> String {
+        var result = ""
+        var word: [Character] = []
+        func flush() {
+            let fits = word.count <= longest
+            for (index, character) in word.enumerated() {
+                if index > 0, !fits {
+                    result.append("\u{200B}")
+                } else if index > 0, !(word[index - 1].isLetter || word[index - 1].isNumber) || !(character.isLetter || character.isNumber) {
+                    result.append("\u{2060}")
+                }
+                result.append(character)
+            }
+            word = []
+        }
+        for character in text {
+            if character.isWhitespace {
+                flush()
+                result.append(character)
+            } else {
+                word.append(character)
+            }
+        }
+        flush()
+        return result
+    }
+
+    /// `unbroken`: keep words whole on a line that holds this many characters (see `unbroken(_:longest:)`).
+    static func styled(_ line: String, mark: String, unbroken: Int? = nil) -> AttributedString {
         var text = AttributedString()
         for segment in RequestText.segments(line) {
-            var part = AttributedString(segment.text)
+            // Joined after hidden characters are made visible, so its own joiners are never taken for hidden ones.
+            var part = AttributedString(unbroken.map { Self.unbroken(segment.text, longest: $0) } ?? segment.text)
             switch mark {
             case "+":
                 part.foregroundColor = .green
@@ -146,6 +197,19 @@ extension RemoteRequest {
         case .command(let text), .fetch(let text), .search(let text): text.count <= 36 && !text.contains(where: \.isNewline)
         case .read(let path): !path.contains(where: \.isNewline)
         default: false
+        }
+    }
+}
+
+/// Selectable as text, or not at all: a card's payload can't be pressed, and its words carry joiners a copy mustn't.
+private struct Copyable: ViewModifier {
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.textSelection(.enabled)
+        } else {
+            content
         }
     }
 }

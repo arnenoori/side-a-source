@@ -161,7 +161,7 @@ final class Moves {
     /// Why this session cannot be moved right now, or nil.
     static func refusal(_ session: LiveSession) -> String? {
         if let refusal = unmovable(session) { return refusal }
-        guard session.status == "idle" else { return "It's working. Move it when it has finished its turn." }
+        guard session.status.isIdle else { return "It's working. Move it when it has finished its turn." }
         return nil
     }
 
@@ -276,7 +276,7 @@ final class Moves {
                 try await stillEnded(plan)
             } else {
                 // It was idle when the move was agreed; a turn started since then is not cut off.
-                guard await live()?.first(where: { $0.pid == session.pid })?.status ?? "idle" == "idle" else { throw MoveFailure.refused("It started working. Move it when it has finished its turn.") }
+                guard await live()?.first(where: { $0.pid == session.pid })?.status.isIdle ?? true else { throw MoveFailure.refused("It started working. Move it when it has finished its turn.") }
                 try await hosted.end(plan.name)
                 guard await gone(session) else { throw MoveFailure.refused("It didn't quit, so it's still running here.") }
             }

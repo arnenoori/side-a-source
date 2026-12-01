@@ -495,8 +495,10 @@ extension MacConnection {
             onPower = mac.onPower
             battery = mac.battery
             portable = mac.battery != nil
-            memoryUsed = Double(mac.memoryUsed) / 1_000_000_000
-            memoryTotal = Double(mac.memoryTotal) / 1_000_000_000
+            // In the binary gigabytes `MemorySize` and the Mac use, so a 36 GB Mac reads 36, not 38.7.
+            memoryUsed = Double(mac.memoryUsed) / Double(MemorySize.gibibyte)
+            memoryTotal = Double(mac.memoryTotal) / Double(MemorySize.gibibyte)
+            memoryPressure = mac.memoryPressure
             keepAwake = mac.keepAwake
         }
         let next: State

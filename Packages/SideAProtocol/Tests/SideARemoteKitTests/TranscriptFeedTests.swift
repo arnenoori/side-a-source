@@ -110,6 +110,45 @@ private func seqs(_ feed: TranscriptFeed) async -> [Int] { await feed.window.mes
     #expect(await seqs(feed) == [0, 1, 2, 3, 4])
 }
 
+// As the app makes a feed: it opens with the user's last prompts, which a Mac with `transcript.context` sends above the page.
+
+private func shippingFeed(_ pages: Pages) -> TranscriptFeed {
+    TranscriptFeed(sessionID: "s", reloadWait: .milliseconds(5), fetch: { try await pages.next($0) }, subscribe: { _, cursor in await pages.subscribe(cursor) },
+                   unsubscribe: { _ in })
+}
+
+private func opening(_ seqs: ClosedRange<Int>, prompts: [Int]) -> TranscriptPage {
+    var page = page(seqs)
+    page.context = prompts.map { TranscriptMessage(seq: $0, uuid: "u\($0)", role: .user, text: "prompt \($0)") }
+    return page
+}
+
+@Test func aRepairAroundTheOpeningContextKeepsItAndItsGaps() async throws {
+    let pages = Pages([.success(opening(300...309, prompts: [120, 290]))])
+    let feed = shippingFeed(pages)
+    try await feed.loadLatest()
+    await feed.settled()
+    #expect(await seqs(feed) == [120, 290] + Array(300...309))
+
+    await feed.receive(.transcriptAppend(delta([message(310)], rev: 310)))
+    await pages.add([.success(page(311...313, more: true, replaced: [message(290, "edited"), message(305, "grown")], rev: 313)),
+                     .success(page(314...314, rev: 314))])
+    await feed.receive(.transcriptAppend(delta([message(314), message(315)], rev: 315)))
+    #expect(await feed.window.repairing)
+    await feed.receive(.transcriptAppend(delta([message(316)], rev: 316)))
+    await feed.settled()
+    let window = await feed.window
+    #expect(window.messages.map(\.seq) == [120, 290] + Array(300...316) && !window.repairing)
+    #expect(window.messages[1].text == "edited290" && window.messages[7].text == "grown305", "a context row and a page row both took the change")
+    #expect(window.before == cursor("g1", 300, 0) && window.hasEarlier)
+    #expect(await pages.asked == [.opening(prompts: 2), .after(cursor("g1", 310, 310)), .after(cursor("g1", 313, 313))])
+    #expect(await feed.cursor == cursor("g1", 316, 316))
+
+    await pages.add([.success(page(280...299))])
+    try await feed.loadSteps(through: 291)
+    #expect(await seqs(feed) == [120] + Array(280...316), "the steps between the prompts still page in from where they stood")
+}
+
 @Test func loadEarlierPrependsTheOlderPage() async throws {
     let pages = Pages([.success(page(5...9)), .success(page(0...4))])
     let feed = feed(pages)

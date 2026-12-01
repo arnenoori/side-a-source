@@ -26,11 +26,18 @@ final class CallModel: Identifiable {
     private(set) var takeBackFailures = 0
     /// Taking the reply out of the Mac's queue, which its bubble doesn't show until the Mac has answered.
     private(set) var removing = false
+    /// The host took this call's hands-free grant, given with Face ID at the start, and nothing has ended it since: only
+    /// the start turns it on, and only for this call; the host's word, a tap on the notice or the call's end turns it off.
+    private(set) var handsFree = false
+    /// Face ID is up for the grant, before the host has answered the start.
+    private(set) var askingHandsFree = false
 
     @ObservationIgnored weak var model: AppModel?
     /// Once, when it is over.
     @ObservationIgnored var onEnd: ((CallModel) -> Void)?
     @ObservationIgnored private var line: CallLine?
+    /// The host said the grant is off before the start's answer arrived: that answer can't turn it on.
+    @ObservationIgnored private var grantWithdrawn = false
     @ObservationIgnored private var dialing: Task<Void, Never>?
     @ObservationIgnored private var listening: [Task<Void, Never>] = []
     @ObservationIgnored private let now: () -> Date
@@ -44,6 +51,8 @@ final class CallModel: Identifiable {
     @ObservationIgnored private var watchingFlight = false
     /// The host said its side is ending or over: nothing more goes hands-free.
     @ObservationIgnored private var hostEnding = false
+    /// The host's id for the call, which a reply sent under its grant names.
+    @ObservationIgnored private var callID: String?
 
     static let captionsKept = 3
 
@@ -112,8 +121,17 @@ final class CallModel: Identifiable {
         line.transport.setMuted(muted)
         line.transport.setSpeaker(speaker)
         let host = line.host
+        let reason = host.takesHandsFree ? handsFreeReason : nil
+        askingHandsFree = reason != nil
+        grantWithdrawn = false
         do {
-            try await line.transport.start { offer in try await host.exchange(offer) }
+            try await line.transport.start { [weak self] offer in
+                defer { self?.askingHandsFree = false }
+                let answer = try await host.exchange(offer, handsFree: reason)
+                // The host's word that it ended may have come first: the answer is then out of date.
+                if answer.handsFree, self?.state.isOver == false, self?.grantWithdrawn == false { self?.handsFree = true }
+                return answer.sdp
+            }
         } catch is CancellationError {
         } catch let reason as CallEnd {
             hungUp(reason)
@@ -138,7 +156,13 @@ final class CallModel: Identifiable {
 
     func apply(_ update: CallUpdate) {
         guard !state.isOver else { return }
+        callID = update.callID
         hostEnding = update.state != .live
+        // The host ended the grant (the phone's tap, a mode it can't read, the call's end): it never comes back on this call.
+        if update.handsFree != true {
+            handsFree = false
+            grantWithdrawn = true
+        }
         if let proposal = update.proposal { show(proposal) }
         sendIfDue()
         guard update.state == .ended else { return }
@@ -187,7 +211,7 @@ final class CallModel: Identifiable {
     private func sendIfDue() {
         guard var handoff, handoff.decision == .open, !handoff.asks, handoff.proposal.state == .proposed, answered[handoff.proposal.id] == nil,
               state.isLive, !hostEnding, line != nil else { return }
-        guard let model, !model.replyAsksFaceID(handoff.proposal.text, to: sessionID) else {
+        guard let model, goesUnderGrant(handoff.proposal) || !model.replyAsksFaceID(handoff.proposal.text, to: sessionID) else {
             handoff.asks = true
             self.handoff = handoff
             return
@@ -262,6 +286,19 @@ final class CallModel: Identifiable {
         line?.transport.setSpeaker(speaker)
     }
 
+    /// Tapped on the notice: from now on each instruction waits on its card for Send, as without the grant. The host hears
+    /// at once, so the voice says what really waits. It isn't turned back on during this call.
+    func confirmEachFromNow() {
+        guard handsFree, !state.isOver else { return }
+        handsFree = false
+        line?.host.stopHandsFree()
+        // One on the card that hasn't gone yet now waits for a tap like the rest.
+        guard var handoff, handoff.decision == .open, !handoff.asks, handoff.proposal.state == .proposed,
+              model?.replyAsksFaceID(handoff.proposal.text, to: sessionID) == true else { return }
+        handoff.asks = true
+        self.handoff = handoff
+    }
+
     /// What Send will do with the proposal in the session as it is now: the card shows this, not what was proposed.
     var sends: Delivery? {
         guard let model, let handoff else { return nil }
@@ -278,7 +315,8 @@ final class CallModel: Identifiable {
         guard let model, var handoff, handoff.decision == .open, handoff.proposal.state == .proposed, answered[handoff.proposal.id] == nil,
               !state.isOver else { return }
         let text = handoff.proposal.text
-        let source = ReplySource.call(seen: handoff.proposal.seen, tapped: tapped)
+        let grant = !tapped && goesUnderGrant(handoff.proposal) ? callID.map { CallReply(callID: $0, proposalID: handoff.proposal.id) } : nil
+        let source = ReplySource.call(seen: handoff.proposal.seen, tapped: tapped, grant: grant)
         // The same words back unsent for Face ID go now as this reply, not again from the composer.
         if model.transcripts.unsent[sessionID]?.text == text { model.letGoUnsent(sessionID) }
         let before = Set((model.transcripts.outgoing[sessionID] ?? []).map(\.id))
@@ -385,6 +423,14 @@ final class CallModel: Identifiable {
         return transcripts.outgoing[sessionID]?.last { !before.contains($0.id) }?.id ?? transcripts.pendingNote(sessionID)?.id
     }
 
+    /// The host said it takes these words without Face ID under the grant this phone still holds, and the reply rule
+    /// agrees for the session as this phone sees it: never a `!` command, keys or a mode it can't read.
+    private func goesUnderGrant(_ proposal: CallProposal) -> Bool {
+        guard sendsFree, proposal.handsFree == true, callID != nil,
+              Self.sendsAsProposed(proposal.delivery, sends: proposal.delivery.sends(offered: model?.deliveries(sessionID) ?? [])) else { return false }
+        return ConfirmPolicy.reply(RemoteReply(text: proposal.text), sessionMode: session?.settings?.mode, granted: true) == .unlock
+    }
+
     private func move(_ input: CallPhase.Input) {
         let next = state.after(input)
         guard next != state else { return }
@@ -401,6 +447,8 @@ final class CallModel: Identifiable {
         for task in listening { task.cancel() }
         listening = []
         line = nil
+        handsFree = false
+        askingHandsFree = false
         levels = .silent
         if connectedAt != nil { endedAt = now() }
         onEnd?(self)

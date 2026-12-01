@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.5.66 — 2026-11-30
+
+Side A no longer quits when a call's connection to OpenAI closes while Side A is checking it is still there.
+Side A Remote's call screen has a new orb that shows whether it is connecting, listening, hearing you, working, speaking, waiting on you or reconnecting; captions that never move it; Mute, Speaker and End in one bar; and a swipe down to keep the call in a pill. A long command on an approval card keeps its flags whole.
+Side A Remote's New Session is now a composer: the folder and agent in the title, the account under it, and Start beside the microphone; the prompt becomes the session's first message as it starts.
+Side A Remote's computer chip opens one panel with a card for each computer, what is wrong with one that is out of reach and the button that fixes it; each computer's controls now live on one page.
+Quitting a Claude session whose turn has ended while a background job it started, such as a long build, still runs now asks first and says so, since quitting ends the job.
+Calling a session that runs without asking, such as one in bypass permissions or a Codex session with full access, asks for Face ID once at the start instead of for every instruction: with it, what you ask for goes to the agent as you say it, and the call screen says "Sends without confirming" for the whole call. Tap that to confirm each instruction again. Shell commands, slash commands such as /logout, and sessions whose mode Side A can't read still ask every time. An instruction goes this way only within 15 seconds of words you just said, one per thing you say, and not on words the voice talked over and kept going. If Side A sees the session stop running without asking during the call, confirming each instruction comes back for the rest of the call.
+A reply, new-session prompt or restart message from your iPhone that starts with ! followed by an accent mark, an emoji variation selector or an invisible character now asks for Face ID like any other shell command. Before, Side A read it as ordinary text and asked only for an unlock in a session that asks before it acts, while Claude Code still ran it as a shell command.
 ## 0.5.65 — 2026-11-30
 
 A reply of several lines from your iPhone to a Claude session now shows as read once Claude reads it, instead of staying sent, being called unsent, or going again on a retry; session titles, search and transcripts show what you pasted without the `<pasted_content>` tags Claude Code wraps it in.

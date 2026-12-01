@@ -671,7 +671,7 @@ final class RemoteController {
         if codex.offered { capabilities.formUnion([.replyTerminal, .sessionSettings]) }
         if inbox.installed { capabilities.insert(.replyInbox) }
         if screen.on { capabilities.insert(.screenOn) }
-        return calls.offered ? capabilities.union([.call]) : capabilities
+        return calls.offered ? capabilities.union([.call, .callHandsFree]) : capabilities
     }
 
     /// Without a token (`paired` nil) or with one the Mac doesn't know (false), only what a phone needs before pairing:

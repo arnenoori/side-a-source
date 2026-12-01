@@ -13,12 +13,23 @@ struct ProjectPicker: View {
         return all.filter { $0.name.localizedCaseInsensitiveContains(query) || $0.path.localizedCaseInsensitiveContains(query) }
     }
 
+    /// A full path typed into the search: the computer starts a session in any folder that exists, listed or not.
+    private var typed: RemoteProject? {
+        let path = query.trimmingCharacters(in: .whitespaces)
+        guard path.hasPrefix("/"), path.count > 1, !model.tools.projects.contains(where: { $0.path == path }) else { return nil }
+        let trimmed = path.hasSuffix("/") ? String(path.dropLast()) : path
+        return RemoteProject(path: trimmed, name: URL(fileURLWithPath: trimmed).lastPathComponent)
+    }
+
     private var recent: [RemoteProject] {
         query.isEmpty ? Array(matching.filter { $0.lastUsedAt != nil }.sorted { $0.lastUsedAt! > $1.lastUsedAt! }.prefix(5)) : []
     }
 
     var body: some View {
         List {
+            if let typed {
+                Section { row(typed) }
+            }
             if !recent.isEmpty {
                 Section("Recent") { ForEach(recent) { row($0) } }
             }
@@ -27,9 +38,15 @@ struct ProjectPicker: View {
             }
         }
         .overlay {
-            if matching.isEmpty { ContentUnavailableView.search(text: query) }
+            if query.isEmpty, model.tools.projects.isEmpty {
+                ContentUnavailableView("No Folders Yet", systemImage: "folder", description: Text("Type a folder's full path above."))
+            } else if matching.isEmpty, typed == nil {
+                ContentUnavailableView.search(text: query)
+            }
         }
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Folders")
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Folder or full path")
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
         .navigationTitle("Folder")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -55,7 +72,7 @@ struct ProjectRow: View {
 
     var body: some View {
         HStack(spacing: Space.s) {
-            Image(systemName: project.gitRoot == nil ? "folder" : "arrow.triangle.branch")
+            Image(systemName: Self.symbol(project))
                 .foregroundStyle(.secondary)
                 .frame(width: 24)
             VStack(alignment: .leading, spacing: 2) {
@@ -82,6 +99,9 @@ struct ProjectRow: View {
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
     }
+
+    /// A repository as GitHub draws one, so the branch glyph keeps meaning New Worktree.
+    static func symbol(_ project: RemoteProject) -> String { project.gitRoot == nil ? "folder" : "book.closed" }
 }
 
 extension String {

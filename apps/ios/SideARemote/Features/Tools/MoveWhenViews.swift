@@ -25,20 +25,6 @@ struct MoveWhenSection: View {
     }
 }
 
-/// A row's third line while its move waits for the turn to end.
-struct MoveWaitingFact: View {
-    let record: MoveRecord
-
-    var body: some View {
-        HStack(spacing: Space.xxs) {
-            Image(systemName: "desktopcomputer.and.arrow.down").imageScale(.small)
-            Text(MoveText.status(record))
-        }
-        .font(.footnote)
-        .foregroundStyle(.tint)
-    }
-}
-
 /// Under the field of a conversation whose move waits for its turn: it takes messages as before, and Cancel keeps it here.
 struct MoveWaitingLine: View {
     let record: MoveRecord

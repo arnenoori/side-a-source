@@ -1,0 +1,112 @@
+{
+  "cases": [
+    {
+      "name": "a reply pasted whole shows as it was sent",
+      "logged": "<pasted_content id=\"d05e\">\nShip the pelican fix\n\n- keep the beak\n- drop the hat\n</pasted_content id=\"d05e\">",
+      "truncated": false,
+      "shown": "Ship the pelican fix\n\n- keep the beak\n- drop the hat"
+    },
+    {
+      "name": "a reply that starts with a command, pasted whole",
+      "logged": "<pasted_content id=\"d05e\">\n/merge also please merge these too\n\n- https://example.com/node-api/pull/5177\n- https://example.com/node-api/pull/5160\n</pasted_content id=\"d05e\">",
+      "truncated": false,
+      "shown": "/merge also please merge these too\n\n- https://example.com/node-api/pull/5177\n- https://example.com/node-api/pull/5160"
+    },
+    {
+      "name": "typed text around several pastes stays and each paste is unwrapped",
+      "logged": "Look at these\n\n\n\n<pasted_content id=\"6f64\">\nerror: one\nerror: two\n</pasted_content id=\"6f64\">\n\n\nAlso this ->\n\n<pasted_content id=\"6f64\">\nwarning: three\n</pasted_content id=\"6f64\">\n",
+      "truncated": false,
+      "shown": "Look at these\n\n\n\nerror: one\nerror: two\n\n\nAlso this ->\n\nwarning: three\n"
+    },
+    {
+      "name": "typed text with blank lines before the first paste",
+      "logged": "Yo give me the proper commands ->\n\n\n\n<pasted_content id=\"6f64\">\nerror: one\nerror: two\n</pasted_content id=\"6f64\">\n\n\nAlso check this ->\n\n<pasted_content id=\"6f64\">\nwarning: three\n</pasted_content id=\"6f64\">\n",
+      "truncated": false,
+      "shown": "Yo give me the proper commands ->\n\n\n\nerror: one\nerror: two\n\n\nAlso check this ->\n\nwarning: three\n"
+    },
+    {
+      "name": "six pastes separated by rules all unwrap",
+      "logged": "<pasted_content id=\"7ea6\">\ncase 1\n</pasted_content id=\"7ea6\">\n\n--\n\n<pasted_content id=\"7ea6\">\ncase 2\n</pasted_content id=\"7ea6\">\n\n--\n\n<pasted_content id=\"7ea6\">\ncase 3\n</pasted_content id=\"7ea6\">\n\n--\n\n<pasted_content id=\"7ea6\">\ncase 4\n</pasted_content id=\"7ea6\">\n\n--\n\n<pasted_content id=\"7ea6\">\ncase 5\n</pasted_content id=\"7ea6\">\n\n--\n\n<pasted_content id=\"7ea6\">\ncase 6\n</pasted_content id=\"7ea6\">",
+      "truncated": false,
+      "shown": "case 1\n\n--\n\ncase 2\n\n--\n\ncase 3\n\n--\n\ncase 4\n\n--\n\ncase 5\n\n--\n\ncase 6"
+    },
+    {
+      "name": "six pastes after typed text all unwrap",
+      "logged": "Look at these\n\n--\n\n<pasted_content id=\"7ea6\">\ncase 1\n</pasted_content id=\"7ea6\">\n\n--\n\n<pasted_content id=\"7ea6\">\ncase 2\n</pasted_content id=\"7ea6\">\n\n--\n\n<pasted_content id=\"7ea6\">\ncase 3\n</pasted_content id=\"7ea6\">\n\n--\n\n<pasted_content id=\"7ea6\">\ncase 4\n</pasted_content id=\"7ea6\">\n\n--\n\n<pasted_content id=\"7ea6\">\ncase 5\n</pasted_content id=\"7ea6\">\n\n--\n\n<pasted_content id=\"7ea6\">\ncase 6\n</pasted_content id=\"7ea6\">",
+      "truncated": false,
+      "shown": "Look at these\n\n--\n\ncase 1\n\n--\n\ncase 2\n\n--\n\ncase 3\n\n--\n\ncase 4\n\n--\n\ncase 5\n\n--\n\ncase 6"
+    },
+    {
+      "name": "a tag quoted inside a sentence stays",
+      "logged": "It shows up wrapped as `<pasted_content id=\"d05e\"> … </pasted_content id=\"d05e\">` in the bubble.",
+      "truncated": false,
+      "shown": "It shows up wrapped as `<pasted_content id=\"d05e\"> … </pasted_content id=\"d05e\">` in the bubble."
+    },
+    {
+      "name": "an opening tag that isn't a whole line stays",
+      "logged": "Strip <pasted_content id=\"d05e\">\nonly when it is a line of its own",
+      "truncated": false,
+      "shown": "Strip <pasted_content id=\"d05e\">\nonly when it is a line of its own"
+    },
+    {
+      "name": "a whole-line opening tag with no closing one stays",
+      "logged": "<pasted_content id=\"d05e\">\nhello",
+      "truncated": false,
+      "shown": "<pasted_content id=\"d05e\">\nhello"
+    },
+    {
+      "name": "a closing tag naming another paste stays",
+      "logged": "<pasted_content id=\"d05e\">\nhello\n</pasted_content id=\"aaaa\">",
+      "truncated": false,
+      "shown": "<pasted_content id=\"d05e\">\nhello\n</pasted_content id=\"aaaa\">"
+    },
+    {
+      "name": "an empty id stays",
+      "logged": "<pasted_content id=\"\">\nhello\n</pasted_content id=\"\">",
+      "truncated": false,
+      "shown": "<pasted_content id=\"\">\nhello\n</pasted_content id=\"\">"
+    },
+    {
+      "name": "an id with a space stays",
+      "logged": "<pasted_content id=\"d0 5e\">\nhello\n</pasted_content id=\"d0 5e\">",
+      "truncated": false,
+      "shown": "<pasted_content id=\"d0 5e\">\nhello\n</pasted_content id=\"d0 5e\">"
+    },
+    {
+      "name": "tags inside a paste are what was pasted",
+      "logged": "<pasted_content id=\"6f64\">\n```\n<pasted_content id=\"d05e\">\nhello\n</pasted_content id=\"d05e\">\n```\n</pasted_content id=\"6f64\">",
+      "truncated": false,
+      "shown": "```\n<pasted_content id=\"d05e\">\nhello\n</pasted_content id=\"d05e\">\n```"
+    },
+    {
+      "name": "the session's own id inside its paste is what was pasted",
+      "logged": "<pasted_content id=\"6f64\">\n<pasted_content id=\"6f64\">\nbefore\n</pasted_content id=\"6f64\">\n</pasted_content id=\"6f64\">",
+      "truncated": false,
+      "shown": "<pasted_content id=\"6f64\">\nbefore\n</pasted_content id=\"6f64\">"
+    },
+    {
+      "name": "a fence typed around a paste keeps the fence",
+      "logged": "```\n<pasted_content id=\"b2b9\">\nlet a = 1\n</pasted_content id=\"b2b9\">\n```",
+      "truncated": false,
+      "shown": "```\nlet a = 1\n```"
+    },
+    {
+      "name": "a cut message loses the opening tag of the paste it cut through",
+      "logged": "Fix this:\n<pasted_content id=\"fccb\">\nline one\nline tw",
+      "truncated": true,
+      "shown": "Fix this:\nline one\nline tw"
+    },
+    {
+      "name": "a cut message loses a closing tag cut short",
+      "logged": "<pasted_content id=\"fccb\">\nline one\n</pasted_con",
+      "truncated": true,
+      "shown": "line one"
+    },
+    {
+      "name": "an uncut message keeps an opening tag that never closes",
+      "logged": "<pasted_content id=\"fccb\">\nline one",
+      "truncated": false,
+      "shown": "<pasted_content id=\"fccb\">\nline one"
+    }
+  ]
+}

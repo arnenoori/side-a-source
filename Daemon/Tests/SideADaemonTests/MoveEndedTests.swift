@@ -46,10 +46,10 @@ extension MoveTests {
             try Data("one\ntwo\nthree\n".utf8).write(to: landed.appendingPathComponent("README.md"))
             try await b.engine.tmux.type(name, agent: .claude, text: "later on the spare box")
             #expect(await eventually(30) { b.transcript(of: there, account: stored)?.contains("Echo: later on the spare box") == true })
-            #expect(await eventually(10) { await b.running(conversation)?.status == "idle" })
+            #expect(await eventually(10) { await b.running(conversation)?.status == .idle })
             try await agentExits(b, try #require(await b.running(conversation)))
             let ended = try #require(await b.moves.ended(conversation))
-            #expect(ended.pid == 0 && ended.hosted == name && ended.cwd == landed.path && ended.status == "idle")
+            #expect(ended.pid == 0 && ended.hosted == name && ended.cwd == landed.path && ended.status == .idle)
             #expect(await b.moves.ended(name)?.id == conversation)
 
             // Bring Back is the phone's move on the computer it is on, naming the conversation.
@@ -78,7 +78,7 @@ extension MoveTests {
 
             // Back where it started, beside the checkout it left, with the work and the conversation from there and its login.
             var back: LiveRow?
-            #expect(await eventually(30) { back = await a.running(conversation); return back?.status == "idle" })
+            #expect(await eventually(30) { back = await a.running(conversation); return back?.status == .idle })
             let home = try #require(back)
             #expect(home.cwd?.hasPrefix(folder.appendingPathComponent(".sidea-worktrees").path) == true, "\(home.cwd ?? "")")
             #expect(try String(contentsOf: URL(fileURLWithPath: try #require(home.cwd)).appendingPathComponent("README.md"), encoding: .utf8) == "one\ntwo\nthree\n")

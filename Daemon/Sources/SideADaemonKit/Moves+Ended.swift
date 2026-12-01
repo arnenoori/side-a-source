@@ -68,7 +68,7 @@ extension LiveRow {
         agent = known.offer.agent
         title = known.offer.title
         cwd = known.folder
-        status = "idle"
+        status = .idle
         hosted = known.session
         mode = known.mode
         model = known.offer.model

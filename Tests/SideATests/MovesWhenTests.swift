@@ -198,7 +198,7 @@ func aMoveNowStopsTheTurnAndMovesOnceItIsIdle() async throws {
         // The turn ends when the agent gets its Esc.
         laptop.status = { FileManager.default.fileExists(atPath: escaped.path) ? "idle" : "busy" }
         let session = try await laptop.startSession()
-        #expect(session.status == "busy")
+        #expect(session.status == .busy)
         let record = try await laptop.moves.request(session, to: peer, when: .now)
         #expect(record.state == .moving)
         #expect(await eventually { laptop.moves.record(record.id)?.state == .away })
@@ -293,7 +293,7 @@ func moveAndSleepAsksFirstWhenASessionThatStayedIsStillWorking() async throws {
 
 @MainActor @Test func whatAWorkingSessionMayMoveWithDependsOnWhenItGoes() {
     func row(_ status: String, hosted: String? = "sa-app-1a2b") -> LiveSession {
-        var row = LiveSession(pid: 1, sessionID: conversation, name: nil, title: nil, cost: nil, cwd: "/code/app", status: status, waitingFor: nil, since: nil)
+        var row = LiveSession(pid: 1, sessionID: conversation, name: nil, title: nil, cost: nil, cwd: "/code/app", status: LiveStatus(rawValue: status), waitingFor: nil, since: nil)
         row.hosted = hosted
         return row
     }

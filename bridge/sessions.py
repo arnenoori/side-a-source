@@ -2870,13 +2870,17 @@ CODEX_TEMP_WRITES = ("tmpdir", "slash_tmp")
 
 def codex_sandbox(sandbox):
     """"full", "confined" (reading, or writing the thread's folder, without the network) or None for a rollout's
-    legacy sandbox_policy. Another writable folder or the network lets Codex do more without asking."""
-    kind = sandbox.get("type") if isinstance(sandbox, dict) else sandbox
+    legacy sandbox_policy. Another writable folder or the network lets Codex do more without asking. Codex writes it
+    as an object; a bare word ("danger-full-access") is the shape of its requests' sandbox mode, never of what a thread
+    runs with, so it is one Side A can't place, as the app server's reading (CodexAppServer+Mode.swift) says."""
+    if not isinstance(sandbox, dict):
+        return None
+    kind = sandbox.get("type")
     if kind == "danger-full-access":
         return "full"
     if kind not in ("read-only", "workspace-write"):
         return None  # an external sandbox is one Side A can't see
-    if isinstance(sandbox, dict) and (sandbox.get("network_access") not in (None, False) or sandbox.get("writable_roots") not in (None, [])):
+    if sandbox.get("network_access") not in (None, False) or sandbox.get("writable_roots") not in (None, []):
         return None
     return "confined"
 

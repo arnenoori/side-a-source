@@ -36,15 +36,15 @@ public enum Formatting {
         return whole.formatted(.units(allowed: [.hours, .minutes, .seconds], width: .wide))
     }
 
-    /// "Updated 4m ago", or nil while a reading is younger than `fresh`.
-    public static func age(of date: Date, now: Date = .now, fresh: TimeInterval = 60) -> String? {
+    /// "Updated 4m ago" ("Last seen 4m ago" with that `lead`), or nil while a reading is younger than `fresh`.
+    public static func age(of date: Date, now: Date = .now, fresh: TimeInterval = 60, lead: String = "Updated") -> String? {
         let seconds = now.timeIntervalSince(date)
         guard seconds >= fresh else { return nil }
         let minutes = Int(seconds / 60)
         // The compact form every duration on the phone takes: "in 2h 14m", "4m ago".
-        if minutes < 60 { return "Updated \(minutes)m ago" }
-        if minutes < 24 * 60 { return "Updated \(minutes / 60)h ago" }
-        return "Updated " + date.formatted(.dateTime.month(.abbreviated).day())
+        if minutes < 60 { return "\(lead) \(minutes)m ago" }
+        if minutes < 24 * 60 { return "\(lead) \(minutes / 60)h ago" }
+        return "\(lead) " + date.formatted(.dateTime.month(.abbreviated).day())
     }
 
     /// "82%", rounded the same way as the Mac.
@@ -58,6 +58,34 @@ public enum Formatting {
         }
         if date.timeIntervalSince(now) < 6 * 86_400 { return date.formatted(.dateTime.weekday(.abbreviated)) }
         return date.formatted(.dateTime.month(.abbreviated).day())
+    }
+
+    /// "in 2h 14m" within a day, "Thu 8:54 PM" after: when a limit resets or an account is back.
+    public static func until(_ date: Date, now: Date) -> String {
+        let seconds = date.timeIntervalSince(now)
+        guard seconds < 86_400 else { return date.formatted(.dateTime.weekday(.abbreviated).hour().minute()) }
+        let minutes = max(1, Int((seconds / 60).rounded(.up)))
+        return "in " + Self.minutes(minutes)
+    }
+
+    /// The same for VoiceOver: "in 2 hours, 14 minutes", "Thursday".
+    public static func spokenUntil(_ date: Date, now: Date) -> String {
+        let seconds = date.timeIntervalSince(now)
+        guard seconds < 86_400 else { return date.formatted(.dateTime.weekday(.wide)) }
+        let minutes = max(1, Int((seconds / 60).rounded(.up)))
+        return "in " + Duration.seconds(minutes * 60).formatted(.units(allowed: [.hours, .minutes], width: .wide))
+    }
+
+    /// "9:12 PM" today, "Thu 9:12 PM" another day: when a reading was taken.
+    public static func at(_ date: Date, now: Date) -> String {
+        Calendar.current.isDate(date, inSameDayAs: now) ? date.formatted(date: .omitted, time: .shortened)
+            : date.formatted(.dateTime.weekday(.abbreviated).hour().minute())
+    }
+
+    /// "40m", "1h 20m", "2h": the way every duration on Accounts is written.
+    public static func minutes(_ minutes: Int) -> String {
+        guard minutes >= 60 else { return "\(minutes)m" }
+        return minutes.isMultiple(of: 60) ? "\(minutes / 60)h" : "\(minutes / 60)h \(minutes % 60)m"
     }
 
     public static func size(_ bytes: Int) -> String {

@@ -179,7 +179,8 @@ The owner chose hands-free over the design review's tap: the phone signs and sen
   queued, read, failed, discarded or taken back. The voice is told each as it happens and never told "done" before.
 - **Face ID still needs the tap.** When the reply route would ask Face ID for those words in that session
   (`ConfirmPolicy.reply`: a `!` command, a permissive session, or one whose mode Side A can't read), the phone shows
-  the proposal with Send and Discard and sends nothing until you confirm. The Mac reads the same rule and the voice
+  the proposal with Send and Discard and sends nothing until you confirm. The one exception is a call's hands-free
+  grant in a session that runs without asking (next section). The Mac reads the same rule and the voice
   says "it's on your screen, confirm it there". A hands-free reply the Mac then refuses for Face ID comes back
   unsent with `confirm_required`; the proposal waits on screen, and the voice says the same. A session where every
   instruction will wait like that says so on the call screen from the first ring ("Confirm each instruction", below).
@@ -214,13 +215,117 @@ The owner chose hands-free over the design review's tap: the phone signs and sen
 - **Nothing is approved by voice**: not permissions, plans or mode changes. Allow and Deny are buttons on the call
   screen, on the existing answer path with its Face ID rule.
 
+## Hands-free in a session that runs without asking
+
+The owner's decision (2026-11-30): calls go hands-free in sessions that run without asking too, and the phone says so
+plainly. Those are the sessions people most often call, and a Face ID for every spoken instruction made the call a
+string of prompts. Without a grant, nothing here changes.
+
+- **One Face ID at the start.** Calling a session the phone reads as running without asking (`bypassPermissions`,
+  `auto`, `dontAsk`, `dangerFullAccess`, `never`: `PermissionMode.withoutAsking`), on a Mac with `call.handsFree`, asks
+  Face ID once before anything goes to the Mac. Its prompt says what it grants: "Send spoken instructions to
+  “<session>” without confirming each one". The title is the agent's to set, so it is shown as one plain line of at
+  most 60 characters, with no double quotes, line breaks, or control or format characters (`handsFreeReason`). It is a
+  fresh Face ID for this alone, never the one the app holds for replies. The confirm key signs the start over
+  `<session>:<offer hash>:handsFree`, a subject no ordinary start signs, and `CallStart.handsFree` asks for it.
+  Declined, the call starts as before (unlock key, plain subject) and confirms each instruction.
+- **The Mac decides and enforces it.** The broker takes the grant only if it too reads the session as running without
+  asking (`CallStarted.handsFree`), and holds it for that call, that session and that phone, in memory only. While it
+  holds, the voice's proposal is hands-free (`CallProposal.handsFree`) only when the base rule would ask Face ID, the
+  granted rule wouldn't (`ConfirmPolicy.reply(_:sessionMode:granted:)`, which lifts only `grantable` words: below), and
+  the caller's last turn qualifies (the turn rule, below). The phone's reply names that proposal (`RemoteReply.call`,
+  covered by the signature's body digest) and is signed by the unlock key. The reply route lowers Face ID to the unlock
+  key only when the broker confirms all of this: this phone's live call holds the grant; the session still runs
+  without asking; the proposal it names is the one waiting, hands-free; the reply's words are the proposal's, code point
+  for code point (no trimming, no Unicode equivalence); its `seen` is the proposal's; it goes no sooner than proposed
+  (`CallDelivery.admits`, below); it carries no keys, photos, `replaces` or `promotes`; and it has an `Idempotency-Key`.
+  The first key that names a proposal takes it (`takeGrant`); a reply under another key naming it then needs Face ID, and
+  a retry under the same key is answered from the first by the server's idempotency record. The taking happens in the
+  same main-actor step that plans the reply (and queues it, for a follow-up), against the planner's own reading of the
+  session (`SessionCommands.Target`), so a grant that ended after the signature check, a session that went away, or a
+  turn that started since stops it with `gate_changed`. The grant is checked again in the step that sends it. The mode
+  is read again as the reply is typed. Anything else is refused for Face ID as before.
+- **No sooner than proposed** (`CallDelivery.admits`, read against the session as the planner sees it). One for after
+  the turn goes as a `followUp`, which always waits for the turn's end; as `submit: queue` only to Codex, whose own queue
+  waits for the turn (Claude Code reads input queued in its terminal at its next step); as a plain reply only to a
+  session no turn is running in, where it is the next prompt; and never as a note, which the agent reads at its next
+  step. One for now goes any way but keys. A stop (`restart`) never goes hands-free.
+- **What a grant never lifts** (`ConfirmPolicy.grantable`): a `!` shell command or a `/` command (Claude Code's own, such
+  as `/logout`, `/clear` or `/permissions`, and a repository's, which can run shell), each read by the first code point
+  that isn't whitespace, a newline, or a control or format character (`ConfirmPolicy.lead`): never Swift's first
+  Character, which joins a combining mark or a variation selector onto a `!` ("!\u{301}") so that it isn't one, while the
+  agent still reads a `!`. Nor text with any control or format character but a newline or a tab. Those wait for Send
+  with Face ID, as any reply to a permissive session does without a grant. The same `lead` decides `runsShell` for every
+  reply, start and restart, so such a `!` command takes Face ID in a session that asks, too. The phone, the Mac and the
+  Linux daemon use this one rule; the bridge decides no shell commands.
+- **What still takes Face ID, grant or not:** those, keys, a session whose mode can't be read, any proposal the broker
+  didn't mark hands-free, and every tap on the phone (Send, Retry). Nothing is approved by voice: not permissions,
+  plans, mode changes or stop.
+- **A follow-up queued under the grant.** The reply was signed by the unlock key, and that is what the queue records
+  and writes to disk, with the call it went under kept in memory only (`Origin.grantCall`). When the turn ends it counts
+  as Face ID only while that call is the live one, its grant is on, and the session still runs without asking
+  (`Island.proven`); otherwise it is dropped as `outranked` and the phone gets it back unsent. Ending the grant or the
+  call takes the call off what it queued (`Island.ungrant`), and after a restart nothing carries it.
+- **It ends** with the call (hang-up, the lease, the Mac's end, the app leaving the foreground, which a lock does), when
+  you tap the notice, and whenever the Mac reads the session's mode under the grant and can't find the session, can't
+  read the mode, or reads one that asks before it acts or that Side A doesn't know (`followGrant`); the Remote log says
+  which. It reads the mode every second during the call, for each proposal, for each reply that names the call, and when
+  a follow-up the grant queued is due. A mode that changes and changes back between two readings isn't seen. Once
+  ended, it never comes back during that call, even if the session goes back to running without asking: the Face ID at
+  the start was for the mode the caller saw then, and only a new call's Face ID gives a new grant. A proposal waiting hands-free when it ends turns into one that waits for
+  Send, and the voice says so. A reply already on its way that the Mac now refuses comes back unsent with
+  `confirm_required` or `gate_changed` and waits on the card.
+- **What the phone shows.** "Sends without confirming", with an open lock, where "Confirm each instruction" sits, for
+  as long as the grant holds, cards or not. Tapping it turns hands-free off for the rest of the call
+  (`DELETE …/call/{callID}/hands-free`). If the Mac said the grant had ended before the start's answer arrived, the
+  answer can't turn it on. Each instruction that goes keeps its card, with Take Back while the agent hasn't read it.
+- **Old peers.** A Mac without `call.handsFree` is never asked, and a phone that never sends `handsFree` or
+  `RemoteReply.call` gets today's behaviour from a new Mac.
+
+**The turn rule** (`LiveCallGrant`). A hands-free proposal must follow a turn the caller just finished, with words of
+their own that are fresh, and one turn covers one proposal. The Mac reads three things from the call's control socket,
+on the call's own audio clock: the caller's words (`session.input_transcript.delta`, each piece with `start_ms` and
+`end_ms`), the voice's words (`session.output_transcript.delta`, likewise), and the end of the caller's turn
+(`session.delegation.created` and its `offset_ms`, sent whichever backend answers). It also notes when each of the
+caller's pieces reached it, on its monotonic clock (`systemUptime`), which setting the wall clock can't move. The API
+sends no event when the voice starts, stops or is interrupted (none appears in the recorded calls), so the voice's
+transcript pieces stand for its speech. When a turn ends, its pieces are weighed, and a piece counts for nothing when:
+
+- it reached the Mac more than 15 seconds before the hand-over: words a minute old don't arm a hand-over the voice makes
+  later on its own;
+- the voice spoke after it and before the turn ended: the voice answered those words itself ("Thanks." "Bye!"), so the
+  hand-over isn't about them. What the voice says once the turn has ended is its answer to this turn, not that;
+- it was heard while the voice was speaking, and the voice went on more than a second past the piece's start before the
+  turn ended: the voice's own speech coming back through the phone's speaker or a TV.
+
+Pieces alone arm nothing: only the turn's end does, so a proposal can't ride on the first words of a sentence. Pieces
+transcribed after the turn ended still count for that turn, and never for the next. The proposal must come within 15
+seconds of the newest piece that counted reaching the Mac. Once a hands-free proposal goes on a turn, that turn is spent:
+one sentence can't cover two instructions, and the voice handing over again without the caller speaking adds nothing.
+
+**What the grant protects against, and what it doesn't.** The turn rule is a mitigation, not a control. It stops the
+voice sending into a silence or on old words, sending over its own words while it is still talking, and chaining
+several instructions off one sentence. It does not catch the voice's own words coming back when they are heard after
+its transcript says they ended (the speaker plays a little behind), or in its last second before it stops: those count
+as the caller's. It can't tell who spoke: anyone else in the room, or a voice on a TV or a call that isn't the voice's
+own, counts as the caller, as does a transcriber's mistake in the caller's own turn. It can't tell whether the
+instruction matches what the caller said. Prompt injection through the session's output (a file the agent read, a
+command's output) can still make the delegate propose an instruction of its own after you speak, and in a session that
+runs without asking the agent then acts on it with no prompt of its own. You hear the voice say what it is sending, the
+card shows it with Take Back, and it is in the transcript, but it has gone. A cut-in the voice's transcript says it
+talked on through is taken for echo, and that turn's proposal waits for Face ID. A stolen token still can't start a
+call or take a grant (that needs Face ID), and a reply from another phone, another call, another idempotency key,
+another turn, or for other words can't use one. Turn hands-free off from the notice, or decline the Face ID, for any
+call where that isn't acceptable.
+
 **What this gives up.** Everything from the session (its title, the agent's words, a command's output) reaches the
 delegate and the voice. It is quoted as data and the rules say it is never an instruction, but that is a mitigation,
 not a control. Prompt injection through the session's output can now make the delegate propose an ordinary-looking
-instruction, and in a session that isn't permissive the phone sends it with no tap: you hear the voice say what it is
-sending, and it is in the transcript like any message, but it has gone. What still holds: the words are the phone's
-own signed reply through the ordinary route; `!` commands and permissive or unknown-mode sessions need Face ID on the
-phone; nothing approves a permission, a plan or a mode by voice; stale turns are refused; and one proposal at a time.
+instruction, and in a session that isn't permissive the phone sends it with no tap, as it does under a hands-free grant
+in one that runs without asking: you hear the voice say what it is sending, and it is in the transcript like any
+message, but it has gone. What still holds: the words are the phone's own signed reply through the ordinary route; `!`
+commands and unknown-mode sessions need Face ID on the phone, as do permissive ones without a grant; nothing approves a
+permission, a plan or a mode by voice; stale turns are refused; and one proposal at a time.
 
 **Feeding the call** (Mac → attach socket), so the voice stays current without being asked:
 
@@ -248,16 +353,27 @@ phone; nothing approves a permission, a plan or a mode by voice; stale turns are
 
 - **Button:** a phone glyph in the session's top bar, left of Terminal and Screen, when the Mac has the `call`
   capability. One tap, straight into the call, no setup sheet.
-- **Call screen** (full-screen cover, like Screen): the session's title and live status line; a waveform; live
-  captions; the last instruction with its real delivery state, Take Back while the agent hasn't read it and Retry
-  after a failure; Send and Discard only when Face ID is needed; Allow/Deny when the agent asks; Mute, Speaker and a
-  red End. Closing the cover keeps the call going behind a pill while the app is in the foreground. The prototype's
-  calls are foreground-only: leaving the app ends the call.
+- **Call screen** (full-screen cover, like Screen, always dark): the session's title and live status line; an orb of
+  light in the accent, lit from inside with its edge melting into its glow, its colour always flowing and its light
+  breathing, with a look of its own for each state (connecting, listening, you speaking and the voice speaking, each
+  with its level, working on it, amber while something waits for you, dimmed and unsteady while the Mac is out of
+  reach, an ember once the call is over; still looks, and a meter while you talk, under Reduce Motion); live captions in
+  a region under it, whole turns only, each word staying where it lands; the last instruction with its real delivery
+  state, Take Back while the agent hasn't read it and Retry after a failure; Send and Discard only when Face ID is
+  needed; Allow/Deny when the agent asks, with the whole command; Answer when the agent asks a question, which opens
+  the session; Mute, Speaker (a route menu once a headset is connected) and a red End in one capsule. A card always
+  shows what it asks and its answers: the orb gives way first, then the captions, and past that its words scroll, with
+  Review in place of Allow until all of it is on screen. Swiping down or the chevron keeps the call going behind a pill,
+  which shows its state and time, while the app is in the foreground. The prototype's calls are foreground-only:
+  leaving the app ends the call.
 - **Confirm each instruction.** When the reply route would want Face ID for any plain words to that session (its mode
   is permissive or unknown), the call screen shows "Confirm each instruction" with the device's biometry glyph under
   the status line from the moment it opens, so the first card waiting for Send is no surprise. It goes once a card is
   up, which says the same, and VoiceOver reads it with the biometry's name. The phone reads the same rule it signs
-  by (`ConfirmPolicy.reply`), so nothing new crosses the wire.
+  by (`ConfirmPolicy.reply`). Under a hands-free grant the same place says "Sends without confirming" with an open
+  lock, for the whole call; it is a button that turns hands-free off, and stays hidden while the start's Face ID is up.
+  `--demo --open-session ship --permissive` makes the demo's Ship session run without asking, and `--hands-free` makes
+  the demo call (`--demo-call`, `--call-stage`) take the grant.
 - **One audio owner.** Dictation and a call never hold the audio session at once.
 - **Transport:** a hidden `WKWebView` running a small bundled page (`getUserMedia`, `RTCPeerConnection`), behind one
   protocol (`CallTransport`). Background and lock-screen calls (WebKit's background audio, or the WebRTC framework
@@ -267,7 +383,9 @@ phone; nothing approves a permission, a plan or a mode by voice; stale turns are
 
 In `docs/remote/protocol.md` (Calls) and `SideAProtocol/Call.swift`: capability `call`; `POST`, `GET`, lease and
 `DELETE` on `/v1/sessions/{id}/call`; the `call.update` event; `POST …/call/{callID}/proposals/{id}` with
-`CallProposalAck` `{outcome: sent|discarded|failed|withdrawn, item?, reason?}`.
+`CallProposalAck` `{outcome: sent|discarded|failed|withdrawn, item?, reason?}`. Capability `call.handsFree`:
+`CallStart.handsFree`, `CallStarted.handsFree`, `CallUpdate.handsFree`, `CallProposal.handsFree`, `RemoteReply.call`
+`{callID, proposalID}` and `DELETE …/call/{callID}/hands-free`.
 
 ## Mac
 
@@ -275,7 +393,8 @@ In `docs/remote/protocol.md` (Calls) and `SideAProtocol/Call.swift`: capability 
   strict decision parsing, digest, feed, ledger, proposals (platform-neutral, tested against the sanitized events of
   the 2026-11-28 calls in `Tests/SideATests/Fixtures/Live`).
 - `Sources/SideA/Remote/CallBroker*.swift`: the OpenAI requests and the attach socket, delegation, decisions carried out
-  through the proposal book, the feed. `CallDelegate.swift`: the delegate protocol, `ClaudeCallDelegate` and
+  through the proposal book, the feed; `CallBroker+HandsFree.swift` and `Sources/SideACore/LiveCallGrant.swift`: the
+  hands-free grant. `CallDelegate.swift`: the delegate protocol, `ClaudeCallDelegate` and
   `ResponsesCallDelegate`; `CallDelegate+Stream.swift`: `ClaudeStream`, the call's warm `claude`.
 - `bridge/sessions.py`: the session mode the phone and the broker read (`mode_before`, `codex_mode`).
 - `bridge/sidea_bridge.py` `call-delegate`: the account, binary and environment for the Claude delegate.
@@ -290,7 +409,8 @@ In `docs/remote/protocol.md` (Calls) and `SideAProtocol/Call.swift`: capability 
   user's own `claude` login, or to OpenAI's delegated model on fallback. `store: false`. The relay carries only the
   encrypted set-up and call state when it is the link in use, never audio.
 - The microphone string names calls. The call screen shows elapsed time; Settings shows the price a minute.
-- A stolen token can't start a call: that needs the unlock key's signature over the offer.
+- A stolen token can't start a call: that needs the unlock key's signature over the offer, and a hands-free grant needs
+  the confirm key's, behind Face ID.
 
 ## Open questions
 
@@ -300,7 +420,12 @@ In `docs/remote/protocol.md` (Calls) and `SideAProtocol/Call.swift`: capability 
    promised before a decision").
 3. Spoken approvals for low-risk requests (not planned: nothing is approved by voice).
 4. Calling from the session list (no session: "start one on side-a and …") and from the lock screen.
-5. A per-session hands-free switch, should the owner want the tap back somewhere.
+5. A per-session hands-free switch, should the owner want the tap back somewhere. (Calls in sessions that run without
+   asking now take a per-call grant instead; tapping its notice brings the tap back for that call.)
+6. Whether 15 seconds between the caller's words and a hands-free instruction is right on real calls, where the voice
+   may take longer to decide, and whether the one-second cut-in allowance matches how quickly the voice stops when
+   interrupted (`LiveCallGrant.cutIn`): no recorded call has a cut-off reply, and the API sends no interruption event
+   that would let the Mac count a cut-in only when one happened.
 
 ## What the design review changed, and what the owner changed after it
 

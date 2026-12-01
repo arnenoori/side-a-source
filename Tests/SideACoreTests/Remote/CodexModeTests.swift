@@ -13,13 +13,15 @@ private struct Row {
     var sandbox: String? = workspace()
     var profile: String? = "null"
     var mode: String? = #""default""#
+    /// The whole collaboration mode, in place of the one `mode` makes.
+    var collaboration: String?
     let shown: PermissionMode?
 
     func settings(updated: Bool) throws -> CodexAppServer.Settings? {
         let fields: [(String, String?)] = [
             ("model", #""gpt-5.5""#), (updated ? "effort" : "reasoningEffort", #""high""#), ("approvalPolicy", approval),
             ("approvalsReviewer", reviewer), (updated ? "sandboxPolicy" : "sandbox", sandbox), ("activePermissionProfile", profile),
-            ("collaborationMode", mode.map { #"{"mode":\#($0),"settings":{"model":"gpt-5.5","reasoning_effort":"high","developer_instructions":null}}"# }),
+            ("collaborationMode", collaboration ?? mode.map { #"{"mode":\#($0),"settings":{"model":"gpt-5.5","reasoning_effort":"high","developer_instructions":null}}"# }),
         ]
         let text = "{" + fields.compactMap { key, value in value.map { "\"\(key)\":\($0)" } }.joined(separator: ",") + "}"
         let json = try JSONDecoder().decode(JSON.self, from: Data(text.utf8))
@@ -63,7 +65,9 @@ private let table: [(String, Row)] = [
     ("on failure, from an older Codex", Row(approval: #""on-failure""#, shown: .default)),
     ("Codex's workspace profile", Row(profile: #"{"id":":workspace","extends":null}"#, shown: .default)),
     ("no profile from an older daemon", Row(profile: nil, shown: .default)),
+    ("read only, listing no other folder", Row(sandbox: #"{"type":"readOnly","writableRoots":[],"networkAccess":false}"#, shown: .default)),
     ("no collaboration mode from an older daemon", Row(mode: nil, shown: .default)),
+    ("a null collaboration mode", Row(collaboration: "null", shown: .default)),
     // Anything else is unknown, which keeps Face ID.
     ("granular approvals", Row(approval: #"{"granular":{"sandbox_approval":true,"rules":true,"mcp_elicitations":false}}"#, shown: nil)),
     ("no approval policy", Row(approval: nil, shown: nil)),
@@ -78,9 +82,18 @@ private let table: [(String, Row)] = [
     ("the network, said another way", Row(sandbox: #"{"type":"readOnly","networkAccess":"enabled"}"#, shown: nil)),
     ("the whole disk writable", Row(sandbox: workspace(roots: #"["/"]"#), shown: nil)),
     ("another writable folder", Row(sandbox: workspace(roots: #"["/srv/notes"]"#), shown: nil)),
+    ("another writable folder, read only", Row(sandbox: #"{"type":"readOnly","writableRoots":["/srv/notes"],"networkAccess":false}"#,
+                                               profile: #"{"id":":read-only","extends":null}"#, shown: nil)),
+    ("the whole disk writable, read only", Row(sandbox: #"{"type":"readOnly","writableRoots":["/"],"networkAccess":false}"#, shown: nil)),
     ("the user's own profile", Row(profile: theirs, shown: nil)),
     ("the user's own profile, read only", Row(sandbox: readOnly, profile: #"{"id":"odd","extends":":read-only"}"#, shown: nil)),
     ("a collaboration mode Side A doesn't know", Row(mode: #""pair""#, shown: nil)),
+    // A collaboration mode Side A can't read names no mode, so it can't be taken for default.
+    ("a collaboration mode with no mode", Row(collaboration: #"{"settings":{"model":"gpt-5.5","reasoning_effort":"high","developer_instructions":null}}"#, shown: nil)),
+    ("a null mode", Row(mode: "null", shown: nil)),
+    ("a mode that isn't a word", Row(mode: "1", shown: nil)),
+    ("a collaboration mode as a bare word", Row(collaboration: #""default""#, shown: nil)),
+    ("a collaboration mode as a list", Row(collaboration: #"["plan"]"#, shown: nil)),
 ]
 
 @Test func aCodexThreadNamesWhatItMayDoUnaskedAndNeverASaferMode() throws {

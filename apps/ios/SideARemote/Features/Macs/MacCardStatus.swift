@@ -1,0 +1,175 @@
+import Foundation
+import SideAProtocol
+import SideARemoteKit
+import SideARemoteShared
+
+/// What a computer's card says about its connection, under its name: the state in a few words, what helps, and the one
+/// fix that fits. The words and the fix are the connection capsule's (`ConnectionWords.swift`), so a state reads and
+/// offers the same on the list and in the panel.
+struct MacCardStatus: Equatable {
+    enum Tone: Equatable {
+        /// Connected: a green dot.
+        case live
+        /// On its way back by itself: connecting or reconnecting.
+        case waiting
+        /// Out of reach for a reason that passes: asleep, no network, Tailscale off.
+        case away
+        /// Live, but this phone needs pairing again before it can approve.
+        case attention
+        /// Mended by an update: worth doing, not an alarm.
+        case update
+        /// Only the person can fix it: pair again or reopen Side A.
+        case broken
+    }
+
+    /// The state, as the line under the name.
+    let title: String
+    /// What the person can do when only they can (no button does it), else nil.
+    let hint: String?
+    /// "Last seen 4m ago" while the computer is out of reach, as the capsule says how old the list is.
+    let seen: String?
+    let tone: Tone
+    let symbol: String?
+    let fix: ConnectionNotice.Action?
+    /// Out of reach so long that the pairing may be one to drop: the card offers Unpair beside its fix.
+    let offersUnpair: Bool
+
+    /// Unseen this long, a pairing is likely a computer that's gone.
+    static let unpairAfter: TimeInterval = 14 * 86_400
+
+    init(_ state: MacConnection.State, route: MacConnection.Route?, mac: String, host: HostOS = .macos, lastSeen: Date,
+         needsKeys: Bool = false, now: Date = .now) {
+        let notice = ConnectionNotice(state, mac: mac, needsKeys: needsKeys)
+        let age = Formatting.age(of: lastSeen, now: now, lead: "Last seen")
+        fix = notice?.action
+        symbol = state == .live && !needsKeys || state == .offline(.noNetwork) ? nil : notice?.symbol
+        offersUnpair = state.isOffline && now.timeIntervalSince(lastSeen) > Self.unpairAfter
+        switch state {
+        case .live:
+            title = route.map { "Connected via \($0.title)" } ?? "Connected"
+            hint = needsKeys ? notice?.title : nil
+            seen = nil
+            tone = needsKeys ? .attention : .live
+        case .connecting:
+            title = "Connecting…"
+            hint = nil
+            seen = nil
+            tone = .waiting
+        case .reconnecting:
+            title = "Reconnecting…"
+            hint = nil
+            seen = age
+            tone = .waiting
+        case .offline(.noNetwork):
+            // The phone is what's offline; the panel says so once over the cards, and each card only how old it is.
+            title = age ?? "Last seen just now"
+            hint = nil
+            seen = nil
+            tone = .away
+        case .offline(let reason):
+            (title, hint) = reason.card(host: host)
+            seen = age
+            tone = reason.passes ? .away : reason.wantsUpdate ? .update : .broken
+        }
+    }
+
+    init(_ model: AppModel, now: Date = .now) {
+        self.init(model.mac.shown, route: model.mac.route, mac: model.mac.name, host: model.mac.kind, lastSeen: model.mac.lastSeen,
+                  needsKeys: model.tools.needsKeys, now: now)
+    }
+
+    /// One line for VoiceOver: the state, then what helps.
+    var spoken: String { [title, hint, seen].compactMap { $0 }.joined(separator: ", ") }
+
+    /// The card's button: the capsule's, except while reconnecting, when the card shows it trying rather than offering
+    /// to try.
+    var button: ConnectionNotice.Action? { tone == .waiting ? nil : fix }
+}
+
+/// What a fix does, apart from the view that runs it, so a test can hold each to the call the capsule makes.
+enum MacFixEffect: Equatable {
+    case reconnect, pairAgain
+    case open(URL)
+
+    init(_ action: ConnectionNotice.Action, tailscaleInstalled: Bool = Tailscale.installed) {
+        switch action {
+        case .tryAgain, .checkAgain: self = .reconnect
+        case .pairAgain: self = .pairAgain
+        case .openTailscale: self = .open(tailscaleInstalled ? Tailscale.app : Tailscale.appStore)
+        case .updateApp: self = .open(SideARemoteApp.appStore)
+        }
+    }
+}
+
+/// What a computer is busy with, for its card: "3 working · 1 needs you". Nothing while it isn't live, since a list
+/// from before it went away may no longer be true.
+struct MacActivity: Equatable {
+    let working: Int
+    let needsYou: Int
+
+    init(working: Int, needsYou: Int) {
+        self.working = working; self.needsYou = needsYou
+    }
+
+    init(_ model: AppModel) {
+        self.init(working: model.sessions.rows(.working).count + model.bootingRows.count,
+                  needsYou: model.sessions.rows(.needsYou).count)
+    }
+
+    var isEmpty: Bool { working == 0 && needsYou == 0 }
+    var workingText: String? { working > 0 ? "\(working) working" : nil }
+    var needsYouText: String? { needsYou > 0 ? "\(needsYou) \(needsYou == 1 ? "needs" : "need") you" : nil }
+    var text: String { [workingText, needsYouText].compactMap { $0 }.joined(separator: " · ") }
+    /// As `text`, for VoiceOver, which reads the dot aloud.
+    var spoken: String { [workingText, needsYouText].compactMap { $0 }.joined(separator: ", ") }
+
+    static func + (a: Self, b: Self) -> Self { Self(working: a.working + b.working, needsYou: a.needsYou + b.needsYou) }
+
+    /// What every live computer in `models` is busy with together, for "All Macs".
+    static func all(_ models: [AppModel]) -> Self { models.map(Self.init).reduce(Self(working: 0, needsYou: 0), +) }
+}
+
+/// The card's memory and power lines.
+struct MacVitals: Equatable {
+    /// Used over total, 0–1.
+    let fraction: Double
+    /// "21.4 of 36 GB": short enough to share a row with its gauge.
+    let memory: String
+    let pressure: MacState.Pressure
+    /// "On battery · 62%" while a laptop runs on its battery; nil on power, where there's nothing to do about it.
+    let power: String?
+    let powerSymbol: String?
+
+    init?(used: Double?, total: Double?, pressure: MacState.Pressure = .normal, onBattery: Bool, battery: Int?) {
+        guard let used, let total, total > 0 else { return nil }
+        fraction = min(max(used / total, 0), 1)
+        memory = "\(String(format: "%.1f", used)) of \(Int(total.rounded())) GB"
+        self.pressure = pressure
+        power = onBattery ? "On battery" + (battery.map { " · \($0)%" } ?? "") : nil
+        powerSymbol = onBattery ? Self.batterySymbol(battery) : nil
+    }
+
+    init?(_ mac: MacConnection) {
+        self.init(used: mac.memoryUsed, total: mac.memoryTotal, pressure: mac.memoryPressure, onBattery: mac.onPower == false,
+                  battery: mac.battery)
+    }
+
+    private static func batterySymbol(_ level: Int?) -> String {
+        switch level ?? 100 {
+        case ..<13: "battery.0percent"
+        case ..<38: "battery.25percent"
+        case ..<63: "battery.50percent"
+        case ..<88: "battery.75percent"
+        default: "battery.100percent"
+        }
+    }
+
+    /// Only a pressure the Mac reports as high is worth a word; a full gauge alone is normal for macOS.
+    var pressureText: String? {
+        switch pressure {
+        case .critical: "Memory pressure is critical"
+        case .warning: "Memory pressure is high"
+        default: nil
+        }
+    }
+}

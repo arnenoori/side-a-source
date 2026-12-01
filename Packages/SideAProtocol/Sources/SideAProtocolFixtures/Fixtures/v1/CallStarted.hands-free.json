@@ -1,0 +1,7 @@
+{
+  "callID": "call_9f3e1b2c4d5a6e7f",
+  "handsFree": true,
+  "leaseSeconds": 30,
+  "maxSeconds": 1200,
+  "sdp": "v=0\r\no=- 1 2 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n"
+}

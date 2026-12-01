@@ -143,13 +143,20 @@ extension SessionStore {
         if was { desk.offer("Unpinned") { [weak self] in if self?.isPinned(id) == false { self?.togglePin(id) } } }
     }
 
-    /// It is doing nothing anyone would lose: no turn running, nothing asked, no server listening.
+    /// It is doing nothing anyone would lose: no turn running, nothing asked, no background job a turn left running (a
+    /// long build, say, which quitting ends), no server listening.
     nonisolated static func quitsQuietly(_ session: LiveSession) -> Bool {
-        !["busy", "waiting"].contains(session.status) && (session.ports ?? []).isEmpty
+        !session.status.isAtWork && !session.status.isWaiting && (session.ports ?? []).isEmpty
+    }
+
+    /// The quit dialog's words: the background job it ends, then what it frees.
+    nonisolated static func quitNote(_ session: LiveSession) -> String {
+        let frees = "Frees about \(Megabytes.text(session.memory ?? 0))."
+        return session.status == .shell ? "It's still running a background job. \(frees)" : frees
     }
 
     /// An idle session quits after a few seconds unless that is undone, and only if it is still idle then. One that is
-    /// working, asking or serving a port asks first, as it always has.
+    /// working, asking, running a background job or serving a port asks first.
     func requestQuit(_ session: LiveSession) {
         guard Self.quitsQuietly(session) else { return quitting = session }
         let pid = session.pid

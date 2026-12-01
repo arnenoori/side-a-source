@@ -81,7 +81,7 @@ final class Computer {
     func live() -> [LiveSession] {
         guard let pid = note("pid").flatMap(Int.init), ProcessCheck.alive(pid), let name = hosted.sessions.first?.name else { return [] }
         let id = arguments?.contains("--fork-session") == true ? forkedConversation : conversation
-        var row = LiveSession(pid: pid, sessionID: id, name: nil, title: "Fix the login redirect", cost: nil, cwd: cwd, status: status(), waitingFor: nil, since: nil)
+        var row = LiveSession(pid: pid, sessionID: id, name: nil, title: "Fix the login redirect", cost: nil, cwd: cwd, status: LiveStatus(rawValue: status()), waitingFor: nil, since: nil)
         row.hosted = name; row.agent = "claude"; row.mode = "bypassPermissions"; row.model = model; row.effort = effort
         row.started = ProcessCheck.startTime(pid)?.rounded(.down)
         return [row]
@@ -346,7 +346,7 @@ func aStartRequestThatNeverArrivedIsWithdrawnAndTheSessionComesBack() async thro
 }
 
 @MainActor @Test func aSessionThatIsWorkingOrNotHostedIsNotMoved() {
-    var row = LiveSession(pid: 1, sessionID: conversation, name: nil, title: nil, cost: nil, cwd: "/code/app", status: "busy", waitingFor: nil, since: nil)
+    var row = LiveSession(pid: 1, sessionID: conversation, name: nil, title: nil, cost: nil, cwd: "/code/app", status: .busy, waitingFor: nil, since: nil)
     #expect(Moves.refusal(row) == "Only sessions Side A hosts can move. Use Continue on phone first.")
     row.hosted = "sa-app-1a2b"
     #expect(Moves.refusal(row) == "It's working. Move it when it has finished its turn.")

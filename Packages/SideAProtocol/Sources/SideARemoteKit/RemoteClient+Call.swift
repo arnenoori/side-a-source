@@ -33,6 +33,12 @@ extension RemoteClient {
         _ = try await send(try await request("DELETE", CallRoute.end(session, callID), idempotencyKey: idempotencyKey))
     }
 
+    /// Ends the call's hands-free grant (capability `call.handsFree`): from now on each instruction waits for Face ID.
+    public func stopHandsFree(_ session: SessionKey, _ callID: String, idempotencyKey: String = UUID().uuidString.lowercased()) async throws -> CallUpdate {
+        let request = try await request("DELETE", CallRoute.handsFree(session, callID), idempotencyKey: idempotencyKey)
+        return try JSONDecoder().decode(CallUpdate.self, from: try await send(request).0)
+    }
+
     /// What this phone did with a proposal: sent, with the reply's key and delivery; discarded; or failed, with the reply
     /// route's error code. 409 `call_proposal_gone` when it isn't the one waiting any more: read the call back.
     public func answerProposal(_ session: SessionKey, _ callID: String, _ proposalID: String, _ ack: CallProposalAck,

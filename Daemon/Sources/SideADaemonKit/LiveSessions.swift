@@ -10,7 +10,7 @@ struct LiveRow: Sendable, Equatable {
     var name: String?
     var title: String?
     var cwd: String?
-    var status: String
+    var status: LiveStatus
     var waitingFor: String?
     var since: Double?
     var started: Double?
@@ -41,7 +41,7 @@ struct LiveRow: Sendable, Equatable {
         func number(_ key: String) -> Double? { (row[key] as? NSNumber)?.doubleValue }
         self.pid = pid; self.agent = agent
         id = text("id"); name = text("name"); title = text("title"); cwd = text("cwd")
-        status = text("status") ?? "idle"; waitingFor = text("waitingFor")
+        status = LiveStatus(rawValue: row["status"] as? String ?? "idle"); waitingFor = text("waitingFor")
         since = number("since"); started = number("started"); hosted = text("hosted"); activity = text("activity")
         context = number("context").map(Int.init); contextPercent = number("contextPercent"); cost = number("cost")
         mode = text("mode"); model = text("model"); effort = text("effort"); turnID = text("turnID")
@@ -65,14 +65,8 @@ extension SessionBridge {
 /// What a row means to a phone, from what a headless host can know: the registry's status, whether tmux hosts it, and the
 /// agent's own words. Nothing here claims a hook or app server the daemon doesn't run.
 enum LiveBuilder {
-    static func status(_ row: LiveRow) -> SessionStatus {
-        switch row.status {
-        case "busy", "shell": .working
-        case "waiting": .waiting
-        case "idle": .idle
-        default: .unknown
-        }
-    }
+    /// As the Mac tells it (`LiveStatus.wire`): "shell" is idle, its turn over, and a word Side A doesn't know yet passes through.
+    static func status(_ row: LiveRow) -> SessionStatus { row.status.wire }
 
     static func project(_ cwd: String?) -> String {
         guard let cwd, !cwd.isEmpty else { return "" }

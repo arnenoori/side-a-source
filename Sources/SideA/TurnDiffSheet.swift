@@ -1,3 +1,4 @@
+import SideACore
 import SideAProtocol
 import SwiftUI
 
@@ -87,7 +88,7 @@ struct ChangesSheet: View {
         .onChange(of: source) { files = nil; failure = nil; writing = nil }
     }
 
-    private struct Stamp: Hashable { let source: Source; let status: String; let turn: String? }
+    private struct Stamp: Hashable { let source: Source; let status: LiveStatus; let turn: String? }
 
     /// The segments; Commits stands for whichever commit is shown.
     private var picked: Binding<Int> {

@@ -54,11 +54,15 @@ final class MacTools {
         let paired: PairedMac
         let outbox: Outbox
         let sign: (DeviceKeys.Signer, ConfirmPurpose, _ subject: String, _ reason: String) async -> String?
+        /// The confirm key after a Face ID asked for this alone (`PairedMac.signAfresh`): for a grant, whose prompt says what it grants.
+        let signAfresh: (ConfirmPurpose, _ subject: String, _ reason: String) async -> String?
 
         init(engine: SyncEngine, paired: PairedMac, outbox: Outbox,
-             sign: ((DeviceKeys.Signer, ConfirmPurpose, String, String) async -> String?)? = nil) {
+             sign: ((DeviceKeys.Signer, ConfirmPurpose, String, String) async -> String?)? = nil,
+             signAfresh: ((ConfirmPurpose, String, String) async -> String?)? = nil) {
             self.engine = engine; self.paired = paired; self.outbox = outbox
             self.sign = sign ?? { await paired.sign($0, purpose: $1, subject: $2, reason: $3) }
+            self.signAfresh = signAfresh ?? { await paired.signAfresh(purpose: $0, subject: $1, reason: $2) }
         }
     }
 
@@ -73,6 +77,9 @@ final class MacTools {
             capabilities = Self.everything
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--no-uploads") { capabilities.remove(.uploads) }
+            // For the Mac panel's screenshots: a Mac that can share its screen, and a phone that has to pair again to approve.
+            if ProcessInfo.processInfo.arguments.contains("--demo-screen") { capabilities.insert(.screen) }
+            if ProcessInfo.processInfo.arguments.contains("--mac-needs-keys") { capabilities.insert(.confirmSigned); keyless = true }
             #endif
             options = demo.options; projects = demo.projects; autopilot = demo.autopilot; outlook = demo.outlook
         case .live(let live):

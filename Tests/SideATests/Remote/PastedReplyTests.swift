@@ -41,7 +41,7 @@ private func append(_ file: URL, _ lines: [String]) throws {
         transcript = folder.appendingPathComponent("S-pasted.jsonl")
         try Data().write(to: transcript)
         store = AccountStore(demo: true, root: home.appendingPathComponent("side-a"))
-        var live = LiveSession(pid: 4_242, sessionID: "S-pasted", name: nil, title: nil, cost: nil, cwd: cwd, status: "working", waitingFor: nil, since: nil)
+        var live = LiveSession(pid: 4_242, sessionID: "S-pasted", name: nil, title: nil, cost: nil, cwd: cwd, status: LiveStatus(rawValue: "working"), waitingFor: nil, since: nil)
         live.hosted = "sidea-pelican"
         self.live = live
         store.sessions.live = [live]

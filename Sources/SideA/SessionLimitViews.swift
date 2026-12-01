@@ -19,7 +19,7 @@ extension SessionStore {
     }
 
     func limitText(_ session: LiveSession) -> String? {
-        guard session.status != "busy", let id = session.sessionID, let limit = limit(of: id) else { return nil }
+        guard !session.status.isWorking, let id = session.sessionID, let limit = limit(of: id) else { return nil }
         return Self.limitText(limit, continues: continues(id))
     }
 

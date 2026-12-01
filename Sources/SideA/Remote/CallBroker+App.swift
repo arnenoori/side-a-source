@@ -24,7 +24,13 @@ extension CallBroker {
             controller?.hub?.direct(data, to: device)
         }
         controller.transcription.removed = { [weak broker] in broker?.keyRemoved() }
+        broker.grantEnded = ungranting(controller)
         return broker
+    }
+
+    /// What a call's grant ending does to the follow-ups it queued.
+    static func ungranting(_ controller: RemoteController) -> @MainActor (String) -> Void {
+        { [weak controller] callID in controller?.store?.island.ungrant(callID) }
     }
 
     /// The newest rows of the session's transcript, through the bridge's reader as the transcript route reads them.

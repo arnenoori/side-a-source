@@ -195,34 +195,50 @@ extension RemoteRoutes {
         let mode = await MainActor.run { () -> PermissionMode?? in context.controller.store.flatMap { SessionCommands(store: $0).permissionMode(id) } }
         guard let mode else { return noSession }
         let needs = ConfirmProof(ConfirmPolicy.reply(reply, sessionMode: mode))
+        let key = context.request.headers["Idempotency-Key"]
+        // A call's hands-free grant stands in for the Face ID the session's mode asks. What it signs is the unlock key, and
+        // a follow-up it queues says so: it counts as Face ID at the turn's end only while that call's grant holds.
+        let granted = await grantCovers(context, reply, session: id, mode: mode, needs: needs, key: key)
+        let signs = granted ? ConfirmProof.unlock : needs
         let refused: HTTPResponse?
         if reply.mode == .keys {
             guard let subject = try? ConfirmMessage.subject(sessionID: id, keys: reply.keys ?? []) else { return noSession }
             refused = await refusal(context, .keys, subject: subject, needs: needs)
         } else {
-            refused = await refusal(context, .reply, target: id, body: reply, needs: needs)
+            refused = await refusal(context, .reply, target: id, body: reply, needs: signs)
         }
-        if let refused { return noted(refused, key: context.request.headers["Idempotency-Key"], session: id) }
+        if let refused { return noted(refused, key: key, session: id) }
         await MainActor.run { if let row = context.controller.events?.session(id) { context.controller.snoozes.wake(row.id) } }
         var message = SessionCommands.Message(text: reply.text, images: images, mode: reply.mode, keys: reply.keys, turnID: reply.turnID, submit: reply.submit,
-                                              origin: Island.QueuedFollowUp.Origin(device: context.device, proven: needs))
+                                              origin: Island.QueuedFollowUp.Origin(device: context.device, proven: signs, grantCall: granted ? reply.call?.callID : nil))
         message.replaces = reply.replaces
         message.seen = reply.seen
         message.promotes = reply.promotes
-        message.idempotencyKey = context.request.headers["Idempotency-Key"]
+        message.idempotencyKey = key
         let plan = await MainActor.run { () -> SessionCommands.Plan in
             guard let store = context.controller.store else { return .failed(.notReady) }
             let commands = SessionCommands(store: store)
-            if let now = commands.permissionMode(id), ConfirmProof(ConfirmPolicy.reply(reply, sessionMode: now)) > needs {
-                return .failed(SessionCommands.Failure(status: 409, code: .gateChanged, message: "This session needs more now than when you sent this. Send it again."))
+            // Taken in the closure that plans, and so queues, it, against the planner's own reading of the session: a grant
+            // that ended since the look above, a proposal another key took, or a turn that started since, stops it.
+            let planner = delivering(id, store: store)
+            guard !granted || context.controller.calls.takeGrant(reply, session: id, device: context.device, key: key, working: planner.working,
+                                                                 agent: planner.agent) else { return .failed(gateChanged) }
+            if let now = commands.permissionMode(id), ConfirmProof(ConfirmPolicy.reply(reply, sessionMode: now, granted: granted)) > signs {
+                return .failed(gateChanged)
             }
             return commands.prepare(id, message)
         }
         if let conversation = await conversation(context) {
-            SentReplies.shared.record(conversation: conversation, key: message.idempotencyKey, text: reply.text)
+            SentReplies.shared.record(conversation: conversation, key: key, text: reply.text)
         }
-        let key = message.idempotencyKey
-        let sent = await command(context) { commands throws(SessionCommands.Failure) in try await commands.send(plan, message) }
+        #if DEBUG
+        if granted { await MainActor.run { context.controller.calls.grantedReplyPlanned?() } }
+        #endif
+        let sent = await command(context) { commands throws(SessionCommands.Failure) -> ReplyResult in
+            // And again where it goes: the grant may have ended while the transcript was looked up.
+            if granted, sends(plan), !context.controller.calls.grantHeld(reply, session: id, device: context.device, key: key) { throw gateChanged }
+            return try await commands.send(plan, message)
+        }
         return noted(sent, key: key, session: id)
     }
 

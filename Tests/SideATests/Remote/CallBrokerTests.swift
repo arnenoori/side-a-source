@@ -26,7 +26,8 @@ import Testing
             request: { [weak self] id in self?.requests[id] },
             transcript: { [weak self] _ in self?.transcript ?? [] },
             sent: { [weak self] _, text, since in self?.replies.last { $0.text == text && $0.at >= since }?.key },
-            mode: { [weak self] _ in self?.mode ?? .some(nil) },
+            // `self?.mode` would flatten `.none` (no session) into a mode that can't be read.
+            mode: { [weak self] _ in self.map { $0.mode } ?? .some(nil) },
             claude: { [weak self] in self?.claude })
     }
 

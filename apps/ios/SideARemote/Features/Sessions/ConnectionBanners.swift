@@ -14,7 +14,7 @@ struct ConnectionBanners: View {
         switch model.mac.shown {
         case .offline(let reason) where reason.needsPairing:
             Section {
-                BannerRow(symbol: reason == .keyChanged ? "key.slash" : "iphone.slash", text: reason.message(mac: model.mac.name),
+                BannerRow(symbol: reason.symbol, text: reason.message(mac: model.mac.name),
                           age: Formatting.age(of: model.mac.lastSeen))
                 Button("Pair Again", systemImage: "qrcode.viewfinder") { pairingAgain = true }
             }
@@ -66,9 +66,4 @@ struct UpdateMacBanner: View {
             Section { BannerRow(symbol: "arrow.down.circle", text: "Update Side A on \(model.mac.name)") }
         }
     }
-}
-
-extension MacConnection.Offline {
-    /// A Mac that sleeps or can't be reached may answer now; the engine's own retries slow down the longer it's gone.
-    var offersTryAgain: Bool { self == .macUnreachable || self == .macAsleep }
 }

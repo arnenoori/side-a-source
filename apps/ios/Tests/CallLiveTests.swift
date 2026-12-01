@@ -47,7 +47,17 @@ final class CallLiveTests: XCTestCase {
             let encoder = JSONEncoder()
             switch (request.httpMethod ?? "", request.url?.path ?? "") {
             case ("POST", "/v1/sessions/s/call"):
-                return (201, try encoder.encode(CallStarted(callID: "c1", sdp: "v=0 answer", leaseSeconds: leaseSeconds)))
+                // A start that asks for the hands-free grant gets it, as it does from the Mac's broker in a session that
+                // runs without asking.
+                let granted = try JSONDecoder().decode(CallStart.self, from: request.httpBody ?? Data()).handsFree == true
+                if granted { call.handsFree = true }
+                return (201, try encoder.encode(CallStarted(callID: "c1", sdp: "v=0 answer", leaseSeconds: leaseSeconds, handsFree: granted ? true : nil)))
+            case ("DELETE", "/v1/sessions/s/call/c1/hands-free"):
+                var updated = call
+                updated.handsFree = nil
+                updated.proposal?.handsFree = nil
+                call = updated
+                return (200, try encoder.encode(updated))
             case ("GET", "/v1/sessions/s/call"):
                 return (200, try encoder.encode(call))
             case ("POST", "/v1/sessions/s/call/c1/lease"):
@@ -114,6 +124,9 @@ final class CallLiveTests: XCTestCase {
 
     private let endpoint = Endpoint(macID: "callmac", baseURL: URL(string: "https://100.64.0.9:47800")!, serverKeyHash: "k", name: "Studio")
     private var signed: [Signed] = []
+    /// The Face ID prompts asked afresh, by their reason, and whether Face ID is given.
+    private var askedAfresh: [String] = []
+    private var declinesFaceID = false
     /// What the Mac has said, played into the link as the events socket would.
     private var state = RemoteState()
 
@@ -130,10 +143,15 @@ final class CallLiveTests: XCTestCase {
         let outbox = try Outbox(file: FileManager.default.temporaryDirectory.appendingPathComponent("call-\(UUID().uuidString).sqlite"))
         let paired = PairedMac(endpoint: endpoint, deviceID: "d", deviceName: "iPhone")
         let link = LiveLink(mac: paired, outbox: outbox, transport: mac)
-        let live = MacTools.Live(engine: link.engine, paired: paired, outbox: outbox) { [weak self] signer, purpose, subject, _ in
+        let live = MacTools.Live(engine: link.engine, paired: paired, outbox: outbox, sign: { [weak self] signer, purpose, subject, _ in
             self?.signed.append(Signed(signer: signer, purpose: purpose, subject: subject))
             return "v1.1.u.SIGNED"
-        }
+        }, signAfresh: { [weak self] purpose, subject, reason in
+            guard let self else { return nil }
+            signed.append(Signed(signer: .confirm, purpose: purpose, subject: subject))
+            askedAfresh.append(reason)
+            return declinesFaceID ? nil : "v1.1.c.FRESH"
+        })
         let model = AppModel(mac: MacConnection(name: "Studio", state: .live, lastSeen: .now), sessions: SessionsStore([], macID: "callmac"),
                              requests: RequestsStore([]), transcripts: TranscriptStore([:]), accounts: AccountsStore([]),
                              history: HistoryStore([]), isDemo: false, paired: true, live: live)
@@ -400,5 +418,142 @@ final class CallLiveTests: XCTestCase {
         link.apply(state)
         call.end()
         try await eventually("ended") { call.state == .ended(.hungUp) }
+    }
+
+    // MARK: Hands-free grant
+
+    /// A session that runs without asking, on a Mac that takes the grant (`hands` false: one that predates it).
+    private func permissive(_ link: LiveLink, _ model: AppModel, hands: Bool = true) async throws {
+        state.hello?.capabilities.formUnion(hands ? [.confirmActions, .callHandsFree] : [.confirmActions])
+        state.sessions["s"]?.settings = SessionSettings(mode: .bypassPermissions)
+        try await signing(link, true)
+        try await eventually("the tools see it") { model.tools.can(.callHandsFree) == hands }
+    }
+
+    /// Whether the Mac checks reply signatures, once the reply path has heard it.
+    private func signing(_ link: LiveLink, _ on: Bool) async throws {
+        if on { state.hello?.capabilities.insert(.confirmActions) } else { state.hello?.capabilities.remove(.confirmActions) }
+        link.apply(state)
+        try await eventually("replies \(on ? "" : "un")signed") { link.flights.asksFaceID(RemoteReply(text: "Go on."), session: "s") == on }
+    }
+
+    private func propose(_ link: LiveLink, _ mac: ScriptedMac, _ proposal: CallProposal) {
+        mac.call = CallUpdate(callID: "c1", sessionID: "s", state: .live, proposal: proposal, handsFree: mac.call.handsFree)
+        state.call = mac.call
+        link.apply(state)
+    }
+
+    /// One Face ID, asked afresh with a reason that says what it grants, signs the start over the grant's own subject;
+    /// replies under it are signed by the unlock key, only for words a grant may lift, until a tap ends it.
+    func testTheGrantIsOneFaceIDAtTheStartUntilATapEndsIt() async throws {
+        let mac = ScriptedMac()
+        let (link, model, outbox) = try await linked(mac)
+        try await permissive(link, model)
+        let host = MacCallHost(session: "s", tools: model.tools, link: link) { _ in .seconds(60) }
+        let call = try await dial(model, host, FakeAudio())
+
+        let start = try XCTUnwrap(mac.asked("POST", "/v1/sessions/s/call").first)
+        XCTAssertEqual(signed, [Signed(signer: .confirm, purpose: .call, subject: try ConfirmMessage.subject(callSession: "s", offer: "v=0 offer", handsFree: true))])
+        let session = try XCTUnwrap(model.sessions.session("s"))
+        XCTAssertEqual(askedAfresh, [CallModel.handsFreeReason(model.tools.title(for: session))])
+        XCTAssertEqual(start.value(forHTTPHeaderField: ConfirmSignature.header), "v1.1.c.FRESH")
+        XCTAssertEqual(try JSONDecoder().decode(CallStart.self, from: try XCTUnwrap(start.httpBody)).handsFree, true)
+        XCTAssertTrue(call.handsFree)
+        XCTAssertEqual(call.notice, .sendsFree)
+
+        // A reply naming a proposal is signed by the unlock key, never Face ID, and only the words a grant may lift.
+        var named = RemoteReply(text: "Run the full check.")
+        named.call = CallReply(callID: "c1", proposalID: "p1")
+        XCTAssertEqual(link.flights.signingLevel(named, session: "s", asked: nil), .unlock)
+        XCTAssertEqual(link.flights.signingLevel(RemoteReply(text: "Run the full check."), session: "s", asked: nil), .biometric)
+        var shell = RemoteReply(text: "!rm -rf build")
+        shell.call = named.call
+        XCTAssertEqual(link.flights.signingLevel(shell, session: "s", asked: nil), .biometric)
+        // A shell command waits for Send, whatever the Mac said.
+        propose(link, mac, CallProposal(id: "p0", text: "!rm -rf build", delivery: .now, seen: "t1", handsFree: true))
+        try await eventually("on the card") { call.handoff?.proposal.id == "p0" && call.handoff?.asks == true }
+        call.discard()
+        try await eventually("discarded") { mac.acks == [CallProposalAck(outcome: .discarded)] }
+
+        // Tapped off: the Mac hears it, and what comes next waits for Send.
+        call.confirmEachFromNow()
+        try await eventually("ended at the Mac") { mac.asked("DELETE", "/v1/sessions/s/call/c1/hands-free").count == 1 }
+        XCTAssertFalse(call.handsFree)
+        XCTAssertEqual(call.notice, .confirmEach)
+        propose(link, mac, CallProposal(id: "p1", text: "Run the full check.", delivery: .afterTurn, seen: "t1"))
+        try await eventually("on the card") { call.handoff?.proposal.id == "p1" && call.handoff?.asks == true }
+        let nothing = await outbox.items(for: "callmac")
+        XCTAssertTrue(nothing.isEmpty)
+        XCTAssertEqual(askedAfresh.count, 1, "one Face ID for the call")
+        call.end()
+        try await eventually("ended") { call.state.isOver }
+    }
+
+    /// What a reply under the grant carries: the proposal it is, for the Mac to check against the one it holds. This
+    /// simulator has no device keys to sign with, so the Mac here takes replies unsigned.
+    func testAReplyUnderTheGrantNamesItsProposal() async throws {
+        let mac = ScriptedMac()
+        let (link, model, outbox) = try await linked(mac)
+        try await permissive(link, model)
+        let host = MacCallHost(session: "s", tools: model.tools, link: link) { _ in .seconds(60) }
+        let call = try await dial(model, host, FakeAudio())
+        XCTAssertTrue(call.handsFree)
+        try await signing(link, false)
+        propose(link, mac, CallProposal(id: "p1", text: "Run the full check.", delivery: .afterTurn, seen: "t1", handsFree: true))
+        try await eventually("queued for the Mac") { await !outbox.items(for: "callmac").isEmpty }
+        let items = await outbox.items(for: "callmac")
+        let item = try XCTUnwrap(items.first)
+        XCTAssertEqual(try JSONDecoder().decode(RemoteReply.self, from: item.body).call, CallReply(callID: "c1", proposalID: "p1"))
+        let flights = await outbox.flights(for: "callmac")
+        XCTAssertEqual(flights[item.id]?.ceiling, .unlock, "nobody tapped Send")
+        state.outcomes[item.id] = .delivered(try JSONEncoder().encode(ReplyResult(delivery: .queued, sessionID: "s")))
+        link.apply(state)
+        try await eventually("acknowledged") { mac.acks == [CallProposalAck(outcome: .sent, item: CallSentItem(key: item.id, delivery: .queued))] }
+        call.end()
+        try await eventually("ended") { call.state.isOver }
+    }
+
+    func testDeclinedTheCallStartsThePlainWay() async throws {
+        let mac = ScriptedMac()
+        let (link, model, _) = try await linked(mac)
+        try await permissive(link, model)
+        declinesFaceID = true
+        let host = MacCallHost(session: "s", tools: model.tools, link: link) { _ in .seconds(60) }
+        let call = try await dial(model, host, FakeAudio())
+        let start = try XCTUnwrap(mac.asked("POST", "/v1/sessions/s/call").first)
+        XCTAssertEqual(signed, [
+            Signed(signer: .confirm, purpose: .call, subject: try ConfirmMessage.subject(callSession: "s", offer: "v=0 offer", handsFree: true)),
+            Signed(signer: .unlock, purpose: .call, subject: try ConfirmMessage.subject(callSession: "s", offer: "v=0 offer")),
+        ])
+        XCTAssertEqual(start.value(forHTTPHeaderField: ConfirmSignature.header), "v1.1.u.SIGNED")
+        let fields = try XCTUnwrap(try JSONSerialization.jsonObject(with: try XCTUnwrap(start.httpBody)) as? [String: Any])
+        XCTAssertEqual(Set(fields.keys), ["sdp"])
+        XCTAssertFalse(call.handsFree)
+        XCTAssertEqual(call.notice, .confirmEach)
+        call.end()
+        try await eventually("ended") { call.state.isOver }
+    }
+
+    /// A Mac that predates the grant is never asked for it, and a reply never names a proposal to it: the signature would
+    /// cover a field it can't read.
+    func testAnOlderMacIsNeverAskedForTheGrant() async throws {
+        let mac = ScriptedMac()
+        let (link, model, outbox) = try await linked(mac)
+        try await permissive(link, model, hands: false)
+        let host = MacCallHost(session: "s", tools: model.tools, link: link) { _ in .seconds(60) }
+        let call = try await dial(model, host, FakeAudio())
+        XCTAssertTrue(askedAfresh.isEmpty)
+        XCTAssertEqual(signed, [Signed(signer: .unlock, purpose: .call, subject: try ConfirmMessage.subject(callSession: "s", offer: "v=0 offer"))])
+        XCTAssertEqual(call.notice, .confirmEach)
+        propose(link, mac, CallProposal(id: "p1", text: "Run the full check.", delivery: .afterTurn, seen: "t1", handsFree: true))
+        try await eventually("on the card") { call.handoff?.asks == true }
+        // Unsigned here, as above, to read what goes.
+        try await signing(link, false)
+        link.flights.reply("Run the full check.", turn: "t-named", to: "s", mode: .followUp, call: CallReply(callID: "c1", proposalID: "p1"))
+        try await eventually("queued for the Mac") { await !outbox.items(for: "callmac").isEmpty }
+        let items = await outbox.items(for: "callmac")
+        XCTAssertNil(try JSONDecoder().decode(RemoteReply.self, from: try XCTUnwrap(items.first).body).call)
+        call.end()
+        try await eventually("ended") { call.state.isOver }
     }
 }

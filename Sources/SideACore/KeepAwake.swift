@@ -92,12 +92,7 @@ public enum AgentActivity {
         let pid: Int
         let sessionId: String?
         let cwd: String?
-        let status: String?
-    }
-
-    public static func claudeWorking(registry: URL, projects: URL, excluding root: String?, now: Date,
-                                     alive: (Int) -> Bool = isAlive) -> Int {
-        claudeAtWork(registry: registry, projects: projects, excluding: root, now: now, alive: alive).count
+        let status: LiveStatus?
     }
 
     /// The processes of the sessions Claude Code's registry says are at work. It can be behind: "busy" for a turn that
@@ -108,9 +103,8 @@ public enum AgentActivity {
         var pids: [Int] = []
         for file in files where file.pathExtension == "json" {
             guard let data = try? Data(contentsOf: file), let entry = try? JSONDecoder().decode(Entry.self, from: data),
-                  entry.status == "busy" || entry.status == "shell", entry.pid > 1, entry.cwd != root, alive(entry.pid) else { continue }
-            // "shell": the turn ended but a background Bash job still runs, and that job writes no transcript.
-            if entry.status == "busy", let id = entry.sessionId,
+                  let status = entry.status, status.isAtWork, entry.pid > 1, entry.cwd != root, alive(entry.pid) else { continue }
+            if status.isWorking, let id = entry.sessionId,
                let transcript = transcript(projects: projects, cwd: entry.cwd, id: id), let written = lastWrite(transcript),
                now.timeIntervalSince(written) > staleAfter {
                 continue

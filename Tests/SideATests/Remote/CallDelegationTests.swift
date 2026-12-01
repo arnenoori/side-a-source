@@ -50,8 +50,8 @@ final class FakeClaude: @unchecked Sendable {
     #expect(client.contains(.usage(seconds: 15, active: 15, paused: 0)))
     var heard = LiveCallConversation()
     for event in client.prefix(while: { if case .delegated = $0 { false } else { true } }) {
-        if case .heard(let piece, let at) = event { heard.heard(piece, at: at) }
-        if case .said(let piece, _) = event { heard.said(piece) }
+        if case .heard(let piece, let at, _) = event { heard.heard(piece, at: at) }
+        if case .said(let piece, _, _) = event { heard.said(piece) }
     }
     // When the first delegation came, the question it is about had been heard in full.
     #expect(heard.latest == "Hey, what is the agent doing right now" && heard.covers(2_400))

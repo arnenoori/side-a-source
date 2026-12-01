@@ -47,7 +47,16 @@ public enum ConfirmPolicy {
     public static func session(mode: PermissionMode?) -> ConfirmLevel { mode.map(\.raises) ?? true ? .biometric : .unlock }
 
     /// `!` at the start of a prompt is Claude Code's shell mode.
-    public static func runsShell(_ text: String) -> Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("!") }
+    public static func runsShell(_ text: String) -> Bool { lead(text) == "!" }
+
+    /// The first code point an agent could read as a command's mark: past whitespace, newlines, and control and format
+    /// characters nobody sees (a zero-width space, a byte-order mark, which JavaScript's `trim` drops). Never Swift's first
+    /// Character, which joins a combining mark or a variation selector onto a `!` ("!\u{301}") so that it isn't one.
+    public static func lead(_ text: String) -> Unicode.Scalar? {
+        text.unicodeScalars.first { scalar in
+            !CharacterSet.whitespacesAndNewlines.contains(scalar) && ![.control, .format].contains(scalar.properties.generalCategory)
+        }
+    }
 
     public static func reply(_ reply: RemoteReply, sessionMode: PermissionMode?) -> ConfirmLevel {
         reply.mode == .keys || runsShell(reply.text) ? .biometric : session(mode: sessionMode)

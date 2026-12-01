@@ -26,6 +26,12 @@ protocol CallTransport: AnyObject {
 protocol CallHost: AnyObject {
     var updates: AsyncStream<CallUpdate> { get }
     func exchange(_ offer: String) async throws -> String
+    /// It can take a hands-free grant (`call.handsFree`); one that can't is never asked for it.
+    var takesHandsFree: Bool { get }
+    /// The start, asking for the hands-free grant with this Face ID reason when it isn't nil (`CallStart.handsFree`).
+    func exchange(_ offer: String, handsFree reason: String?) async throws -> CallAnswer
+    /// The grant ends: every instruction from now on waits for Face ID.
+    func stopHandsFree()
     /// Send went through the reply path as `turn` (nil when its bubble couldn't be found): once the reply settles the host
     /// hears what it became, so the voice's tool result is true.
     func sent(_ proposal: CallProposal, turn: String?)
@@ -35,6 +41,19 @@ protocol CallHost: AnyObject {
     func hangUp() async
     /// Whether a reply of this phone's that failed may go again from the call's card, and the host hear it went after all.
     var takesRetry: Bool { get }
+}
+
+/// The host's answer to the offer, and whether it took the hands-free grant.
+struct CallAnswer: Hashable, Sendable {
+    let sdp: String
+    var handsFree = false
+}
+
+extension CallHost {
+    /// A host that takes no grant.
+    var takesHandsFree: Bool { false }
+    func exchange(_ offer: String, handsFree reason: String?) async throws -> CallAnswer { CallAnswer(sdp: try await exchange(offer)) }
+    func stopHandsFree() {}
 }
 
 struct CallLine {

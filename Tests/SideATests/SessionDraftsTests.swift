@@ -55,7 +55,7 @@ private func folder() throws -> URL {
     sessions.continueSession(past, with: "   ")
     #expect(sessions.desk.launches.count == 1)
     // One that is running is replied to, not resumed.
-    var running = LiveSession(pid: 5, sessionID: "past-1", name: nil, title: nil, cost: nil, cwd: "/r/app", status: "busy", waitingFor: nil, since: nil)
+    var running = LiveSession(pid: 5, sessionID: "past-1", name: nil, title: nil, cost: nil, cwd: "/r/app", status: .busy, waitingFor: nil, since: nil)
     running.agent = "claude"
     sessions.live = [running]
     #expect(!sessions.canContinue(past))

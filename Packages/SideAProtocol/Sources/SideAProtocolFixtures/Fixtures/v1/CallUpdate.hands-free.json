@@ -1,0 +1,15 @@
+{
+  "callID": "call_9f3e1b2c4d5a6e7f",
+  "handsFree": true,
+  "proposal": {
+    "delivery": "afterTurn",
+    "handsFree": true,
+    "id": "p3a91c0d2",
+    "seen": "t-0007",
+    "state": "proposed",
+    "text": "When you're done, run the full check, then open a pull request.",
+    "turnID": "t-0007"
+  },
+  "sessionID": "8d0f2f7e-3a5b-4c6d-9e8f-1a2b3c4d5e6f",
+  "state": "live"
+}

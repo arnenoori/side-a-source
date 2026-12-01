@@ -97,7 +97,7 @@ struct LiveSession: Decodable, Identifiable, Hashable, Sendable {
     let title: String?
     let cost: Double?
     let cwd: String?
-    let status: String
+    let status: LiveStatus
     let waitingFor: String?
     let since: Double?
     /// The step a working session is on, its context in tokens, and the one thing most worth a look.
@@ -140,7 +140,7 @@ struct LiveSession: Decodable, Identifiable, Hashable, Sendable {
     var provider: AgentProvider { agent.flatMap(AgentProvider.init(rawValue:)) ?? .claude }
     var id: Int { pid }
     /// Idle half an hour or more: likely forgotten, still holding its memory. Quit Idle quits the same ones.
-    var stale: Bool { status == "idle" && Date().timeIntervalSince1970 - (since ?? .infinity) >= Double(Self.staleMinutes) * 60 }
+    var stale: Bool { status.isIdle && Date().timeIntervalSince1970 - (since ?? .infinity) >= Double(Self.staleMinutes) * 60 }
     static let staleMinutes = 30
     private enum CodingKeys: String, CodingKey { case pid, sessionID = "id", name, title, cost, cwd, status, waitingFor, since, activity, context, flag, memory, processes, ports, started, hosted, agent, kind,
              model, effort, mode, fast, contextPercent, backgroundTasks, turnID, promptAt, compactedAt, plan, prUrl, lastError }

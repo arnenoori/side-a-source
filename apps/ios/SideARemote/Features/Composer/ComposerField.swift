@@ -142,7 +142,7 @@ struct ComposerField: UIViewRepresentable {
         let coordinator = context.coordinator
         coordinator.parent = self
         view.onKey = onKey
-        view.isEditable = isEnabled
+        coordinator.syncEditable(isEnabled, of: view)
         view.pasteRoom = { [paste] in paste?.room ?? 0 }
         view.onPasteImage = { [paste] data in paste?.add(data) }
         if view.placeholderLabel.text != placeholder {
@@ -178,6 +178,7 @@ struct ComposerField: UIViewRepresentable {
         private var applying = false
         private var panel: PanelInputView?
         private var focusTask: Task<Void, Never>?
+        private var editableTask: Task<Void, Never>?
 
         init(_ parent: ComposerField) {
             self.parent = parent
@@ -216,6 +217,23 @@ struct ComposerField: UIViewRepresentable {
         func textViewDidEndEditing(_ textView: UITextView) {
             if parent.isFocused { parent.isFocused = false }
             parent.drawer?.fieldEnded()
+        }
+
+        /// Editing turned off while the field has the keyboard resigns it there and then, and inside SwiftUI's update that
+        /// asks SwiftUI's responder chain to update again, which never finished: a field disabled with the keyboard up froze
+        /// the app. Off waits for the update to end, as focus does; on, or off without the keyboard, is immediate.
+        func syncEditable(_ editable: Bool, of view: ComposerTextView) {
+            editableTask?.cancel()
+            guard view.isEditable != editable else { return }
+            guard !editable, view.isFirstResponder else {
+                view.isEditable = editable
+                return
+            }
+            editableTask = Task { @MainActor [weak view] in
+                guard let view, !Task.isCancelled else { return }
+                view.resignFirstResponder()
+                view.isEditable = false
+            }
         }
 
         func syncFocus(_ wanted: Bool, of view: ComposerTextView) {

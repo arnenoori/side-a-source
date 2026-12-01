@@ -4,7 +4,8 @@ import SideAProtocol
 /// What `tell_agent` became. The Mac never sends it: the phone signs the exact words and sends them through the ordinary
 /// reply route as soon as the proposal reaches it, or, when that route needs Face ID for them, once the user confirms on
 /// the phone. One proposal at a time, each bound to the call, the session, the turn it was made in and what asked for it.
-/// The phone reads the Face ID rule itself (`ConfirmPolicy.reply`); the Mac reads the same rule only to tell the voice.
+/// The phone reads the Face ID rule itself (`ConfirmPolicy.reply`); the Mac reads the same rule to tell the voice, and,
+/// under the call's hands-free grant, its reply route lifts Face ID only for the hands-free proposal waiting here.
 public struct LiveCallProposals: Sendable {
     public struct Proposal: Sendable, Equatable {
         public let id: String
@@ -22,12 +23,15 @@ public struct LiveCallProposals: Sendable {
         /// The reply route needs Face ID for these words in this session, so the user confirms it on the phone; or the
         /// phone sent it and the route asked for that (`confirm_required`).
         public var confirm: Bool
+        /// The call's hands-free grant covers it (`LiveCallGrant.covers`): the phone sends it at once, and the reply route
+        /// takes it with the unlock key while it is still the one waiting.
+        public var handsFree = false
         /// The reply it became, once sent.
         public var replyKey: String?
         public var reason: String?
 
         public var wire: CallProposal {
-            CallProposal(id: id, text: text, delivery: delivery, turnID: turnID, seen: seen, state: state, reason: reason)
+            CallProposal(id: id, text: text, delivery: delivery, turnID: turnID, seen: seen, state: state, reason: reason, handsFree: handsFree ? true : nil)
         }
 
         /// What the asker is told at once: a function call's result, and a client delegation's spoken answer. Whether it
@@ -84,15 +88,16 @@ public struct LiveCallProposals: Sendable {
     public init(callID: String, sessionID: SessionKey) { self.callID = callID; self.sessionID = sessionID }
 
     /// `confirm`: the reply route would need Face ID for these words in this session (`ConfirmPolicy.reply`), so the phone
-    /// waits for the user instead of sending it on its own.
+    /// waits for the user instead of sending it on its own. `handsFree`: the call's grant lifts that for these words.
     public mutating func propose(id: String, asker: String, text: String, delivery: CallDelivery, turnID: String?, seen: String?, confirm: Bool,
-                                 at: Double) -> Result<Proposal, Refusal> {
+                                 handsFree: Bool = false, at: Double) -> Result<Proposal, Refusal> {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard pending == nil else { return .failure(.busy) }
         guard !words.isEmpty else { return .failure(.empty) }
         guard words.count <= Self.longest else { return .failure(.tooLong) }
-        let proposal = Proposal(id: id, callID: callID, sessionID: sessionID, asker: asker, text: words, delivery: delivery,
-                                turnID: turnID, seen: seen, at: at, state: .proposed, confirm: confirm)
+        var proposal = Proposal(id: id, callID: callID, sessionID: sessionID, asker: asker, text: words, delivery: delivery,
+                                turnID: turnID, seen: seen, at: at, state: .proposed, confirm: confirm && !handsFree)
+        proposal.handsFree = handsFree
         pending = proposal
         return .success(proposal)
     }
@@ -129,6 +134,7 @@ public struct LiveCallProposals: Sendable {
             proposal.state = .discarded
         case .failed where reason == Self.confirmRequired:
             proposal.confirm = true
+            proposal.handsFree = false
             pending = proposal
             return .success(proposal)
         case .failed:
@@ -155,6 +161,16 @@ public struct LiveCallProposals: Sendable {
         case .failed: return proposal.state == .failed
         default: return false
         }
+    }
+
+    /// The call's grant ended with this one still with the phone: it now waits for Face ID like any other. Nil when there
+    /// is none, or it never went hands-free.
+    public mutating func confirmEach() -> Proposal? {
+        guard var proposal = pending, proposal.handsFree else { return nil }
+        proposal.handsFree = false
+        proposal.confirm = true
+        pending = proposal
+        return proposal
     }
 
     /// The turn a proposal was made in has moved on exactly when the reply route would now refuse a reply naming its mark

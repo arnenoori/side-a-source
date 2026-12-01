@@ -1,0 +1,71 @@
+{
+  "cases": [
+    {
+      "name": "a collaboration mode with no mode",
+      "appServer": {"model": "gpt-5.5", "reasoningEffort": "high", "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": {"type": "workspaceWrite", "writableRoots": [], "networkAccess": false, "excludeTmpdirEnvVar": false, "excludeSlashTmp": false}, "activePermissionProfile": null, "collaborationMode": {"settings": {"model": "gpt-5.5", "reasoning_effort": "high", "developer_instructions": null}}},
+      "rollout": {"type": "turn_context", "payload": {"cwd": "/code/api", "approval_policy": "on-request", "approvals_reviewer": "user", "sandbox_policy": {"type": "workspace-write", "network_access": false, "exclude_tmpdir_env_var": false, "exclude_slash_tmp": false}, "permission_profile": {"type": "managed", "file_system": {"type": "restricted", "entries": [{"path": {"type": "special", "value": {"kind": "root"}}, "access": "read"}, {"path": {"type": "path", "path": "/code/api/.git"}, "access": "read", "missing_path_behavior": "skip"}, {"path": {"type": "path", "path": "/code/api"}, "access": "write"}, {"path": {"type": "special", "value": {"kind": "slash_tmp"}}, "access": "write"}, {"path": {"type": "special", "value": {"kind": "tmpdir"}}, "access": "write"}]}, "network": "restricted"}, "collaboration_mode": {"settings": {"model": "gpt-5.5", "reasoning_effort": "high", "developer_instructions": null}}}},
+      "faceID": true
+    },
+    {
+      "name": "a null mode",
+      "appServer": {"model": "gpt-5.5", "reasoningEffort": "high", "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": {"type": "workspaceWrite", "writableRoots": [], "networkAccess": false, "excludeTmpdirEnvVar": false, "excludeSlashTmp": false}, "activePermissionProfile": null, "collaborationMode": {"mode": null, "settings": {"model": "gpt-5.5", "reasoning_effort": "high", "developer_instructions": null}}},
+      "rollout": {"type": "turn_context", "payload": {"cwd": "/code/api", "approval_policy": "on-request", "approvals_reviewer": "user", "sandbox_policy": {"type": "workspace-write", "network_access": false, "exclude_tmpdir_env_var": false, "exclude_slash_tmp": false}, "permission_profile": {"type": "managed", "file_system": {"type": "restricted", "entries": [{"path": {"type": "special", "value": {"kind": "root"}}, "access": "read"}, {"path": {"type": "path", "path": "/code/api/.git"}, "access": "read", "missing_path_behavior": "skip"}, {"path": {"type": "path", "path": "/code/api"}, "access": "write"}, {"path": {"type": "special", "value": {"kind": "slash_tmp"}}, "access": "write"}, {"path": {"type": "special", "value": {"kind": "tmpdir"}}, "access": "write"}]}, "network": "restricted"}, "collaboration_mode": {"mode": null}}},
+      "faceID": true
+    },
+    {
+      "name": "a mode that isn't a word",
+      "appServer": {"model": "gpt-5.5", "reasoningEffort": "high", "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": {"type": "workspaceWrite", "writableRoots": [], "networkAccess": false, "excludeTmpdirEnvVar": false, "excludeSlashTmp": false}, "activePermissionProfile": null, "collaborationMode": {"mode": 1, "settings": {"model": "gpt-5.5", "reasoning_effort": "high", "developer_instructions": null}}},
+      "rollout": {"type": "turn_context", "payload": {"cwd": "/code/api", "approval_policy": "on-request", "approvals_reviewer": "user", "sandbox_policy": {"type": "workspace-write", "network_access": false, "exclude_tmpdir_env_var": false, "exclude_slash_tmp": false}, "permission_profile": {"type": "managed", "file_system": {"type": "restricted", "entries": [{"path": {"type": "special", "value": {"kind": "root"}}, "access": "read"}, {"path": {"type": "path", "path": "/code/api/.git"}, "access": "read", "missing_path_behavior": "skip"}, {"path": {"type": "path", "path": "/code/api"}, "access": "write"}, {"path": {"type": "special", "value": {"kind": "slash_tmp"}}, "access": "write"}, {"path": {"type": "special", "value": {"kind": "tmpdir"}}, "access": "write"}]}, "network": "restricted"}, "collaboration_mode": {"mode": 1}}},
+      "faceID": true
+    },
+    {
+      "name": "default as a bare word",
+      "appServer": {"model": "gpt-5.5", "reasoningEffort": "high", "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": {"type": "workspaceWrite", "writableRoots": [], "networkAccess": false, "excludeTmpdirEnvVar": false, "excludeSlashTmp": false}, "activePermissionProfile": null, "collaborationMode": "default"},
+      "rollout": {"type": "turn_context", "payload": {"cwd": "/code/api", "approval_policy": "on-request", "approvals_reviewer": "user", "sandbox_policy": {"type": "workspace-write", "network_access": false, "exclude_tmpdir_env_var": false, "exclude_slash_tmp": false}, "permission_profile": {"type": "managed", "file_system": {"type": "restricted", "entries": [{"path": {"type": "special", "value": {"kind": "root"}}, "access": "read"}, {"path": {"type": "path", "path": "/code/api/.git"}, "access": "read", "missing_path_behavior": "skip"}, {"path": {"type": "path", "path": "/code/api"}, "access": "write"}, {"path": {"type": "special", "value": {"kind": "slash_tmp"}}, "access": "write"}, {"path": {"type": "special", "value": {"kind": "tmpdir"}}, "access": "write"}]}, "network": "restricted"}, "collaboration_mode": "default"}},
+      "faceID": true
+    },
+    {
+      "name": "plan as a bare word",
+      "appServer": {"model": "gpt-5.5", "reasoningEffort": "high", "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": {"type": "workspaceWrite", "writableRoots": [], "networkAccess": false, "excludeTmpdirEnvVar": false, "excludeSlashTmp": false}, "activePermissionProfile": null, "collaborationMode": "plan"},
+      "rollout": {"type": "turn_context", "payload": {"cwd": "/code/api", "approval_policy": "on-request", "approvals_reviewer": "user", "sandbox_policy": {"type": "workspace-write", "network_access": false, "exclude_tmpdir_env_var": false, "exclude_slash_tmp": false}, "permission_profile": {"type": "managed", "file_system": {"type": "restricted", "entries": [{"path": {"type": "special", "value": {"kind": "root"}}, "access": "read"}, {"path": {"type": "path", "path": "/code/api/.git"}, "access": "read", "missing_path_behavior": "skip"}, {"path": {"type": "path", "path": "/code/api"}, "access": "write"}, {"path": {"type": "special", "value": {"kind": "slash_tmp"}}, "access": "write"}, {"path": {"type": "special", "value": {"kind": "tmpdir"}}, "access": "write"}]}, "network": "restricted"}, "collaboration_mode": "plan"}},
+      "faceID": true
+    },
+    {
+      "name": "read only, with another writable folder",
+      "appServer": {"model": "gpt-5.5", "reasoningEffort": "high", "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": {"type": "readOnly", "writableRoots": ["/srv/notes"], "networkAccess": false}, "activePermissionProfile": {"id": ":read-only", "extends": null}, "collaborationMode": {"mode": "default", "settings": {"model": "gpt-5.5", "reasoning_effort": "high", "developer_instructions": null}}},
+      "rollout": {"type": "turn_context", "payload": {"cwd": "/code/api", "approval_policy": "on-request", "approvals_reviewer": "user", "sandbox_policy": {"type": "read-only", "writable_roots": ["/srv/notes"]}, "collaboration_mode": {"mode": "default"}}},
+      "faceID": true
+    },
+    {
+      "name": "read only, the whole disk writable",
+      "appServer": {"model": "gpt-5.5", "reasoningEffort": "high", "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": {"type": "readOnly", "writableRoots": ["/"], "networkAccess": false}, "activePermissionProfile": null, "collaborationMode": {"mode": "default", "settings": {"model": "gpt-5.5", "reasoning_effort": "high", "developer_instructions": null}}},
+      "rollout": {"type": "turn_context", "payload": {"cwd": "/code/api", "approval_policy": "on-request", "approvals_reviewer": "user", "sandbox_policy": {"type": "read-only", "writable_roots": ["/"]}, "collaboration_mode": {"mode": "default"}}},
+      "faceID": true
+    },
+    {
+      "name": "full access as a bare word",
+      "appServer": {"model": "gpt-5.5", "reasoningEffort": "high", "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": "danger-full-access", "activePermissionProfile": null, "collaborationMode": {"mode": "default", "settings": {"model": "gpt-5.5", "reasoning_effort": "high", "developer_instructions": null}}},
+      "rollout": {"type": "turn_context", "payload": {"cwd": "/code/api", "approval_policy": "on-request", "approvals_reviewer": "user", "sandbox_policy": "danger-full-access", "collaboration_mode": {"mode": "default"}}},
+      "faceID": true
+    },
+    {
+      "name": "read only as a bare word",
+      "appServer": {"model": "gpt-5.5", "reasoningEffort": "high", "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": "read-only", "activePermissionProfile": null, "collaborationMode": {"mode": "default", "settings": {"model": "gpt-5.5", "reasoning_effort": "high", "developer_instructions": null}}},
+      "rollout": {"type": "turn_context", "payload": {"cwd": "/code/api", "approval_policy": "on-request", "approvals_reviewer": "user", "sandbox_policy": "read-only", "collaboration_mode": {"mode": "default"}}},
+      "faceID": true
+    },
+    {
+      "name": "the workspace as a bare word",
+      "appServer": {"model": "gpt-5.5", "reasoningEffort": "high", "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": "workspace-write", "activePermissionProfile": null, "collaborationMode": {"mode": "default", "settings": {"model": "gpt-5.5", "reasoning_effort": "high", "developer_instructions": null}}},
+      "rollout": {"type": "turn_context", "payload": {"cwd": "/code/api", "approval_policy": "on-request", "approvals_reviewer": "user", "sandbox_policy": "workspace-write", "collaboration_mode": {"mode": "default"}}},
+      "faceID": true
+    },
+    {
+      "name": "full access as a bare word, never asking",
+      "appServer": {"model": "gpt-5.5", "reasoningEffort": "high", "approvalPolicy": "never", "approvalsReviewer": "user", "sandbox": "danger-full-access", "activePermissionProfile": null, "collaborationMode": {"mode": "default", "settings": {"model": "gpt-5.5", "reasoning_effort": "high", "developer_instructions": null}}},
+      "rollout": {"type": "turn_context", "payload": {"cwd": "/code/api", "approval_policy": "never", "approvals_reviewer": "user", "sandbox_policy": "danger-full-access", "collaboration_mode": {"mode": "default"}}},
+      "mode": "never",
+      "faceID": true
+    }
+  ]
+}

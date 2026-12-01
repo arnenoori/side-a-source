@@ -86,7 +86,7 @@ extension SessionCommands {
             throw Failure(status: 409, code: .cannotDeliver, message: "\(agent.title) isn't signed in on this Mac.", details: ["agent": agent.rawValue])
         }
         // A question or dialog Side A's hooks never saw (Codex's, or an unhooked Claude's) shows only as waiting.
-        if live.status == "waiting"
+        if live.status.isWaiting
             || store.island.pending.contains(where: { ($0.request.sessionID != nil && $0.request.sessionID == conversation) || $0.request.pid == live.pid }) {
             throw Failure(status: 409, code: .cannotDeliver, message: "Answer or deny \(live.provider.title)'s open request first.")
         }

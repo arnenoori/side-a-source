@@ -699,7 +699,7 @@ func continueOnPhoneRefusesWhatItCantMoveAndAnswersARetry() async throws {
 private func idleSession(_ id: String, since: Double, kind: String? = "interactive", cwd: String = "/tmp/app") async throws -> LiveSession {
     let output = await HostedSessions.process("/bin/sh", ["-c", "nohup /bin/sleep 600 >/dev/null 2>&1 & echo $!"], timeout: 5).output
     let pid = try #require(Int(output.trimmingCharacters(in: .whitespacesAndNewlines)))
-    var live = LiveSession(pid: pid, sessionID: id, name: nil, title: nil, cost: nil, cwd: cwd, status: "idle", waitingFor: nil, since: since)
+    var live = LiveSession(pid: pid, sessionID: id, name: nil, title: nil, cost: nil, cwd: cwd, status: .idle, waitingFor: nil, since: since)
     live.agent = "claude"; live.kind = kind
     live.started = ProcessCheck.startTime(pid)?.rounded(.down)
     return live
@@ -712,7 +712,7 @@ private func idleSession(_ id: String, since: Double, kind: String? = "interacti
     let old = try await idleSession("q-old", since: now - 3600)
     let recent = try await idleSession("q-new", since: now - 60)
     let headless = try await idleSession("q-sdk", since: now - 3600, kind: "sdk")
-    var reused = LiveSession(pid: target.pid, sessionID: "q-reused", name: nil, title: nil, cost: nil, cwd: "/tmp/app", status: "idle", waitingFor: nil, since: now)
+    var reused = LiveSession(pid: target.pid, sessionID: "q-reused", name: nil, title: nil, cost: nil, cwd: "/tmp/app", status: .idle, waitingFor: nil, since: now)
     reused.started = 1_700_000_000
     scene.store.sessions.live = [target, old, recent, headless, reused]
     defer { for session in [target, old, recent, headless] { kill(pid_t(session.pid), SIGKILL) } }

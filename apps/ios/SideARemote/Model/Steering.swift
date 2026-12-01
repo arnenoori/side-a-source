@@ -75,13 +75,14 @@ enum ReplySource: Hashable {
     /// The composer: the photos in its tray go too, under the turn this phone has seen.
     case composer
     /// A call's proposal: its words alone, under the turn the host proposed them in (`CallProposal.seen`). `tapped`: Send
-    /// was; hands-free, nobody did.
-    case call(seen: String?, tapped: Bool)
+    /// was; hands-free, nobody did. `grant`: the proposal, named, when the call's hands-free grant covers it.
+    case call(seen: String?, tapped: Bool, grant: CallReply? = nil)
 
     var photos: ReplyFlights.Photos { self == .composer ? .fromTray : .none }
-    var seen: String? { if case .call(let seen, _) = self { seen } else { nil } }
+    var seen: String? { if case .call(let seen, _, _) = self { seen } else { nil } }
     /// A reply nobody tapped Send on is never signed with Face ID (`ReplyFlight.ceiling`).
-    var ceiling: ConfirmLevel? { if case .call(_, tapped: false) = self { .unlock } else { nil } }
+    var ceiling: ConfirmLevel? { if case .call(_, tapped: false, _) = self { .unlock } else { nil } }
+    var grant: CallReply? { if case .call(_, _, let grant) = self { grant } else { nil } }
 }
 
 extension AppModel {
@@ -196,7 +197,8 @@ extension AppModel {
             transcripts.carry(in: id, with: turn.id)
             Task { @MainActor in
                 await self.turnEnded(id)
-                link?.flights.reply(text, turn: turn.id, to: id, mode: self.replyMode(id), photos: .taken(photos), seen: source.seen, ceiling: source.ceiling)
+                link?.flights.reply(text, turn: turn.id, to: id, mode: self.replyMode(id), photos: .taken(photos), seen: source.seen, ceiling: source.ceiling,
+                                    call: source.grant)
             }
         }
     }
@@ -384,7 +386,8 @@ extension AppModel {
     private func deliver(_ text: String, turn: String, to session: SessionKey, mode: ReplyMode, submit: ReplySubmit? = nil,
                          source: ReplySource = .composer) {
         if let link {
-            link.flights.reply(text, turn: turn, to: session, mode: mode, submit: submit, photos: source.photos, seen: source.seen, ceiling: source.ceiling)
+            link.flights.reply(text, turn: turn, to: session, mode: mode, submit: submit, photos: source.photos, seen: source.seen, ceiling: source.ceiling,
+                               call: source.grant)
             return
         }
         let delivery: ReplyResult.Delivery

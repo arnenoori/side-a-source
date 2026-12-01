@@ -13,8 +13,18 @@ extension CodexAppServer.Settings {
         if let reviewer = reviewer?.string, Self.reviewModels.contains(reviewer) { return .auto }
         guard let approval = approval?.string, Self.asking.contains(approval), reviewer?.string == "user", confined else { return nil }
         return switch mode {
-        case "plan": .plan
-        case "default": .default
+        case "plan"?: .plan
+        case "default"?: .default
+        default: nil
+        }
+    }
+
+    /// The collaboration mode's name. A daemon too old to report one runs Codex's default; one reported in a shape
+    /// other than `{"mode": …}` names none, so it can't be taken for default.
+    static func mode(_ collaboration: CodexAppServer.JSON?) -> String? {
+        switch collaboration {
+        case nil, .null?: "default"
+        case .object(let fields)?: fields["mode"]?.string
         default: nil
         }
     }
@@ -28,18 +38,14 @@ extension CodexAppServer.Settings {
     static let ownProfiles: Set<String> = [":read-only", ":workspace", ":danger-full-access"]
 
     /// Reading, or writing the thread's folder, without the network: Codex's Read Only and Ask for approval. Another
-    /// writable folder (`"/" = "write"` in a profile comes out as `writableRoots: ["/"]`) or the network lets it do more
-    /// unasked; an external sandbox is one Side A can't see.
+    /// writable folder (`"/" = "write"` in a profile comes out as `writableRoots: ["/"]`), even beside read-only, or the
+    /// network lets it do more unasked; an external sandbox is one Side A can't see.
     var confined: Bool {
         if let id = profile?["id"]?.string, !Self.ownProfiles.contains(id) { return false }
         guard let sandbox else { return false }
         let network = sandbox["networkAccess"], roots = sandbox["writableRoots"]
-        guard network == nil || network == .bool(false) else { return false }
-        switch sandbox["type"]?.string {
-        case "readOnly": return true
-        case "workspaceWrite": return roots == nil || roots == .array([])
-        default: return false
-        }
+        guard network == nil || network == .bool(false), roots == nil || roots == .array([]) else { return false }
+        return ["readOnly", "workspaceWrite"].contains(sandbox["type"]?.string)
     }
 
     /// `thread/settings/update` handing the thread's approvals back to the user from Codex's reviewer, so that a switch

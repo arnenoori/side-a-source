@@ -15,10 +15,10 @@ public enum LiveEvent: Sendable, Equatable {
     case functionCall(delegationID: String?, LiveFunctionCall)
     /// Nested `response.completed`, `.failed`, `.incomplete` or `.cancelled`.
     case responseDone(delegationID: String?, responseID: String?, status: String)
-    /// The caller's words, a piece at a time; `at` is the piece's `start_ms` in the call.
-    case heard(String, at: Int?)
+    /// The caller's words, a piece at a time; `at` and `end` are the piece's `start_ms` and `end_ms` in the call's audio.
+    case heard(String, at: Int?, end: Int?)
     /// The voice's words, likewise.
-    case said(String, at: Int?)
+    case said(String, at: Int?, end: Int?)
     /// `session.thinking.appended`, `session.commentary.appended`, `session.instructions.appended`.
     case appended(clientEventID: String?)
     /// `session.usage.updated`: seconds billed so far, of which active and on standby.
@@ -95,8 +95,8 @@ public enum LiveFrames {
                                              offset: json["offset_ms"]?.int))
         case "response.event":
             return nested(json["event"] ?? .null, delegationID: json["delegation_id"]?.string)
-        case "session.input_transcript.delta": return .heard(json["delta"]?.string ?? "", at: json["start_ms"]?.int)
-        case "session.output_transcript.delta": return .said(json["delta"]?.string ?? "", at: json["start_ms"]?.int)
+        case "session.input_transcript.delta": return .heard(json["delta"]?.string ?? "", at: json["start_ms"]?.int, end: json["end_ms"]?.int)
+        case "session.output_transcript.delta": return .said(json["delta"]?.string ?? "", at: json["start_ms"]?.int, end: json["end_ms"]?.int)
         case "session.thinking.appended", "session.commentary.appended", "session.instructions.appended":
             return .appended(clientEventID: json["client_event_id"]?.string)
         case "session.usage.updated":

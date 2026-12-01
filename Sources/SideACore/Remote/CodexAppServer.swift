@@ -290,18 +290,18 @@ public enum CodexAppServer {
         }
     }
 
-    /// A thread's model, reasoning effort and collaboration mode ("default" or "plan"), as `thread/resume` returns them
-    /// and `thread/settings/updated` changes them. They apply to the thread's next turns.
+    /// A thread's model, reasoning effort and collaboration mode ("default" or "plan"; nil for one Side A can't read), as
+    /// `thread/resume` returns them and `thread/settings/updated` changes them. They apply to the thread's next turns.
     public struct Settings: Sendable, Equatable {
         public var model: String
         public var effort: String?
-        public var mode: String
+        public var mode: String?
         /// `approvalPolicy`, `sandboxPolicy`, `approvalsReviewer` and `activePermissionProfile` as the daemon gave them.
         public var approval: JSON?
         public var sandbox: JSON?
         public var reviewer: JSON?
         public var profile: JSON?
-        public init(model: String, effort: String?, mode: String, approval: JSON? = nil, sandbox: JSON? = nil, reviewer: JSON? = nil, profile: JSON? = nil) {
+        public init(model: String, effort: String?, mode: String?, approval: JSON? = nil, sandbox: JSON? = nil, reviewer: JSON? = nil, profile: JSON? = nil) {
             self.model = model; self.effort = effort; self.mode = mode; self.approval = approval; self.sandbox = sandbox
             self.reviewer = reviewer; self.profile = profile
         }
@@ -309,14 +309,14 @@ public enum CodexAppServer {
         /// From `thread/resume`'s result.
         public init?(resumed json: JSON) {
             guard let model = json["model"]?.string else { return nil }
-            self.init(model: model, effort: json["reasoningEffort"]?.string, mode: json["collaborationMode"]?["mode"]?.string ?? "default",
+            self.init(model: model, effort: json["reasoningEffort"]?.string, mode: Self.mode(json["collaborationMode"]),
                       approval: json["approvalPolicy"], sandbox: json["sandbox"], reviewer: json["approvalsReviewer"], profile: json["activePermissionProfile"])
         }
 
         /// From `thread/settings/updated`'s `threadSettings`.
         public init?(updated json: JSON) {
             guard let model = json["model"]?.string else { return nil }
-            self.init(model: model, effort: json["effort"]?.string, mode: json["collaborationMode"]?["mode"]?.string ?? "default",
+            self.init(model: model, effort: json["effort"]?.string, mode: Self.mode(json["collaborationMode"]),
                       approval: json["approvalPolicy"], sandbox: json["sandboxPolicy"], reviewer: json["approvalsReviewer"],
                       profile: json["activePermissionProfile"])
         }

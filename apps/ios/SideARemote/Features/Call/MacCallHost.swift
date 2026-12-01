@@ -40,9 +40,13 @@ final class MacCallHost: CallHost {
         link?.flights.onSettled = { [weak self] turn, settled in self?.settled(turn, settled) }
     }
 
-    func exchange(_ offer: String) async throws -> String {
+    var takesHandsFree: Bool { tools.can(.callHandsFree) }
+
+    func exchange(_ offer: String) async throws -> String { try await exchange(offer, handsFree: nil).sdp }
+
+    func exchange(_ offer: String, handsFree reason: String?) async throws -> CallAnswer {
         let started: CallStarted
-        do { started = try await tools.startCall(session, offer: offer, key: startKey) } catch is CancellationError {
+        do { started = try await tools.startCall(session, offer: offer, key: startKey, handsFree: reason) } catch is CancellationError {
             throw CancellationError()
         } catch {
             throw CallEnd.failed(MacTools.message(error))
@@ -58,7 +62,24 @@ final class MacCallHost: CallHost {
         if let early, early.callID == started.callID { heard(early) }
         early = nil
         renewal = Task { [weak self] in await self?.renewing() }
-        return started.sdp
+        return CallAnswer(sdp: started.sdp, handsFree: started.handsFree == true)
+    }
+
+    /// The Mac ends the grant at once and says so on the socket too. Its answer is heard only while it names the proposal
+    /// on the card, so it never takes the card back from a newer one the socket brought meanwhile.
+    func stopHandsFree() {
+        guard !over, let callID else { return }
+        let key = UUID().uuidString.lowercased()
+        Task { [weak self, tools, session] in
+            do {
+                let update = try await tools.stopHandsFree(session, callID, key: key)
+                guard let self, update.proposal?.id == delivered?.proposal?.id else { return }
+                heard(update)
+            } catch {
+                RemoteLog.log(.sync, "call \(callID.suffix(6)) hands-free not turned off at the Mac: \(MacTools.message(error))")
+                await self?.readBack()
+            }
+        }
     }
 
     func sent(_ proposal: CallProposal, turn: String?) {

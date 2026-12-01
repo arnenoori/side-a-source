@@ -10,7 +10,7 @@ private final class LiveList {
     var asked = 0
     func sessions(_ pid: Int) -> [LiveSession]? {
         asked += 1
-        return status.map { [LiveSession(pid: pid, sessionID: "s1", name: nil, title: nil, cost: nil, cwd: "/Users/you/app", status: $0, waitingFor: nil, since: nil)] }
+        return status.map { [LiveSession(pid: pid, sessionID: "s1", name: nil, title: nil, cost: nil, cwd: "/Users/you/app", status: LiveStatus(rawValue: $0), waitingFor: nil, since: nil)] }
     }
 }
 
@@ -39,6 +39,25 @@ private final class LiveList {
         live.status = status
         #expect(await eventually(2) { agents.count() == working }, "\(status)")
     }
+}
+
+@MainActor
+@Test func theBridgesAnswerStandsByTheTimeTheCountIsFor() async throws {
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent("agents \(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: home) }
+    let registry = home.appendingPathComponent(".claude/sessions")
+    try FileManager.default.createDirectory(at: registry, withIntermediateDirectories: true)
+    let pid = Int(getpid())
+    try JSONSerialization.data(withJSONObject: ["pid": pid, "sessionId": "s1", "cwd": "/Users/you/app", "status": "busy"])
+        .write(to: registry.appendingPathComponent("\(pid).json"))
+    let live = LiveList()
+    live.status = "idle"
+    let agents = WorkingAgents(home: home, root: "/Users/you/Library/Application Support/SideA") { live.sessions(pid) }
+    #expect(await eventually(2) { agents.count() == 0 }, "the bridge says the turn ended")
+    // The bridge stops answering: once its last answer is too old for the time counted, the registry decides again.
+    live.status = nil
+    #expect(agents.count(now: Date().addingTimeInterval(WorkingAgents.answerStands - 10)) == 0)
+    #expect(agents.count(now: Date().addingTimeInterval(WorkingAgents.answerStands + 10)) == 1)
 }
 
 @MainActor

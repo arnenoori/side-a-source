@@ -165,11 +165,12 @@ private struct SessionsSplit: View {
         NavigationSplitView(columnVisibility: $columns) {
             SessionsView()
                 .environment(\.sidebarSelection, selection)
-                // Inline, the title shares one row with the Mac chip and the buttons and is cut to "S…".
-                .navigationBarTitleDisplayMode(.large)
+                // The column's bar shows the title inline whatever the mode, where it shares one row with the Mac chip
+                // and the buttons and was cut to a bare "…"; the tab above already says Sessions.
+                .toolbar(removing: .title)
                 .mask { Rectangle().ignoresSafeArea(edges: .top) }
-                // The phone's capsule spans the window over the tab bar; here it belongs to the list.
-                // New Session sits beside it: in the column's own bar the system folds it into an overflow menu once
+                // What other sessions ask sits under the list, beside the session open in the detail column; a phone
+                // counts them on a session page's back button instead (`BackBadge`). New Session sits beside it: in the column's own bar the system folds it into an overflow menu once
                 // the bar runs short, as it does in a narrow window or at the larger text sizes.
                 .safeAreaInset(edge: .bottom) {
                     let waiting = WaitingCapsule.split(root.waiting, selected: selection.wrappedValue)

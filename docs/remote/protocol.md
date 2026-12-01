@@ -617,6 +617,7 @@ public struct RemoteReply: Codable, Hashable, Sendable {
     public var replaces: String?     // replies.queue: the QueuedReply.id this takes the place of
     public var seen: String?         // replies.seen: ReplyMark.marks(session, finished).first when Send was pressed
     public var promotes: String?     // replies.promote: the QueuedReply.id this sends now
+    public var call: CallReply?      // call.handsFree: {callID, proposalID}, the call proposal this is, sent under that call's hands-free grant
 }
 
 public struct InterruptRequest: Codable, Hashable, Sendable {
@@ -1027,7 +1028,7 @@ public struct Capability: OpenEnum { public let rawValue: String }
 //      "terminal", "continueOnPhone", "push", "liveActivity", "search", "options",
 //      "history", "restart", "restart.agent", "restart.agent.images", "ports", "quit", "mac", "cleanup", "autopilot", "worth", "incidents",
 //      "autopilot.toggle", "autopilot.answers", "accounts.use", "rotation", "update.check", "lan", "setup", "reply.terminal",
-//      "reply.inbox", "screen", "screen.on", "transcribe", "moves", "call", "transcript.context"
+//      "reply.inbox", "screen", "screen.on", "transcribe", "moves", "call", "call.handsFree", "transcript.context"
 // Another computer running Side A pairs like a phone and names itself with "computer".
 // Phone: the same names for what it can render or use.
 // With "reply.terminal", a Codex session that isn't hosted and lacks .replyTerminal was started
@@ -1230,6 +1231,7 @@ field may hold a newline, and request and session ids may not hold `:`.
 | `autopilot` (continues) | `POST /v1/autopilot/continues`, always, and only by the confirm key, on or off | `continues:enabled:true` or `continues:enabled:false` |
 | `rotation` | `POST /v1/accounts/{id}/priority`, `POST /v1/accounts/{id}/auto`, `POST /v1/rotation/swap-at`, `POST /v1/rotation/follow-fable`, always, and only by the confirm key | `<accountID>:priority:<level>`, `<accountID>:auto:true` or `:auto:false`, `swapAt:<percent>`, `followFable:true` or `:false`, each from what the Mac decoded |
 | `call` | `POST /v1/sessions/{id}/call`, always, by the unlock key (a call spends the Mac's OpenAI credit) | `<sessionID>:<base64url SHA-256 of the offer SDP's UTF-8>` |
+| `call` (hands-free) | `POST /v1/sessions/{id}/call` with `handsFree: true`, only by the confirm key (the grant lifts Face ID from the call's instructions) | `<sessionID>:<base64url SHA-256 of the offer SDP's UTF-8>:handsFree` |
 | `keys` | a `.keys` reply, always, and only by the confirm key | `<sessionID>:<base64url SHA-256 of the keys' raw values joined by "\n">` |
 | `settings` (start) | `POST /v1/hosted`, always | `start:<base64url SHA-256 of the StartHosted as sorted-key JSON>` |
 | `action` | see below | `<action>:<target>:<base64url SHA-256 of the body as sorted-key JSON, or empty>` |
@@ -1238,7 +1240,7 @@ field may hold a newline, and request and session ids may not hold `:`.
 
 | action | call | target | key |
 |---|---|---|---|
-| `reply` | `POST /v1/sessions/{id}/reply` (text) | session id | `ConfirmPolicy.reply`: unlock; confirm if the session's mode raises or is unknown, or the text starts with `!` |
+| `reply` | `POST /v1/sessions/{id}/reply` (text) | session id | `ConfirmPolicy.reply`: unlock; confirm if the session's mode raises or is unknown, or the text starts with `!` (its first code point past whitespace, newlines, and control and format characters: `ConfirmPolicy.lead`). Unlock for a session that runs without asking when the reply names (`call`) the hands-free proposal waiting on this device's live call under its grant, word for word, from its turn, under the first key that named it, and the text is `grantable` (no `!` or `/` command, no hidden characters) (Calls) |
 | `restart`, `continue` | `POST /v1/sessions/{id}/restart`, `/continue` | session id | `ConfirmPolicy.session`; a restart also `ConfirmPolicy.restart`: confirm if its `permissionMode` raises or its `message` starts with `!` |
 | `quit`, `compact`, `review` | `POST /v1/sessions/{id}/quit`, `/compact`, `/review` | session id | unlock |
 | `quitIdle` | `POST /v1/sessions/quit-idle` | empty | unlock |
@@ -2229,11 +2231,12 @@ Types are in `SideAProtocol/Call.swift`.
 
 | Route | Body | Answer |
 | --- | --- | --- |
-| `POST /v1/sessions/{id}/call` | `CallStart` `{sdp, voice?}`: the phone's WebRTC offer (at most 64 KiB) and a built-in voice (omitted: the one picked in the Mac's Settings); signed `call` by the unlock key; `Idempotency-Key` | 201 `CallStarted` `{callID, sdp, leaseSeconds, maxSeconds?}`; 409 `call_busy` (one call per Mac), 429 `call_limited` (`Retry-After`), 502 `call_key_refused` / `call_failed`, 503 `call_off`, 504 `call_unreachable` |
+| `POST /v1/sessions/{id}/call` | `CallStart` `{sdp, voice?, handsFree?}`: the phone's WebRTC offer (at most 64 KiB), a built-in voice (omitted: the one picked in the Mac's Settings) and the hands-free grant (below); signed `call` by the unlock key, or the confirm key for the grant; `Idempotency-Key` | 201 `CallStarted` `{callID, sdp, leaseSeconds, maxSeconds?, handsFree?}`; 409 `call_busy` (one call per Mac), 429 `call_limited` (`Retry-After`), 502 `call_key_refused` / `call_failed`, 503 `call_off`, 504 `call_unreachable` |
 | `GET /v1/sessions/{id}/call` | | 200 `CallUpdate`: the call on that session, or the last one ended there in the past 10 minutes; 404 `call_not_found` |
 | `POST /v1/sessions/{id}/call/{callID}/lease` | none | 200 `CallLease` `{leaseSeconds, state}` |
 | `DELETE /v1/sessions/{id}/call/{callID}` | | 204; the call ends (`hungUp`) |
 | `POST /v1/sessions/{id}/call/{callID}/proposals/{proposalID}` | `CallProposalAck` `{outcome: sent\|discarded\|failed\|withdrawn, item?: {key, delivery?}, reason?}` | 200 `CallUpdate`; 409 `call_proposal_gone` (not the proposal waiting, an answer it doesn't take, or an outcome this Mac doesn't know; look again) |
+| `DELETE /v1/sessions/{id}/call/{callID}/hands-free` | | 200 `CallUpdate` without `handsFree`; the call's hands-free grant ends (capability `call.handsFree`). Again, or with none, the same |
 
 Every route but the start answers 403 `call_not_owner` to a device other than the one that started the call.
 
@@ -2241,6 +2244,35 @@ Every route but the start answers 403 `call_not_owner` to a device other than th
   (`ConfirmMessage.subject(callSession:offer:)`), so a signature for one offer starts nothing else. The Mac attaches to
   the Live session's control socket before it answers; a Mac that can't attach hangs the session up and answers
   `call_failed`, so the phone never connects audio with no broker behind it.
+- **Hands-free grant** (capability `call.handsFree`). In a session that runs without asking (`PermissionMode
+  .withoutAsking`: `bypassPermissions`, `auto`, `dontAsk`, `dangerFullAccess`, `never`) the phone may ask for it with
+  `CallStart.handsFree: true`, signed by the confirm key over `ConfirmMessage.subject(callSession:offer:handsFree:)`,
+  which ends in `:handsFree`; the unlock key, or the plain subject, gets 401. The Mac takes it only where it too reads
+  the session as running without asking, and answers `CallStarted.handsFree: true`; elsewhere the call starts without
+  one. `CallUpdate.handsFree: true` while it holds; absent once it ends (the call ends, the route above, or the Mac,
+  reading the session's mode for a tick, a proposal, a reply naming the call or a follow-up it queued, can't find the
+  session, can't read the mode, or reads one that doesn't run without asking), and it is never given back during that
+  call, whatever the mode does next. A phone that hears it ended before the start's answer ignores the answer's
+  `handsFree`. Under it, a proposal the base rule would take Face ID for and the granted rule
+  (`ConfirmPolicy.reply(_:sessionMode:granted:)`) wouldn't carries `handsFree: true` when the caller's last turn
+  qualifies: it was handed over (`session.delegation.created`) with words of the caller's own that reached the Mac within
+  15 seconds before, on its monotonic clock, that the voice hadn't already answered and that weren't its own echo, the
+  newest of them reached the Mac within 15 seconds of the proposal, and no hands-free proposal went on the turn yet
+  (call.md, "The turn rule"). The granted rule never lifts a `!` or `/` command, read by the text's first code point past
+  whitespace, newlines, and control and format characters (`ConfirmPolicy.lead`), nor text that has a control or format
+  character other than `\n` and `\t` (`ConfirmPolicy.grantable`). The phone sends it signed by the unlock key with
+  `RemoteReply.call` naming it. The reply route takes the unlock key for it only while the proposal waiting on that
+  device's live call has that id and is hands-free, the session still runs without asking, the reply's `text` equals
+  the proposal's scalar for scalar, its `seen` equals the proposal's, its delivery is one `CallDelivery.admits` for the
+  session as the Mac's planner reads it in the step that plans the reply (an `afterTurn` proposal goes as `followUp`; as
+  `submit: queue` only to a Codex session; as a plain reply only to a session no turn is running in; never as a `note`;
+  `now` any way but keys; `restart` never), it has no keys, attachments, `replaces` or `promotes`, and it has an
+  `Idempotency-Key`. The first key that names a proposal takes it; another key naming it needs the confirm key; a retry
+  under the same key is answered from the first. A grant that ends between the signature check and the send, or a turn
+  that starts before the plan, answers 409 `gate_changed`. Anything else needs the confirm key as
+  before. A follow-up it queues is recorded with the unlock key's standing and counts as the confirm key's at the turn's
+  end only while that call is live, its grant on and the session's mode still one that runs without asking; otherwise
+  it is dropped `outranked`. Absent fields mean no grant, so an old phone or Mac goes on as before.
 - **Lease.** `leaseSeconds` is 30. A call whose lease isn't renewed in time ends (`leaseLapsed`). A call also ends at
   `maxSeconds` (20 minutes, less when the hour's minutes are nearly used: `tooLong`), and when the device is unpaired
   (`revoked`), the key is removed (`keyRemoved`), Calls is turned off (`callsOff`), Remote is turned off (`remoteOff`),
@@ -2249,14 +2281,14 @@ Every route but the start answers 403 `call_not_owner` to a device other than th
 - **`call.update`.** `{at, type: "call.update", data: CallUpdate}` on the events socket, to the calling device's
   sockets only. It has no `seq`, is not in the replay ring and isn't a state event: a phone that reconnects reads the
   call back with `GET`. A phone without the capability decodes it as an unknown event.
-  `CallUpdate` is `{callID, sessionID, state, proposal?, ended?}`; `state` is `live`, `ending` or `ended`, `ended` a
-  `CallEndReason`. All are open strings.
-- **Proposals.** `CallProposal` `{id, text, delivery: now|afterTurn, turnID?, seen?, state, reason?}`. One at a time.
+  `CallUpdate` is `{callID, sessionID, state, proposal?, ended?, handsFree?}`; `state` is `live`, `ending` or `ended`,
+  `ended` a `CallEndReason`. All are open strings.
+- **Proposals.** `CallProposal` `{id, text, delivery: now|afterTurn, turnID?, seen?, state, reason?, handsFree?}`. One at a time.
   Hands-free: the phone sends a `proposed` one at once, with no tap, as its ordinary signed reply with exactly `text`,
   as `delivery` says, carrying `seen` and `turnID`, so it is refused as `session_moved_on` like any reply when the turn
   moved on. The exception is words the reply route needs Face ID for in that session (`ConfirmPolicy.reply`: a `!`
   command, a permissive session, or one whose mode the phone doesn't know): the phone shows those with Send and
-  Discard and sends only once the user confirms. A hands-free send never asks for Face ID by itself; one the Mac
+  Discard and sends only once the user confirms, unless the call's hands-free grant covers it (above). A hands-free send never asks for Face ID by itself; one the Mac
   refuses with `confirm_required` is acknowledged `{outcome: failed, reason: "confirm_required"}`, and the proposal
   stays `proposed`, waiting for Send.
   After sending, the phone acknowledges `sent` with the reply's `key` and `delivery` from its `ReplyResult`. The state

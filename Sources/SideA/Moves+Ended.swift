@@ -67,7 +67,7 @@ extension Moves {
     }
 
     static func standIn(_ conversation: String, _ known: Incoming) -> LiveSession {
-        var session = LiveSession(pid: 0, sessionID: conversation, name: nil, title: known.offer.title, cost: nil, cwd: known.folder, status: "idle",
+        var session = LiveSession(pid: 0, sessionID: conversation, name: nil, title: known.offer.title, cost: nil, cwd: known.folder, status: .idle,
                                   waitingFor: nil, since: nil)
         session.hosted = known.session
         session.agent = known.offer.agent.rawValue

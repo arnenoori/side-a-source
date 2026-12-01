@@ -476,10 +476,10 @@ public struct IslandFinish: Sendable, Equatable {
 public struct IslandSession: Sendable, Equatable {
     public let pid: Int
     public let sessionID: String?
-    public let status: String
+    public let status: LiveStatus
     public let since: Date
 
-    public init(pid: Int, sessionID: String?, status: String, since: Date) {
+    public init(pid: Int, sessionID: String?, status: LiveStatus, since: Date) {
         self.pid = pid; self.sessionID = sessionID; self.status = status; self.since = since
     }
 
@@ -497,7 +497,7 @@ public struct IslandSession: Sendable, Equatable {
         guard request.agent == .claude, !request.headless,
               let session = sessions.first(where: { $0.pid == request.pid })
                 ?? sessions.first(where: { request.sessionID != nil && $0.sessionID == request.sessionID }),
-              session.status != "waiting", session.since > arrived else { return .open }
+              !session.status.isWaiting, session.since > arrived else { return .open }
         return now.timeIntervalSince(session.since) >= settle ? .answered : .unsure
     }
 }

@@ -21,7 +21,12 @@ struct CallButton: View {
                 }
                 #if DEBUG
                 .task {
-                    guard ProcessInfo.processInfo.arguments.contains("--demo-call"), model.isDemo, calls.current == nil else { return }
+                    guard model.isDemo, calls.current == nil else { return }
+                    if let moment = CallStage.requested {
+                        calls.connect = CallStage.connect(moment)
+                    } else if !ProcessInfo.processInfo.arguments.contains("--demo-call") {
+                        return
+                    }
                     calls.start(session.id, on: model)
                 }
                 #endif
@@ -62,12 +67,15 @@ private struct CallCover: ViewModifier {
             if let call = calls.current, let model = root.model(for: call.macID) {
                 CallScreen(call: call)
                     .environment(model)
+                    // Clear, so pulling the call down shows the page it goes back to.
+                    .presentationBackground(.clear)
             }
         }
     }
 }
 
-/// Over every page while a call goes on with its screen down: the time, and a tap back in.
+/// Over every page while a call goes on with its screen down: how it stands, the time, and a tap back in. Green as a
+/// call is, amber while something on the call waits for you, grey while its host is out of reach.
 struct CallPill: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var calls = Calls.shared
@@ -90,25 +98,42 @@ struct CallPill: View {
     }
 
     private func pill(_ call: CallModel) -> some View {
-        Button { calls.showing = true } label: {
-            HStack(spacing: Space.xs) {
-                Image(systemName: call.muted ? "mic.slash.fill" : "phone.fill")
+        let state = CallPillState(phase: call.state, muted: call.muted, signals: CallSignals(call))
+        return Button { calls.showing = true } label: {
+            HStack(spacing: 6) {
+                Image(systemName: state.symbol)
                     .contentTransition(.symbolEffect(.replace))
+                    // All of it white, as the words beside it: dimmed layers read as pale green on the green.
+                    .symbolEffect(.breathe.plain.byLayer, options: .repeating, isActive: state == .live && !reduceMotion)
+                if let word = state.word {
+                    Text(word)
+                    Text("·").opacity(0.6)
+                }
                 CallClock(call: call)
             }
             .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.white)
+            .foregroundStyle(state == .needsYou ? Color.black : Color.white)
             .padding(.horizontal, Space.m)
             .frame(minHeight: 36)
-            .background(Color.green, in: .capsule)
+            .background(Self.fill(state), in: .capsule)
             .contentShape(.capsule)
             .hitArea(vertical: 4)
+            .animation(Motion.snappy(reduceMotion), value: state)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Return to Call")
-        .accessibilityValue([title(call), call.muted ? "Muted" : nil, CallClock.spoken(call)].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityValue([title(call), state.spoken, CallClock.spoken(call)].compactMap { $0 }.joined(separator: ", "))
         .accessibilityHint("Opens the call")
         .accessibilityAction(named: "End Call") { call.end() }
+    }
+
+    /// Deep enough under white words to read on a light page and a dark one alike.
+    private static func fill(_ state: CallPillState) -> Color {
+        switch state {
+        case .connecting, .live, .muted: Color(.sRGB, red: 0.1, green: 0.5, blue: 0.22)
+        case .needsYou: .amber
+        case .reconnecting: Color(white: 0.36)
+        }
     }
 }
 

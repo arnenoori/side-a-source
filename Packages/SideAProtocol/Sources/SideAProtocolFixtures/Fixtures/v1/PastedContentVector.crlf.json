@@ -1,0 +1,52 @@
+{
+  "cases": [
+    {
+      "name": "a line typed before a paste keeps its carriage return",
+      "logged": "Look at these\r\n<pasted_content id=\"d05e\">\nerror: one\nerror: two\n</pasted_content id=\"d05e\">",
+      "truncated": false,
+      "shown": "Look at these\r\nerror: one\nerror: two"
+    },
+    {
+      "name": "a paste with Windows line endings keeps every one, its last line's too",
+      "logged": "<pasted_content id=\"d05e\">\nShip the pelican fix\r\n\r\n- keep the beak\r\n</pasted_content id=\"d05e\">",
+      "truncated": false,
+      "shown": "Ship the pelican fix\r\n\r\n- keep the beak\r"
+    },
+    {
+      "name": "typed lines around a paste keep their carriage returns",
+      "logged": "Look at these\r\n\r\n<pasted_content id=\"6f64\">\nerror: one\n</pasted_content id=\"6f64\">\nAlso this\r\nand that",
+      "truncated": false,
+      "shown": "Look at these\r\n\r\nerror: one\nAlso this\r\nand that"
+    },
+    {
+      "name": "a tag line ending in a carriage return isn't one Claude Code writes, and stays",
+      "logged": "<pasted_content id=\"d05e\">\r\nhello\r\n</pasted_content id=\"d05e\">\r\n",
+      "truncated": false,
+      "shown": "<pasted_content id=\"d05e\">\r\nhello\r\n</pasted_content id=\"d05e\">\r\n"
+    },
+    {
+      "name": "a closing tag with a carriage return after it doesn't close the paste",
+      "logged": "<pasted_content id=\"d05e\">\nhello\n</pasted_content id=\"d05e\">\r\nafter",
+      "truncated": false,
+      "shown": "<pasted_content id=\"d05e\">\nhello\n</pasted_content id=\"d05e\">\r\nafter"
+    },
+    {
+      "name": "a carriage return alone doesn't end a line",
+      "logged": "Look\r<pasted_content id=\"d05e\">\nhello\n</pasted_content id=\"d05e\">",
+      "truncated": false,
+      "shown": "Look\r<pasted_content id=\"d05e\">\nhello\n</pasted_content id=\"d05e\">"
+    },
+    {
+      "name": "a cut message keeps the carriage returns before the cut",
+      "logged": "Fix this:\r\n<pasted_content id=\"fccb\">\nline one\r\nline tw",
+      "truncated": true,
+      "shown": "Fix this:\r\nline one\r\nline tw"
+    },
+    {
+      "name": "a closing tag cut short after a carriage return goes and the return stays",
+      "logged": "<pasted_content id=\"fccb\">\nline one\r\n</pasted_con",
+      "truncated": true,
+      "shown": "line one\r"
+    }
+  ]
+}

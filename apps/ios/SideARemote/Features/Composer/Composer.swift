@@ -256,35 +256,25 @@ struct Composer: View {
             ComposerField(text: $text, selection: $selection, isFocused: $focused, placeholder: placeholder,
                           insets: UIEdgeInsets(top: 12, left: Space.m, bottom: 2, right: Space.m),
                           drawer: surface.drawer, paste: surface.target, onKey: handle, highlights: highlights(in:))
-            HStack(spacing: Space.xxs) {
+            ComposerBar {
                 attachButton
                     .attachPopover(surface)
                 if let session, let choosingModel, disabledReason == nil {
                     ModelChip(session: session, isPresented: choosingModel)
                 }
-                Spacer(minLength: 0)
+            } trailing: {
                 if mode == .stop, disabledReason == nil {
-                    Button("Dictate", systemImage: "mic") { Task { await dictation.begin() } }
-                        .labelStyle(.iconOnly)
-                        .font(.system(size: 17, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 44, height: 44)
-                        .contentShape(.rect)
-                        .buttonStyle(.plain)
-                        .disabled(microphone.current == .call)
+                    ComposerMic(dictation: dictation)
                         .transition(.opacity)
                 }
                 trailingControl
                     .opacity(disabledReason == nil ? 1 : 0)
                     .padding(.trailing, 8)
             }
-            .padding(.horizontal, 2)
-            .padding(.bottom, 2)
         }
         .disabled(disabledReason != nil)
         .dictating(dictation)
-        .frame(minHeight: 48)
-        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 26, style: .continuous))
+        .composerCard()
     }
 
     private var mode: TrailingMode {
@@ -307,18 +297,9 @@ struct Composer: View {
                 onInterrupt()
             }
         } label: {
-            Image(systemName: symbol)
-                .font(.system(size: mode == .dictate ? 17 : mode == .stop ? 13 : 15, weight: mode == .dictate ? .medium : .semibold))
-                .contentTransition(.symbolEffect(.replace))
-                .foregroundStyle(mode == .dictate ? AnyShapeStyle(.secondary) : AnyShapeStyle(mode == .stop ? Color.white : Color(.systemBackground)))
-                .frame(width: 36, height: 36)
-                .background {
-                    Circle().fill(mode == .stop ? Color.destructive : Color(.label)).opacity(mode == .dictate ? 0 : 1)
-                }
-                // Glass renders what's on it vibrant; the send circle stays solid.
-                .compositingGroup()
-                .hitArea(horizontal: 4, vertical: 4)
-                .hoverEffect(.highlight)
+            ComposerRound(symbol: symbol, size: mode == .dictate ? 17 : mode == .stop ? 13 : 15, weight: mode == .dictate ? .medium : .semibold,
+                          foreground: mode == .dictate ? AnyShapeStyle(.secondary) : AnyShapeStyle(mode == .stop ? Color.white : Color(.systemBackground)),
+                          fill: mode == .stop ? Color.destructive : Color(.label), filled: mode != .dictate)
         }
         .buttonStyle(.plain)
         .disabled(idle)

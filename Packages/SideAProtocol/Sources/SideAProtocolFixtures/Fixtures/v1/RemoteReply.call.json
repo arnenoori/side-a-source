@@ -1,0 +1,10 @@
+{
+  "attachments": [],
+  "call": {
+    "callID": "call_9f3e1b2c4d5a6e7f",
+    "proposalID": "p3a91c0d2"
+  },
+  "mode": "followUp",
+  "seen": "t-0007",
+  "text": "When you're done, run the full check, then open a pull request."
+}

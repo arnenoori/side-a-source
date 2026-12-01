@@ -130,10 +130,11 @@ extension TranscriptStore {
         return ReplyReceipt.isStopReason(last.reason)
     }
 
-    func started(_ name: String, prompt: String, at: Date) {
+    /// `id`: the bubble's own, when one already shows the prompt (New Session's), so its photos and place carry over.
+    func started(_ name: String, prompt: String, at: Date, id: String? = nil) {
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        firstPrompts[name] = Outgoing(id: UUID().uuidString.lowercased(), text: text, at: at, state: .sent)
+        firstPrompts[name] = Outgoing(id: id ?? UUID().uuidString.lowercased(), text: text, at: at, state: .sent)
     }
 
     func wait(_ text: String, for name: String, at: Date) {

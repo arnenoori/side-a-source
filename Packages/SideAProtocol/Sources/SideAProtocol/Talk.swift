@@ -47,6 +47,9 @@ public struct RemoteReply: Codable, Hashable, Sendable {
     public var seen: String?
     /// Capability `replies.promote`.
     public var promotes: String?
+    /// Capability `call.handsFree`: the call proposal these words are, sent under the call's hands-free grant; sent only to a
+    /// Mac that lists it, since the signature covers the body.
+    public var call: CallReply?
     public init(text: String, mode: ReplyMode = .auto, keys: [Key]? = nil, attachments: [String] = [], turnID: String? = nil,
                 submit: ReplySubmit? = nil) {
         self.text = text; self.mode = mode; self.keys = keys; self.attachments = attachments; self.turnID = turnID; self.submit = submit

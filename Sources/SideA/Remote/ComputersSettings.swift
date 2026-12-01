@@ -132,7 +132,7 @@ struct MoveMenu: View {
         }
     }
 
-    private var working: Bool { store.sessions.live.contains { $0.hosted != nil && $0.status != "idle" } }
+    private var working: Bool { store.sessions.live.contains { $0.hosted != nil && !$0.status.isIdle } }
 }
 
 extension MoveMenu {
@@ -189,7 +189,7 @@ struct MoveSheet: View {
 
     private var name: String { proposal.computer.name }
     private var moves: Moves { store.remote.moves }
-    private var working: Bool { proposal.session.status != "idle" }
+    private var working: Bool { !proposal.session.status.isIdle }
     private var waits: Bool { requested.map { moves.waiting[$0] != nil && !moves.firing.contains($0) } ?? false }
 
     var body: some View {

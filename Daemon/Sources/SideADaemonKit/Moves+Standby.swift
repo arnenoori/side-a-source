@@ -108,7 +108,7 @@ extension DaemonMoves {
         do {
             let parts = try await pack(id: id, agent: agent, conversation: conversation, cwd: cwd, have: answer.have, slot: slot, into: work)
             // A session that started working again while this was read is not one consistent point: leave it for next time.
-            if (await engine.live()).first(where: { $0.pid == row.pid })?.status == "idle" {
+            if (await engine.live()).first(where: { $0.pid == row.pid })?.status.isIdle == true {
                 for part in parts {
                     try await Self.pieces(of: part, from: work) { index, data in try await peer.standbyPart(id, part.name, index, data) }
                 }

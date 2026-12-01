@@ -2,8 +2,9 @@
 import Foundation
 import SideAProtocol
 
-/// `--demo-accounts one|many|out|unknown|off`: the demo's Accounts tab in the states a sample Mac rarely sits in, for
-/// screenshots of each. `--mac-state` covers a computer out of reach.
+/// `--demo-accounts one|many|out|work-out|unknown|off`: the demo's Accounts tab in the states a sample Mac rarely sits in,
+/// for screenshots of each. `work-out`: the login in use is out while another has room. `--mac-state` covers a computer
+/// out of reach.
 enum DemoAccounts {
     static func apply(to model: AppModel, data: DemoData, now: Date) {
         let arguments = ProcessInfo.processInfo.arguments
@@ -46,6 +47,11 @@ enum DemoAccounts {
             ] + data.rotation.decisions, answersRecommended: false, held: [], next: [NextMove(id: "work", from: "Work", to: nil, atPercent: 95)],
                 waiting: WaitingSummary(account: "Work", at: t + 38 * 60), swapAt: 95, followFable: true, fableMode: false).continuing(true),
                                          outlook: UsageOutlook(rooms: [room(.claude, accounts, now: now)]))
+        case "work-out":
+            model.accounts.replace(data.accounts.map { account in
+                account.id == "work" ? account.reading([("five_hour", 100, t + 38 * 60), ("seven_day", 71, t + 4 * 86_400)], limited: true,
+                                                       backAt: t + 38 * 60) : account
+            })
         case "unknown":
             model.accounts.replace(data.accounts.map { account in
                 switch account.id {

@@ -45,7 +45,7 @@ final class WaitingNotifier {
             let entries = self.read()
             let now = self.scan(entries)
             let sessions = entries.map { entry in
-                IslandSession(pid: entry.pid, sessionID: entry.sessionId, status: entry.status ?? "idle",
+                IslandSession(pid: entry.pid, sessionID: entry.sessionId, status: entry.status ?? .idle,
                               since: Date(timeIntervalSince1970: (entry.statusUpdatedAt ?? 0) / 1000))
             }
             if self.store.island.sync(sessions) {
@@ -67,7 +67,7 @@ final class WaitingNotifier {
         let pid: Int
         let sessionId: String?
         let cwd: String?
-        let status: String?
+        let status: LiveStatus?
         let statusUpdatedAt: Double?
         let waitingFor: String?
         let name: String?
@@ -91,7 +91,7 @@ final class WaitingNotifier {
 
     private func scan(_ entries: [Entry]) -> [Waiting] {
         entries.compactMap { entry in
-            guard entry.status == "waiting", let id = entry.sessionId, kill(pid_t(entry.pid), 0) == 0,
+            guard entry.status?.isWaiting == true, let id = entry.sessionId, kill(pid_t(entry.pid), 0) == 0,
                   entry.cwd != store.root.path else { return nil }
             return Waiting(id: id, pid: entry.pid, cwd: entry.cwd, reason: entry.waitingFor, name: entry.nameSource == "user" ? entry.name : nil)
         }

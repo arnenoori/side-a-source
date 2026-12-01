@@ -38,14 +38,7 @@ struct LimitReading: Hashable, Identifiable {
         default: "\(left ?? 0) percent left"
         }
         guard let resetsAt, resetsAt > now else { return "\(name), \(state)" }
-        return "\(name), \(state), resets \(Self.spokenWhen(resetsAt, now: now))"
-    }
-
-    static func spokenWhen(_ date: Date, now: Date) -> String {
-        let seconds = date.timeIntervalSince(now)
-        guard seconds < 86_400 else { return date.formatted(.dateTime.weekday(.wide)) }
-        let minutes = max(1, Int((seconds / 60).rounded(.up)))
-        return "in " + Duration.seconds(minutes * 60).formatted(.units(allowed: [.hours, .minutes], width: .wide))
+        return "\(name), \(state), resets \(Formatting.spokenUntil(resetsAt, now: now))"
     }
 
     /// Drawn while nothing was read, so an account's rings keep their place.
@@ -194,7 +187,7 @@ extension AccountGauge {
         if out { parts.append("out") }
         if let status, !hero || status.tone != .plain { parts.append(status.text) }
         if read { parts += ordered.map { $0.spoken(now: now) } } else { parts.append("limits not read") }
-        if hero, let back, out, back > now { parts.append("back \(LimitReading.spokenWhen(back, now: now))") }
+        if hero, let back, out, back > now { parts.append("back \(Formatting.spokenUntil(back, now: now))") }
         return parts.joined(separator: ", ")
     }
 }
@@ -265,9 +258,4 @@ extension UsageWindow {
         default: label.replacingOccurrences(of: "Weekly ", with: "")
         }
     }
-}
-
-extension String {
-    /// "In 2h 14m" from "in 2h 14m".
-    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }

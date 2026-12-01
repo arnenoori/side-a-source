@@ -4,16 +4,27 @@ import SideARemoteKit
 import SideARemoteShared
 
 /// A call's routes (capability `call`). Only the start is signed: it spends the Mac's OpenAI credit, so the unlock key
-/// signs the session and this very offer. Face ID never asks, since starting a call sends nothing to the session.
+/// signs the session and this very offer. Face ID asks only for the hands-free grant, which the start can carry.
 extension MacTools {
-    func startCall(_ session: SessionKey, offer: String, key: String) async throws -> CallStarted {
+    /// `handsFree`: the Face ID reason for the call's hands-free grant, when asking for one helps. Face ID declined, or a
+    /// Mac without `call.handsFree`, starts it the plain way, where each instruction waits for Face ID.
+    func startCall(_ session: SessionKey, offer: String, key: String, handsFree reason: String? = nil) async throws -> CallStarted {
         let live = try connection()
         guard !needsKeys else { throw ToolError.pairAgain }
-        let subject = try ConfirmMessage.subject(callSession: session, offer: offer)
-        guard let confirm = await live.sign(.unlock, .call, subject, "Start a call") else { throw ToolError.locked }
-        return try await signed {
+        var ask = CallStart(sdp: offer)
+        var confirm: String?
+        if let reason, can(.callHandsFree) {
+            confirm = await live.signAfresh(.call, try ConfirmMessage.subject(callSession: session, offer: offer, handsFree: true), reason)
+            if confirm != nil { ask.handsFree = true }
+        }
+        if confirm == nil {
+            let subject = try ConfirmMessage.subject(callSession: session, offer: offer)
+            guard let unlocked = await live.sign(.unlock, .call, subject, "Start a call") else { throw ToolError.locked }
+            confirm = unlocked
+        }
+        return try await signed { [ask, confirm] in
             let client = try await client()
-            return try await client.reaching { try await client.startCall(session, CallStart(sdp: offer), confirm: confirm, idempotencyKey: key) }
+            return try await client.reaching { try await client.startCall(session, ask, confirm: confirm, idempotencyKey: key) }
         }
     }
 
@@ -34,5 +45,10 @@ extension MacTools {
     func answerProposal(_ session: SessionKey, _ callID: String, _ proposalID: String, _ ack: CallProposalAck, key: String) async throws -> CallUpdate {
         let client = try await client()
         return try await client.reaching { try await client.answerProposal(session, callID, proposalID, ack, idempotencyKey: key) }
+    }
+
+    func stopHandsFree(_ session: SessionKey, _ callID: String, key: String) async throws -> CallUpdate {
+        let client = try await client()
+        return try await client.reaching { try await client.stopHandsFree(session, callID, idempotencyKey: key) }
     }
 }

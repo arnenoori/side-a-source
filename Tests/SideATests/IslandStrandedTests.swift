@@ -12,7 +12,7 @@ import Testing
 }
 
 private func session(_ id: String, status: String = "idle", running tasks: Int = 0) -> LiveSession {
-    var live = LiveSession(pid: 4242, sessionID: id, name: nil, title: nil, cost: nil, cwd: "/tmp", status: status, waitingFor: nil, since: 0)
+    var live = LiveSession(pid: 4242, sessionID: id, name: nil, title: nil, cost: nil, cwd: "/tmp", status: LiveStatus(rawValue: status), waitingFor: nil, since: 0)
     live.agent = "claude"
     live.backgroundTasks = (0..<tasks).map { LiveSession.BackgroundTask(id: "t\($0)", type: "shell", status: "running", description: nil) }
     return live

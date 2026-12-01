@@ -91,6 +91,31 @@ nonisolated enum DeviceKeys {
         }.value
     }
 
+    /// The confirm key's signature after a Face ID asked for this alone, with its own reason, never the held one: what it
+    /// grants is in the prompt, so it can't ride on a Face ID given for something else. The context goes with the signature.
+    static func freshHeader(macID: String, deviceID: String, purpose: ConfirmPurpose, subject: String, reason: String) async -> String? {
+        guard !appLocked else {
+            RemoteLog.log(.app, "no signature while the app is locked")
+            return nil
+        }
+        return await Task.detached {
+            guard let evaluated = await evaluate(macID: macID, reason: reason) else { return nil }
+            defer { evaluated.context.invalidate() }
+            // After the prompt, however long it was up: the Mac takes a signature within two minutes of its time.
+            let at = Int(Date.now.timeIntervalSince1970)
+            guard let text = try? ConfirmMessage.text(macID: macID, deviceID: deviceID, purpose: purpose, subject: subject, at: at),
+                  let key = key(.confirm, macID: macID, context: evaluated.context) else { return nil }
+            switch sign(key, text) {
+            case .success(let signature):
+                RemoteLog.log(.app, "Face ID signed \(purpose.rawValue), asked afresh")
+                return ConfirmSignature(at: at, signer: .confirm, signature: signature).headerValue
+            case .failure(let code):
+                RemoteLog.log(.app, "Face ID signature not made afresh: \(code)")
+                return nil
+            }
+        }.value
+    }
+
     /// The key asks for Face ID itself, and the context it asked with is kept for the next signature.
     private static func signWithKeyPrompt(macID: String, text: String, at: Int, reason: String) -> String? {
         let context = LAContext()

@@ -214,7 +214,8 @@ the Mac is out of reach ("Waiting for MacBook Pro. It starts once it's back.").
   Accounts groups by Mac (accounts are per Mac), and New session asks which Mac in its first
   chip. Notifications put the Mac name in the subtitle. One Live Activity per Mac with something
   running (ActivityKit allows several).
-- The leading toolbar Mac chip on Sessions shows "2 Macs" and opens the Macs sheet.
+- The leading toolbar Mac chip on Sessions, Accounts and Search shows "All Macs" or the one shown, and opens the
+  Mac panel (section 4.2).
 
 ### Navigation and deep links
 
@@ -294,10 +295,10 @@ shows a one-time row: "Run /hooks in Codex once on MacBook Pro to answer Codex r
 
 - **Toolbar leading:** the Mac chip, a glass capsule: green 6 pt dot + "MacBook Pro" in
   `.subheadline.weight(.medium)`. States: green (live), grey hollow (reconnecting, with a
-  three-dot glyph), red hollow (offline). Tap opens the Mac sheet: status with the path ("Connected
-  via Wi‑Fi", "via Tailscale", "via Relay"), last seen, power,
-  memory, Keep Awake, Quit Idle, Clean Up, add a Mac (section 4.14).
-  Reference: ChatGPT Codex's Mac with a green dot.
+  three-dot glyph), red hollow (offline). Tap opens the Mac panel, which grows out of the chip
+  (a zoom transition; under Reduce Motion the system drops the zoom): one card per Mac, and "All
+  Macs" over them when there are several (section 4.14). Reference: ChatGPT Codex's Mac with a
+  green dot; the panel after Tesla's product switcher, Home's accessory cards and Find My's list.
 - **Toolbar trailing:** `square.and.pencil` (New session), then `ellipsis.circle` menu: Group by
   (Project / Account / None), Show idle sessions. Settings is its own tab. New session is a
   `Menu` with a `primaryAction`: a tap opens the sheet, touch and hold lists up to 6 sessions
@@ -1183,7 +1184,8 @@ The Settings tab, between Accounts and Search. Inset grouped `Form`.
   **Acknowledgements** (SwiftTerm MIT, Codeman MIT, Paseo Apache-2.0 with changed-file notice,
   Happy MIT; full licence text in a pushed mono view), Support link.
 
-Toggles use system green explicitly (`.tint(.green)`) so amber stays meaning "needs you".
+Switches take the accent the person picked, like every other control: one `.tint` at the app's
+root, none of their own. Amber is never an accent, so it still means only "needs you".
 
 ```
 ┌─────────────────────────────────┐
@@ -1370,10 +1372,10 @@ message waiting for the next step on screen.
   sends `DELETE` so the preview goes down.
 - **Quit Idle…**: on the folded "6 idle sessions" row, as its trailing swipe and in its context
   menu, when any have sat idle 30 minutes or more. Confirmation names the count and says each can
-  be resumed. Also in the Mac sheet below.
+  be resumed. Also on the Mac's page (ⓘ on its card in the Mac panel).
 - **Memory pressure**: when the Mac reports it and sessions hold 4 GB or more, a banner row at the
   top of Sessions: "Memory is tight on MacBook Pro · sessions hold 9.2 GB", tap opens the Mac
-  sheet.
+  panel.
 
 **Accounts and Autopilot** (the Accounts tab, section 4.10).
 
@@ -1392,12 +1394,38 @@ message waiting for the next step on screen.
   `SFSafariViewController`.
 - Session rows and Session Info already name each session's account.
 
-**The Mac itself.** The Mac chip (section 4.2) opens the Mac sheet (`[.medium, .large]`):
+**The Mac itself.** The Mac chip (section 4.2) and, with several Macs, each Mac's section header
+open the Mac panel (`MacPanel`): a sheet just tall enough for its cards that grows out of the chip,
+or on an iPad a popover off the chip in the sidebar. Under Reduce Motion it is the system's sheet,
+which fades. Its title is the Mac's name, or "Macs" ("Computers" with a Linux host) for several.
 
-- Status (connected and how: Wi‑Fi, Tailscale or Relay; last seen), **On power** or "On battery · 64%", memory in use and pressure.
-- **Keep Awake While Agents Work** toggle (system green), mirroring the Mac's setting.
-- **Quit Idle Sessions…** (when any qualify).
-- **Clean Up…** pushes the Mac's Clean Up inside the sheet: what conversations take on disk,
+- Each Mac is a card: its glyph (laptop, desktop, or a server for a Linux host) on a tile, its name
+  on one line, and its state in words: "Connected via Wi‑Fi", "3 working · 1 needs you" (each part
+  kept whole, what needs you in amber), or for a Mac out of reach the capsule's state as the Mac's
+  own ("Asleep", "Out of reach", "Side A isn't responding / Quit and reopen it on this Mac",
+  "Update Side A on this Mac"), what helps, and "Last seen 4m ago". Trouble on the phone says so:
+  "Tailscale is off on this iPhone" on the card and the capsule alike, and with no network "This
+  iPhone is offline" once over the cards, each card saying only when it was last seen. The card's
+  button is the capsule's fix (Try Again, Open Tailscale, Pair Again, Check Again, Update), except
+  while reconnecting, when a spinner says it's trying. A Mac unseen for two weeks also offers
+  **Unpair…**. The dot is a symbol that scales with the text.
+- The card is full only for the Mac shown, or the only one: memory on one row ("21.4 of 36 GB",
+  grey, amber or red only when the Mac reports memory pressure), "On battery · 64%" while a laptop
+  runs on its battery, and **Keep Awake** (the accent, as every switch), mirroring the Mac's
+  setting. The others keep to glyph, name, state and activity, so two Macs fit an SE and three a
+  6.1" phone.
+- With several Macs, "All Macs" sits on top with what they're all busy with. A tap on another card
+  shows that Mac alone, plays the selection haptic and closes the panel; a tap on the one shown, its
+  switch or ⓘ leaves it open. The choice shown has the accent's ring and a filled tile. Otherwise
+  the accent is only on the cards' controls (ⓘ, the switch), never on a state, so "chosen" (ring
+  and tile) and "connected" (the dot) stay apart whatever the accent.
+- ⓘ opens the Mac's page, the one Settings › Macs opens too. It starts with the card's own words
+  under a large glyph (state, activity, last seen, and the same fix), then while the Mac is live
+  its memory, battery and **Keep Awake While Agents Work**, then Screen, **Clean Up** and **Quit
+  Idle Sessions…**, then Name, the address, Side A's version and the security key, Test
+  Connection, **Pair Again** where the capsule offers it beside another fix, the Mac's
+  notifications, and **Unpair This Mac**.
+- **Clean Up** pushes the Mac's Clean Up inside the panel: what conversations take on disk,
   **Archive Older Than** (a `Picker`: 30 / 60 / 90 days; pinned and running stay) with a
   confirmation, **Restore Archived**, and the left-behind worktrees as rows (path in mono, branch,
   size) with trailing swipe **Remove…**. The Mac's rules hold: removal never forces, and it keeps
@@ -1754,7 +1782,7 @@ has no Undo yet.
 |---|---|---|---|
 | `amber` (AccentColor) | `#F29D0B` | `#FFB23E` | fills: needs-you glyph, Allow button tint, badges, rings 75–96% |
 | `amberText` | `#9A5B00` | `#FFC266` | amber text on plain backgrounds (4.5:1); high contrast `#7A4700` / `#FFD596` |
-| `done` | system `green` | system `green` | ready glyph, toggles, diff additions |
+| `done` | system `green` | system `green` | ready glyph, diff additions |
 | `destructive` | system `red` | system `red` | risk labels, destructive buttons, rings ≥97%, diff removals, failing flag |
 | `diffAdd` | green @ 14% | green @ 18% | added line background (bar at 100%) |
 | `diffRemove` | red @ 12% | red @ 16% | removed line background |
@@ -1766,9 +1794,9 @@ has no Undo yet.
 | Text | `label`, `secondaryLabel`, `tertiaryLabel` | | |
 
 Amber rules: amber marks what needs the user and the action that answers it. It isn't used for
-links (label color, underlined), toggles (green), the send button (label color), navigation or
-selection. Claude and Codex never get colours; they differ by glyph. The Mac island's terracotta
-for "waiting" stays on the Mac (open question 2).
+links (label color, underlined), switches (the accent), the send button (label color), navigation
+or selection. Claude and Codex never get colours; they differ by glyph. The Mac island's
+terracotta for "waiting" stays on the Mac (open question 2).
 
 ### 7.2 Type (Dynamic Type styles only; no fixed sizes outside the terminal)
 
@@ -1950,7 +1978,7 @@ light and dark, at default and AX3 text sizes, compared against the references, 
 5. In-house syntax highlighting for common languages.
 6. Only in Side A (section 4.14), as its endpoints (section 4.15) land: History with pins,
    rename, archive and fork lineage, Search, Resume / Fork from the phone; Restart Fresh with the
-   handoff sheet; ports, Preview, Stop Server, Quit Session, Quit Idle; the Mac sheet with Keep
+   handoff sheet; ports, Preview, Stop Server, Quit Session, Quit Idle; the Mac panel with Keep
    Awake.
    (M4 per protocol: Autopilot decisions, Move Now, worth at API prices, incidents, Clean Up.)
 

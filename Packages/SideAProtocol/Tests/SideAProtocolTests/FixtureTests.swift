@@ -49,7 +49,7 @@ private let wireTypes: [String: @Sendable (Data) throws -> Data] = {
         "AgentOptions": entry(AgentOptions.self), "ModelOption": entry(ModelOption.self), "OptionsList": entry(OptionsList.self), "SetupStatus": entry(SetupStatus.self),
         "DiagnosticPush": entry(DiagnosticPush.self), "TermControl": entry(TermControl.self),
         "PushPayload": entry(PushPayload.self), "ActivityContentState": entry(ActivityContentState.self), "PushVector": entry(PushVector.self),
-        "ConfirmVector": entry(ConfirmVector.self),
+        "ConfirmVector": entry(ConfirmVector.self), "PastedContentVector": entry(PastedContentVector.self), "CodexModeVector": entry(CodexModeVector.self),
         "SessionSettings": entry(SessionSettings.self), "SettingsChange": entry(SettingsChange.self), "SettingsResult": entry(SettingsResult.self),
         "ModelList": entry(ModelList.self), "TurnPlan": entry(TurnPlan.self), "TurnDiff": entry(TurnDiff.self), "ReviewRequest": entry(ReviewRequest.self),
         "PullRequest": entry(PullRequest.self), "SnoozeRequest": entry(SnoozeRequest.self), "SessionFailure": entry(SessionFailure.self),
@@ -58,6 +58,7 @@ private let wireTypes: [String: @Sendable (Data) throws -> Data] = {
         "ComputerList": entry(ComputerList.self), "MoveRequest": entry(MoveRequest.self), "MovePreview": entry(MovePreview.self),
         "MoveList": entry(MoveList.self),
         "StandbyOffer": entry(StandbyOffer.self), "StandbyList": entry(StandbyList.self),
+        "CallStart": entry(CallStart.self), "CallStarted": entry(CallStarted.self), "CallUpdate": entry(CallUpdate.self),
     ]
 }()
 

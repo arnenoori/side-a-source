@@ -160,7 +160,7 @@ actor DaemonMoves {
     static func refusal(_ row: LiveRow) -> String? {
         guard row.hosted != nil else { return "Only sessions Side A hosts can move." }
         guard row.id != nil, row.cwd != nil else { return "That session has no conversation to move yet." }
-        guard row.status == "idle" else { return "It's working. Move it when it has finished its turn." }
+        guard row.status.isIdle else { return "It's working. Move it when it has finished its turn." }
         return nil
     }
 
@@ -264,7 +264,7 @@ actor DaemonMoves {
                 try await stillEnded(plan)
             } else {
                 // It was idle when the move was agreed; a turn started since then is not cut off.
-                guard (await engine.live()).first(where: { $0.pid == row.pid })?.status ?? "idle" == "idle" else {
+                guard (await engine.live()).first(where: { $0.pid == row.pid })?.status.isIdle ?? true else {
                     throw MoveFailure.refused("It started working. Move it when it has finished its turn.")
                 }
                 _ = await engine.tmux.end(plan.name)
@@ -575,9 +575,10 @@ extension HTTPResponse {
 }
 
 extension LiveBuilder {
-    /// A hosted session that has finished its turn can go to a linked computer.
-    static func offerMove(_ session: inout RemoteSession) {
-        guard session.hosted != nil, session.conversationID != nil, session.cwd != nil, session.status == .idle else { return }
+    /// A hosted session that has finished its turn can go to a linked computer: what a move takes (`DaemonMoves.refusal`),
+    /// read from its row, since the phone is told a turn's background job is idle too.
+    static func offerMove(_ session: inout RemoteSession, row: LiveRow) {
+        guard DaemonMoves.refusal(row) == nil else { return }
         session.abilities.insert(.move)
     }
 }

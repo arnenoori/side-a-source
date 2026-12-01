@@ -101,7 +101,7 @@ func aMoveTheNextLaunchUndoesAfterTheOtherComputerHeldTheFilesStartsTheSessionAs
     let bare = Moves.restart("c1", as: nil, agent: .claude, cwd: "/code/app")
     #expect(bare.mode == .resume("c1") && bare.pin == nil && bare.effort == nil && bare.permissionMode == nil)
 
-    var row = LiveSession(pid: 1, sessionID: "c1", name: nil, title: nil, cost: nil, cwd: "/code/app", status: "idle", waitingFor: nil, since: nil)
+    var row = LiveSession(pid: 1, sessionID: "c1", name: nil, title: nil, cost: nil, cwd: "/code/app", status: .idle, waitingFor: nil, since: nil)
     row.model = "--dangerous"; row.effort = "max"; row.mode = "auto"
     let read = Moves.restart(of: row, seat: Moves.Seat(pin: "studio"))
     #expect(read == MoveJournal.Restart(pin: "studio", model: nil, effort: "max", permissionMode: "auto"))

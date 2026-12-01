@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 @testable import SideA
+import SideACore
 import SideAProtocol
 import SideASessionKit
 import Testing
@@ -73,7 +74,7 @@ private func entry(_ id: String, _ kind: Switcher.Entry.Kind, _ title: String, f
 }
 
 private func idle(_ pid: Int, id: String, status: String = "idle") -> LiveSession {
-    LiveSession(pid: pid, sessionID: id, name: nil, title: "Quiet", cost: nil, cwd: "/r/app", status: status, waitingFor: nil, since: nil)
+    LiveSession(pid: pid, sessionID: id, name: nil, title: "Quiet", cost: nil, cwd: "/r/app", status: LiveStatus(rawValue: status), waitingFor: nil, since: nil)
 }
 
 @MainActor @Test func anIdleSessionsQuitWaitsOutItsUndoAndChecksAgain() async {

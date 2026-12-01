@@ -2,83 +2,170 @@ import SideAProtocol
 import SideARemoteShared
 import SwiftUI
 
-/// Swells with the voice and rings with you. Under Reduce Motion it holds still, with bars that say how loud.
-struct CallOrb: View {
-    let levels: CallLevels
-    let active: Bool
+/// The last few turns said, in a region of their own under the orb: the voice's on the left in white, yours on the right
+/// and quieter, the newest brightest and nearest the controls. A turn grows in place as it is spoken. Only whole turns
+/// show: the newest on as many lines as it takes and as many before it as fit. One that no longer fits fades out whole
+/// as the rest move up; when even the newest doesn't fit, none show. A new turn rises in through a soft bottom edge.
+struct CallCaptions: View {
+    let lines: [CallCaption]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// `Color.accentColor` mixed into a gradient resolves to the asset's blue, not the tint the user picked.
-    @AppStorage(Accent.key, store: SharedStorage.defaults) private var accent = Accent.blue
+    @Environment(\.dynamicTypeSize) private var typeSize
+    /// Each turn's height at this width, as laid out.
+    @State private var heights: [CallCaption.ID: CGFloat] = [:]
+    /// The region's height.
+    @State private var room: CGFloat = 0
+
+    /// The soft band at the top, a line tall, which no turn rests in, and the one at the bottom a new turn rises through.
+    /// They are for turns on the move, so they don't grow with the text; with large text a line is far taller than the
+    /// band, and every point goes to the words.
+    static func fade(_ size: DynamicTypeSize) -> CGFloat { size.isAccessibilitySize ? 26 : 34 }
+    static let foot: CGFloat = 14
 
     var body: some View {
-        ZStack {
-            if !reduceMotion {
-                Circle()
-                    .strokeBorder(Color.white.opacity(0.5), lineWidth: 2)
-                    .scaleEffect(0.86 + CGFloat(levels.you) * 0.2)
-                    .opacity(Double(levels.you))
+        let shown = shown
+        let fade = Self.fade(typeSize)
+        CallCaptionColumn(spacing: Space.m, top: fade, foot: Self.foot) {
+            ForEach(lines) { line in
+                CallCaptionLine(line: line, latest: line.id == lines.last?.id)
+                    .opacity(shown.contains(line.id) ? 1 : 0)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights[line.id] = $0 }
+                    // A new turn comes up from under the region while the turns above move up by as much; the oldest,
+                    // once the call lets it go, leaves upward faster than they follow. So no two ever cross.
+                    .transition(reduceMotion ? .opacity : .asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity),
+                                                                       removal: .offset(y: -240).combined(with: .opacity)))
             }
-            Circle()
-                .fill(EllipticalGradient(colors: [accent.color.mix(with: .white, by: 0.55), accent.color, accent.color.mix(with: .black, by: 0.45)],
-                                         center: UnitPoint(x: 0.42, y: 0.36), startRadiusFraction: 0, endRadiusFraction: 0.9))
-                .shadow(color: accent.color.opacity(0.25 + Double(levels.voice) * 0.4), radius: 36)
-                .padding(18)
-                .scaleEffect(reduceMotion ? 0.9 : 0.86 + CGFloat(levels.voice) * 0.14)
-                .opacity(active ? 1 : 0.45)
         }
-        .aspectRatio(1, contentMode: .fit)
-        .overlay(alignment: .bottom) {
-            if reduceMotion { CallLevelBars(levels: levels).offset(y: Space.l) }
+        // Only a new turn, or one going, moves the others smoothly; one growing as it is spoken moves them at once.
+        .animation(Motion.smooth(reduceMotion), value: lines.map(\.id))
+        .animation(Motion.smooth(reduceMotion), value: shown)
+        .frame(maxWidth: 560)
+        .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { room = $0 }
+        .onChange(of: lines.map(\.id)) { _, ids in heights = heights.filter { ids.contains($0.key) } }
+        .mask {
+            VStack(spacing: 0) {
+                LinearGradient(colors: [.black.opacity(0), .black], startPoint: .top, endPoint: .bottom).frame(height: fade)
+                Color.black
+                LinearGradient(colors: [.black, .black.opacity(0)], startPoint: .top, endPoint: .bottom).frame(height: Self.foot)
+            }
         }
-        .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: levels)
-        .animation(Motion.smooth(reduceMotion), value: active)
+    }
+
+    /// The turns that fit whole between the bands, newest first; one not yet measured shows once it is, and doesn't
+    /// hold back those before it meanwhile.
+    private var shown: Set<CallCaption.ID> {
+        var left = room - Self.fade(typeSize) - Self.foot
+        var shown = Set<CallCaption.ID>()
+        for line in lines.reversed() {
+            guard let height = heights[line.id] else { continue }
+            guard height <= left + 0.5 else { break }
+            shown.insert(line.id)
+            left -= height + Space.m
+        }
+        return shown
+    }
+}
+
+/// Turns stacked up from the newest at the bottom, each at its whole height, above a band at the bottom; whatever goes
+/// above the region is out of sight. Asked its own height, it is the newest turn's with the bands: all it needs.
+struct CallCaptionColumn: Layout {
+    var spacing: CGFloat
+    var top: CGFloat
+    var foot: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? 320
+        if let height = proposal.height { return CGSize(width: width, height: height) }
+        let newest = subviews.last?.sizeThatFits(ProposedViewSize(width: width, height: nil)).height ?? 0
+        return CGSize(width: width, height: newest > 0 ? top + newest + foot : 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var bottom = bounds.maxY - foot
+        for subview in subviews.reversed() {
+            // At its own height and no proposed one, which can round a whole turn into a cut line.
+            let unbounded = ProposedViewSize(width: bounds.width, height: nil)
+            let height = subview.sizeThatFits(unbounded).height
+            subview.place(at: CGPoint(x: bounds.minX, y: bottom - height), anchor: .topLeading, proposal: unbounded)
+            bottom -= height + spacing
+        }
+    }
+}
+
+/// One turn said. Who said it is in where it sits and how it looks, so no name sits over every turn.
+struct CallCaptionLine: View {
+    let line: CallCaption
+    let latest: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.layoutDirection) private var direction
+
+    var body: some View {
+        let you = line.speaker == .you
+        // The voice's turns a size up, except where all text is large already and a turn needs every line it can get.
+        CallCaptionText(text: line.text, style: you || typeSize.isAccessibilitySize ? .body : .title3, weight: you ? .regular : .medium,
+                        alignment: you == (direction == .leftToRight) ? .right : .left)
+            .opacity(you ? (latest ? 0.72 : 0.52) : (latest ? 1 : 0.56))
+            .frame(maxWidth: .infinity, alignment: you ? .trailing : .leading)
+            // Set in from the other side, so whose turn it is shows; less so with large text, which needs the width.
+            .padding(you ? .leading : .trailing, typeSize.isAccessibilitySize ? Space.l : Space.xl * 2)
+            .animation(.easeOut(duration: 0.2), value: latest)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(you ? "You: \(line.text)" : "Side A: \(line.text)")
+    }
+}
+
+/// Under Reduce Motion, the sign the call hears you: five bars, tallest in the middle, as high as your voice is loud,
+/// changing in place, and gone while you're quiet.
+struct CallLevelBars: View {
+    /// Your voice's level.
+    let level: Float
+
+    private static let shape: [CGFloat] = [0.45, 0.75, 1, 0.75, 0.45]
+
+    var body: some View {
+        let loud = CGFloat(min(1, level * 1.4))
+        HStack(spacing: 4) {
+            ForEach(Self.shape.indices, id: \.self) { index in
+                Capsule()
+                    .fill(.white)
+                    .frame(width: 5, height: 6 + 18 * loud * Self.shape[index])
+            }
+        }
+        .frame(height: 26)
+        .opacity(level >= CallLevels.speaking ? 1 : 0)
+        .transaction { $0.animation = nil }
         .accessibilityHidden(true)
     }
 }
 
-/// Five bars lit for how loud whoever speaks is, changing in place.
-struct CallLevelBars: View {
-    let levels: CallLevels
-
-    var body: some View {
-        let lit = Int((levels.loudest * 5).rounded(.up))
-        HStack(spacing: 4) {
-            ForEach(0..<5, id: \.self) { index in
-                Capsule()
-                    .fill(index < lit ? (levels.speaker == .you ? AnyShapeStyle(Color.white) : AnyShapeStyle(.tint)) : AnyShapeStyle(Color.white.opacity(0.18)))
-                    .frame(width: 6, height: 10 + CGFloat(index) * 4)
-            }
-        }
-        .frame(height: 26, alignment: .bottom)
-        .transaction { $0.animation = nil }
-    }
-}
-
-/// The last lines said, newest brightest. One size for every line: a line shrinking as it ages would cross-fade two
-/// layouts of its words over the next.
-struct CallCaptions: View {
-    let lines: [CallCaption]
+/// The agent's question, which is answered in the session: Answer puts the call behind the pill to show it.
+struct CallQuestionCard: View {
+    let question: String
+    let agent: AgentProvider
+    let answer: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s) {
-            ForEach(lines) { line in
-                let latest = line.id == lines.last?.id
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(line.speaker == .you ? "You" : "Side A")
-                        .font(.caption.weight(.semibold))
+            CallCardText {
+                VStack(alignment: .leading, spacing: Space.s) {
+                    Label("\(agent.title) asks", systemImage: "questionmark.bubble")
+                        .font(.footnote.weight(.semibold))
                         .foregroundStyle(.secondary)
-                    Text(line.text)
-                        .font(.title3.weight(.medium))
-                        .foregroundStyle(latest ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
-                        .lineLimit(latest ? 4 : 2)
+                    Text(question)
+                        .font(.body)
                         .fixedSize(horizontal: false, vertical: true)
+                        .privacySensitive()
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .transition(.opacity)
                 .accessibilityElement(children: .combine)
             }
+            CallCardButton(title: "Answer", prominent: true, action: answer)
+                .accessibilityHint("Opens the session. The call goes on.")
         }
+        .padding(Space.m)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white.opacity(0.08), in: .rect(cornerRadius: ApprovalCard.radius, style: .continuous))
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -99,22 +186,34 @@ struct CallHandoffCard: View {
     let handoff: CallHandoff
     let state: CallHandoff.State
     let agent: AgentProvider
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s) {
-            VStack(alignment: .leading, spacing: Space.s) {
-                Label(line.text, systemImage: line.symbol)
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(line.failed ? AnyShapeStyle(Color.destructive) : AnyShapeStyle(.secondary))
-                    .contentTransition(.opacity)
-                Text(handoff.proposal.text)
-                    .font(.body)
-                    .foregroundStyle(state == .takenBack ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .privacySensitive()
+            CallCardText {
+                VStack(alignment: .leading, spacing: Space.s) {
+                    // One state for the next in place and at once, symbol and words as one text: a symbol of its own
+                    // slides the old one down through the words under it as it's replaced; cross-faded words sit on
+                    // top of each other.
+                    Text("\(Image(systemName: line.symbol)) \(line.text)")
+                        .contentTransition(.identity)
+                        .accessibilityLabel(line.text)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(line.failed ? AnyShapeStyle(Color.destructive) : AnyShapeStyle(.secondary))
+                    Text(handoff.proposal.text)
+                        .font(.body)
+                        .foregroundStyle(state == .takenBack ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .privacySensitive()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
             }
-            .accessibilityElement(children: .combine)
             buttons
+                // A button the card grows to hold shows once the card has grown and settled where it rests: shown at
+                // once, it rides below the card's foot, over the controls, while the card moves up to make its room.
+                .transition(reduceMotion ? .opacity : .asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.2).delay(0.3)),
+                                                                   removal: .opacity.animation(.easeOut(duration: 0.12))))
         }
         .padding(Space.m)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -159,6 +258,46 @@ struct CallHandoffCard: View {
     }
 }
 
+/// A card's words, whole where they fit. In less room they scroll, from their top, and the answers under them stay in
+/// view: what's asked and how to answer it always show.
+///
+/// One scroll view that only scrolls, and fades at its foot, once its words are taller than its room by more than a
+/// rounding: picking between the words and a scrolling copy of them by whether they fit sent words that fit to the copy,
+/// faded, when the room came out a fraction short. Whether it's cut changes only how it's drawn, never its size, so it
+/// can't jolt the screen while a card is still coming in.
+struct CallCardText<Content: View>: View {
+    /// Told whether the words run past the room, so not all of them show at once.
+    var overflows: Binding<Bool>?
+    @ViewBuilder var content: Content
+    @State private var cut = false
+    @State private var atEnd = true
+
+    private static var fade: CGFloat { 20 }
+
+    var body: some View {
+        // Its ideal height is its words', so the card is as tall as they are until it's given less.
+        ScrollView { content }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollIndicators(cut ? .visible : .hidden)
+            // A cut line fades out, reading as more to come, until the last line is scrolled up into view.
+            .mask {
+                VStack(spacing: 0) {
+                    Color.black
+                    LinearGradient(colors: [.black, .black.opacity(cut && !atEnd ? 0 : 1)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: Self.fade)
+                }
+            }
+            .onScrollGeometryChange(for: [Bool].self) { geometry in
+                [geometry.contentSize.height > geometry.containerSize.height + 1,
+                 geometry.contentOffset.y + geometry.containerSize.height >= geometry.contentSize.height - 1]
+            } action: { _, now in
+                cut = now[0]
+                atEnd = now[1]
+                overflows?.wrappedValue = now[0]
+            }
+    }
+}
+
 /// A decision's button on a call, as every approval draws it: quiet grey, or amber with a dark label.
 struct CallCardButton: View {
     let title: String
@@ -178,49 +317,5 @@ struct CallCardButton: View {
         } else {
             button.buttonStyle(QuietDecisionStyle())
         }
-    }
-}
-
-/// The Phone app's round controls: a label under each, white when on.
-struct CallControl: View {
-    enum Role: Equatable {
-        case toggle(isOn: Bool)
-        case end
-    }
-
-    let title: String
-    let symbol: String
-    let role: Role
-    let action: () -> Void
-    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 72
-
-    private var isOn: Bool { role == .toggle(isOn: true) }
-
-    var body: some View {
-        Button(action: action) {
-            VStack(spacing: Space.xs) {
-                Image(systemName: symbol)
-                    .font(.title2.weight(.medium))
-                    .foregroundStyle(isOn ? Color.black : Color.white)
-                    .frame(width: min(size, 88), height: min(size, 88))
-                    .background(role == .end ? Color.destructive : isOn ? Color.white : Color.white.opacity(0.16), in: .circle)
-                Text(title)
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(.white)
-            }
-            .contentShape(.rect)
-        }
-        .buttonStyle(CallControlStyle())
-        .accessibilityLabel(role == .end ? "End Call" : title)
-        .accessibilityValue(role == .end ? "" : isOn ? "On" : "Off")
-        .accessibilityAddTraits(role == .end ? [] : .isToggle)
-    }
-}
-
-private struct CallControlStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .opacity(configuration.isPressed ? 0.6 : 1)
-            .animation(Motion.press, value: configuration.isPressed)
     }
 }

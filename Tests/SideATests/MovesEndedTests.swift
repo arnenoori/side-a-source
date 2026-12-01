@@ -51,7 +51,7 @@ func aSessionWhoseAgentExitedWhereItArrivedComesBackWithItsLaterWorkAndItsLogin(
         let ended = try #require(await mini.moves.ended(conversation))
         #expect(ended.cwd.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path } == URL(fileURLWithPath: landed).resolvingSymlinksInPath().path)
         #expect(ended.hosted == session.hosted)
-        #expect(ended.mode == "default" && ended.status == "idle" && ended.pid == 0)
+        #expect(ended.mode == "default" && ended.status == .idle && ended.pid == 0)
         #expect(mini.moves.ended(conversation, running: mini.live())?.hosted == session.hosted)
         // The phone's route finds it by its conversation: what is missing is the computer, not the session.
         let store = AccountStore(demo: true, root: folder)

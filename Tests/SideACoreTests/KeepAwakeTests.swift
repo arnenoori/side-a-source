@@ -102,7 +102,7 @@ private struct Projects {
     }
 
     func working(excluding root: String? = nil, dead: Set<Int> = []) -> Int {
-        AgentActivity.claudeWorking(registry: registry, projects: projects, excluding: root, now: now) { !dead.contains($0) }
+        AgentActivity.claudeAtWork(registry: registry, projects: projects, excluding: root, now: now) { !dead.contains($0) }.count
     }
 }
 
@@ -120,7 +120,7 @@ private struct Projects {
     try claude.session(109, "busy", written: 2 * 3_600)
     try claude.session(110, "busy", written: 4 * 3_600)
     #expect(claude.working(excluding: "/Users/me/Library/Application Support/SideA", dead: [107]) == 3)
-    #expect(AgentActivity.claudeWorking(registry: claude.folder.appendingPathComponent("missing"), projects: claude.projects, excluding: nil, now: claude.now) { _ in true } == 0)
+    #expect(AgentActivity.claudeAtWork(registry: claude.folder.appendingPathComponent("missing"), projects: claude.projects, excluding: nil, now: claude.now) { _ in true }.isEmpty)
     #expect(AgentActivity.projectFolder("/Users/me/side-a.app") == "-Users-me-side-a-app")
 }
 

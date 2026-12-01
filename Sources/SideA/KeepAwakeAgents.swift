@@ -6,8 +6,6 @@ import SideACore
 /// count with one busy asks the bridge again; its answer stands for the counts after it.
 @MainActor
 final class WorkingAgents {
-    /// "shell": the turn ended with a background job still running, which writes no transcript but is work.
-    static let atWork: Set<String> = ["busy", "shell"]
     /// About two counts, so one slow or missed answer doesn't fall back to the registry alone.
     static let answerStands: TimeInterval = 75
 
@@ -27,7 +25,7 @@ final class WorkingAgents {
                                               projects: home.appendingPathComponent(".claude/projects"), excluding: root, now: now)
         if !busy.isEmpty { ask() }
         // With no recent answer (no Python, say), the registry alone decides.
-        let claude = Date().timeIntervalSince(answeredAt) < Self.answerStands ? busy.filter(working.contains).count : busy.count
+        let claude = now.timeIntervalSince(answeredAt) < Self.answerStands ? busy.filter(working.contains).count : busy.count
         return claude + AgentActivity.codexWorking(sessions: home.appendingPathComponent(".codex/sessions"), now: now)
     }
 
@@ -43,7 +41,7 @@ final class WorkingAgents {
     private func answered(_ sessions: [LiveSession]?) {
         asking = nil
         guard let sessions else { return }
-        working = Set(sessions.filter { Self.atWork.contains($0.status) }.map(\.pid))
+        working = Set(sessions.filter(\.status.isAtWork).map(\.pid))
         answeredAt = Date()
     }
 }

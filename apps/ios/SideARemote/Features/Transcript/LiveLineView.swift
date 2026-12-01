@@ -47,11 +47,19 @@ struct LiveLineView: View {
 
     private var content: some View {
         HStack(spacing: Space.s) {
-            Image(systemName: current.symbol)
-                .font(.subheadline)
-                .foregroundStyle(tint ?? AnyShapeStyle(.secondary))
-                .frame(width: 22)
-                .contentTransition(.symbolEffect(.replace))
+            Group {
+                // A session the computer hasn't listed has no step yet to show; it spins where its first one will be.
+                if current.key == LiveLine.starting, moving {
+                    // The label's grey, as the line's other symbols: the accent spinner was faint on white.
+                    ProgressView().controlSize(.small).tint(Color(.secondaryLabel))
+                } else {
+                    Image(systemName: current.symbol)
+                        .font(.subheadline)
+                        .foregroundStyle(tint ?? AnyShapeStyle(.secondary))
+                        .contentTransition(.symbolEffect(.replace))
+                }
+            }
+            .frame(width: 22)
             VStack(alignment: .leading, spacing: 1) {
                 HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
                     swapping(current.headline ?? current.key) {

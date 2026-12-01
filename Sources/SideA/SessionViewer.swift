@@ -22,7 +22,7 @@ struct SessionViewer: View {
                     Rectangle().fill(Ink.line).frame(height: 1)
                     // Find, a page opened at a search hit and a fork's copied history are still the old view's.
                     if !classic, !model.finding, model.focus == nil, detail.later == nil, let window = model.desk.wire[detail.session.id], !window.messages.isEmpty {
-                        WireConversation(model: model, session: detail.session, window: window, working: model.liveByID[detail.session.id]?.status == "busy",
+                        WireConversation(model: model, session: detail.session, window: window, working: model.liveByID[detail.session.id]?.status.isWorking == true,
                                          forks: Dictionary(grouping: detail.forks, by: { $0.forkPoint ?? "" }), onResend: resend)
                     } else {
                         conversation(detail)

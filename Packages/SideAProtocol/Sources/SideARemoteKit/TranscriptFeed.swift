@@ -87,7 +87,10 @@ public actor TranscriptFeed {
     /// (same ids, same order) and the new ones join their end, so a reconnect or a reopen never rebuilds what is shown.
     public func loadLatest() async throws {
         let resumed = try await resume()
-        if let page = resumed.page {
+        // The Mac answers a cursor from a view it has since rebuilt with the newest page, never with `context`. Unless that page
+        // holds the prompts itself, the view opens as a first open does, prompts and all in one round trip, rather than
+        // reaching back for them a page at a time.
+        if let page = resumed.page, opening == 0 || page.messages.filter({ $0.role == .user }).count >= opening {
             await install(page)
         } else if !resumed.done {
             await install(try await fetch(opening > 0 ? .opening(prompts: opening) : .latest))

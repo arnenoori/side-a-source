@@ -7,7 +7,7 @@ import PackageDescription
 #if os(macOS)
 let platformDependencies: [Package.Dependency] = [.package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.9.6")]
 let coreDependencies: [Target.Dependency] = [.product(name: "SideAProtocol", package: "SideAProtocol")]
-let coreTestDependencies: [Target.Dependency] = ["SideACore", "SideAKeepAwakeCore"]
+let coreTestDependencies: [Target.Dependency] = ["SideACore", "SideAKeepAwakeCore", .product(name: "SideAProtocolFixtures", package: "SideAProtocol")]
 let appTargets: [Target] = [
     .target(name: "SideAKeepAwakeCore"),
     .target(name: "CSideAPTY"),
@@ -31,7 +31,7 @@ let appProducts: [Product] = [
 #else
 let platformDependencies: [Package.Dependency] = [.package(url: "https://github.com/apple/swift-crypto.git", from: "3.15.1")]
 let coreDependencies: [Target.Dependency] = [.product(name: "SideAProtocol", package: "SideAProtocol"), .product(name: "Crypto", package: "swift-crypto")]
-let coreTestDependencies: [Target.Dependency] = ["SideACore"]
+let coreTestDependencies: [Target.Dependency] = ["SideACore", .product(name: "SideAProtocolFixtures", package: "SideAProtocol")]
 let appTargets: [Target] = []
 let appProducts: [Product] = []
 #endif

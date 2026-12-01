@@ -43,6 +43,7 @@ struct SideARemoteApp: App {
                 .accessibilityHidden(lock.covered)
                 .onChange(of: lock.covered, initial: true) { LockWindow.shared.update(lock) }
                 .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                // Switches too: one colour of their own would disagree with every other control.
                 .tint(accent.color)
                 .preferredColorScheme(theme.scheme)
         }
@@ -99,8 +100,9 @@ final class AppRoot {
         if demo {
             macs = [.demo()]
             #if DEBUG
-            if let index = arguments.firstIndex(of: "--demo-macs"), index + 1 < arguments.count, arguments[index + 1] == "2" {
+            if let index = arguments.firstIndex(of: "--demo-macs"), index + 1 < arguments.count, ["2", "3"].contains(arguments[index + 1]) {
                 macs.append(.demoSecond())
+                if arguments[index + 1] == "3" { macs.append(.demoThird()) }
                 DemoMoves.link(self)
                 DemoStandby.link(self)
             }
@@ -152,6 +154,7 @@ final class AppRoot {
                 default: mac.state = .offline(.macUnreachable)
                 }
             }
+            DemoMacPanel.apply(to: self)
             #endif
         } else {
             macs = PairedMac.all().map(AppModel.live)
@@ -243,7 +246,7 @@ final class AppRoot {
         for mac in macs { mac.link?.setForeground(true) }
     }
 
-    /// Settings › Macs › Forget This Mac: only that Mac goes. Its record goes first, so a relaunch doesn't
+    /// A Mac's page › Unpair This Mac: only that Mac goes. Its record goes first, so a relaunch doesn't
     /// bring it back; its token stays until the Mac has heard `DELETE /v1/devices/self` (`Revocations`).
     func forget(_ macID: String) {
         guard let index = macs.firstIndex(where: { $0.macID == macID }) else { return }

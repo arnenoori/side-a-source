@@ -32,37 +32,20 @@ def reply(uuid, text, at):
                                                                            'content': [{'type': 'text', 'text': text}]}}
 
 
+FIXTURES = Path(__file__).parents[2] / 'Packages/SideAProtocol/Sources/SideAProtocolFixtures/Fixtures/v1'
+
+
 class UnwrapTests(unittest.TestCase):
-    """The same cases as SideASessionKitTests/PastedContentTests, which the Swift PastedContent passes."""
-
-    def test_a_reply_pasted_whole_shows_as_it_was_sent(self):
-        self.assertEqual(sessions.unwrap_pastes(wrapped(REPLY)), REPLY)
-
-    def test_typed_text_around_several_pastes_stays_and_each_paste_is_unwrapped(self):
-        logged = 'Look at these\n\n\n\n' + wrapped('error: one\nerror: two', '6f64') + '\n\n\nAlso this ->\n\n' + wrapped('warning: three', '6f64') + '\n'
-        self.assertEqual(sessions.unwrap_pastes(logged), 'Look at these\n\n\n\nerror: one\nerror: two\n\n\nAlso this ->\n\nwarning: three\n')
-        six = '\n\n--\n\n'.join(wrapped(f'case {n}', '7ea6') for n in range(1, 7))
-        self.assertEqual(sessions.unwrap_pastes(six), '\n\n--\n\n'.join(f'case {n}' for n in range(1, 7)))
-
-    def test_a_tag_mentioned_in_a_sentence_stays_as_written(self):
-        for text in ['It shows up wrapped as `<pasted_content id="d05e"> … </pasted_content id="d05e">` in the bubble.',
-                     'Strip <pasted_content id="d05e">\nonly when it is a line of its own',
-                     '<pasted_content id="d05e">\nhello',
-                     '<pasted_content id="d05e">\nhello\n</pasted_content id="aaaa">',
-                     '<pasted_content id="">\nhello\n</pasted_content id="">',
-                     '<pasted_content id="d0 5e">\nhello\n</pasted_content id="d0 5e">']:
-            self.assertEqual(sessions.unwrap_pastes(text), text)
-
-    def test_tags_inside_a_paste_are_what_was_pasted(self):
-        quoted = '```\n' + wrapped('hello') + '\n```'
-        self.assertEqual(sessions.unwrap_pastes(wrapped(quoted, '6f64')), quoted)
-        own = wrapped('before', '6f64')
-        self.assertEqual(sessions.unwrap_pastes(wrapped(own, '6f64')), own)
-
-    def test_a_cut_message_loses_the_opening_tag_of_the_paste_it_cut_through(self):
-        self.assertEqual(sessions.unwrap_pastes('Fix this:\n<pasted_content id="fccb">\nline one\nline tw', truncated=True), 'Fix this:\nline one\nline tw')
-        self.assertEqual(sessions.unwrap_pastes('<pasted_content id="fccb">\nline one\n</pasted_con', truncated=True), 'line one')
-        self.assertEqual(sessions.unwrap_pastes('<pasted_content id="fccb">\nline one'), '<pasted_content id="fccb">\nline one')
+    def test_pastes_unwrap_as_the_shared_cases_say(self):
+        """The cases SideAProtocol's PastedContent passes (PastedContentVectorTests), so the two copies can't drift."""
+        vectors = sorted(FIXTURES.glob('PastedContentVector.*.json'))
+        self.assertEqual([vector.name for vector in vectors], ['PastedContentVector.cases.json', 'PastedContentVector.crlf.json'])
+        for vector in vectors:
+            cases = json.loads(vector.read_text(encoding='utf-8'))['cases']
+            self.assertTrue(cases)
+            for case in cases:
+                with self.subTest(f"{vector.name}: {case['name']}"):
+                    self.assertEqual(sessions.unwrap_pastes(case['logged'], truncated=case['truncated']), case['shown'])
 
     def test_the_prompt_is_what_was_pasted_and_claudes_own_notes_still_drop(self):
         self.assertEqual(sessions.prompt_text(wrapped(REPLY)), REPLY)

@@ -3,65 +3,6 @@ import SideARemoteKit
 import SideARemoteShared
 import SwiftUI
 
-/// What the list says about a Mac that isn't live, in a few words, and the one thing worth doing about it.
-struct ConnectionNotice: Equatable {
-    enum Action: Equatable {
-        case tryAgain, pairAgain, openTailscale, updateApp, checkAgain
-
-        var title: String {
-            switch self {
-            case .tryAgain: "Try Again"
-            case .pairAgain: "Pair Again"
-            case .openTailscale: "Open Tailscale"
-            case .updateApp: "Update"
-            case .checkAgain: "Check Again"
-            }
-        }
-    }
-
-    /// The second line: what the person can do about it when only they can, else how old the list under it is.
-    enum Detail: Equatable {
-        case none, age
-        case hint(String)
-    }
-
-    let symbol: String
-    let title: String
-    let action: Action?
-    var detail = Detail.age
-
-    private init(_ symbol: String, _ title: String, _ action: Action?, detail: Detail = .age) {
-        self.symbol = symbol; self.title = title; self.action = action; self.detail = detail
-    }
-
-    /// Nil when there is nothing to say: the Mac is live (and paired fully), or this phone is still making its first try.
-    init?(_ state: MacConnection.State, mac: String, needsKeys: Bool = false) {
-        switch state {
-        case .live where needsKeys:
-            self.init(Biometry.current.symbol, "Pair again to approve from this \(ThisDevice.kind)", .pairAgain, detail: .none)
-        case .live, .connecting:
-            return nil
-        case .reconnecting:
-            self.init("arrow.trianglehead.2.clockwise", "Reconnecting…", .tryAgain)
-        case .offline(let reason):
-            switch reason {
-            case .macAsleep: self.init("moon.zzz", "\(mac) is asleep", .tryAgain)
-            case .macUnreachable: self.init("wifi.exclamationmark", "Can't reach \(mac)", .tryAgain, detail: .hint("It may be asleep or Side A is closed"))
-            // The phone keeps trying by itself; what helps is on the Mac.
-            case .notResponding: self.init("exclamationmark.triangle", "Side A isn't responding", nil, detail: .hint("Quit and reopen it on \(mac)"))
-            case .tailscaleOff: self.init("network.slash", "Tailscale is off", .openTailscale)
-            case .noNetwork: self.init("wifi.slash", "No internet connection", nil)
-            // The relay only turns away a phone the Mac no longer knows: the same fix as a removed one.
-            case .relayRefused: self.init("iphone.slash", "\(mac) doesn't know this \(ThisDevice.kind)", .pairAgain)
-            case .revoked: self.init("iphone.slash", "Removed from \(mac)", .pairAgain)
-            case .keyChanged: self.init("key.slash", "\(mac) has a new security key", .pairAgain)
-            case .incompatible: self.init("arrow.down.circle", "Update Side A on \(mac)", .checkAgain)
-            case .appOutdated: self.init("arrow.down.circle", "Update Side A Remote", .updateApp)
-            }
-        }
-    }
-}
-
 /// One glass capsule for a Mac that isn't live, in place of the banner rows: the state, how old the list under it is,
 /// and the action that fits. The rest (Test Connection, the full reason) is on a long press and in VoiceOver's actions.
 struct ConnectionCapsule: View {
@@ -72,11 +13,7 @@ struct ConnectionCapsule: View {
 
     @Environment(\.rowsFaded) private var faded
 
-    /// Shown with the faded rows (`ListFade`), not before: a reconnect on every return to the app would flash it.
-    private var notice: ConnectionNotice? {
-        guard model.mac.shown == .live || faded else { return nil }
-        return ConnectionNotice(model.mac.shown, mac: model.mac.name, needsKeys: model.tools.needsKeys)
-    }
+    private var notice: ConnectionNotice? { ConnectionNotice.shown(for: model, faded: faded) }
 
     var body: some View {
         if let notice {

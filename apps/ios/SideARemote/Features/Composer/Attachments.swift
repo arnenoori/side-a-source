@@ -165,6 +165,15 @@ final class ComposerAttachments {
         }
     }
 
+    /// A start in flight shows its prompt as a bubble before it has gone: the bubble shows the tray's photos while the tray
+    /// keeps them, so a start that fails can still send them, or upload them again.
+    func preview(_ session: SessionKey, as turn: String) {
+        let previews = items(session).map(\.preview)
+        sent[turn] = previews.isEmpty ? nil : previews
+    }
+
+    func forget(_ turn: String) { sent[turn] = nil }
+
     func carry(from turn: String, to next: String) {
         guard turn != next, let photos = sent.removeValue(forKey: turn) else { return }
         sent[next] = photos

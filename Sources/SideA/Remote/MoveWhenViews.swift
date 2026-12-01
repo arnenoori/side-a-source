@@ -37,7 +37,7 @@ struct MoveAndSleepHost: ViewModifier {
 
     func body(content: Content) -> some View {
         let moves = store.remote.moves
-        let working = store.sessions.live.filter { $0.hosted != nil && $0.status != "idle" }.count
+        let working = store.sessions.live.filter { $0.hosted != nil && !$0.status.isIdle }.count
         content
             .confirmationDialog("Move every session to \(moves.sleepProposal?.name ?? "") and sleep?",
                                 isPresented: Binding(get: { moves.sleepProposal != nil }, set: { if !$0 { moves.sleepProposal = nil } }),

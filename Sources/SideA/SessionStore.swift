@@ -27,14 +27,14 @@ final class SessionStore {
             store.island.observeLive(live)
             store.remote.events?.liveChanged()
             liveByID = Dictionary(live.compactMap { session in
-                session.status == "idle" ? nil : session.sessionID.map { ($0, session) }
+                session.status.isIdle ? nil : session.sessionID.map { ($0, session) }
             }, uniquingKeysWith: { first, _ in first })
             var seen = Set<String>()
-            waiting = live.filter { $0.status == "waiting" && $0.sessionID != nil }
+            waiting = live.filter { $0.status.isWaiting && $0.sessionID != nil }
                 .sorted { ($0.since ?? 0) > ($1.since ?? 0) }
                 .filter { seen.insert($0.sessionID!).inserted }
             var seenRunning = Set<String>()
-            running = live.filter { $0.status != "waiting" }
+            running = live.filter { !$0.status.isWaiting }
                 .filter { $0.sessionID.map { seenRunning.insert($0).inserted } ?? false }
                 .sorted { ($0.started ?? 0, $0.pid) > ($1.started ?? 0, $1.pid) }
             if let app = Self.terminal(of: live, host: TerminalFocus.host(of:)) { usualTerminal = app }
@@ -55,7 +55,7 @@ final class SessionStore {
     /// What each process's environment says about its login, read once per process: a pid reused later starts at another time.
     @ObservationIgnored private var identities: [Int: (started: Double?, slot: String?, codexHome: ProcessEnvironment.CodexHome?)] = [:]
     var finished: [Island.Ready] {
-        let busy = Set((waiting + running.filter { $0.status == "busy" }).compactMap(\.sessionID))
+        let busy = Set((waiting + running.filter(\.status.isWorking)).compactMap(\.sessionID))
         return store.island.ready.filter { $0.finish.sessionID.map { !busy.contains($0) } ?? false }
     }
     var liveMemory: Int { live.compactMap(\.memory).reduce(0, +) }
@@ -159,7 +159,7 @@ final class SessionStore {
         let finished = self.finished
         let done = Set(finished.compactMap(\.finish.sessionID))
         let rest = running.filter { !done.contains($0.sessionID ?? "") }
-        return Listed(waiting: waiting, finished: finished, working: rest.filter { $0.status == "busy" }, idle: rest.filter { $0.status != "busy" })
+        return Listed(waiting: waiting, finished: finished, working: rest.filter(\.status.isWorking), idle: rest.filter { !$0.status.isWorking })
     }
 
     var listed: Listed { held.map(kept) ?? current }
@@ -625,8 +625,8 @@ final class SessionStore {
     func refreshLive() async {
         guard let value = try? await bridge?.request(["live"], as: Live.self) else { return }
         guard value.sessions != live else { return }
-        let waiting = Set(live.filter { $0.status == "waiting" }.map(\.pid))
-        if liveLoaded, value.sessions.contains(where: { $0.status == "waiting" && !waiting.contains($0.pid) }) { Sounds.play(.nudge) }
+        let waiting = Set(live.filter(\.status.isWaiting).map(\.pid))
+        if liveLoaded, value.sessions.contains(where: { $0.status.isWaiting && !waiting.contains($0.pid) }) { Sounds.play(.nudge) }
         liveLoaded = true
         withAnimation(Ink.ease) { live = value.sessions }
         pruneMail()
@@ -634,18 +634,18 @@ final class SessionStore {
 
     private static let demoLive = [
         LiveSession(pid: 90001, sessionID: "demo-1", name: nil, title: "Polish the island transitions", cost: 2.4, cwd: "/Users/demo/side-a",
-                    status: "busy", waitingFor: nil, since: Date().timeIntervalSince1970, activity: "Editing IslandView.swift", context: 64_000,
+                    status: .busy, waitingFor: nil, since: Date().timeIntervalSince1970, activity: "Editing IslandView.swift", context: 64_000,
                     ports: [.init(port: 3000, pid: 90011, command: "node"), .init(port: 5173, pid: 90012, command: "node"), .init(port: 9229, pid: 90011, command: "node")]),
         LiveSession(pid: 90002, sessionID: "demo-2", name: nil, title: "Fix the flaky upload test", cost: 0.9, cwd: "/Users/demo/api",
-                    status: "busy", waitingFor: nil, since: Date().timeIntervalSince1970, activity: "Running pytest -k upload", context: 41_000,
+                    status: .busy, waitingFor: nil, since: Date().timeIntervalSince1970, activity: "Running pytest -k upload", context: 41_000,
                     flag: .init(kind: .loop, text: "Repeated the same step 3 times")),
         LiveSession(pid: 90003, sessionID: "demo-3", name: nil, title: "Migrate the billing tables", cost: 7.1, cwd: "/Users/demo/billing",
-                    status: "idle", waitingFor: nil, since: Date().timeIntervalSince1970, context: 182_000,
+                    status: .idle, waitingFor: nil, since: Date().timeIntervalSince1970, context: 182_000,
                     flag: .init(kind: .bloated, text: "Context is 182k tokens")),
         LiveSession(pid: 90004, sessionID: "demo-4", name: nil, title: "Add the export endpoint", cost: nil, cwd: "/Users/demo/api",
-                    status: "busy", waitingFor: nil, since: Date().timeIntervalSince1970, activity: "Running npm test", agent: "codex"),
+                    status: .busy, waitingFor: nil, since: Date().timeIntervalSince1970, activity: "Running npm test", agent: "codex"),
         LiveSession(pid: 90005, sessionID: "demo-5", name: nil, title: "Review the onboarding copy", cost: nil, cwd: "/Users/demo/web",
-                    status: "unknown", waitingFor: nil, since: Date().timeIntervalSince1970, agent: "codex"),
+                    status: .unknown, waitingFor: nil, since: Date().timeIntervalSince1970, agent: "codex"),
     ]
 
     private var mailFolder: URL { store.root.appendingPathComponent("runtime/mail") }

@@ -18,6 +18,8 @@ struct ApprovalCard: View {
     var review: (() -> Void)?
     @Environment(ApprovalPresenter.self) private var approvals: ApprovalPresenter?
     @State private var whole = true
+    /// On a call, its words run past the room it has and scroll.
+    @State private var scrolls = false
     /// A plan's room in brief; a payload's is in lines.
     @ScaledMetric(relativeTo: .callout) private var planLimit: CGFloat = 112
 
@@ -25,24 +27,14 @@ struct ApprovalCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s) {
-            Button(action: open) {
-                VStack(alignment: .leading, spacing: Space.s) {
-                    // A call's own header names the session, so its card says what's asked in a line, and the captions
-                    // and the orb keep their room.
-                    if style == .call {
-                        CallRequestHeader(request: request)
-                    } else {
-                        RequestHeader(request: request)
-                        RiskCallout(request: request)
-                    }
-                    preview
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(.rect)
+            // A call may have little room left: there what's asked scrolls, and the answers under it stay in view. Allow
+            // waits for all of it to be on screen at once; until then Review shows it whole.
+            if style == .call {
+                CallCardText(overflows: $scrolls) { summary }
+            } else {
+                summary
             }
-            .buttonStyle(.plain)
-            .accessibilityHint("Opens the request")
-            RequestDecision(request: request, surface: .card(whole: whole), review: open)
+            RequestDecision(request: request, surface: .card(whole: whole && !scrolls), review: open)
         }
         .padding(Space.m)
         .background {
@@ -58,11 +50,32 @@ struct ApprovalCard: View {
         .accessibilityElement(children: .contain)
     }
 
+    private var summary: some View {
+        Button(action: open) {
+            VStack(alignment: .leading, spacing: Space.s) {
+                // A call's own header names the session, so its card says what's asked in a line, and the captions
+                // and the orb keep their room.
+                if style == .call {
+                    CallRequestHeader(request: request)
+                } else {
+                    RequestHeader(request: request)
+                    RiskCallout(request: request)
+                }
+                preview
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Opens the request")
+    }
+
     private func open() {
         if let review { review() } else { approvals?.request = request }
     }
 
-    /// As much as fits; past that it ends in "…" and fades, and Allow gives way to Review, which shows all of it.
+    /// As much as fits; past that it ends in "…" and fades, and Allow gives way to Review, which shows all of it. On a
+    /// call all of it, which scrolls where there's no room: cut short, a command reads as one it isn't.
     @ViewBuilder private var preview: some View {
         if let plan = request.plan {
             MarkdownView(RequestText.visible(plan), sourceID: "plan-card-\(request.id)")
@@ -73,7 +86,7 @@ struct ApprovalCard: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         } else {
-            RequestPayload(request: request, lines: style == .call ? 3 : 4, whole: $whole)
+            RequestPayload(request: request, lines: style == .call ? nil : 4, whole: $whole, selectable: false)
                 .allowsHitTesting(false)
         }
     }

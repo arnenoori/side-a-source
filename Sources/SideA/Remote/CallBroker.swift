@@ -72,6 +72,10 @@ import SideAProtocol
         var reattaching = false
         var ledger = LiveCallLedger()
         var proposals: LiveCallProposals
+        /// The phone's Face ID at the start, for this call's instructions to this session; never stored.
+        var grant = LiveCallGrant()
+        /// The hands-free proposal a reply took under the grant, and that reply's idempotency key: no other key gets it.
+        var grantTaken: (proposal: String, key: String)?
         var feed = LiveCallFeed()
         var delegation = LiveCall.Delegation.responses
         /// Who decides a client delegation, in order; the first is passed over after two failures in a row.
@@ -102,7 +106,8 @@ import SideAProtocol
         }
 
         var update: CallUpdate {
-            CallUpdate(callID: id, sessionID: session, state: state, proposal: (proposals.pending ?? proposals.last)?.wire, ended: ended)
+            CallUpdate(callID: id, sessionID: session, state: state, proposal: (proposals.pending ?? proposals.last)?.wire, ended: ended,
+                       handsFree: grant.on && state == .live ? true : nil)
         }
     }
 
@@ -116,6 +121,14 @@ import SideAProtocol
     /// Sends `call.update` to the device on the call.
     @ObservationIgnored var publish: @MainActor (CallUpdate, String) -> Void
     @ObservationIgnored var log = RemoteLog.shared
+    /// Seconds on a clock that only goes forward, for the grant's window: the wall clock can be set back.
+    @ObservationIgnored var uptime: @MainActor () -> Double = { ProcessInfo.processInfo.systemUptime }
+    /// A call's grant ended (the phone, the mode, the call): what was queued under it can't stand in for Face ID.
+    @ObservationIgnored var grantEnded: @MainActor (String) -> Void = { _ in }
+    #if DEBUG
+    /// Runs between the plan of a reply under the grant and its send, where a test changes what the send checks again.
+    @ObservationIgnored var grantedReplyPlanned: (@MainActor () -> Void)?
+    #endif
     @ObservationIgnored private(set) var current: Call?
     @ObservationIgnored private var starting = false
     @ObservationIgnored private var closing: [Call] = []
@@ -146,7 +159,8 @@ import SideAProtocol
 
     // MARK: Routes
 
-    func start(_ sessionID: SessionKey, _ ask: CallStart, device: String) async -> Result<CallStarted, CallFailure> {
+    /// `handsFree`: the route checked the confirm key's signature over the grant's own subject.
+    func start(_ sessionID: SessionKey, _ ask: CallStart, device: String, handsFree: Bool = false) async -> Result<CallStarted, CallFailure> {
         guard on, let key = sources.key() else { return .failure(.off) }
         guard current == nil, !starting else { return .failure(.busy) }
         guard !ask.sdp.isEmpty, ask.sdp.utf8.count <= CallRoute.largestOffer else { return .failure(.badOffer) }
@@ -183,17 +197,19 @@ import SideAProtocol
         call.socket = socket
         call.delegation = delegation
         call.delegates = delegate.map { [$0, ResponsesCallDelegate(transport: transport, key: key)] } ?? []
+        if handsFree { grant(call) }
         current = call
         for delegate in call.delegates { delegate.warm(context) }
         read(call, socket)
         call.tasks.append(Task { [weak self] in await self?.ticking(call) })
-        log("call \(call.id.suffix(6)) started on session \(sessionID.prefix(8)) for device \(device.prefix(6)), \(delegate?.name ?? "openai") decides")
+        log("call \(call.id.suffix(6)) started on session \(sessionID.prefix(8)) for device \(device.prefix(6)), \(delegate?.name ?? "openai") decides\(call.grant.on ? ", hands-free" : "")")
         publish(call.update, device)
         guard on, sources.key() != nil else {
             end(.callsOff)
             return .failure(.off)
         }
-        return .success(CallStarted(callID: call.id, sdp: created.sdp, leaseSeconds: Int(timing.lease), maxSeconds: Int(min(timing.longest, left))))
+        return .success(CallStarted(callID: call.id, sdp: created.sdp, leaseSeconds: Int(timing.lease), maxSeconds: Int(min(timing.longest, left)),
+                                    handsFree: call.grant.on ? true : nil))
     }
 
     static func context(_ session: RemoteSession, digest: String) -> LiveCall.Context {
@@ -251,7 +267,7 @@ import SideAProtocol
         }
     }
 
-    private func owned(_ sessionID: SessionKey, _ callID: String, _ device: String) -> Result<Call, CallFailure> {
+    func owned(_ sessionID: SessionKey, _ callID: String, _ device: String) -> Result<Call, CallFailure> {
         guard let call = current, call.session == sessionID, call.id == callID else { return .failure(.notFound) }
         return call.device == device ? .success(call) : .failure(.notOwner)
     }
@@ -273,6 +289,8 @@ import SideAProtocol
         guard call.state == .live else { return }
         call.state = .ended
         call.ended = reason
+        call.grant.end()
+        grantEnded(call.id)
         for delegate in call.delegates { delegate.close() }
         call.heardAll()
         if let proposal = call.proposals.end() { log("call \(call.id.suffix(6)) ended with proposal \(proposal.id.suffix(6)) unsent") }
@@ -335,13 +353,18 @@ import SideAProtocol
             guard call.state == .live else { return }
             tool(function, call)
         case .delegated(let delegation):
+            // The caller's turn ended, whoever answers it: what the grant may send on.
+            call.grant.delegated(offset: delegation.offset, at: uptime())
             // A Responses delegation is OpenAI's to answer; its function calls come as above.
             guard call.state == .live, delegation.forClient, call.delegation == .client else { return }
             delegate(delegation, call)
-        case .heard(let piece, let at):
+        case .heard(let piece, let at, let end):
             call.conversation.heard(piece, at: at)
+            call.grant.heard(piece, start: at, end: end, at: uptime())
             call.heardMore()
-        case .said(let piece, _): call.conversation.said(piece)
+        case .said(let piece, let at, let end):
+            call.conversation.said(piece)
+            call.grant.said(piece, start: at, end: end)
         case .usage(let seconds, let active, let paused): call.usage = (seconds, active, paused)
         case .closed(let reason, let seconds):
             log("call \(call.id.suffix(6)) closed by OpenAI (\(reason.isEmpty ? "no reason" : reason))\(seconds.map { ", \($0) s billed" } ?? "")")

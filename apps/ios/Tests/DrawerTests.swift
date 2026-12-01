@@ -197,6 +197,53 @@ final class DrawerAttachmentTests: XCTestCase {
 
 @MainActor
 final class ComposerFieldTests: XCTestCase {
+    func testEditingTurnedOffWithTheKeyboardUpWaitsForTheUpdateToEnd() async throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let view = ComposerTextView()
+        window.addSubview(view)
+        view.frame = CGRect(x: 0, y: 400, width: 402, height: 44)
+        try XCTSkipUnless(view.becomeFirstResponder(), "no keyboard to hold in this window")
+        let coordinator = ComposerField.Coordinator(ComposerField(text: .constant(""), selection: .constant(NSRange()), isFocused: .constant(true),
+                                                                  placeholder: ""))
+
+        coordinator.syncEditable(false, of: view)
+        XCTAssertTrue(view.isFirstResponder, "not resigned inside the update that asked")
+        XCTAssertTrue(view.isEditable)
+        try await eventually("resigned, then not editable") { !view.isFirstResponder && !view.isEditable }
+
+        coordinator.syncEditable(true, of: view)
+        XCTAssertTrue(view.isEditable, "on is at once")
+    }
+
+    func testEditingTurnedBackOnBeforeTheUpdateEndsKeepsTheKeyboard() async throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let view = ComposerTextView()
+        window.addSubview(view)
+        try XCTSkipUnless(view.becomeFirstResponder(), "no keyboard to hold in this window")
+        let coordinator = ComposerField.Coordinator(ComposerField(text: .constant(""), selection: .constant(NSRange()), isFocused: .constant(true),
+                                                                  placeholder: ""))
+
+        coordinator.syncEditable(false, of: view)
+        coordinator.syncEditable(true, of: view)
+        await Task.yield()
+        await Task.yield()
+        XCTAssertTrue(view.isFirstResponder)
+        XCTAssertTrue(view.isEditable)
+    }
+
+    private func eventually(_ what: String, _ condition: () async -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            if await condition() { return }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTFail("never: \(what)")
+    }
+
     /// Never the general pasteboard: on a simulator it syncs to the Mac's clipboard.
     private func field(board: UIPasteboard, room: Int) -> (ComposerTextView, () -> Int) {
         let view = ComposerTextView()

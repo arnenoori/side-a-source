@@ -78,7 +78,7 @@ struct AutopilotSummary: Equatable {
         let title = several ? "\(move.from) → \(to)" : "Next: \(to)"
         if move.held { return Line(id: "next-\(move.id)", kind: .next, title: title, detail: "After a pause") }
         let at = "At \(Remaining.text(Remaining.left(usedThreshold: move.atPercent)))"
-        return Line(id: "next-\(move.id)", kind: .next, title: title, detail: at + (move.minutes.map { ", in about \(estimate($0))" } ?? ""))
+        return Line(id: "next-\(move.id)", kind: .next, title: title, detail: at + (move.minutes.map { ", in about \(Formatting.minutes($0))" } ?? ""))
     }
 
     /// The Mac's reason for a move names the window that filled with how much was used ("5-hour 96%", from `MoveReason`),
@@ -91,12 +91,6 @@ struct AutopilotSummary: Equatable {
         }
         guard let used = out.4.flatMap({ Int($0) }) else { return text }
         return "\(out.3.map(String.init) ?? "Week") had \(Remaining.text(Remaining.left(usedThreshold: used)))"
-    }
-
-    /// "40m", "1h 20m", "2h": the way every duration on Accounts is written.
-    static func estimate(_ minutes: Int) -> String {
-        guard minutes >= 60 else { return "\(minutes)m" }
-        return minutes.isMultiple(of: 60) ? "\(minutes / 60)h" : "\(minutes / 60)h \(minutes % 60)m"
     }
 
     /// The Move Now confirmation: which sessions move where, and what it costs them.

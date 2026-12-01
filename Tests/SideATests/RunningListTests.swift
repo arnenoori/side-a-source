@@ -1,5 +1,6 @@
 import Foundation
 @testable import SideA
+import SideACore
 import SideAProtocol
 import Testing
 
@@ -14,7 +15,7 @@ import Testing
     let store = AccountStore(demo: true)
     let commands = SessionCommands(store: store)
     func abilities(_ agent: String?, _ status: String, hosted: String? = nil) -> Set<SessionAbility> {
-        var session = LiveSession(pid: 7, sessionID: "s", name: nil, title: nil, cost: nil, cwd: "/r/app", status: status, waitingFor: nil, since: nil)
+        var session = LiveSession(pid: 7, sessionID: "s", name: nil, title: nil, cost: nil, cwd: "/r/app", status: LiveStatus(rawValue: status), waitingFor: nil, since: nil)
         session.agent = agent; session.hosted = hosted
         return commands.abilities(session, status: commands.status(session))
     }
@@ -26,10 +27,10 @@ import Testing
     #expect(!abilities("codex", "unknown", hosted: "sa-app-1a2b").contains(.interrupt))
     store.island.installed[.codex] = true
     #expect(abilities("codex", "busy").contains(.note) && abilities("codex", "busy").isDisjoint(with: [.interrupt, .followUp]))
-    var threadless = LiveSession(pid: 9, sessionID: nil, name: nil, title: nil, cost: nil, cwd: "/r/app", status: "busy", waitingFor: nil, since: nil)
+    var threadless = LiveSession(pid: 9, sessionID: nil, name: nil, title: nil, cost: nil, cwd: "/r/app", status: .busy, waitingFor: nil, since: nil)
     threadless.agent = "codex"
     #expect(!commands.abilities(threadless, status: .working).contains(.note))
-    var gemini = LiveSession(pid: 8, sessionID: nil, name: nil, title: nil, cost: nil, cwd: nil, status: "busy", waitingFor: nil, since: nil)
+    var gemini = LiveSession(pid: 8, sessionID: nil, name: nil, title: nil, cost: nil, cwd: nil, status: .busy, waitingFor: nil, since: nil)
     gemini.agent = "gemini"
     #expect(gemini.provider == .claude)
 }

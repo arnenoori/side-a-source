@@ -264,6 +264,10 @@ final class ClaudeStream: @unchecked Sendable {
 
     private func restart() { perform(lock.withLock { detach() }) }
 
+    /// Not the global queue, which a stalled app can fill (`ProcessRunner.timers`): a `claude` that ignores SIGTERM is
+    /// still killed then.
+    private static let killer = DispatchQueue(label: "com.arnenoori.sidea.call.delegate.kill")
+
     private func perform(_ effects: [Effect]) {
         for effect in effects {
             switch effect {
@@ -276,7 +280,7 @@ final class ClaudeStream: @unchecked Sendable {
                 do { try input?.close() } catch { RemoteLog.shared("call delegate: stdin already closed") }
                 guard process.isRunning else { continue }
                 process.terminate()
-                DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
+                Self.killer.asyncAfter(deadline: .now() + 1) {
                     if process.isRunning { kill(process.processIdentifier, SIGKILL) }
                 }
             }

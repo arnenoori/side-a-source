@@ -113,6 +113,11 @@ struct PairedMac: Codable, Hashable {
                                 fromNotification: fromNotification)
     }
 
+    /// The confirm key, after a Face ID of its own whose prompt says `reason` (`DeviceKeys.freshHeader`).
+    func signAfresh(purpose: ConfirmPurpose, subject: String, reason: String) async -> String? {
+        await DeviceKeys.freshHeader(macID: endpoint.macID, deviceID: deviceID, purpose: purpose, subject: subject, reason: reason)
+    }
+
     /// The token, secret, push key and device keys, but not the Mac's entry, which may already be a new pairing's.
     func dropCredentials(keychain: SharedKeychain = .shared) {
         for account in ["token.", "secret.", "pushKey."] { keychain.set(nil, for: account + endpoint.macID) }

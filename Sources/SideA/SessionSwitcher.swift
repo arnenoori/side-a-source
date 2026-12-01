@@ -181,7 +181,7 @@ extension SessionStore {
     var actions: [SessionAction] {
         var list = [SessionAction(id: "new", title: "New Session", key: "⌘N") { [self] in creating = true }]
         if let live = openLive {
-            if live.status == "busy" { list.append(SessionAction(id: "stop", title: "Stop", key: "⌘.") { [self] in stop(live, now: true) }) }
+            if live.status.isWorking { list.append(SessionAction(id: "stop", title: "Stop", key: "⌘.") { [self] in stop(live, now: true) }) }
             if snooze(of: live) != nil {
                 list.append(SessionAction(id: "wake", title: "Wake") { [self] in wake(live) })
             } else {

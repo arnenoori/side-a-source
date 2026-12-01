@@ -24,12 +24,16 @@ extension SessionCommands {
         refreshSoon()
     }
 
+    /// What Quit Idle quits, on the Mac and from the phone: an interactive session idle since `cutoff`. One whose turn
+    /// left a background job running ("shell") isn't idle, so the job isn't ended unasked.
+    nonisolated static func quitsAsIdle(_ session: LiveSession, since cutoff: Double) -> Bool {
+        session.status.isIdle && (session.since ?? .infinity) <= cutoff && (session.kind.map { $0 == "interactive" } ?? true)
+    }
+
     /// Idle sessions untouched for at least the given minutes, checked again against a fresh list before each goes.
     func quitIdle(olderThanMinutes minutes: Int) async throws(Failure) -> [SessionKey] {
         let cutoff = Date().timeIntervalSince1970 - Double(minutes) * 60
-        let quiet = { (session: LiveSession) in
-            session.status == "idle" && (session.since ?? .infinity) <= cutoff && (session.kind.map { $0 == "interactive" } ?? true)
-        }
+        let quiet = { (session: LiveSession) in Self.quitsAsIdle(session, since: cutoff) }
         guard let fresh = await store.sessions.freshLive() else {
             throw Failure(status: 503, code: .notReady, message: "Side A couldn't check which sessions are still running.", retryAfter: 2)
         }

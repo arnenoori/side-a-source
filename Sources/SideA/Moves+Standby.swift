@@ -90,7 +90,7 @@ extension Moves {
         do {
             let parts = try await pack(id: id, agent: agent, conversation: conversation, cwd: cwd, have: answer.have, into: work)
             // A session that started working again while this was read is not one consistent point: leave it for next time.
-            if await live()?.first(where: { $0.pid == session.pid })?.status == "idle" {
+            if await live()?.first(where: { $0.pid == session.pid })?.status.isIdle == true {
                 for part in parts {
                     try await sendPieces(of: part, from: work) { index, data in try await peer.standbyPart(id, part.name, index, data) }
                 }

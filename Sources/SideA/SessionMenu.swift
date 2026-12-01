@@ -54,7 +54,7 @@ struct SessionMenu: View {
         Button(desk.sidebarHidden ? "Show Sidebar" : "Hide Sidebar") { withAnimation(Ink.glide) { desk.sidebarHidden.toggle() } }
             .keyboardShortcut("0").disabled(!here)
         Divider()
-        Button("Stop") { if let live { model.stop(live, now: true) } }.keyboardShortcut(".").disabled(live?.status != "busy")
+        Button("Stop") { if let live { model.stop(live, now: true) } }.keyboardShortcut(".").disabled(live?.status.isWorking != true)
         Button(showTitle(open, live)) { if let open { model.showOrResume(open) } }.keyboardShortcut("t").disabled(open == nil)
         Divider()
         Button(open.map { model.isPinned($0.id) } == true ? "Unpin" : "Pin") { if let open { model.pin(open.id) } }

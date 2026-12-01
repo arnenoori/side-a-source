@@ -58,6 +58,15 @@ final class AppModel {
         return model
     }
 
+    #if DEBUG
+    /// A third Mac for `--demo-macs 3`, to show the Mac panel with three.
+    static func demoThird(now: Date = .now) -> AppModel {
+        let model = demo(DemoData(now: now).second, name: "Mac Studio", id: "demo-3", now: now)
+        model.mac.route = .relay
+        return model
+    }
+    #endif
+
     private static func demo(_ data: DemoData, name: String, id: String, now: Date) -> AppModel {
         let requests = RequestsStore(data.requests)
         let sessions = SessionsStore(data.sessions, extras: data.extras, macID: id)
@@ -193,6 +202,7 @@ final class MacConnection: Identifiable {
     var portable = false
     var memoryUsed: Double?
     var memoryTotal: Double?
+    var memoryPressure = MacState.Pressure.normal
     var keepAwake: Bool?
     var vpnUp = true
     var route: Route?

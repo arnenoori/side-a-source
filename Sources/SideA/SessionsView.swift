@@ -91,7 +91,7 @@ struct SessionsBrowser: View {
         .confirmationDialog("Quit this session?", isPresented: Binding(get: { model.quitting != nil }, set: { if !$0 { model.quitting = nil } }), presenting: model.quitting) { session in
             Button("Quit Session", role: .destructive) { model.quit(session) }
         } message: { session in
-            Text("Frees about \(Megabytes.text(session.memory ?? 0)).")
+            Text(SessionStore.quitNote(session))
         }
         .sheet(item: Binding(get: { model.restarting.map(Restarting.init) }, set: { if $0 == nil { model.restarting = nil } })) { item in
             RestartSheet(model: model, session: item.session)
@@ -360,12 +360,12 @@ struct WorkingMark: View {
 }
 
 struct LiveMark: View {
-    let status: String
+    let status: LiveStatus
     var body: some View {
         switch status {
-        case "waiting": Beacon(tint: Ink.amber).help("Waiting on you")
+        case .waiting: Beacon(tint: Ink.amber).help("Waiting on you")
         // Codex's rollout showed no turn yet, so it may be working or not.
-        case "unknown": Circle().strokeBorder(Color.secondary.opacity(0.6), lineWidth: 1).frame(width: 6, height: 6).help("Status unknown")
+        case .unknown: Circle().strokeBorder(Color.secondary.opacity(0.6), lineWidth: 1).frame(width: 6, height: 6).help("Status unknown")
         default: WorkingMark().help("Working")
         }
     }
@@ -542,7 +542,7 @@ struct RunningRow: View {
     @State private var hovering = false
     var body: some View {
         let id = session.sessionID ?? ""
-        let busy = session.status == "busy"
+        let busy = session.status.isWorking
         let commands = SessionCommands(store: model.store)
         let abilities = commands.abilities(session, status: commands.status(session))
         let noting = abilities.contains(.note)
@@ -677,9 +677,9 @@ struct RunningRow: View {
             if let flag = session.flag, flag.kind != .bloated {
                 Label(flag.text, systemImage: Self.symbol(flag.kind)).labelStyle(.titleAndIcon).foregroundStyle(Self.tint(flag.kind))
                     .help(Self.advice(flag.kind))
-            } else if session.status == "busy" {
+            } else if session.status.isWorking {
                 Text(session.activity ?? "Working").foregroundStyle(.secondary)
-            } else if session.status == "unknown" {
+            } else if session.status == .unknown {
                 Text("Status unknown").foregroundStyle(.secondary)
                     .help("Codex hasn't written a turn Side A can read yet, so it may be working or idle.")
             } else if session.flag?.kind == .bloated, let context = session.context {

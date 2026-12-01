@@ -116,13 +116,21 @@ extension CallBroker {
                           "Nothing was sent: the agent is waiting for the user to answer a request first. " + requests(call).spoken)
         }
         let id = "p" + String(UInt32.random(in: 1...UInt32.max), radix: 16)
-        // What the reply route will ask of these words in this session: Face ID means the user confirms on the phone.
+        // The mode is read for this proposal: one that doesn't run without asking ends the grant first.
+        followGrant(call)
+        // What the reply route will ask of these words in this session: Face ID means the user confirms on the phone,
+        // unless the call's grant covers them.
         let mode = sources.mode(call.session).flatMap { $0 }
         let confirm = ConfirmProof(ConfirmPolicy.reply(RemoteReply(text: message), sessionMode: mode)) == .biometric
+        let now = Date().timeIntervalSince1970
+        let seen = ReplyMark.marks(session, nil).first
+        // The reply route takes the grant only for the turn it was proposed in, so one with no turn to name can't go under it.
+        let handsFree = confirm && seen != nil && call.grant.covers(message, mode: mode, at: uptime())
         switch call.proposals.propose(id: id, asker: asker, text: message, delivery: when == "now" ? .now : .afterTurn, turnID: session.turnID,
-                                      seen: ReplyMark.marks(session, nil).first, confirm: confirm, at: Date().timeIntervalSince1970) {
+                                      seen: seen, confirm: confirm, handsFree: handsFree, at: now) {
         case .success(let proposal):
-            log("call \(call.id.suffix(6)) proposal \(proposal.id.suffix(6)) \(proposal.state.rawValue)")
+            if handsFree { call.grant.spend() }
+            log("call \(call.id.suffix(6)) proposal \(proposal.id.suffix(6)) \(proposal.state.rawValue)\(Self.grantNote(call, confirm: confirm, handsFree: handsFree, message, mode))")
             publish(call.update, call.device)
             let started = proposal.started
             return Reply(json: started.json, spoken: started.spoken)
@@ -155,6 +163,7 @@ extension CallBroker {
     }
 
     func observe(_ call: Call, _ now: Date) async {
+        followGrant(call)
         let session = sources.session(call.session)
         let headlines = Dictionary((session?.openRequests ?? []).compactMap { id in sources.request(id).map { (id, $0.headline) } }) { first, _ in first }
         for item in call.feed.observe(session.map { LiveCallFeed.View($0, headlines: headlines) }, now: now.timeIntervalSince1970) {

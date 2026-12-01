@@ -12,6 +12,9 @@ import Foundation
 public extension Capability {
     /// The Mac can host a call on a session: it holds an OpenAI key and Calls is on in its settings.
     static let call = Self(rawValue: "call")
+    /// The Mac takes a call's hands-free grant (`CallStart.handsFree`): one Face ID at the start lets that call's
+    /// instructions to a session that runs without asking go without Face ID each (`ConfirmPolicy.reply(_:sessionMode:granted:)`).
+    static let callHandsFree = Self(rawValue: "call.handsFree")
 }
 
 public extension ConfirmPurpose {
@@ -26,6 +29,47 @@ public extension ConfirmMessage {
         guard !sessionID.contains("\n") else { throw Invalid.newline("sessionID") }
         return "\(sessionID):\(Data(SHA256.hash(data: Data(sdp.utf8))).base64URL)"
     }
+
+    /// The `.call` subject of a start that asks for the hands-free grant, `<sessionID>:<offer digest>:handsFree`, which the
+    /// Mac takes only from the confirm key: a signature for a plain start never grants it.
+    static func subject(callSession sessionID: SessionKey, offer sdp: String, handsFree: Bool) throws -> String {
+        let plain = try subject(callSession: sessionID, offer: sdp)
+        return handsFree ? plain + ":handsFree" : plain
+    }
+}
+
+public extension PermissionMode {
+    /// The modes that run tools without asking, as Side A names them: Claude's bypass, auto and don't-ask, Codex's full
+    /// access and never asking, and Approve for me (read as `auto`). The only ones a call's hands-free grant covers; a mode
+    /// that can't be read, or one this build doesn't know, is none of them.
+    static let withoutAsking: Set<Self> = [.bypassPermissions, .auto, .dontAsk, .dangerFullAccess, .never]
+}
+
+public extension ConfirmPolicy {
+    /// What a call's hands-free grant leaves of `reply(_:sessionMode:)`: the Face ID asked only because the session runs
+    /// without asking comes down to the unlock key, for words `grantable` takes. A `!` or `/` command, keys, hidden
+    /// characters, a mode that can't be read and one this build doesn't know still take Face ID, granted or not.
+    static func reply(_ reply: RemoteReply, sessionMode: PermissionMode?, granted: Bool) -> ConfirmLevel {
+        let level = Self.reply(reply, sessionMode: sessionMode)
+        guard granted, level == .biometric, reply.mode != .keys, grantable(reply.text), let mode = sessionMode,
+              PermissionMode.withoutAsking.contains(mode) else { return level }
+        return .unlock
+    }
+
+    /// Words a hands-free grant may send: plain words, nothing an agent reads as a command. Not a `!` shell command, nor a
+    /// `/` command (Claude Code's own, such as `/logout`, `/clear` or `/permissions`, and a repository's, which can run
+    /// shell), each read by its first code point (`lead`); and no control or format character but a newline or a tab,
+    /// which the screen doesn't show and which could change what the agent reads.
+    static func grantable(_ text: String) -> Bool {
+        guard !runsShell(text), lead(text) != "/" else { return false }
+        return !text.unicodeScalars.contains { scalar in
+            scalar != "\n" && scalar != "\t" && [.control, .format].contains(scalar.properties.generalCategory)
+        }
+    }
+
+    /// Each instruction a call hands this session would wait for Face ID only because the session runs without asking:
+    /// the one case a hands-free grant changes, so the only one the phone asks for it.
+    static func handsFreeHelps(sessionMode: PermissionMode?) -> Bool { sessionMode.map(PermissionMode.withoutAsking.contains) ?? false }
 }
 
 public extension ErrorCode {
@@ -61,6 +105,9 @@ public enum CallRoute {
     public static func proposal(_ session: SessionKey, _ callID: String, _ proposalID: String) -> String {
         "/v1/sessions/\(session)/call/\(callID)/proposals/\(proposalID)"
     }
+    /// `DELETE` (capability `call.handsFree`): the call's hands-free grant ends, and every instruction from then on waits
+    /// for Face ID on the phone (→ `CallUpdate`).
+    public static func handsFree(_ session: SessionKey, _ callID: String) -> String { "/v1/sessions/\(session)/call/\(callID)/hands-free" }
 
     /// The largest offer the Mac passes on.
     public static let largestOffer = 64 << 10
@@ -77,8 +124,13 @@ public struct CallStart: Codable, Hashable, Sendable {
     public let sdp: String
     /// One of OpenAI's voice names; the Mac ignores one it doesn't know.
     public var voice: String?
+    /// Capability `call.handsFree`: this call's instructions to this session go without Face ID each. Signed by the confirm
+    /// key over `ConfirmMessage.subject(callSession:offer:handsFree:)`.
+    // swiftlint:disable:next discouraged_optional_boolean -- absent: a plain start, as every phone sent before the grant
+    public var handsFree: Bool?
 
-    public init(sdp: String, voice: String? = nil) { self.sdp = sdp; self.voice = voice }
+    // swiftlint:disable:next discouraged_optional_boolean -- see `handsFree`
+    public init(sdp: String, voice: String? = nil, handsFree: Bool? = nil) { self.sdp = sdp; self.voice = voice; self.handsFree = handsFree }
 }
 
 public struct CallStarted: Codable, Hashable, Sendable {
@@ -88,9 +140,13 @@ public struct CallStarted: Codable, Hashable, Sendable {
     public let leaseSeconds: Int
     /// From the start: the Mac ends the call then.
     public var maxSeconds: Int?
+    /// The Mac took the hands-free grant `CallStart.handsFree` asked for.
+    // swiftlint:disable:next discouraged_optional_boolean -- absent: no grant (not asked, the Mac doesn't read the session as running without asking, or an older Mac)
+    public var handsFree: Bool?
 
-    public init(callID: String, sdp: String, leaseSeconds: Int, maxSeconds: Int? = nil) {
-        self.callID = callID; self.sdp = sdp; self.leaseSeconds = leaseSeconds; self.maxSeconds = maxSeconds
+    // swiftlint:disable:next discouraged_optional_boolean -- see `handsFree`
+    public init(callID: String, sdp: String, leaseSeconds: Int, maxSeconds: Int? = nil, handsFree: Bool? = nil) {
+        self.callID = callID; self.sdp = sdp; self.leaseSeconds = leaseSeconds; self.maxSeconds = maxSeconds; self.handsFree = handsFree
     }
 }
 
@@ -122,12 +178,34 @@ public struct CallDelivery: OpenEnum {
     public static let restart = Self(rawValue: "restart")
 }
 
+public extension CallDelivery {
+    /// Whether a reply sends a hands-free proposal no sooner than it was proposed: the form the grant may send it in, for a
+    /// session that is `working` (in a turn, as the Mac's planner reads it) and runs `agent`. `afterTurn` waits for the turn
+    /// or is the next prompt of a session between turns: a `followUp` always waits; `submit: queue` waits only in Codex's
+    /// own queue (Claude Code reads queued input at its next step); a plain reply waits only when no turn is running; a
+    /// note never does (the agent reads it at its next step). `now` goes any way but keys; `restart` (a stop) and anything
+    /// newer never go hands-free.
+    func admits(_ reply: RemoteReply, working: Bool, agent: AgentProvider?) -> Bool {
+        guard reply.mode != .keys else { return false }
+        switch self {
+        case .now: return true
+        case .afterTurn:
+            switch reply.mode {
+            case .followUp: return true
+            case .auto: return !working || reply.submit == .queue && agent == .codex
+            default: return false
+            }
+        default: return false
+        }
+    }
+}
+
 public struct CallProposalState: OpenEnum {
     public let rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
     /// Not sent yet. The phone signs these exact words and sends them through the reply route at once, with no tap, unless
     /// that route would need Face ID for them (`ConfirmPolicy.reply`: a `!` command, a permissive or unknown-mode
-    /// session): then it shows them with Send and Discard and waits for the user.
+    /// session) and the proposal isn't `handsFree`: then it shows them with Send and Discard and waits for the user.
     public static let proposed = Self(rawValue: "proposed")
     /// The phone sent it through the reply route.
     public static let sent = Self(rawValue: "sent")
@@ -157,11 +235,25 @@ public struct CallProposal: Codable, Hashable, Sendable, Identifiable {
     public var state: CallProposalState
     /// Why it failed, in words for the call screen.
     public var reason: String?
+    /// The Mac takes these words without Face ID under the call's hands-free grant: the phone that holds the grant sends
+    /// them at once, signed by the unlock key and naming this proposal (`RemoteReply.call`).
+    // swiftlint:disable:next discouraged_optional_boolean -- absent: no grant covers it, and the phone reads `ConfirmPolicy.reply` as before
+    public var handsFree: Bool?
 
     public init(id: String, text: String, delivery: CallDelivery, turnID: String? = nil, seen: String? = nil, state: CallProposalState = .proposed,
-                reason: String? = nil) {
+                // swiftlint:disable:next discouraged_optional_boolean -- the initialiser mirrors the optional field
+                reason: String? = nil, handsFree: Bool? = nil) {
         self.id = id; self.text = text; self.delivery = delivery; self.turnID = turnID; self.seen = seen; self.state = state; self.reason = reason
+        self.handsFree = handsFree
     }
+}
+
+/// `RemoteReply.call`: the call proposal a reply's words are, sent under the call's hands-free grant.
+public struct CallReply: Codable, Hashable, Sendable {
+    public let callID: String
+    public let proposalID: String
+
+    public init(callID: String, proposalID: String) { self.callID = callID; self.proposalID = proposalID }
 }
 
 public struct CallEndReason: OpenEnum {
@@ -195,9 +287,13 @@ public struct CallUpdate: Codable, Hashable, Sendable {
     public var proposal: CallProposal?
     /// With `state` ended.
     public var ended: CallEndReason?
+    /// The call's hands-free grant holds.
+    // swiftlint:disable:next discouraged_optional_boolean -- absent: none, or it ended (turned off, the mode became unknown, the call ended), or an older Mac
+    public var handsFree: Bool?
 
-    public init(callID: String, sessionID: SessionKey, state: CallState, proposal: CallProposal? = nil, ended: CallEndReason? = nil) {
-        self.callID = callID; self.sessionID = sessionID; self.state = state; self.proposal = proposal; self.ended = ended
+    // swiftlint:disable:next discouraged_optional_boolean -- see `handsFree`
+    public init(callID: String, sessionID: SessionKey, state: CallState, proposal: CallProposal? = nil, ended: CallEndReason? = nil, handsFree: Bool? = nil) {
+        self.callID = callID; self.sessionID = sessionID; self.state = state; self.proposal = proposal; self.ended = ended; self.handsFree = handsFree
     }
 }
 

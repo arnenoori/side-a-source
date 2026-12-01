@@ -155,7 +155,7 @@ actor SessionEngine {
         for row in live {
             var session = LiveBuilder.session(row)
             session.openRequests = open[row.key] ?? []
-            if movable { LiveBuilder.offerMove(&session) }
+            if movable { LiveBuilder.offerMove(&session, row: row) }
             next[session.id] = session
             if let name = row.hosted { named[name] = session.id }
         }

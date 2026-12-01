@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SideACore
 import SideAProtocol
 
@@ -206,8 +207,13 @@ final class URLSessionLiveSocket: LiveSocket, @unchecked Sendable {
 
     func ping() async throws {
         let task = task
+        // URLSession can call a ping's handler a second time when the socket closes under it, and a second resume traps.
+        let answered = OSAllocatedUnfairLock(initialState: false)
         try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
-            task.sendPing { error in if let error { done.resume(throwing: error) } else { done.resume() } }
+            task.sendPing { error in
+                guard answered.withLock({ was in defer { was = true }; return !was }) else { return }
+                if let error { done.resume(throwing: error) } else { done.resume() }
+            }
         }
     }
 

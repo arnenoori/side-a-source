@@ -212,21 +212,6 @@ extension RemoteAccount {
     }
 }
 
-extension Formatting {
-    static func until(_ date: Date, now: Date) -> String {
-        let seconds = date.timeIntervalSince(now)
-        guard seconds < 86_400 else { return date.formatted(.dateTime.weekday(.abbreviated).hour().minute()) }
-        let minutes = max(1, Int((seconds / 60).rounded(.up)))
-        return "in " + AutopilotSummary.estimate(minutes)
-    }
-
-    static func at(_ date: Date, now: Date) -> String {
-        Calendar.current.isDate(date, inSameDayAs: now) ? date.formatted(date: .omitted, time: .shortened)
-            : date.formatted(.dateTime.weekday(.abbreviated).hour().minute())
-    }
-
-}
-
 struct AccountDetailView: View {
     @Environment(AppModel.self) private var model
     let accountID: String

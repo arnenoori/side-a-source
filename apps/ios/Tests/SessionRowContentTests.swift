@@ -232,4 +232,17 @@ final class SessionRowContentTests: XCTestCase {
             XCTAssertNotEqual(ConnectionNotice(.offline(reason), mac: "Mac")?.action, .pairAgain, "\(reason) doesn't need a new pairing")
         }
     }
+
+    func testTheCapsuleAndTheBannersShowOneSymbolForEachReason() {
+        let reasons: [MacConnection.Offline] = [.tailscaleOff, .macUnreachable, .macAsleep, .relayRefused, .noNetwork, .revoked, .keyChanged,
+                                                .incompatible(installed: nil), .incompatible(installed: "0.5.1"), .appOutdated, .notResponding]
+        for reason in reasons {
+            XCTAssertEqual(ConnectionNotice(.offline(reason), mac: "Mac")?.symbol, reason.symbol, "\(reason)")
+        }
+        for reason: MacConnection.Offline in [.incompatible(installed: nil), .appOutdated] {
+            XCTAssertEqual(reason.symbol, "arrow.down.circle", "\(reason) is an update, not a lost connection")
+        }
+        XCTAssertEqual(MacConnection.Offline.keyChanged.symbol, "key.slash")
+        XCTAssertEqual(MacConnection.Offline.revoked.symbol, "iphone.slash")
+    }
 }

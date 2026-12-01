@@ -80,6 +80,7 @@ def codex_profile(entries, network='restricted'):
 CODEX_READ_ONLY_PROFILE = codex_profile(codex_paths())
 CODEX_WORKSPACE_PROFILE = codex_profile(codex_paths('/code/api', ':slash_tmp', ':tmpdir'))
 CODEX_WORKSPACE = {'type': 'workspace-write', 'network_access': False, 'exclude_tmpdir_env_var': False, 'exclude_slash_tmp': False}
+FIXTURES = Path(__file__).parents[2] / 'Packages/SideAProtocol/Sources/SideAProtocolFixtures/Fixtures/v1'
 
 
 class RemoteTests(unittest.TestCase):
@@ -720,6 +721,10 @@ class RemoteTests(unittest.TestCase):
             ('no sandbox', {'sandbox_policy': gone, 'permission_profile': gone}, None),
             ('an external sandbox', {'sandbox_policy': {'type': 'external-sandbox'}, 'permission_profile': gone}, None),
             ("a sandbox Side A doesn't know", {'sandbox_policy': {'type': 'container'}}, None),
+            # Codex writes a sandbox as an object; a bare word is the shape of its requests' and config's sandbox mode.
+            ('full access as a bare word', {'sandbox_policy': 'danger-full-access', 'permission_profile': gone}, None),
+            ('read only as a bare word', {'sandbox_policy': 'read-only', 'permission_profile': gone}, None),
+            ('the workspace as a bare word', {'sandbox_policy': 'workspace-write', 'permission_profile': gone}, None),
             ('the network, in the legacy sandbox', {'sandbox_policy': {**CODEX_WORKSPACE, 'network_access': True}}, None),
             ('the network, in the profile', writes('/code/api', network='enabled'), None),
             ('the whole disk writable', writes(':root'), None),
@@ -744,6 +749,17 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(applied({}, approval_policy='never', collaboration_mode={'mode': 'plan'}), 'never')
         self.assertEqual(applied(full, approval_policy='on-request', permission_profile=CODEX_WORKSPACE_PROFILE), 'default')
         self.assertIsNone(applied({}, permission_profile=codex_profile(codex_paths('/code/api'), network='enabled')))
+
+    def test_codex_mode_reads_rollouts_as_the_shared_cases_say(self):
+        """The cases Side A's reading of the app server passes (CodexModeVectorTests.swift), so the two can't drift."""
+        vectors = sorted(FIXTURES.glob('CodexModeVector.*.json'))
+        self.assertEqual([vector.name for vector in vectors], ['CodexModeVector.cases.json', 'CodexModeVector.edges.json'])
+        for vector in vectors:
+            cases = json.loads(vector.read_text(encoding='utf-8'))['cases']
+            self.assertTrue(cases)
+            for case in cases:
+                with self.subTest(f"{vector.name}: {case['name']}"):
+                    self.assertEqual(sessions.codex_mode(sessions.codex_context(None, case['rollout'])), case.get('mode'))
 
     def test_live_codex_says_when_a_message_was_last_typed(self):
         def event(at, **payload):

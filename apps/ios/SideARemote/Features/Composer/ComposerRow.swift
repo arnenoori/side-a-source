@@ -30,41 +30,13 @@ struct ModelChip: View {
         let effort = settings.effort ?? current?.defaultEffort
         let draft = model.handoffs[session.id]
         Button { isPresented = true } label: {
-            HStack(spacing: 5) {
-                if draft != nil {
-                    Image(systemName: "arrow.left.arrow.right").font(.body.weight(.medium))
-                } else {
-                    Text(Self.family(session, tools: model.tools))
-                        .lineLimit(1)
-                        .contentTransition(.opacity)
-                }
-                if draft == nil, let effort {
-                    Image(systemName: effort.gauge)
-                        .font(.footnote.weight(.semibold))
-                        .contentTransition(.symbolEffect(.replace))
-                }
-            }
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(.secondary)
-            .padding(.leading, Space.xxs)
-            .padding(.trailing, Space.s)
-            .frame(height: 44)
-            .contentShape(.capsule)
-            .hoverEffect(.highlight)
+            ModelChipLabel(title: draft == nil ? Self.family(session, tools: model.tools) : nil, effort: effort)
         }
-        .buttonStyle(ChipStyle(open: isPresented))
+        .buttonStyle(ComposerChipStyle(open: isPresented))
         .accessibilityLabel("Model")
         .accessibilityValue(draft.map { "Hands off to \(Self.handoffTarget(draft: $0, tools: model.tools)) when you send" }
             ?? [model.tools.modelTitle(of: session), effort.flatMap { $0 == .auto ? nil : $0.title }].compactMap { $0 }.joined(separator: " · "))
         .accessibilityHint("Changes the model and effort")
-    }
-}
-
-private struct ChipStyle: ButtonStyle {
-    let open: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label.pressedBacking(configuration.isPressed || open, in: Capsule().inset(by: 4))
     }
 }
 

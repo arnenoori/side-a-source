@@ -266,7 +266,7 @@ enum HarnessScene {
                 TranscriptFixture.index(home: source.home, root: source.root)
             }
             live.append(LiveSession(pid: pid, sessionID: session, name: nil,
-                                    title: "New session", cost: nil, cwd: pane.cwd, status: "idle", waitingFor: nil,
+                                    title: "New session", cost: nil, cwd: pane.cwd, status: .idle, waitingFor: nil,
                                     // No start time: ProcessCheck.maySignal refuses any row without one, so these
                                     // made-up pids can never reach a real process.
                                     since: Date().timeIntervalSince1970, hosted: pane.name,
@@ -288,7 +288,7 @@ enum HarnessScene {
             (94005, "claude-inbox", "Claude in a terminal, inbox on", "idle", "claude"),
         ]
         for (pid, id, title, status, agent) in rows where !store.sessions.live.contains(where: { $0.pid == pid }) {
-            store.sessions.live.append(LiveSession(pid: pid, sessionID: id, name: nil, title: title, cost: nil, cwd: "/Users/demo/side-a", status: status,
+            store.sessions.live.append(LiveSession(pid: pid, sessionID: id, name: nil, title: title, cost: nil, cwd: "/Users/demo/side-a", status: LiveStatus(rawValue: status),
                                                    waitingFor: nil, since: now, agent: agent))
         }
         store.remote.codex.staged = [

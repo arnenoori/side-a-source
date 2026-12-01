@@ -41,8 +41,8 @@ extension Moves {
         case .afterTurn, .now:
             if let refusal = unmovable(session) { return refusal }
             switch session.status {
-            case "idle", "busy", "shell": return nil
-            case "waiting": return when == .now ? "It's waiting for an answer. Answer it first, or move it after this turn." : nil
+            case .idle, .busy, .shell: return nil
+            case .waiting: return when == .now ? "It's waiting for an answer. Answer it first, or move it after this turn." : nil
             default: return "Side A can't tell yet whether it's working. Try again in a moment."
             }
         default: return "Side A on this Mac can't move a session that way. Update it first."
@@ -144,7 +144,7 @@ extension Moves {
                 finish(request, failed: "Its turn was still going after two hours, so it stayed here.")
                 continue
             }
-            guard session.status == "idle" else { continue }
+            guard session.status.isIdle else { continue }
             firing.insert(request.id)
             await go(request, session, to: peer)
             // Minutes may have passed: the next one is judged on a list read after this move.
@@ -156,7 +156,7 @@ extension Moves {
     /// doesn't settle in `stopsWithin`, nothing moves and it carries on here.
     private func stopAndMove(_ request: Waiting, _ session: LiveSession, to peer: any MovePeer) async {
         var session = session
-        if session.status != "idle" {
+        if !session.status.isIdle {
             do {
                 if let interrupt { try await interrupt(session) } else { try await hosted.interrupt(session.hosted ?? "", working: true) }
             } catch {
@@ -173,7 +173,7 @@ extension Moves {
     private func whenIdle(_ conversation: String) async -> LiveSession? {
         let end = ContinuousClock.now + stopsWithin
         while ContinuousClock.now < end {
-            if let found = await live()?.first(where: { $0.sessionID == conversation && $0.hosted != nil }), found.status == "idle" { return found }
+            if let found = await live()?.first(where: { $0.sessionID == conversation && $0.hosted != nil }), found.status.isIdle { return found }
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return nil }
         }
         return nil
@@ -249,7 +249,7 @@ extension Moves {
         for session in sessions {
             if let reason = Self.unmovable(session) {
                 stayed.append(Stayed(session: session, reason: reason))
-            } else if session.status == "idle" {
+            } else if session.status.isIdle {
                 idle.append(session)
             } else if let already = waitingMove(for: session.sessionID) {
                 later.append((session, already.id))
@@ -287,7 +287,7 @@ extension Moves {
             return stayed
         }
         let busy = stayed.contains { left in
-            now.contains { ($0.sessionID != nil ? $0.sessionID == left.session.sessionID : $0.pid == left.session.pid) && $0.status != "idle" }
+            now.contains { ($0.sessionID != nil ? $0.sessionID == left.session.sessionID : $0.pid == left.session.pid) && !$0.status.isIdle }
         }
         if busy {
             leftWorking = stayed

@@ -138,6 +138,7 @@ struct MainTabs: View {
     @Namespace private var sessionsZoom
     @Namespace private var accountsZoom
     @Namespace private var searchZoom
+    @Namespace private var composeZoom
 
     var body: some View {
         TabView(selection: $tab) {
@@ -168,6 +169,7 @@ struct MainTabs: View {
             ZStack {
                 if showsCompose {
                     ComposeButton()
+                        .matchedTransitionSource(id: NewSessionSheet.zoomID, in: composeZoom)
                         .padding(.trailing, ComposeButton.inset)
                         .padding(.bottom, ComposeButton.lift)
                         .transition(reduceMotion ? .opacity : .scale(scale: 0.85).combined(with: .opacity))
@@ -235,13 +237,11 @@ struct MainTabs: View {
             ComposerSheet(sessionID: target.session, delivery: target.delivery)
                 .environment(root.model(owning: target.session) ?? model)
         }
-        .sheet(isPresented: $showsNewSession) {
-            NewSessionSheet { hosted, mac in
-                tab = .sessions
-                sessionsPath = [.starting(hosted.name, mac: mac.macID)]
-            }
-            .environment(model)
-            .environment(\.windowIsRegular, width == .regular)
+        // A phone's New Session is a page of its own, grown from the compose button, that becomes the session's page;
+        // a wider window keeps it a sheet over the split view.
+        .sheet(isPresented: newSession(regular: true)) { newSession }
+        .fullScreenCover(isPresented: newSession(regular: false)) {
+            newSession.navigationTransition(.zoom(sourceID: NewSessionSheet.zoomID, in: composeZoom))
         }
         .onChange(of: keys.newSession) { if root.canStartSession { showsNewSession = true } }
         .onOpenURL(perform: open)
@@ -265,6 +265,28 @@ struct MainTabs: View {
             if LaunchLinks.newSession { keys.newSession += 1 }
         }
         #endif
+    }
+
+    private func newSession(regular: Bool) -> Binding<Bool> {
+        Binding { showsNewSession && (width == .regular) == regular } set: { showsNewSession = $0 }
+    }
+
+    /// Started, the session's page goes under New Session and New Session goes, in one step without animation on a phone:
+    /// the page it showed last is the page put under it, so nothing moves. Left with Back while it started, the session
+    /// is only a row in the list: the person has gone elsewhere.
+    private var newSession: some View {
+        NewSessionSheet { hosted, mac in
+            guard showsNewSession else { return }
+            var swap = Transaction()
+            swap.disablesAnimations = width != .regular
+            withTransaction(swap) {
+                tab = .sessions
+                sessionsPath = [.starting(hosted.name, mac: mac.macID)]
+                showsNewSession = false
+            }
+        }
+        .environment(model)
+        .environment(\.windowIsRegular, width == .regular)
     }
 
     /// The first page of a session this phone just quit: that page and whatever is pushed over it go, back to the list.

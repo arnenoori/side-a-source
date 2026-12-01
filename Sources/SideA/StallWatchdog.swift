@@ -182,7 +182,6 @@ final class HangSampler: @unchecked Sendable {
     func sample(_ kind: String, on queue: DispatchQueue, done: @escaping @Sendable (String) -> Void) {
         let now = Date()
         if let last = last[kind], now.timeIntervalSince(last) < Self.every { return done("stall: not sampled, one was taken within the hour") }
-        last[kind] = now
         let file = folder.appendingPathComponent("hang-\(stamp.string(from: now))-\(kind).txt")
         let process = Process()
         process.executableURL = URL(fileURLWithPath: tool)
@@ -204,6 +203,8 @@ final class HangSampler: @unchecked Sendable {
         } catch {
             return done("stall: couldn't sample: \(error.localizedDescription)")
         }
+        // Only a run that started takes the hour: one that couldn't leaves the next stall its sample.
+        last[kind] = now
         queue.asyncAfter(deadline: .now() + Self.deadline) { if process.isRunning { process.terminate() } }
     }
 
