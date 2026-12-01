@@ -71,8 +71,12 @@ public actor PairingBroker {
         publish(.code(display: code?.display ?? "", expiresAt: code?.expiresAt ?? 0))
     }
 
+    /// An attempt Pair was answered for but that no phone has collected yet is cancelled too: once `sidead pair` stops (or
+    /// a new pairing opens), a late wait for it must not be handed a token.
     public func close() {
         for (id, list) in waiters { decided[id] = .cancel; for waiter in list { waiter.resume(returning: .cancel) } }
+        for (id, decision) in decided where decision == .pair { decided[id] = .cancel }
+        approved = [:]
         waiters = [:]
         macKeys = [:]
         code?.finish()

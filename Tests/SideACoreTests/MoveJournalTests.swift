@@ -229,9 +229,8 @@ private struct Pair {
     #expect(received && !journal.mayReceive("s1"))
     let staged = journal.staged("m2", folder: "/landed", name: "sa-app-1a2b", at: now + 1), verdict = journal.commit("m2", at: now + 1)
     #expect(staged && verdict == .start)
+    // Started here, it is back: the move that took it away is over in the same change.
     journal.started("m2", at: now + 1)
-    #expect(journal.ownership(of: "s1") == .away(peer: "mini"))
-    journal.cameBack("s1", at: now + 1)
     #expect(journal["m1"]?.step == .returned)
     #expect(journal.ownership(of: "s1") == .here && journal.mayReceive("s1"))
 }

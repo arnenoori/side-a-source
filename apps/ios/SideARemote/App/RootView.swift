@@ -23,7 +23,7 @@ struct RootView: View {
 enum AppTab: Hashable { case sessions, accounts }
 
 enum AppSheet: String, Identifiable {
-    case settings, search
+    case settings, history
     var id: String { rawValue }
 }
 
@@ -32,11 +32,12 @@ struct LinkLanding: Equatable {
     var sessions: [Route]?
     var accounts: [Route]?
     var sheet: AppSheet?
+    /// Into the list's search field.
+    var searching = false
 }
 
 extension EnvironmentValues {
     @Entry var showSheet: ((AppSheet) -> Void)?
-    @Entry var searchHistory: ((String) -> Void)?
 }
 
 struct SheetButton: View {
@@ -44,7 +45,7 @@ struct SheetButton: View {
     @Environment(\.showSheet) private var show
 
     var body: some View {
-        Button(sheet == .settings ? "Settings" : "Search", systemImage: sheet == .settings ? "gearshape" : "magnifyingglass") { show?(sheet) }
+        Button(sheet == .settings ? "Settings" : "History", systemImage: sheet == .settings ? "gearshape" : "clock.arrow.circlepath") { show?(sheet) }
     }
 }
 
@@ -56,14 +57,15 @@ extension DeepLink {
         case .mac: LinkLanding(tab: .sessions, sessions: [])
         case .accounts: LinkLanding(tab: .accounts)
         case .account(let id): LinkLanding(tab: .accounts, accounts: [.account(id, mac: current)])
-        case .search: LinkLanding(tab: .sessions, sheet: .search)
+        case .search: LinkLanding(tab: .sessions, sessions: [], searching: true)
+        case .history: LinkLanding(tab: .sessions, sheet: .history)
         case .settings: LinkLanding(tab: .sessions, sheet: .settings)
         }
     }
 }
 
 enum DeepLink: Equatable {
-    case session(SessionKey, mac: String), request(RequestID, mac: String), mac(String), accounts, account(String), search, settings
+    case session(SessionKey, mac: String), request(RequestID, mac: String), mac(String), accounts, account(String), search, history, settings
     case compose(SessionKey, mac: String)
 
     init?(_ url: URL) {
@@ -77,6 +79,7 @@ enum DeepLink: Equatable {
         case "accounts" where parts.count == 1: self = .account(parts[0])
         case "accounts": self = .accounts
         case "search": self = .search
+        case "history": self = .history
         case "settings": self = .settings
         default: return nil
         }
@@ -131,13 +134,12 @@ struct MainTabs: View {
     @State private var linked: PairingTarget?
     @State private var awaited: DeepLink?
     @State private var askingDemo = false
-    @State private var historyQuery = ""
     @Environment(KeyRequests.self) private var keys
     @Environment(\.horizontalSizeClass) private var width
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var sessionsZoom
     @Namespace private var accountsZoom
-    @Namespace private var searchZoom
+    @Namespace private var historyZoom
     @Namespace private var composeZoom
 
     var body: some View {
@@ -152,7 +154,7 @@ struct MainTabs: View {
                 }
                 .environment(\.zoomNamespace, sessionsZoom)
             }
-            .badge(root.macs.map(\.requests.open.count).reduce(0, +))
+            .badge(root.macs.map(\.waitingCount).reduce(0, +))
 
             Tab("Accounts", systemImage: "gauge.with.dots.needle.67percent", value: .accounts) {
                 NavigationStack(path: $accountsPath) {
@@ -192,28 +194,29 @@ struct MainTabs: View {
         }
         .environment(\.windowIsRegular, width == .regular)
         .environment(\.showSheet) { sheet = $0 }
-        .environment(\.searchHistory) { historyQuery = $0; sheet = .search }
-        .sheet(item: $sheet, onDismiss: { settingsPath = []; historyQuery = "" }) { sheet in
+        .sheet(item: $sheet, onDismiss: { settingsPath = [] }) { sheet in
             switch sheet {
             case .settings:
                 NavigationStack(path: $settingsPath) { SettingsView() }
                     .environment(root.current)
-            case .search:
+            case .history:
                 NavigationStack {
-                    HistoryView(query: historyQuery)
+                    HistoryView()
                         .routeDestinations()
+                        // Inline like the other sheets', and the same with one Mac as with several.
+                        .navigationBarTitleDisplayMode(.inline)
                         .toolbar {
-                            if root.macs.count > 1 {
-                                ToolbarItem(placement: .topBarLeading) { MacsMenu() }
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Close", systemImage: "xmark") { self.sheet = nil }.keyboardShortcut(.cancelAction)
                             }
-                            ToolbarItem(placement: .confirmationAction) {
-                                Button("Done", systemImage: "checkmark") { self.sheet = nil }.keyboardShortcut(.cancelAction)
+                            // Trailing, where Done was: leading, it sat in front of the close button.
+                            if root.macs.count > 1 {
+                                ToolbarItem(placement: .topBarTrailing) { MacsMenu() }
                             }
                         }
                         .environment(root.current)
                 }
-                .searchable(text: $historyQuery, placement: .navigationBarDrawer(displayMode: .always), prompt: "Asks, replies, commands")
-                .environment(\.zoomNamespace, searchZoom)
+                .environment(\.zoomNamespace, historyZoom)
                 .environment(\.keepsTabBar, true)
                 .environment(approvals)
             }
@@ -255,8 +258,9 @@ struct MainTabs: View {
         }
         #endif
         .task(id: awaited) { await awaitRequest() }
+        .onChange(of: inFront, initial: true) { InFront.current = $1 }
         .fullScreenCover(item: $linked) { PairingScreen(invitation: $0.invitation) }
-        .demoConfirmation(isPresented: $askingDemo) { root.openDemo() }
+        .demoConfirmation(isPresented: $askingDemo) { root.openDemo(review: true) }
         .onAppear { keys.actions = commands }
         .onDisappear { keys.actions = nil }
         #if DEBUG
@@ -300,8 +304,17 @@ struct MainTabs: View {
             newSession: { tab = .sessions; keys.newSession += 1 },
             show: { tab = $0 },
             sheet: { sheet = $0 },
+            search: search,
             previousSession: { openNeighbor(step: -1) },
             nextSession: { openNeighbor(step: 1) })
+    }
+
+    /// Into the list's search field, from wherever the window is: a phone goes back to the list to show it.
+    private func search() {
+        tab = .sessions
+        sheet = nil
+        if width != .regular { sessionsPath = [] }
+        keys.search = true
     }
 
     private func openNeighbor(step: Int) {
@@ -311,12 +324,12 @@ struct MainTabs: View {
         sessionsPath = [route]
     }
 
-    /// `sidea-remote://session/<mac>/<id>`, `request/<mac>/<rid>`, `mac/<mac>`, `accounts`, `accounts/<id>`, `search`, `settings`. Notifications,
+    /// `sidea-remote://session/<mac>/<id>`, `request/<mac>/<rid>`, `mac/<mac>`, `accounts`, `accounts/<id>`, `search`, `history`, `settings`. Notifications,
     /// widgets and the Live Activity resolve to these too.
     private func open(_ url: URL) {
         let link: DeepLink
         switch root.action(for: url) {
-        case .openDemo: return root.openDemo()
+        case .openDemo: return root.openDemo(review: true)
         case .confirmDemo: return askingDemo = true
         case .pair(let invitation): return linked = PairingTarget(invitation: invitation)
         case .deep(let deep): link = deep
@@ -327,6 +340,7 @@ struct MainTabs: View {
         sheet = landing.sheet
         if let path = landing.sessions { sessionsPath = path }
         if let path = landing.accounts { accountsPath = path }
+        if landing.searching { keys.search = true }
         switch link {
         case .request(let id, let mac):
             if let request = (root.model(for: mac) ?? model).requests.request(id) { show(request, mac: mac) } else { awaited = link }
@@ -339,9 +353,20 @@ struct MainTabs: View {
         }
     }
 
+    /// A request with a session opens that session's page, pushed as any page is, where the request waits over the
+    /// composer: the page is its one presentation, with no sheet over it. One without a session opens in the sheet.
     private func show(_ request: RemoteRequest, mac: String) {
-        if let session = request.sessionID { sessionsPath = [.session(session, mac: mac)] }
-        if !request.isQuestion { approvals.request = request }
+        guard let session = request.sessionID else {
+            if !request.isQuestion { approvals.request = request }
+            return
+        }
+        let route = Route.session(session, mac: mac)
+        guard sessionsPath.last != route else { return }
+        if sessionsPath.isEmpty || RootLayout.of(idiom: UIDevice.current.userInterfaceIdiom, width: width) == .split {
+            sessionsPath = [route]
+        } else {
+            sessionsPath.append(route)
+        }
     }
 
     private func awaitRequest() async {
@@ -370,6 +395,14 @@ struct MainTabs: View {
     private var showsCompose: Bool {
         guard root.canStartSession, RootLayout.of(idiom: UIDevice.current.userInterfaceIdiom, width: width) != .split else { return false }
         return (tab == .sessions ? sessionsPath : accountsPath).isEmpty
+    }
+
+    /// For a notification that comes while the app is in front (`ForegroundPresentation`).
+    private var inFront: InFront {
+        let covered = sheet != nil || showsNewSession || approvals.request != nil || approvals.note != nil || linked != nil
+        return InFront(screen: InFront.screen(tab: tab, path: sessionsPath, covered: covered, listMacs: root.visible.map(\.macID)),
+                       sheet: approvals.request?.id, calling: root.calls.current != nil,
+                       demoMacs: root.model.isDemo ? Set(root.macs.map(\.macID)) : [])
     }
 
     private var accessoryRequests: [RemoteRequest] {

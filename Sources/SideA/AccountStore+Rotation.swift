@@ -27,11 +27,15 @@ extension AccountStore {
         }
     }
 
-    func recordRotation(_ record: RotationRecord) {
+    /// The sessions whose last reply was a limit error, as the last reading of the logins in use has them. A trade reads
+    /// this before it runs: the reading after it leaves out every hit from before the trade, which was the old login's.
+    var limitedSessions: Set<String> { Set(limitHits.values.flatMap(\.sessions)) }
+
+    /// `limited`: for a move, `limitedSessions` as they were before the trade; those of them it moved get "Please continue".
+    func recordRotation(_ record: RotationRecord, limited: Set<String> = []) {
         rotationRecords.add(record)
         remote.events?.autopilotChanged()
         guard record.kind == .moved else { return }
-        let limited = Set(limitHits.values.flatMap(\.sessions))
         let moved = Set(record.sessions.map(\.id))
         let waiting = sessions.live.filter { moved.contains(WireBuilders.key($0)) }.compactMap(\.sessionID).filter(limited.contains)
         stopped { $0.move(waiting, at: record.at) }
@@ -65,7 +69,7 @@ extension AccountStore {
     /// As the tick plans a slot: by what its own sessions run, unknown models following the newest session.
     func usageForPlanning(slot: String?) -> [String: AccountUsage] {
         switch slot.flatMap({ Planner.needsFable(slotModels[$0]) }) {
-        case true?: plannable.compactMapValues(\.forFable)
+        case true?: plannable.compactMapValues { $0.forFable(now: Date().timeIntervalSince1970) }
         case false?: plannable
         case nil: planning(plannable)
         }

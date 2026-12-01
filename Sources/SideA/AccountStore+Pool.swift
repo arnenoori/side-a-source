@@ -301,7 +301,7 @@ extension AccountStore: PoolDecisions {
         }
     }
 
-    func poolToken(_ account: String, refused: Bool) async throws -> PoolCredential {
+    func poolToken(_ account: String, refused: PoolCredential?) async throws -> PoolCredential {
         let codex = config.accounts.first { $0.id == account }?.provider == .codex
         // swiftlint:disable:next unowned_variable_capture -- the store lives as long as the app, and the pool token runs only while it does.
         return try await poolTokens.token(account, refused: refused, codex: codex, now: Date().timeIntervalSince1970) { [unowned self] in
@@ -391,7 +391,7 @@ extension AccountStore: PoolDecisions {
         var results: [String: String] = [:]
         for account in AgentProvider.allCases.flatMap(poolMembers) {
             do {
-                _ = try await poolToken(account.id, refused: false)
+                _ = try await poolToken(account.id, refused: nil)
                 _ = try await bridgeOutput(["usage", account.id])
                 if health[account.id]?.takesWork == false { health[account.id] = nil; poolBlocked[account.id] = nil }
                 results[account.id] = (poolBlocked[account.id] ?? 0) > Date().timeIntervalSince1970 ? "Login works; resting after a refusal" : "Ready"

@@ -22,7 +22,7 @@ struct MacsMenu: View {
 
     var body: some View {
         Button { open = true } label: {
-            MacChipLabel(state: state, symbol: chosen?.mac.symbol ?? "display.2", namesState: namesState) {
+            MacChipLabel(state: state, symbol: chosen?.mac.symbol ?? "display.2", namesState: namesState, tried: tried) {
                 MacChipName(name: chosen?.mac.name ?? "All \(kinds.titlePlural)", inSidebar: sidebarSelection != nil)
                     .contentTransition(.opacity)
                 if state == .connecting, slow {
@@ -52,6 +52,9 @@ struct MacsMenu: View {
         #endif
     }
 
+    /// The latest Try Now among the computers shown: the chip reads as trying while the capsule does.
+    private var tried: Date? { root.visible.compactMap { ConnectionTries.shared.at[$0.macID] }.max() }
+
     private var state: MacConnection.State {
         let states = root.visible.map(\.mac.shown)
         if states.allSatisfy({ $0 == .live }) { return .live }
@@ -65,19 +68,23 @@ struct MacChipLabel<Name: View>: View {
     let state: MacConnection.State
     let symbol: String
     var namesState = true
+    var tried: Date?
     @ViewBuilder var name: Name
+    @State private var now = Date.now
 
     var body: some View {
         HStack(spacing: 6) {
-            if case .reconnecting = state, namesState {
-                ProgressView().controlSize(.mini)
-                Text("Reconnecting…").font(.subheadline.weight(.medium)).lineLimit(1)
+            // Past its first seconds a reconnect reads as out of reach, as the capsule says: the name and its mark.
+            if case .reconnecting = state, namesState, ConnectionNotice.isTrying(state, now: now, tried: tried) {
+                ConnectionGlyph(symbol: ConnectionNotice.tryingSymbol, trying: true).font(.footnote.weight(.medium))
+                Text(ConnectionNotice.reconnecting).font(.subheadline.weight(.medium)).lineLimit(1)
             } else {
                 Image(systemName: symbol).font(.footnote.weight(.medium)).foregroundStyle(.secondary)
                 name
-                ConnectionDot(state: state)
+                ConnectionDot(state: state, tried: tried)
             }
         }
+        .modifier(ConnectionClock(state: state, tried: tried, now: $now))
     }
 }
 
@@ -126,8 +133,8 @@ struct MacPanel: View {
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done", systemImage: "checkmark") { close() }.keyboardShortcut(.cancelAction)
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close", systemImage: "xmark") { close() }.keyboardShortcut(.cancelAction)
                 }
             }
             .navigationDestination(for: SettingsPage.self) { MacPage(page: $0) }

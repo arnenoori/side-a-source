@@ -9,7 +9,7 @@ import Testing
     var answered: [(String, Int)] = []
     var limits: [String: [UsageWindow]] = [:]
     func poolAccount(_ provider: AgentProvider, session: String?, excluding: Set<String>) -> String? { accounts.first { !excluding.contains($0) } }
-    func poolToken(_ account: String, refused: Bool) async throws -> PoolCredential { PoolCredential(token: "tok-\(account)", accountID: "workspace-\(account)") }
+    func poolToken(_ account: String, refused: PoolCredential?) async throws -> PoolCredential { PoolCredential(token: "tok-\(account)", accountID: "workspace-\(account)") }
     func poolRefused(_ provider: AgentProvider?, session: String?, status: Int, message: String) {}
     func poolHealthReport() -> [String: Int] { ["claude": accounts.count] }
     func poolTokenFailed(_ account: String, _ error: any Error) {}
@@ -301,7 +301,7 @@ private actor Admitted {
 @MainActor private final class HeldDecisions: PoolDecisions {
     var open = false
     func poolAccount(_ provider: AgentProvider, session: String?, excluding: Set<String>) -> String? { excluding.isEmpty ? "ok" : nil }
-    func poolToken(_ account: String, refused: Bool) async throws -> PoolCredential {
+    func poolToken(_ account: String, refused: PoolCredential?) async throws -> PoolCredential {
         await eventually { open }
         return PoolCredential(token: "tok-ok", accountID: nil)
     }

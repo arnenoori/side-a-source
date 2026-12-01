@@ -9,13 +9,13 @@ public extension Planner {
 
     /// Has room for other models but none for Fable. False on a plan without a Fable cap, which bills Fable as extra usage.
     static func isFableOut(_ usage: AccountUsage, now: Double, full: Double) -> Bool {
-        guard !isLimited(usage, now: now, full: full), let fable = usage.forFable else { return false }
+        guard !isLimited(usage, now: now, full: full), let fable = usage.forFable(now: now) else { return false }
         return isLimited(fable, now: now, full: full)
     }
 
     /// When an account that `isLimited` or `isFableOut` gets its room back: the last of its full windows to reset.
     static func backAt(_ usage: AccountUsage, now: Double, full: Double) -> Double? {
-        let plain = isLimited(usage, now: now, full: full) ? usage : usage.forFable
+        let plain = isLimited(usage, now: now, full: full) ? usage : usage.forFable(now: now)
         guard let plain, isLimited(plain, now: now, full: full) else { return nil }
         return [live(plain.fiveHour, now), live(plain.weekly, now)].compactMap { $0 }.filter { $0.percent >= max(full, limited) }.compactMap(\.resetsAt).max()
     }

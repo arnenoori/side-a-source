@@ -53,6 +53,22 @@ final class SessionsStore {
     @ObservationIgnored private let defaults: UserDefaults
 
     private var buckets: [SessionPhase: [RemoteSession]] = [:]
+    /// `buckets` as the list shows them, each held row back in Needs you as it was answered.
+    private var listedBuckets: [SessionPhase: [RemoteSession]] = [:]
+
+    /// Rows answered from the list, held where they were while what was sent shows (`AnswerHold`).
+    var held: [SessionKey: AnswerHold] = [:] {
+        didSet {
+            guard Set(held.keys) != Set(oldValue.keys) else { return }
+            for id in oldValue.keys where held[id] == nil { released[id, default: 0] += 1 }
+            rebucket()
+        }
+    }
+    /// How often each row has been let go after a hold. The list keys a row by it too (`listID`), so a held row leaves as
+    /// it looked and the session comes in where it is now, rather than one row changing into the other on its way.
+    private(set) var released: [SessionKey: Int] = [:]
+    /// When a row last joined, left or moved within Needs you as listed, for `AnswerHold.settled`.
+    @ObservationIgnored private(set) var movedAt: Date?
 
     /// Hosted sessions this phone just started with a prompt, by hosted name: until the CLI takes its first turn the Mac
     /// reports them idle, and `launched` shows that as starting so the row never visits Idle.
@@ -62,9 +78,14 @@ final class SessionsStore {
         self.sessions = sessions; self.extras = extras; self.macID = macID; self.defaults = defaults
         prefs = ListPrefsStore.load(mac: macID, in: defaults)
         rebucket()
+        movedAt = nil
     }
 
     func session(_ id: SessionKey) -> RemoteSession? { sessions.first { $0.id == id } }
+
+    /// Sessions whose key changed, old key to new, as the Mac named them (`RemoteState.replaced`).
+    private(set) var replaced: [SessionKey: SessionKey] = [:]
+    func noteReplaced(_ keys: [SessionKey: SessionKey]) { if replaced != keys { replaced = keys } }
 
     func setQueued(_ queued: [QueuedReply], for id: SessionKey) {
         guard let index = sessions.firstIndex(where: { $0.id == id }) else { return }
@@ -96,6 +117,11 @@ final class SessionsStore {
         leaving.isEmpty ? buckets[phase] ?? [] : (buckets[phase] ?? []).filter { !leaving.contains($0.id) }
     }
 
+    /// `rows`, with the held rows where the list keeps them.
+    func listed(_ phase: SessionPhase) -> [RemoteSession] {
+        leaving.isEmpty ? listedBuckets[phase] ?? [] : (listedBuckets[phase] ?? []).filter { !leaving.contains($0.id) }
+    }
+
     /// Sessions swiped away whose quit still waits out its Undo.
     private(set) var leaving: Set<SessionKey> = []
 
@@ -111,6 +137,9 @@ final class SessionsStore {
     private func rebucket() {
         let sorted = sessions.sorted { (extras[$0.id]?.startedAt ?? .distantPast) > (extras[$1.id]?.startedAt ?? .distantPast) }
         buckets = Dictionary(grouping: sorted, by: SessionPhase.init)
+        let before = listedBuckets[.needsYou]?.map(\.id) ?? []
+        listedBuckets = held.isEmpty ? buckets : Dictionary(grouping: sorted.map { held[$0.id]?.row ?? $0 }, by: SessionPhase.init)
+        if listedBuckets[.needsYou]?.map(\.id) ?? [] != before { movedAt = .now }
     }
 
     func sorted(_ rows: [RemoteSession]) -> [RemoteSession] {
@@ -131,7 +160,7 @@ final class SessionsStore {
     /// `leading` rows (a booting hosted session that has no row yet) join the phase ahead of the Mac's, newest first.
     func groups(_ phase: SessionPhase, leading: [RemoteSession] = [], where include: (RemoteSession) -> Bool = { _ in true })
         -> [(title: String?, rows: [RemoteSession])] {
-        let rows = sorted((leading + rows(phase)).filter(include))
+        let rows = sorted((leading + listed(phase)).filter(include))
         guard groupBy != .none else { return [(nil, rows)] }
         var order: [String] = []
         var byKey: [String: [RemoteSession]] = [:]
@@ -399,6 +428,10 @@ final class TranscriptStore {
     @ObservationIgnored var settledBy: [SessionKey: Set<String>] = [:]
     /// By session and user turn uuid, the sent message whose bubble that turn took the place of.
     var echoed: [SessionKey: [String: String]] = [:]
+    /// By session, each reply a stop's give-back is typed ahead of (`carryGroup`), and when that stop was answered.
+    @ObservationIgnored var carryHeads: [SessionKey: [String: Date]] = [:]
+    /// The clock bubbles are placed and carries marked by: a test sets its own, so nothing it checks depends on when it ran.
+    @ObservationIgnored var now: () -> Date = { .now }
 }
 
 @Observable

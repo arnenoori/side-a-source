@@ -263,8 +263,10 @@ struct RemotePeer: MovePeer {
     func commit(_ move: String, _ commit: MoveCommit) async throws -> MoveState {
         try await answered { try await client.post(path(move, "/commit"), json: commit, idempotencyKey: "\(move)-commit") }
     }
+    /// Not an abort sent twice: its answer is the move's state now (a "starting" kept would be replayed for a day), and the
+    /// other computer's journal already makes a second abort a no-op.
     func abort(_ move: String) async throws -> MoveState {
-        try await answered { try await client.post(path(move, "/abort"), json: Nothing(), idempotencyKey: "\(move)-abort") }
+        try await answered { try await client.post(path(move, "/abort"), json: Nothing(), idempotencyKey: "\(move)-abort-\(UUID().uuidString.lowercased())") }
     }
     func state(_ move: String) async throws -> MoveState {
         try await answered { try await client.get(path(move)) }

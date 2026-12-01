@@ -23,6 +23,7 @@ final class RemoteEvents: Island.Watcher {
     /// of how long a turn ran. The Stop hook doesn't say when the turn began.
     private var working: [SessionKey: Date] = [:]
     private var lastFinished: [SessionKey: Date] = [:]
+    var focusPicker = ActivityFocusPicker()
     private(set) var recording = false
 
     init(store: AccountStore, hub: EventHub, queue: DispatchQueue) {
@@ -222,7 +223,8 @@ final class RemoteEvents: Island.Watcher {
         keys = nextKeys
         store.remote.previews.prune(listening: RemotePreviews.listening(store))
         // The accounts as the last usage pass left them: it runs after every usage or account change, then comes here.
-        store.remote.push.activity(Self.activity(next, requests: store.island.pending.map { $0.id.uuidString.lowercased() }, accounts: Array(accounts.values)))
+        store.remote.push.activity(Self.activity(next, requests: store.island.pending.map { $0.id.uuidString.lowercased() }, accounts: Array(accounts.values)),
+                                   focus: activityFocus(next, store: store))
     }
 
     static func activity(_ sessions: [RemoteSession], requests: [String], accounts: [RemoteAccount]) -> ActivityContentState {

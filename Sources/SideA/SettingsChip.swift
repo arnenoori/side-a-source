@@ -2,34 +2,120 @@ import SideACore
 import SideAProtocol
 import SwiftUI
 
+/// A running session's model, effort and mode, each changed as it is picked, and how full its context is. The chips are
+/// separate views, so the header's row can wrap between them. A chip that can't change now says why on hover; a session
+/// whose settings Side A can't reach where it runs shows them as one fact, beside Continue in Side A where that helps.
 struct SettingsChip: View {
     let model: SessionStore
     let live: LiveSession
-    @State private var open = false
+    @State private var models: [ModelOption] = []
+    @State private var continuing = false
 
     var body: some View {
         let row = WireBuilders.session(live, store: model.store, finished: [])
-        if let text = Self.summary(row) {
-            Button { open = true } label: {
-                ChipLabel(symbol: "slider.horizontal.3", text: text)
+        let face = Self.face(live, row: row, reach: model.store.remote.typer.reach(live), hostable: model.store.hosted.available)
+        Group {
+            if face == .choices {
+                choices(row)
+            } else if let summary = Self.settings(row) {
+                // No symbol, as the model chip has none: the facts read as the chips they stand for.
+                LockedChip(name: "Settings", text: summary, reason: unreachable(row))
             }
-            .buttonStyle(.plain)
-            .help(Self.changeable(row) ? "Change its model, effort or mode" : "What it runs with")
-            .accessibilityLabel("Session settings: \(text)")
-            .popover(isPresented: $open, arrowEdge: .bottom) { SettingsPanel(model: model, live: live, row: row) }
+            if face == .fact(continues: true) {
+                continueChip
+            }
+            if let usage = Self.usage(row) {
+                ChipLabel(symbol: "chart.pie", text: usage).accessibilityElement(children: .combine)
+            }
         }
     }
 
+    @ViewBuilder private func choices(_ row: RemoteSession) -> some View {
+        let key = WireBuilders.key(live)
+        let changes = model.desk.settings
+        let pending = changes.pending[key]
+        let later = changes.waiting(key, turn: row.turnID)
+        let settings = row.settings
+        let modelID = pending?.model ?? settings?.model ?? row.model
+        let effort = pending?.effort ?? settings?.effort ?? row.effort.map(Effort.init(rawValue:))
+        let mode = pending?.mode ?? settings?.mode
+        let listed = SessionOptions.models(models, current: settings?.model ?? row.model, agent: live.provider)
+        let efforts = SessionOptions.efforts(live.provider, models: listed, model: modelID)
+        if modelID != nil || row.abilities.contains(.settingsModel) {
+            ModelMenu(models: listed, selection: modelID ?? "", standard: nil,
+                      state: ChipState(note: later?.model.map { _ in Self.nextTurn }, locked: locked(row, .settingsModel),
+                                       waiting: pending != nil, busy: pending?.model != nil)) { id in
+                guard let option = listed.first(where: { $0.id == id }) else { return }
+                send(SettingsChange(model: id, effort: SessionOptions.clamp(effort, to: option, agent: live.provider)), row)
+            }
+            // On one chip only: a modifier on the group would load once for each.
+            .task(id: Self.changeable(row) ? key : nil) { await load(row) }
+        }
+        if effort != nil || (row.abilities.contains(.settingsEffort) && !efforts.isEmpty) {
+            // Codex's levels come with its model list; until that's read there are none to offer.
+            EffortMenu(efforts: efforts, selection: effort,
+                       state: ChipState(note: later?.effort.map { _ in Self.nextTurn },
+                                        locked: locked(row, .settingsEffort) ?? (efforts.isEmpty && !models.isEmpty ? Self.noEffort : nil),
+                                        waiting: pending != nil || efforts.isEmpty, busy: pending?.effort != nil && pending?.model == nil)) { level in
+                if let level { send(SettingsChange(effort: level), row) }
+            }
+        }
+        if mode != nil || row.abilities.contains(.settingsMode) {
+            ModeMenu(modes: SessionOptions.modes(live.provider, current: settings?.mode), selection: mode, agent: live.provider,
+                     state: ChipState(note: later?.mode.map { _ in Self.nextTurn }, locked: locked(row, .settingsMode),
+                                      waiting: pending != nil, busy: pending?.mode != nil)) { send(SettingsChange(mode: $0), row) }
+        }
+    }
+
+    /// The move that lets a Claude session's settings change: out of the terminal it runs in, into Side A's.
+    private var continueChip: some View {
+        let refusal = HostedSessions.continueRefusal(live)
+        let moving = model.desk.settings.continuing.contains(WireBuilders.key(live))
+        let host = model.hostName(live) ?? "its terminal"
+        return Group {
+            if let refusal, !moving {
+                LockedChip(name: "Continue in Side A", symbol: "arrow.right.circle", text: "Continue in Side A", reason: refusal)
+            } else {
+                Button { continuing = true } label: {
+                    OptionChip(symbol: "arrow.right.circle", text: "Continue in Side A", menu: false, busy: moving)
+                }
+                .buttonStyle(.plain)
+                .disabled(moving)
+                .help("Quit it in \(host) and go on in Side A, where its model, effort and mode can change")
+                .accessibilityHint("Quits it in \(host) and resumes it in Side A, where its settings can change.")
+                .confirmationDialog("Continue in Side A?", isPresented: $continuing) {
+                    Button("Continue") { model.continueInSideA(live) }
+                } message: {
+                    Text("It quits in \(host) and goes on in a new \(model.resumeTerminal.title) tab, from where it left off.")
+                }
+            }
+        }
+    }
+
+    static let nextTurn = "from its next turn"
+    static let noEffort = "This model takes no effort setting."
+
     /// "Opus 5.5 · High · Accept edits · 42% context · 2 running", the phone's words, leaving out what wasn't read.
     static func summary(_ row: RemoteSession) -> String? {
+        let text = [settings(row), usage(row)].compactMap { $0 }.joined(separator: " · ")
+        return text.isEmpty ? nil : text
+    }
+
+    /// "Opus 5.5 · High · Accept edits": what it runs with, as one fact where it can't be changed from here.
+    static func settings(_ row: RemoteSession) -> String? {
         let settings = row.settings
         let parts: [String?] = [
             (settings?.model ?? row.model).map(ModelName.short),
             (settings?.effort ?? row.effort.map(Effort.init(rawValue:))).flatMap { $0 == .auto ? nil : $0.title },
             settings?.mode.flatMap { $0 == .default ? nil : $0.title },
-            row.contextPercent.map { "\(Int($0.rounded()))% context" },
-            row.backgroundTasks.flatMap { $0 > 0 ? "\($0) running" : nil },
         ]
+        let text = parts.compactMap { $0 }.joined(separator: " · ")
+        return text.isEmpty ? nil : text
+    }
+
+    /// "42% context · 2 running": what the chips beside it don't show, and nothing to change.
+    static func usage(_ row: RemoteSession) -> String? {
+        let parts = [row.contextPercent.map { "\(Int($0.rounded()))% context" }, row.backgroundTasks.flatMap { $0 > 0 ? "\($0) running" : nil }]
         let text = parts.compactMap { $0 }.joined(separator: " · ")
         return text.isEmpty ? nil : text
     }
@@ -37,146 +123,58 @@ struct SettingsChip: View {
     static func changeable(_ row: RemoteSession) -> Bool {
         !row.abilities.isDisjoint(with: [.settingsModel, .settingsEffort, .settingsMode, .settingsFast])
     }
-}
 
-struct ChipLabel: View {
-    let symbol: String
-    let text: String
-
-    var body: some View {
-        HStack(spacing: 5) {
-            Image(systemName: symbol).font(.system(size: 10, weight: .medium))
-            Text(text).font(.system(size: 11.5)).lineLimit(1)
-        }
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 8).frame(height: 22)
-        .background(Ink.field, in: Capsule())
-        .overlay(Capsule().strokeBorder(Ink.line))
-        .contentShape(Capsule())
+    enum Face: Equatable {
+        /// A chip for each setting, each changed as it is picked, or saying why not now (it's working, it's asking).
+        case choices
+        /// What it runs with as one fact, as nothing here can change it; beside Continue in Side A where that could.
+        case fact(continues: Bool)
     }
-}
 
-struct SettingsPanel: View {
-    let model: SessionStore
-    let live: LiveSession
-    let row: RemoteSession
-    @State private var models: [ModelOption] = []
-    @State private var modelID = ""
-    @State private var effort = ""
-    @State private var mode = ""
-    @State private var failure: String?
-    @State private var saving = false
-    @State private var confirmingRaise = false
-    @State private var applied: String?
-
-    private var settings: SessionSettings? { row.settings }
-    /// The picker shows the mode the session is in even when it isn't one to pick, as Codex's Approve for me isn't.
-    private var modes: [PermissionMode] {
-        let modes: [PermissionMode] = live.provider == .codex ? CodexAppServer.modes.map(PermissionMode.init(rawValue:))
-            : [.default, .acceptEdits, .plan, .auto, .bypassPermissions]
-        guard let current = settings?.mode, !modes.contains(current) else { return modes }
-        return modes + [current]
-    }
-    private var efforts: [Effort] {
-        models.first { $0.id == modelID }?.efforts ?? (live.provider == .claude ? RemoteOptions.claudeEfforts(modelID) : [])
-    }
-    private var change: SettingsChange {
-        SettingsChange(model: modelID.isEmpty || modelID == settings?.model ? nil : modelID,
-                       effort: effort.isEmpty || effort == settings?.effort?.rawValue ? nil : Effort(rawValue: effort),
-                       mode: mode.isEmpty || mode == settings?.mode?.rawValue ? nil : PermissionMode(rawValue: mode))
-    }
-    private var changed: Bool { change.model != nil || change.effort != nil || change.mode != nil }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Settings").font(.system(size: 13, weight: .semibold))
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
-                setting("Model", ability: .settingsModel, value: (settings?.model ?? row.model).map(ModelName.short)) {
-                    Picker("Model", selection: $modelID) { ForEach(models, id: \.id) { Text($0.title).tag($0.id) } }
-                }
-                setting("Effort", ability: .settingsEffort, value: (settings?.effort ?? row.effort.map(Effort.init(rawValue:)))?.title) {
-                    Picker("Effort", selection: $effort) { ForEach(efforts, id: \.rawValue) { Text($0.title).tag($0.rawValue) } }
-                }
-                setting("Mode", ability: .settingsMode, value: settings?.mode?.title) {
-                    Picker("Mode", selection: $mode) { ForEach(modes, id: \.rawValue) { Text($0.title).tag($0.rawValue) } }
-                }
-                if let percent = row.contextPercent {
-                    GridRow {
-                        Text("Context").foregroundStyle(.secondary)
-                        Text("\(Int(percent.rounded()))% used")
-                    }
-                }
-            }
-            .font(.system(size: 12.5))
-            if let applied { Label(applied, systemImage: "checkmark.circle").font(.system(size: 11.5)).foregroundStyle(.secondary) }
-            if let failure { Label(failure, systemImage: "exclamationmark.circle").font(.system(size: 11.5)).foregroundStyle(.red) }
-            if SettingsChip.changeable(row) {
-                HStack {
-                    Spacer()
-                    Button(saving ? "Changing…" : "Change") {
-                        if change.raises { confirmingRaise = true } else { apply() }
-                    }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!changed || saving)
-                }
-            }
-        }
-        .padding(16)
-        .frame(width: 320)
-        .task { await load() }
-        .confirmationDialog("Switch to \(PermissionMode(rawValue: mode).title)?", isPresented: $confirmingRaise) {
-            Button("Switch", role: .destructive) { apply() }
-        } message: {
-            Text("It will run without asking before it acts.")
+    /// Choices where something can change its settings, now or once it's idle: Side A's terminal or the user's tmux
+    /// for Claude, Codex's app server for Codex. Otherwise three chips would only ever be off.
+    static func face(_ live: LiveSession, row: RemoteSession, reach: TerminalTyping.Reach?, hostable: Bool) -> Face {
+        switch live.provider {
+        case .claude:
+            if live.hosted != nil || reach == .tmux { return .choices }
+            return .fact(continues: hostable && (live.kind ?? "interactive") == "interactive")
+        default:
+            return changeable(row) ? .choices : .fact(continues: false)
         }
     }
 
-    @ViewBuilder
-    private func setting(_ title: String, ability: SessionAbility, value: String?, @ViewBuilder picker: () -> some View) -> some View {
-        GridRow {
-            Text(title).foregroundStyle(.secondary)
-            if row.abilities.contains(ability) {
-                picker().labelsHidden().fixedSize()
-            } else {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(value ?? "Unknown").foregroundStyle(value == nil ? .tertiary : .primary)
-                    if let reason = row.abilityReasons?[ability.rawValue] {
-                        Text(reason).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-        }
+    private func unreachable(_ row: RemoteSession) -> String {
+        row.reason(.settingsModel) ?? SessionCommands.settingsRefusal(live, reach: model.store.remote.typer.reach(live))
     }
 
-    private func load() async {
-        modelID = settings?.model ?? row.model ?? ""
-        effort = settings?.effort?.rawValue ?? row.effort ?? ""
-        mode = settings?.mode?.rawValue ?? ""
-        guard row.abilities.contains(.settingsModel) || row.abilities.contains(.settingsEffort) else { return }
+    /// Why the session can't take this change now; nil when it can.
+    private func locked(_ row: RemoteSession, _ ability: SessionAbility) -> String? {
+        guard !row.abilities.contains(ability) else { return nil }
+        return row.reason(ability) ?? SessionCommands.settingsRefusal(live, reach: model.store.remote.typer.reach(live))
+    }
+
+    private func send(_ change: SettingsChange, _ row: RemoteSession) {
+        model.changeSettings(live, change, turn: row.turnID)
+    }
+
+    /// The models to pick from: Codex's for the session's own home, from its app server; otherwise what New Session lists.
+    private func load(_ row: RemoteSession) async {
+        guard models.isEmpty, row.abilities.contains(.settingsModel) || row.abilities.contains(.settingsEffort) else { return }
         let commands = SessionCommands(store: model.store)
         if let list = try? await commands.models(live.provider, session: WireBuilders.key(live)) {
             models = list.models
         } else {
             models = await RemoteOptions.agents(model.store.remote)?.first { $0.agent == live.provider }?.models ?? []
         }
-        if !modelID.isEmpty, !models.contains(where: { $0.id == modelID }) {
-            models.insert(ModelOption(id: modelID, title: ModelName.short(modelID), agent: live.provider), at: 0)
-        }
     }
+}
 
-    private func apply() {
-        saving = true
-        failure = nil
-        applied = nil
-        let change = change
-        Task {
-            do throws(SessionCommands.Failure) {
-                let result = try await SessionCommands(store: model.store).settings(WireBuilders.key(live), change)
-                applied = result.nextTurn ? "Changed. It takes effect from its next turn." : "Changed."
-            } catch {
-                failure = error.macMessage
-            }
-            saving = false
-        }
+/// A chip that shows, or opens a sheet, rather than choosing: the option chips' face, quieter.
+struct ChipLabel: View {
+    let symbol: String
+    let text: String
+
+    var body: some View {
+        OptionChip(symbol: symbol, text: text, menu: false, quiet: true)
     }
 }

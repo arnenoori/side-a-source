@@ -391,14 +391,22 @@ public final class SideADaemon: Sendable {
 
     // MARK: Devices
 
-    public func revoke(_ id: String) async {
-        do { try await devices.remove(id) } catch { DaemonLog.line("couldn't save the device list after a removal: \(error.localizedDescription)") }
+    /// False when the device list couldn't be saved: the device stays out while the daemon runs, but the file still
+    /// lists it, so it would be back after a restart.
+    @discardableResult
+    public func revoke(_ id: String) async -> Bool {
+        var saved = true
+        do { try await devices.remove(id) } catch {
+            saved = false
+            DaemonLog.line("couldn't save the device list after a removal: \(error.localizedDescription)")
+        }
         await hub.close(device: id, reason: "revoked")
         await ledger.forget(device: id)
         await gate.forget(id)
         state.unvouch(id)
         relay?.devicesChanged(await devices.devices)
         relay?.forget(id)
+        return saved
     }
 
     func completePairing(_ attemptID: String) async -> PairResponse? {

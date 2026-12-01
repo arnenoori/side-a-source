@@ -207,28 +207,46 @@ final class TranscriptHoldTests: XCTestCase {
         }
     }
 
+    /// A view's place on screen, a value for each frame drawn, with how many display frames went by before each.
+    fileprivate struct Path: RandomAccessCollection {
+        var values: [CGFloat] = []
+        /// 1 for a frame drawn on time; more when a busy main thread left frames undrawn before it.
+        var frames: [Int] = []
+        var startIndex: Int { values.startIndex }
+        var endIndex: Int { values.endIndex }
+        subscript(index: Int) -> CGFloat { values[index] }
+
+        func since(_ start: Int) -> Path { Path(values: Array(values[start...]), frames: Array(frames[start...])) }
+    }
+
     /// Where the markers are drawn, frame by frame: what the screen shows, mid-animation included.
     @MainActor fileprivate final class Track: NSObject {
         private let views: [UIView]
         private var link: CADisplayLink?
-        private(set) var paths: [[CGFloat]]
+        private var drawn: CFTimeInterval?
+        private(set) var paths: [Path]
 
         init(_ views: [UIView]) {
             self.views = views
-            paths = views.map { _ in [] }
+            paths = views.map { _ in Path() }
         }
 
         func start() {
-            link = CADisplayLink(target: self, selector: #selector(frame))
+            link = CADisplayLink(target: self, selector: #selector(frame(_:)))
             link?.add(to: .main, forMode: .common)
         }
 
         func stop() { link?.invalidate() }
 
-        @objc private func frame() {
+        @objc private func frame(_ link: CADisplayLink) {
+            // The clock the positions are read at: after a stall the link's own timestamp lags it.
+            let now = CACurrentMediaTime()
+            let frames = drawn.map { min(60, max(1, Int(((now - $0) / max(link.duration, 1.0 / 120)).rounded()))) } ?? 1
+            drawn = now
             for (index, view) in views.enumerated() {
                 guard let layer = view.layer.presentation(), let root = view.window?.layer.presentation() else { continue }
-                paths[index].append(layer.convert(layer.bounds, to: root).minY)
+                paths[index].values.append(layer.convert(layer.bounds, to: root).minY)
+                paths[index].frames.append(frames)
             }
         }
 
@@ -257,38 +275,46 @@ final class TranscriptHoldTests: XCTestCase {
     }
 
     /// Tracks the line, the banner under it and the message over the turn through `change`, until they come to rest.
-    private func track(_ page: Page, _ change: () -> Void) async throws -> (line: [CGFloat], banner: [CGFloat], above: [CGFloat]) {
+    private func track(_ page: Page, _ change: () -> Void) async throws -> (line: Path, banner: Path, above: Path) {
         let paths = try await follow([page.line, page.banner, page.above], change)
         return (paths[0], paths[1], paths[2])
     }
 
     /// Where each view is drawn through `change`, frame by frame, until they come to rest; one put in by the change from when
-    /// it shows.
-    private func follow(_ views: [UIView], _ change: () -> Void) async throws -> [[CGFloat]] {
+    /// it shows. `midway` runs once the first view has started to move.
+    private func follow(_ views: [UIView], midway: (() -> Void)? = nil, _ change: () -> Void) async throws -> [Path] {
         let track = Track(views)
         track.start()
         defer { track.stop() }
         try await eventually("at rest") { track.resting }
         let rested = track.paths.map(\.count)
         change()
+        if let midway, let first = track.paths.first?.last {
+            try await eventually("moving") { track.paths.first.map { abs(($0.last ?? first) - first) > 8 } ?? false }
+            midway()
+        }
         try await eventually("moved and came to rest") { zip(track.paths, rested).allSatisfy { $0.count > $1 + 20 } && track.resting }
-        return zip(track.paths, rested).map { Array($0.dropFirst(max(0, $1 - 1))) }
+        return zip(track.paths, rested).map { $0.since(max(0, $1 - 1)) }
     }
 
-    private func still(_ path: [CGFloat], within points: CGFloat, _ message: String) {
+    private func still(_ path: Path, within points: CGFloat, _ message: String) {
         guard let low = path.min(), let high = path.max() else { return XCTFail("no frames: \(message)") }
         XCTAssertLessThanOrEqual(high - low, points, "\(message): \(path.map { Int($0.rounded()) })")
     }
 
-    /// No frame takes much of the way, however far it goes: one motion, not a jump. A busy simulator drops a frame now and
-    /// then, which doubles the step over it.
-    private func gentle(_ path: [CGFloat], _ message: String) {
-        let largest = zip(path, path.dropFirst()).map { abs($1 - $0) }.max() ?? 0
+    /// No frame takes much of the way, however far it goes: one motion, not a jump. A busy simulator leaves frames undrawn
+    /// while the motion goes on, and what moved meanwhile shows within the next few frames drawn: a step there is measured
+    /// over the frames it covers.
+    private func gentle(_ path: Path, _ message: String) {
+        let largest = path.indices.dropFirst().map { index in
+            let undrawn = path.frames[max(1, index - 2)...index].reduce(0) { $0 + $1 - 1 }
+            return abs(path[index] - path[index - 1]) / CGFloat(1 + undrawn)
+        }.max() ?? 0
         let way = (path.max() ?? 0) - (path.min() ?? 0)
         XCTAssertLessThanOrEqual(largest, max(4, way / 5), "\(message): \(path.map { Int($0.rounded()) })")
     }
 
-    private func monotonic(_ path: [CGFloat], _ message: String) {
+    private func monotonic(_ path: Path, _ message: String) {
         let steps = zip(path, path.dropFirst()).map { $1 - $0 }
         let up = steps.filter { $0 > 0.5 }, down = steps.filter { $0 < -0.5 }
         XCTAssertTrue(up.isEmpty || down.isEmpty, "\(message), one way: \(path.map { Int($0.rounded()) })")
@@ -393,6 +419,27 @@ final class TranscriptHoldTests: XCTestCase {
             monotonic(ended.line, "\(how), the line goes up once, as its answer comes in under it")
             gentle(ended.line, "\(how), smoothly too")
         }
+    }
+
+    /// A machine too busy to draw some frames of a motion skips them: still one motion, not a jump.
+    func testFramesABusyMachineSkipsAreNoJump() async throws {
+        let page = Page()
+        let window = try host(page)
+        defer { window.isHidden = true }
+        try await landed(page)
+        let paths = try await follow([page.line, page.above], midway: { usleep(90_000) }) { page.end() }
+        monotonic(paths[0], "the line goes up once")
+        gentle(paths[0], "smoothly, over the frames it couldn't draw too")
+        gentle(paths[1], "and the conversation over it")
+    }
+
+    /// What `gentle` forgives is only frames the machine didn't draw: a jump with every frame drawn is still a jump.
+    func testAJumpWithEveryFrameDrawnIsStillAJump() {
+        let moves: [CGFloat] = [300, 300, 296, 290, 240, 232, 226, 222, 220, 220]
+        XCTExpectFailure("a move made within one frame") {
+            gentle(Path(values: moves, frames: Array(repeating: 1, count: moves.count)), "drawn on time")
+        }
+        gentle(Path(values: moves, frames: [1, 1, 1, 6, 1, 1, 1, 1, 1, 1]), "after five frames went undrawn")
     }
 
     func testATurnEndingWhileReadingAwayLeavesWhatIsReadStill() async throws {
@@ -546,7 +593,7 @@ final class TranscriptHoldTests: XCTestCase {
     }
 
     private func eventually(_ what: String, _ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(15)
         while ContinuousClock.now < deadline {
             if condition() { return }
             try await Task.sleep(for: .milliseconds(10))

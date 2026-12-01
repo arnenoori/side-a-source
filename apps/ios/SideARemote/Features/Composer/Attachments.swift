@@ -164,9 +164,12 @@ final class ComposerAttachments {
         }
     }
 
+    /// Only what is ready goes: a photo still uploading, or one that failed, stays in the tray for the next message rather than
+    /// vanishing with a send that didn't wait for it (Retry on the Not-sent line).
     func take(_ session: SessionKey, for turn: String? = nil) -> [String] {
         let ready = items(session).filter { if case .ready = $0.state { true } else { false } }
-        pending[session] = nil
+        let left = items(session).filter { if case .ready = $0.state { false } else { true } }
+        pending[session] = left.isEmpty ? nil : left
         if let turn, !ready.isEmpty { sent[turn] = ready.map(\.preview) }
         return ready.compactMap { if case .ready(let id) = $0.state { id } else { nil } }
     }
@@ -188,6 +191,28 @@ final class ComposerAttachments {
     }
 
     func forget(_ turn: String) { sent[turn] = nil }
+
+    /// A session whose key changed takes its tray along. An upload under way starts again under the new key, and a photo
+    /// still being read fails there, for Retry, since its reading would land under the old one.
+    func move(_ session: SessionKey, to next: SessionKey) {
+        guard session != next, let items = pending.removeValue(forKey: session) else { return }
+        for item in items { uploads.removeValue(forKey: item.id)?.cancel() }
+        for item in items.prefix(room(next)) {
+            var moved = item
+            if item.state == .uploading, item.data.isEmpty { moved.state = .failed("The photo couldn't be loaded.") }
+            pending[next, default: []].append(moved)
+            if item.state == .uploading, !item.data.isEmpty { launch(item.id, in: next) }
+        }
+    }
+
+    /// The tray for a note joined to one still waiting, which carries `earlier`: the joined note replaces the waiting one on
+    /// the Mac, so those go again first, and the bubble shows both.
+    func take(_ session: SessionKey, joining turn: String, earlier: [String]) -> [String] {
+        let shown = sent[turn] ?? []
+        let added = take(session, for: turn)
+        if !added.isEmpty, !shown.isEmpty { sent[turn] = shown + (sent[turn] ?? []) }
+        return earlier + added
+    }
 
     func carry(from turn: String, to next: String) {
         guard turn != next, let photos = sent.removeValue(forKey: turn) else { return }

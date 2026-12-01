@@ -494,6 +494,9 @@ func aSessionMovesOverTheNetworkThroughTheOtherComputersServer() async throws {
         #expect(try Data(contentsOf: URL(fileURLWithPath: landed + "/large.bin")) == Data(contentsOf: laptop.fixture.project.appendingPathComponent("large.bin")))
         #expect(try await peer.state(state.id).status == .live)
         #expect(try await peer.commit(state.id, MoveCommit()).session == state.session)
+        // A drop asked again is answered as things are then, not from the first one's record.
+        #expect(try await peer.abort("mv-00000000000a").status == .none)
+        #expect(try await peer.abort("mv-00000000000a").status == .discarded)
         await mini.hosted.refresh()
         #expect(mini.hosted.sessions.count == 1)
 

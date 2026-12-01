@@ -181,10 +181,10 @@ private enum PlannerCase {
                pro.id: usage(weekly: 0, fable: nil, capacity: 1), almost.id: usage(weekly: 99, fable: 0, capacity: 20)]
     let accounts = [spent, room, pro, almost]
     #expect(Planner.best(accounts, usage: all, active: spent.id, full: 97, now: now) == spent.id)
-    #expect(all[almost.id]!.forFable!.weekly!.percent == 98)
-    #expect(usage(weekly: 10, fable: nil, capacity: 20).forFable?.weekly?.percent == 0)
-    #expect(all[pro.id]!.forFable == nil)
-    #expect(Planner.best(accounts, usage: all.compactMapValues(\.forFable), active: spent.id, full: 97, now: now) == room.id)
+    #expect(all[almost.id]?.forFable(now: now)?.weekly?.percent == 98)
+    #expect(usage(weekly: 10, fable: nil, capacity: 20).forFable(now: now)?.weekly?.percent == 0)
+    #expect(all[pro.id] != nil && all[pro.id]?.forFable(now: now) == nil)
+    #expect(Planner.best(accounts, usage: all.compactMapValues { $0.forFable(now: now) }, active: spent.id, full: 97, now: now) == room.id)
 }
 
 @Test func weekForecastFollowsAWeekdayRhythmNotAStraightLine() throws {
@@ -218,7 +218,7 @@ private enum PlannerCase {
     #expect(!Planner.hasHeadroom(five, full: 97, now: now))
     let fable = reading.hitting("model:fable", at: now)
     #expect(fable.modelLimits.map(\.label) == ["Weekly Fable"])
-    #expect(fable.forFable.map { Planner.hasHeadroom($0, full: 97, now: now) } == false)
+    #expect(fable.forFable(now: now).map { Planner.hasHeadroom($0, full: 97, now: now) } == false)
 }
 
 @Test func everyReaderNamesAWindowTheSameWay() throws {

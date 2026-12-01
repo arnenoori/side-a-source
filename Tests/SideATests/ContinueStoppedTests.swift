@@ -38,10 +38,54 @@ import Testing
     store.recordRotation(RotationRecord(at: 100, kind: .moved, from: "Personal", to: "Studio", reason: "", sessions: moved))
     #expect(store.stoppedSessions.isEmpty)
     store.limitHits["personal"] = (limit: "five_hour", at: 90, sessions: ["s-stopped"])
-    store.recordRotation(RotationRecord(at: 100, kind: .stuck, from: "Personal", reason: "", sessions: moved))
+    store.recordRotation(RotationRecord(at: 100, kind: .stuck, from: "Personal", reason: "", sessions: moved), limited: ["s-stopped"])
     #expect(store.stoppedSessions.isEmpty)
-    store.recordRotation(RotationRecord(at: 100, kind: .moved, from: "Personal", to: "Studio", reason: "", sessions: moved))
+    store.recordRotation(RotationRecord(at: 100, kind: .moved, from: "Personal", to: "Studio", reason: "", sessions: moved), limited: store.limitedSessions)
     #expect(!store.stoppedSessions.isEmpty)
+}
+
+/// In the order a trade runs: the reading after it leaves out the old login's limits, so what they stopped is read before.
+@MainActor @Test func aTradeKeepsWhatALimitStoppedThoughTheReadingAfterItForgetsIt() async throws {
+    let store = try store(status: "idle")
+    let accounts = store.config.accounts.filter { $0.provider == .claude }
+    try #require(accounts.count >= 2)
+    let (from, to) = (accounts[0], accounts[1])
+    let live = try #require(store.sessions.live.first)
+    store.sessions.identities[live.pid] = (started: live.started, slot: "mac", codexHome: nil)
+    store.busyLogins = ["mac": from.id]
+    store.limitHits[from.id] = (limit: "five_hour", at: 90, sessions: ["s-stopped"])
+    store.heldMoves["mac"] = AccountStore.HeldMove(slot: "mac", from: from.id, to: to.id, share: false, reason: "", since: Date())
+    store.testBridge = { args in
+        guard args.first == "active" else { return Data("{}".utf8) }
+        return Data(#"{"email":"","codexEmail":"","busy":[{"slot":"mac","account":"\#(to.id)"}],"limits":{}}"#.utf8)
+    }
+    #expect(try await store.moveNow()?.to == to.id)
+    #expect(store.limitHits.isEmpty && store.busyLogins == ["mac": to.id])
+    #expect(!store.stoppedSessions.isEmpty)
+}
+
+/// A trade the bridge wrote down and couldn't finish is finished by its next run: read again, the slot holds the new
+/// login, so the move counts as made, not failed. One that didn't happen stays a failure.
+@MainActor @Test func aTradeTheNextBridgeRunFinishesCountsAsMade() async throws {
+    let store = try store(status: "idle")
+    let accounts = store.config.accounts.filter { $0.provider == .claude }
+    try #require(accounts.count >= 2)
+    let (from, to) = (accounts[0], accounts[1])
+    store.busyLogins = ["mac": from.id]
+    store.heldMoves["mac"] = AccountStore.HeldMove(slot: "mac", from: from.id, to: to.id, share: false, reason: "", since: Date())
+    store.testBridge = { args in
+        switch args.first {
+        case "swap": throw BridgeFailure(message: "The trade couldn't finish or be undone; Side A finishes it on its next run.")
+        case "active": return Data(#"{"email":"","codexEmail":"","busy":[{"slot":"mac","account":"\#(to.id)"}]}"#.utf8)
+        default: return Data("{}".utf8)
+        }
+    }
+    #expect(try await store.moveNow()?.to == to.id)
+    #expect(store.rotationRecords.records.last?.kind == .moved && store.heldMoves.isEmpty)
+
+    store.heldMoves["mac"] = AccountStore.HeldMove(slot: "mac", from: to.id, to: from.id, share: false, reason: "", since: Date())
+    await #expect(throws: BridgeFailure.self) { _ = try await store.moveNow() }
+    #expect(store.busyLogins == ["mac": to.id] && store.rotationRecords.records.count == 1)
 }
 
 @MainActor @Test func nothingIsSentWhileOffOrMidTurn() async throws {

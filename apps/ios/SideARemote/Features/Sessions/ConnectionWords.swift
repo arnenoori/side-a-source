@@ -4,8 +4,9 @@ import SideARemoteShared
 import SwiftUI
 
 // Everything the app says about a Mac's connection, so a reason added to `MacConnection.Offline` gets its words, symbol
-// and action in one file: the chip and the section headers (`State.title`), the banners and hints (`Offline.message`),
-// the list's capsule (`ConnectionNotice`), and each Mac's card in the panel (`Offline.card`).
+// and action in one file: one title, hint and fix per reason (`Offline.title`, `hint`, `action`) for the capsule over
+// Sessions and Accounts (`ConnectionNotice`) and each Mac's card and page (`Offline.card`); the chip and the section
+// headers (`State.title`); and the full sentence for VoiceOver hints and the capsule's menu (`Offline.message`).
 
 /// What the list says about a Mac that isn't live, in a few words, and the one thing worth doing about it.
 struct ConnectionNotice: Equatable {
@@ -14,7 +15,8 @@ struct ConnectionNotice: Equatable {
 
         var title: String {
             switch self {
-            case .tryAgain: "Try Again"
+            // The phone tries again by itself, more slowly the longer the Mac is gone; this tries at once.
+            case .tryAgain: "Try Now"
             case .pairAgain: "Pair Again"
             case .openTailscale: "Open Tailscale"
             case .updateApp: "Update"
@@ -23,59 +25,186 @@ struct ConnectionNotice: Equatable {
         }
     }
 
-    /// The second line: what the person can do about it when only they can, else how old the list under it is.
+    /// The second line: what the person can do about it when only they can, else when the Mac was last heard from.
     enum Detail: Equatable {
         case none, age
         case hint(String)
     }
 
+    /// How loudly the symbol reads, the same on the capsule and the Mac's card.
+    enum Tint: Equatable {
+        /// Passes by itself or on this phone, or on its way back.
+        case quiet
+        /// Live, but this phone needs pairing again to approve.
+        case attention
+        /// Only the person can fix it: pair again, or reopen Side A.
+        case broken
+
+        var color: Color {
+            switch self {
+            case .quiet: .secondary
+            case .attention: .amberText
+            case .broken: .red
+            }
+        }
+    }
+
     let symbol: String
     let title: String
+    /// The title with "this Mac" for the name, where the whole of a long name won't fit beside the action, and a word or
+    /// two where even that won't ("Removed"), at the largest text sizes. The chip over the capsule names the Mac.
+    var short: String?
+    var brief: String?
     let action: Action?
     var detail = Detail.age
+    /// On its way back, a reconnect or a Try Now: the arrows turn, and there is nothing to press yet.
+    var trying = false
+    var tint = Tint.quiet
 
-    private init(_ symbol: String, _ title: String, _ action: Action?, detail: Detail = .age) {
-        self.symbol = symbol; self.title = title; self.action = action; self.detail = detail
+    private init(_ symbol: String, _ title: String, _ action: Action?, detail: Detail = .age, trying: Bool = false, tint: Tint = .quiet) {
+        self.symbol = symbol; self.title = title; self.action = action; self.detail = detail; self.trying = trying; self.tint = tint
     }
 
     static let tailscaleOff = "Tailscale is off"
-    /// Under "Tailscale is off" in the capsule, which has no room for it on the same line; a card has, and says it there.
+    /// Under "Tailscale is off", as what helps.
     static var onThisPhone: String { "On this \(ThisDevice.kind)" }
     static var phoneOffline: String { "This \(ThisDevice.kind) is offline" }
+    static let reconnecting = "Reconnecting\u{2026}"
+
+    /// How long a reconnect, or a Try Now, reads as trying. Past it, a Mac still not back reads as out of reach, with Try Now.
+    static let tryingFor: TimeInterval = 8
+
+    /// "Last seen 4m ago": when a computer out of reach was last heard from, the one way every view says it.
+    static func lastSeen(_ date: Date, now: Date = .now) -> String? { Formatting.age(of: date, now: now, lead: "Last seen") }
 
     /// What the capsule over `model`'s list says. Shown with the faded rows (`ListFade`), not before: a reconnect on every
     /// return to the app would flash it.
-    static func shown(for model: AppModel, faded: Bool) -> ConnectionNotice? {
+    static func shown(for model: AppModel, faded: Bool, now: Date = .now, tried: Date? = nil) -> ConnectionNotice? {
         guard model.mac.shown == .live || faded else { return nil }
-        return ConnectionNotice(model.mac.shown, mac: model.mac.name, needsKeys: model.tools.needsKeys)
+        return ConnectionNotice(model.mac.shown, mac: model.mac.name, host: model.mac.kind, needsKeys: model.tools.needsKeys, now: now,
+                                tried: tried)
     }
 
     /// Nil when there is nothing to say: the Mac is live (and paired fully), or this phone is still making its first try.
-    init?(_ state: MacConnection.State, mac: String, needsKeys: Bool = false) {
+    /// `mac` names it, or says "this Mac" where its name is already over the words. `tried`: when Try Now was last pressed.
+    init?(_ state: MacConnection.State, mac: String, host: HostOS = .macos, needsKeys: Bool = false, now: Date = .now, tried: Date? = nil) {
         switch state {
         case .live where needsKeys:
-            self.init(Biometry.current.symbol, "Pair again to approve from this \(ThisDevice.kind)", .pairAgain, detail: .none)
+            self.init(Biometry.current.symbol, "Pair again to approve from this \(ThisDevice.kind)", .pairAgain, detail: .none, tint: .attention)
         case .live, .connecting:
             return nil
-        case .reconnecting:
-            self.init("arrow.trianglehead.2.clockwise", "Reconnecting…", .tryAgain)
+        case .reconnecting(let since):
+            guard !Self.isTrying(since: max(since, tried ?? since), now: now) else { self = .onItsWay; return }
+            // Out of reach as a Mac that can't be reached reads, but only just: when it was last heard from, not why.
+            self.init(.macUnreachable, mac: mac, host: host)
+            detail = .age
         case .offline(let reason):
-            let symbol = reason.symbol
-            switch reason {
-            case .macAsleep: self.init(symbol, "\(mac) is asleep", .tryAgain)
-            case .macUnreachable: self.init(symbol, "Can't reach \(mac)", .tryAgain, detail: .hint("It may be asleep or Side A is closed"))
-            // The phone keeps trying by itself; what helps is on the Mac.
-            case .notResponding: self.init(symbol, "Side A isn't responding", nil, detail: .hint("Quit and reopen it on \(mac)"))
-            // Both are this phone's to fix, so they say so rather than reading as the Mac's trouble.
-            case .tailscaleOff: self.init(symbol, Self.tailscaleOff, .openTailscale, detail: .hint(Self.onThisPhone))
-            case .noNetwork: self.init(symbol, Self.phoneOffline, nil)
-            // The relay only turns away a phone the Mac no longer knows: the same fix as a removed one.
-            case .relayRefused: self.init(symbol, "\(mac) doesn't know this \(ThisDevice.kind)", .pairAgain)
-            case .revoked: self.init(symbol, "Removed from \(mac)", .pairAgain)
-            case .keyChanged: self.init(symbol, "\(mac) has a new security key", .pairAgain)
-            case .incompatible: self.init(symbol, "Update Side A on \(mac)", .checkAgain)
-            case .appOutdated: self.init(symbol, "Update Side A Remote", .updateApp)
+            if reason.action == .tryAgain, let tried, Self.isTrying(since: tried, now: now) {
+                self = .onItsWay
+            } else {
+                self.init(reason, mac: mac, host: host)
             }
+        }
+    }
+
+    private init(_ reason: MacConnection.Offline, mac: String, host: HostOS) {
+        self.init(reason.symbol, reason.title(mac: mac), reason.action, detail: reason.hint(mac: mac).map(Detail.hint) ?? .age,
+                  tint: reason.passes || reason.wantsUpdate ? .quiet : .broken)
+        let short = reason.title(mac: "this \(host.noun)")
+        self.short = short == title ? nil : short
+        brief = reason.brief
+    }
+
+    static let tryingSymbol = "arrow.trianglehead.2.clockwise"
+
+    private static let onItsWay = ConnectionNotice(tryingSymbol, reconnecting, nil, trying: true)
+
+    private static func isTrying(since: Date, now: Date) -> Bool { now.timeIntervalSince(since) < tryingFor }
+
+    /// Whether `state` reads as on its way back at `now`, rather than out of reach.
+    static func isTrying(_ state: MacConnection.State, now: Date, tried: Date? = nil) -> Bool {
+        switch state {
+        case .connecting: true
+        case .reconnecting(let since): isTrying(since: max(since, tried ?? since), now: now)
+        case .offline(let reason): reason.action == .tryAgain && tried.map { isTrying(since: $0, now: now) } == true
+        case .live: false
+        }
+    }
+
+    /// Whether an answer goes from this phone: at once while the Mac is live, or from the outbox once a reconnect that is
+    /// still trying gets through. Once the Mac reads as out of reach (Can't reach, offline, removed), answers are off.
+    static func takesAnswers(_ state: MacConnection.State, now: Date, tried: Date? = nil) -> Bool {
+        switch state {
+        case .live, .connecting: true
+        case .reconnecting: isTrying(state, now: now, tried: tried)
+        case .offline: false
+        }
+    }
+
+    /// When what's said about `state` next changes by itself: the end of a reconnect's, or a Try Now's, trying.
+    static func changes(_ state: MacConnection.State, tried: Date?, now: Date) -> Date? {
+        let start: Date? = switch state {
+        case .reconnecting(let since): max(since, tried ?? since)
+        case .offline(let reason) where reason.action == .tryAgain: tried
+        default: nil
+        }
+        return start.map { $0.addingTimeInterval(tryingFor) }.flatMap { $0 > now ? $0 : nil }
+    }
+}
+
+/// A connection's symbol: the turning arrows while it's on its way back, else the reason's own, still. Two views rather
+/// than one whose symbol changes, so the turn belongs to the arrows alone and stops the moment they go; a change swaps one
+/// for the other rather than fading them over each other.
+struct ConnectionGlyph: View {
+    let symbol: String
+    let trying: Bool
+    var tint = ConnectionNotice.Tint.quiet
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        if trying {
+            Image(systemName: ConnectionNotice.tryingSymbol)
+                .foregroundStyle(.secondary)
+                .symbolEffect(.rotate.wholeSymbol, options: .repeat(.continuous), isActive: !reduceMotion)
+                .transition(.identity)
+        } else {
+            Image(systemName: symbol)
+                .foregroundStyle(tint.color)
+                .id(symbol)
+                .transition(.identity)
+        }
+    }
+}
+
+/// When Try Now was last pressed for each computer, so every view of it shows it trying.
+@Observable
+final class ConnectionTries {
+    nonisolated deinit {}
+
+    static let shared = ConnectionTries()
+
+    private(set) var at: [String: Date] = [:]
+
+    func tried(_ macID: String, now: Date = .now) { at[macID] = now }
+}
+
+/// Keeps `now` current for a computer's connection words, which change by themselves when trying ends.
+struct ConnectionClock: ViewModifier {
+    let state: MacConnection.State
+    let tried: Date?
+    @Binding var now: Date
+
+    private struct Key: Equatable {
+        let state: MacConnection.State
+        let tried: Date?
+    }
+
+    func body(content: Content) -> some View {
+        content.task(id: Key(state: state, tried: tried)) {
+            now = .now
+            guard let next = ConnectionNotice.changes(state, tried: tried, now: now) else { return }
+            try? await Task.sleep(for: .seconds(next.timeIntervalSince(now)))
+            if !Task.isCancelled { now = .now }
         }
     }
 }
@@ -127,22 +256,69 @@ extension MacConnection.Offline {
     /// A Mac that sleeps or can't be reached may answer now; the engine's own retries slow down the longer it's gone.
     var offersTryAgain: Bool { self == .macUnreachable || self == .macAsleep }
 
-    /// The capsule's words on the computer's own card, under its name, so "this Mac" stands for it; and what helps when
-    /// no button can. A phone with no network says so once over the cards instead (`ConnectionNotice.phoneOffline`).
-    func card(host: HostOS) -> (title: String, hint: String?) {
-        switch self {
-        case .macAsleep: ("Asleep", nil)
-        case .macUnreachable: ("Out of reach", "It may be asleep or Side A is closed")
-        case .notResponding: ("Side A isn't responding", "Quit and reopen it on this \(host.noun)")
-        case .tailscaleOff: ("\(ConnectionNotice.tailscaleOff) on this \(ThisDevice.kind)", nil)
-        case .noNetwork: (ConnectionNotice.phoneOffline, nil)
-        case .relayRefused: ("Doesn't know this \(ThisDevice.kind)", nil)
-        case .revoked: ("Removed this \(ThisDevice.kind)", nil)
-        case .keyChanged: ("Has a new security key", nil)
-        case .incompatible(let installed?): ("Update Side A on this \(host.noun)", "Side A \(installed) is too old")
-        case .incompatible(nil): ("Update Side A on this \(host.noun)", nil)
-        case .appOutdated: ("Update Side A Remote", nil)
+    /// The one title for a reason, wherever it shows. `mac` is the computer's name, or "this Mac" under its name on its
+    /// own card and page.
+    func title(mac: String) -> String {
+        let title = switch self {
+        case .macAsleep: "\(mac) is asleep"
+        case .macUnreachable: "Can't reach \(mac)"
+        case .notResponding: "Side A isn't responding"
+        // Both are this phone's to fix, so they say so rather than reading as the Mac's trouble.
+        case .tailscaleOff: ConnectionNotice.tailscaleOff
+        case .noNetwork: ConnectionNotice.phoneOffline
+        // The relay only turns away a phone the Mac no longer knows: the same fix as a removed one.
+        case .relayRefused: "\(mac) doesn't know this \(ThisDevice.kind)"
+        case .revoked: "Removed from \(mac)"
+        case .keyChanged: "\(mac) has a new security key"
+        case .incompatible: "Update Side A on \(mac)"
+        case .appOutdated: "Update Side A Remote"
         }
+        // "This Mac is asleep" on its card; a name keeps its own case.
+        return title.hasPrefix("this ") ? "T" + title.dropFirst() : title
+    }
+
+    /// The title in a word or two, without the computer's name, for where no more fits.
+    var brief: String? {
+        switch self {
+        case .macAsleep: "Asleep"
+        case .macUnreachable: "Can't reach"
+        case .revoked: "Removed"
+        case .relayRefused: "Not recognized"
+        case .keyChanged: "New security key"
+        case .incompatible: "Update Side A"
+        case .tailscaleOff, .noNetwork, .notResponding, .appOutdated: nil
+        }
+    }
+
+    /// What helps when no button can, under the title.
+    func hint(mac: String) -> String? {
+        switch self {
+        case .macUnreachable: "It may be asleep or Side A is closed"
+        // The phone keeps trying by itself; what helps is on the Mac.
+        case .notResponding: "Quit and reopen it on \(mac)"
+        case .tailscaleOff: ConnectionNotice.onThisPhone
+        default: nil
+        }
+    }
+
+    /// The one fix for a reason, wherever it's offered.
+    var action: ConnectionNotice.Action? {
+        switch self {
+        case .macAsleep, .macUnreachable: .tryAgain
+        case .notResponding, .noNetwork: nil
+        case .tailscaleOff: .openTailscale
+        case .relayRefused, .revoked, .keyChanged: .pairAgain
+        case .incompatible: .checkAgain
+        case .appOutdated: .updateApp
+        }
+    }
+
+    /// Its title and hint on the computer's own card, under its name, where "this Mac" stands for it. A phone with no
+    /// network says so once over the cards instead (`ConnectionNotice.phoneOffline`).
+    func card(host: HostOS) -> (title: String, hint: String?) {
+        let noun = "this \(host.noun)"
+        if case .incompatible(let installed?) = self { return (title(mac: noun), "Side A \(installed) is too old") }
+        return (title(mac: noun), hint(mac: noun))
     }
 
     /// Out of reach for a reason that passes by itself or on this phone, rather than one only pairing, updating or

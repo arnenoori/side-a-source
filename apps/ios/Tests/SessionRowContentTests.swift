@@ -213,7 +213,7 @@ final class SessionRowContentTests: XCTestCase {
         XCTAssertNil(ConnectionNotice(.live, mac: "Mac"))
         XCTAssertNil(ConnectionNotice(.connecting, mac: "Mac"), "a first try says nothing yet")
         XCTAssertEqual(ConnectionNotice(.reconnecting(since: .now), mac: "Mac")?.title, "Reconnecting…")
-        XCTAssertEqual(ConnectionNotice(.reconnecting(since: .now), mac: "Mac")?.action, .tryAgain)
+        XCTAssertNil(ConnectionNotice(.reconnecting(since: .now), mac: "Mac")?.action, "nothing to press while it tries")
         let stuck = ConnectionNotice(.offline(.notResponding), mac: "Mac")
         XCTAssertEqual(stuck?.title, "Side A isn't responding")
         XCTAssertEqual(stuck?.detail, .hint("Quit and reopen it on Mac"), "the fix is on the Mac")

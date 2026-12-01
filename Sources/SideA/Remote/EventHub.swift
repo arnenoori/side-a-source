@@ -25,6 +25,8 @@ final class EventHub: @unchecked Sendable {
     var presenceChanged: (@Sendable (String) -> Void)?
     var subscribed: (@Sendable (_ client: UInt64, _ sessions: [SessionKey: Cursor?]) -> Void)?
     var greeted: (@Sendable (_ device: String, _ capabilities: Set<Capability>) -> Void)?
+    /// How long a socket may stay without a `hello` (`helloTime`; a test's shorter).
+    var helloWait = EventHub.helloTime
 
     private final class Client {
         let peer: WebSocketPeer
@@ -65,8 +67,9 @@ final class EventHub: @unchecked Sendable {
             self?.clients[peer.id] = nil
             self?.reportSockets()
         }
-        queue.asyncAfter(deadline: .now() + Self.helloTime) { [weak self, weak peer] in
-            guard let self, let peer, let client = self.clients[peer.id], !client.ready else { return }
+        // Its hello, not the welcome: that waits on the main actor, which a busy Mac can hold up past the deadline.
+        queue.asyncAfter(deadline: .now() + helloWait) { [weak self, weak peer] in
+            guard let self, let peer, let client = self.clients[peer.id], !client.greeted else { return }
             peer.close(4400, "no hello")
         }
         reportSockets()

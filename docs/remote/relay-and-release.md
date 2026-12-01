@@ -174,8 +174,22 @@ push-to-start token, `attributes-type: "MacActivityAttributes"`, `attributes: {m
 by the relay from the install id, protocol's formula) and the generic alert iOS requires on a
 start (`ACTIVITY_START_TITLE`, `ACTIVITY_START_BODY` loc-keys). `contentState` is validated
 against protocol's fixed schema (counts, `topRequest` as an opaque id, `soonestReset` as a number
-of seconds since 2001, ActivityKit's default `Date` decoding, `tightestPercent` 0 to 100) and
-anything else is rejected.
+of seconds since 2001, ActivityKit's default `Date` decoding, `tightestPercent` 0 to 100, and the
+focus: `focus` exactly 16 base64url characters, a shape check that refuses a UUID session id
+(the tag is what keeps ids off the wire), `focusPhase` `working` or `done`, `focusSince` whole
+seconds from 0 to 2^32) and anything else is rejected. `alert: "done"`, on an `update` only, adds
+the alert a finished turn lights the phone with, in fixed words (`ACTIVITY_DONE_TITLE`,
+`ACTIVITY_DONE_BODY`), and only when the update goes at priority 10: past the budget it goes at 5
+without it. The alert names `sound: "Silence.caf"`, a silent file the app ships: Apple's ActivityKit
+push examples put `sound` inside `alert` and `AlertConfiguration.AlertSound` documents only
+`default` and a named file, with nothing saying what an alert without one plays.
+
+**Features.** Every answer carries `sidea-features: activity.focus` (space-separated words): what
+this relay takes beyond what every shipped Mac sends. A Mac sends the focus and `alert` only once a
+relay has said so this run (it asks `GET /v1/installs/self` before its first Live Activity send, and
+a calm card for a phone that draws the focus waits for the answer; every other card goes at once), so
+a Mac newer than the deployed relay keeps sending what that relay takes. A new value in an open field the relay checks, such as a new `focusPhase`, needs a new
+word here.
 
 `kind: "dismiss"` takes `{collapseId}` and sends a passive, silent alert with that collapse id and
 the `ANSWERED` category: "Answered on Mac" replaces the request on the Lock Screen.
@@ -469,7 +483,38 @@ A Live Activity push goes straight to ActivityKit. No service extension runs, so
 The words ("Bash in side-a needs you", Allow and Deny on the right request) come from the regular
 encrypted alert for the same request: the Notification Service Extension writes the decrypted
 request, keyed by its id, to the App Group store, and the widget's view looks `topRequest` up
-there. If it isn't there (alert not delivered yet, phone just rebooted), the activity says
+there.
+
+**The session that matters most** (protocol, Live Activity content state, "Focus"): with nothing
+waiting, the activity names one session, its title and step with a timer while it works, or "Done ·
+<title>" with Reply when its turn finished. Its words never ride an activity push, which nothing
+decrypts. The content state carries `focus`, a tag only this phone can match to a session (an HMAC
+of the session id under a key derived from its push key), with the turn's phase and start; the view
+looks the tag up in the App Group's `Library/Caches/activity-focus/<mac>/`, one file per writer so
+neither overwrites the other's:
+
+- `<tag>.json`, by the app, for every session it lists, each time its state changes while it is
+  connected (title; step and when it saw it, for a working session), and
+- `<tag>.done.json`, by the Service Extension, for each `FINISHED` notification it opens (title and
+  summary). The app removes it when a connected Mac says that session went working after the
+  finish it describes.
+
+The app keeps a Mac's folder only while that Mac's Live Activity is on (and Live Activities are
+allowed in Settings), and removes it otherwise; the Service Extension writes into no folder it
+doesn't find. Files unwritten for a day are removed, by the app and by the Service Extension when it
+writes, the folder is out of backups, and every file is
+protected until first unlock. `--demo` and the debug gallery use `activity-focus-demo` beside it.
+
+So the title is there for any session the app has seen, or whose turn's notification arrived; the
+summary when that notification came within 2 seconds of the finish; and the step only as new as the app's last look, shown only
+when it was seen during this turn and within the last 2 minutes, which in practice is just after
+you leave the app. Otherwise the activity shows the title and the timer, or the counts ("2 working",
+"Done") when it has no words at all, and Reply opens the app. An encrypted step in the content
+state would have kept it current only on updates the counts already cause, and needed the push key
+inside the widget's render, which ActivityKit doesn't promise; a push per step would break the
+budget below. When the app writes words for the focus of a running activity, it redraws that
+activity with the content it has (at most every 10 seconds for a step), so leaving the app shows
+them at once. If it isn't there (alert not delivered yet, phone just rebooted), the activity says
 "1 needs you" and its buttons open the app. Allow appears only when the cached request's gate is
 `lockScreen` (ios-app 5.4). Decrypting inside the widget's view body would also work technically,
 but nothing in ActivityKit promises the view code runs with keychain access at render time; the
@@ -485,8 +530,17 @@ App Group lookup degrades better.
   `NotificationPrefs.liveActivity` off the phone ends any activity it has at once.
 - **Update whenever any displayed field changes**, not only counts: `working`, `waiting`,
   `topRequest` (request A replaced by request B with one still waiting is an update),
-  `soonestReset` and `tightestPercent`. Priority 10 when something starts waiting (within the
-  relay's 1 per 10 s and 60 per hour), else priority 5.
+  `soonestReset` and `tightestPercent`, and for a phone that draws it, the focus. Priority 10 when
+  something starts waiting (within the relay's 1 per 10 s and 60 per hour), else priority 5. The
+  focus keeps the budget: a step never sends an update, a working focus changes only when its
+  session stops working (which changes the counts anyway), and a finished turn's focus comes with
+  the count change its finishing causes. The one update of its own is the hand-back from a finished
+  turn to a working session after 2 minutes, at most one per finished turn, and it waits for the
+  next change that happens anyway. A phone without `activity.focus` is compared on the counts alone.
+- **Done alert.** One signal per finished turn. A phone just sent its `FINISHED` notification gets
+  the done update quietly, queued behind that notification; one that draws the focus with Finished
+  notifications off gets it at priority 10 with `alert: "done"`, which lights the phone silently,
+  within the same 60 an hour. A queued update that a newer one overtook is dropped.
 - **Expiry.** iOS ends an activity's updates after 8 hours (it can stay on the Lock Screen up to
   12). The Mac tracks each activity's start; at 7 h 45 m, if the Mac is still busy, it ends the old
   one (`end` with an immediate `dismissal-date`) and push-to-starts a replacement, so a Mac that
@@ -525,7 +579,7 @@ App Group lookup degrades better.
 | When and how often each install pushes, to how many phones | The Mac's name |
 | Category of each push, its collapse id (a request or turn id, or for health and limit pushes a session or account id), its size | The pairing key |
 | Tunnel metadata: device ids and secret hashes, when and how much crosses, which pushes and sockets go together | Tunnel plaintext: it is the phone's TLS to the Mac |
-| Live Activity counts, reset time, tightest percentage | |
+| Live Activity counts, reset time, tightest percentage; for the session in focus, a tag only the phone can match to it (the same for that session on every update, so updates can be linked to each other), whether it works or finished, and since when | |
 
 Apple sees the same as the relay minus the install key, plus what it always sees as the delivery
 network.
@@ -559,8 +613,9 @@ Site), with the existing website text kept above it.
 > whether it's a development or App Store build. It doesn't store your IP address or the
 > contents or history of notifications. To stop abuse, the relay keeps a keyed hash of the
 > connecting IP address for up to 24 hours; it is never logged or linked to an install. Live Activity updates carry only counts (sessions
-> working and waiting), the time of the next limit reset and its percentage, unencrypted, because
-> iOS displays them without running app code first.
+> working and waiting), the time of the next limit reset and its percentage, and for one session a
+> random-looking tag that only your phone can match to it, with the time its turn started or ended,
+> unencrypted, because iOS displays them without running app code first.
 >
 > **Retention.** Unpairing on either device deletes that phone's record at once. Records for
 > phones that stop receiving notifications are deleted automatically, and backups of deleted
@@ -636,7 +691,9 @@ themselves a rejection under 2.3.1).
   recorded session (predictive echo included).
 - Notifications in the demo are local notifications with the real categories, so Allow and Deny
   from the Lock Screen work. The Live Activity is started locally (`Activity.request`), no push.
-- A glass pill at the top says "Demo · nothing is connected" and Exit demo. Nothing in the demo
+  Only App Review's link asks for notifications and starts them: the welcome screen's Look Around
+  asks for nothing, so the prompt after a real pairing still can.
+- A Leave Demo button heads the demo's sessions list (Settings has it too). Nothing in the demo
   touches the network.
 - The same scripted data drives the App Store screenshots and the site's mock, and the iOS UI
   tests run against it, so it can't rot.

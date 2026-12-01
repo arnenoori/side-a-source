@@ -160,20 +160,21 @@ final class Island {
 
     var current: Pending? { pending.indices.contains(index) ? pending[index] : pending.first }
     /// With the notch off, requests and finished sessions are still held for Remote, just never shown here.
-    var visible: Bool { Self.on && (!pending.isEmpty || event != nil || !ready.isEmpty) }
+    var visible: Bool { isOn() && (!pending.isEmpty || event != nil || !ready.isEmpty) }
     /// The notch. Remote keeps the hooks and the Stop waiters without it.
     static var on: Bool { UserDefaults.standard.bool(forKey: onKey) }
     var keepsWaiters: Bool { Self.on && Self.setting(Self.finishedKey) || store?.remote.active == true }
 
     @ObservationIgnored weak var store: AccountStore?
     @ObservationIgnored private var server: IslandServer?
-    @ObservationIgnored private let hotKeys = HotKeys()
+    @ObservationIgnored var hotKeys: any HotKeyRegistrar = HotKeys()
     @ObservationIgnored private(set) var timers = IslandTimers()
     @ObservationIgnored private var timerTask: Task<Void, Never>?
     @ObservationIgnored private(set) var hovering = false
     @ObservationIgnored private lazy var panel = IslandPanel(island: self)
     @ObservationIgnored private var keys: KeySet = .none
-    private enum KeySet { case none, ready, requests }
+    /// The Dynamic Island switch as the panel and the ⌃⌥ keys follow it (Island+Setting.swift); a test's own.
+    @ObservationIgnored var isOn: @MainActor () -> Bool = { Island.on }
 
     init(store: AccountStore) { self.store = store }
 
@@ -356,9 +357,11 @@ final class Island {
         return true
     }
 
-    func always(_ suggestion: IslandSuggestion? = nil) {
-        guard let item = current, item.request.offersAlways,
-              let suggestion = suggestion ?? item.request.suggestions.first else { return }
+    /// `id` is the card the button or menu was on: one answered meanwhile (on the phone, say) matches nothing, not the
+    /// request that took its place, and a rule is only ever one that card offered. ⌃⌥A names none and takes the current.
+    func always(_ suggestion: IslandSuggestion? = nil, _ id: Pending.ID? = nil) {
+        guard let item = id.map({ id in pending.first { $0.id == id } }) ?? current, item.request.offersAlways,
+              let suggestion = suggestion ?? item.request.suggestions.first, item.request.suggestions.contains(suggestion) else { return }
         answer(.always(suggestion), item.id)
     }
 
@@ -823,8 +826,8 @@ final class Island {
         add(Pending(connection: nil, request: request, title: "Fix the flaky login test", account: store?.active?.name, handBackAt: nil))
     }
 
-    private func changed() {
-        let wanted: KeySet = !Self.on ? .none : !pending.isEmpty ? .requests : !ready.isEmpty ? .ready : .none
+    func changed() {
+        let wanted: KeySet = !isOn() ? .none : !pending.isEmpty ? .requests : !ready.isEmpty ? .ready : .none
         if wanted != keys {
             keys = wanted
             switch wanted {

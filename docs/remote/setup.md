@@ -424,16 +424,16 @@ first snapshot. Above it, once, an inset row that leaves when acted on:
 
 **Notifications card** (only while authorization is `.notDetermined`):
 
-> Get requests on your Lock Screen
-> Allow, deny or answer when a session needs you, without opening the app.
-> [rendered sample: "Allow Bash · npm test" with Allow and Deny]
+> Get Requests on Your Lock Screen
+> [rendered sample: "Allow Bash · swift test" with Deny and Allow]
 > [Turn On Notifications]  Not Now
 
 Turn On requests `.alert, .sound, .badge, .timeSensitive`, registers for remote notifications and
 posts `/v1/devices/push`. Not Now hides the card. It comes back once, the first time a request
 arrives while the app is open, as a footer in the approval sheet: "Turn on notifications to get
 this on your Lock Screen." [Turn On]. After that only Settings offers it. Denied later: Settings ›
-Notifications shows "Notifications are off for Side A Remote." [Open Settings].
+Notifications shows [Open Settings], and the Sessions list shows the same card again as "Notifications Are Off",
+the sample greyed, with [Open Settings] and Not Now.
 
 **Live Activity card** (after the notifications card is gone, and only when
 `ActivityAuthorizationInfo().areActivitiesEnabled`):

@@ -20,8 +20,9 @@ struct MacCard: View {
     @State private var confirmsUnpair = false
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .headline) private var tile: CGFloat = MacTile.side
+    @State private var now = Date.now
 
-    private var status: MacCardStatus { MacCardStatus(model) }
+    private var status: MacCardStatus { MacCardStatus(model, now: now) }
 
     private var live: Bool { model.mac.shown == .live }
     /// At the accessibility sizes the tile sits over the words, which take the card's whole width.
@@ -57,6 +58,7 @@ struct MacCard: View {
             if live && expanded { rows }
         }
         .macCard(selected: selected)
+        .modifier(ConnectionClock(state: model.mac.shown, tried: ConnectionTries.shared.at[model.macID], now: $now))
         .sensoryFeedback(.selection, trigger: keepAwakeTaps)
         .confirmationDialog("Unpair \(model.mac.name)?", isPresented: $confirmsUnpair, titleVisibility: .visible) {
             Button("Unpair", role: .destructive) {
@@ -222,7 +224,7 @@ struct MacActivityLine: View {
 }
 
 /// The state under a computer's name: a dot, a spinner or a symbol and a few words, then what helps and when it was
-/// last seen.
+/// last seen. On its way back the capsule's arrows turn here too.
 struct MacStatusLines: View {
     let status: MacCardStatus
     var alignment = HorizontalAlignment.leading
@@ -230,8 +232,8 @@ struct MacStatusLines: View {
     var body: some View {
         VStack(alignment: alignment, spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                if let symbol = status.symbol, status.tone != .waiting {
-                    Image(systemName: symbol).font(.footnote.weight(.semibold)).foregroundStyle(tint)
+                if let symbol = status.symbol, status.trying || status.tone != .waiting {
+                    ConnectionGlyph(symbol: symbol, trying: status.trying, tint: tint).font(.footnote.weight(.semibold))
                 } else if status.tone == .waiting {
                     ProgressView().controlSize(.mini)
                 } else {
@@ -257,11 +259,11 @@ struct MacStatusLines: View {
     /// A state that needs nothing from the person reads quietly.
     private var plain: Bool { [.live, .waiting].contains(status.tone) || status.symbol == nil }
 
-    private var tint: Color {
+    private var tint: ConnectionNotice.Tint {
         switch status.tone {
-        case .broken: .red
-        case .attention: .amberText
-        default: .secondary
+        case .broken: .broken
+        case .attention: .attention
+        default: .quiet
         }
     }
 }

@@ -2,6 +2,10 @@
 // here, so nothing in the relay may stop answering them. Sources/SideA/Remote/RelayClient.swift, TunnelClient.swift,
 // apps/ios/SideARemote/Live/PushRegistrar.swift, apps/ios/Linked/Revocations.swift and RelayBridge.swift send these.
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import doneFocus from '../../Packages/SideAProtocol/Sources/SideAProtocolFixtures/Fixtures/v1/ActivityContentState.done-focus.json';
+import quiet from '../../Packages/SideAProtocol/Sources/SideAProtocolFixtures/Fixtures/v1/ActivityContentState.quiet.json';
+import waiting from '../../Packages/SideAProtocol/Sources/SideAProtocolFixtures/Fixtures/v1/ActivityContentState.waiting.json';
+import workingFocus from '../../Packages/SideAProtocol/Sources/SideAProtocolFixtures/Fixtures/v1/ActivityContentState.working-focus.json';
 import { b64url, sha256 } from '../src/bytes';
 import { FRAME, frame, parseFrame } from '../src/tunnel';
 import { BASE, FakeApns, call, hexToken, newMac, newPhone, phoneCall, signed } from './helpers';
@@ -79,6 +83,22 @@ describe('a Mac on 0.5.43 and a phone on Build 11', () => {
     // Revocations.relayForget treats 2xx, 401 and 404 as done.
     expect((await phoneCall(phone, 'DELETE', '/v1/device')).status).toBe(204);
     expect((await phoneCall(phone, 'DELETE', '/v1/device')).status).toBe(401);
+  });
+
+  it('take every Live Activity content state the protocol fixtures pin, with and without the focus', async () => {
+    const apns = new FakeApns();
+    const mac = await newMac();
+    await registerMac(mac, '203.0.113.43');
+    const phone = newPhone(mac);
+    await macPutsDevice(mac, phone);
+    await phoneCall(phone, 'POST', '/v1/device/verify', { challenge: apns.last(phone.apnsToken)?.body.verify.challenge });
+    for (const contentState of [quiet, waiting, workingFocus, doneFocus]) {
+      const start = await call(await signed(mac, 'POST', '/v1/send', {
+        devices: [phone.deviceId], kind: 'liveactivity', event: 'start', contentState, priority: 5,
+      }));
+      expect(start.status).toBe(200);
+      expect(apns.last(phone.pushToStartToken)?.body.aps['content-state']).toEqual(contentState);
+    }
   });
 
   it('keep a re-registering Mac working after its network has spent the day\'s new installs', async () => {

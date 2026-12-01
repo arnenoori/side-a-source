@@ -3,6 +3,7 @@ import Network
 import Security
 @testable import SideA
 import SideACore
+import Testing
 import zlib
 
 /// A keychain file that lives for one test or one harness run, so nothing touches the login keychain. It never locks
@@ -257,4 +258,12 @@ func freePort() -> UInt16 {
         $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, length) == 0 && getsockname(fd, $0, &length) == 0 }
     }
     return bound ? UInt16(bigEndian: addr.sin_port) : UInt16.random(in: 50_000...59_000)
+}
+
+/// Serves on port 0, which the kernel binds as it picks it: nothing can take the port between picking and listening, as
+/// it can after `freePort()`. Returns the port once the listener is up, and fails the test with its state if it isn't.
+func listening(_ server: RemoteServer, at address: String = "127.0.0.1") async throws -> UInt16 {
+    server.serve(addresses: [address], port: 0)
+    try #require(await eventually { server.listenerStates[address] == .ready }, "the listener isn't up: \(server.listenerStates)")
+    return server.queue.sync { server.port }
 }

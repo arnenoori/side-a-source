@@ -95,6 +95,9 @@ import SideAProtocol
         var rounds = 0
         var closedBySession = false
         var endAt: Date?
+        /// Ticks in a row that couldn't find the session, and that couldn't find it to read its mode under the grant. One
+        /// can be a registry file caught mid-write, so only the second in a row ends anything.
+        var missed = 0, unfound = 0
         /// Reflected audio frames dropped unread; counted, never kept.
         var audio = 0
         var ticks = 0
@@ -271,8 +274,12 @@ import SideAProtocol
         switch call.proposals.acknowledge(proposalID, ack.outcome, key: ack.item?.key, reason: ack.reason) {
         case .failure: return .failure(.proposalGone)
         case .success(let proposal):
+            guard before?.id == proposalID else { return .success(call.update) }
+            // The reply route's own answer is the truer word: queued replies wait for the turn's end. It can come after the
+            // route's record already had the proposal sent.
+            let queued = ack.outcome == .sent ? call.proposals.delivered(ack.item?.delivery) : nil
             // The same answer again changes nothing; the first one, or the truth arriving late, settles it.
-            guard before?.id == proposalID, before != proposal else { return .success(call.update) }
+            guard before != proposal || queued != nil else { return .success(call.update) }
             if proposal.state == .proposed {
                 // `confirm_required`: still the user's to send, with Face ID on the phone.
                 log("call \(call.id.suffix(6)) proposal \(proposal.id.suffix(6)) waits for Face ID")
@@ -280,9 +287,7 @@ import SideAProtocol
                 say(call, [.commentary(proposal.started.spoken)])
                 return .success(call.update)
             }
-            // The reply route's own answer is the truer word: queued replies wait for the turn's end.
-            let delivered = ack.outcome == .sent ? call.proposals.delivered(ack.item?.delivery) : nil
-            settled(call, delivered ?? proposal)
+            settled(call, queued ?? proposal)
             return .success(call.update)
         }
     }
@@ -331,13 +336,21 @@ import SideAProtocol
         closing.append(call)
         // session.close cancels what's queued, so nothing goes after it; what's already in flight still drains.
         call.outbox = (last.map { [LiveCommand.commentary($0)] } ?? []) + [.close]
-        if call.socket != nil { pump(call) } else { let transport = transport; Task { await transport.hangup(call.live, key: call.key) } }
-        call.tasks.append(Task { [weak self, wait = timing.closing] in
+        if call.socket != nil { pump(call) } else { hangUp(call) }
+        call.tasks.append(Task { [weak self, wait = timing.closing, sent = call.socket != nil] in
             try? await Task.sleep(for: .seconds(wait))
             guard let self, self.closing.contains(where: { $0 === call }) else { return }
             self.log("call \(call.id.suffix(6)) closed without OpenAI confirming it")
+            // A half-open socket takes session.close and says nothing: the documented hang-up, so the call doesn't run on.
+            if sent { self.hangUp(call) }
             self.finish(call)
         })
+    }
+
+    /// OpenAI's REST hang-up, best effort: for a call with no socket to say session.close on, or one that never confirmed it.
+    private func hangUp(_ call: Call) {
+        let transport = transport
+        Task { await transport.hangup(call.live, key: call.key) }
     }
 
     private func finish(_ call: Call) {
@@ -407,7 +420,11 @@ import SideAProtocol
         guard call.socket === socket else { return }
         call.socket = nil
         call.pingSent = nil
-        guard call.state == .live else { return finish(call) }
+        guard call.state == .live else {
+            // Gone before OpenAI said the call closed: whether session.close reached it is unknown.
+            if closing.contains(where: { $0 === call }) { hangUp(call) }
+            return finish(call)
+        }
         call.droppedAt = Date()
         log("call \(call.id.suffix(6)) lost its control socket; attaching again")
         reattach(call)

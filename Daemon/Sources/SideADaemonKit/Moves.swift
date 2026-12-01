@@ -257,6 +257,8 @@ actor DaemonMoves {
             var entry = MoveJournal.Entry(id: id, role: .source, session: plan.conversation, agent: agent.rawValue, peer: peer.id, peerName: peer.name,
                                           step: .prepared, at: now(), folder: plan.cwd, name: plan.name)
             entry.ended = plan.ended
+            // As comeBack starts it, so a move undone after a restart (`restore`) starts it the same way.
+            entry.restart = MoveJournal.Restart(pin: plan.slot, model: row.model, effort: row.effort, permissionMode: row.mode)
             try record {
                 $0.begin(entry)
                 $0.describe(id, title: plan.offer.title, project: plan.offer.project)
@@ -479,13 +481,16 @@ actor DaemonMoves {
     /// left starts only when the person asks for it here (`ranHere`), as it ran on arrival.
     func restore(_ entry: MoveJournal.Entry, recorded: Bool = false, ranHere: Bool = false) async {
         let arrived = entry.ended.flatMap { incoming[$0] }
-        let account = entry.login ?? arrived?.account.flatMap { $0.isEmpty || $0 == DaemonLogins.codex ? nil : $0 }
+        // How it ran here, written down as the move began; an older entry has none, and starts as it arrived, if it did.
+        let ran = entry.restart
+        let account = entry.login ?? (ran?.pin ?? arrived?.account).flatMap { $0.isEmpty || $0 == DaemonLogins.codex ? nil : $0 }
         kept(entry.id)
         if !recorded { note { $0.returned(entry.id, at: now()) } }
         if let folder = entry.folder { _ = try? await ask(["action": "release", "folder": folder, "move": entry.id]) }
         guard entry.ended == nil || ranHere, let cwd = entry.folder, let agent = Hosting.Agent(rawValue: entry.agent),
               !(await engine.live()).contains(where: { $0.id == entry.session }) else { return }
-        var start = Self.launch(agent, cwd: cwd, conversation: entry.session, model: arrived?.offer.model, effort: arrived?.offer.effort, mode: arrived?.mode)
+        var start = Self.launch(agent, cwd: cwd, conversation: entry.session, model: ran?.model ?? arrived?.offer.model,
+                                effort: ran?.effort ?? arrived?.offer.effort, mode: ran?.permissionMode ?? arrived?.mode)
         start.environment = logins.seat(account)
         start.account = account
         do { _ = try await engine.tmux.start(start) } catch { DaemonLog.line("move \(entry.id): the session couldn't be started here again: \(error)") }

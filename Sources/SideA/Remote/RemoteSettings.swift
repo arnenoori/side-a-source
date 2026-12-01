@@ -10,21 +10,10 @@ struct RemoteSettings: View {
     @AppStorage(RemoteController.anywhereKey) private var anywhere = true
     @AppStorage(Island.onKey) private var islandOn = false
     @State private var keyFocus = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var remote: RemoteController { store.remote }
 
     var body: some View {
-        ScrollViewReader { scroll in form(scroll) }
-    }
-
-    /// Calls' Add OpenAI Key: Dictation's key field, in view and with the cursor in it.
-    private func addKey(_ scroll: ScrollViewProxy) {
-        withAnimation(reduceMotion ? nil : .default) { scroll.scrollTo(TranscriptionSection.keyRow, anchor: .center) }
-        keyFocus = true
-    }
-
-    private func form(_ scroll: ScrollViewProxy) -> some View {
         Form {
             Section {
                 Toggle(isOn: Binding(get: { remote.on }, set: { remote.setEnabled($0) })) {
@@ -39,7 +28,7 @@ struct RemoteSettings: View {
                 onPhone
                 ScreenShareSection(share: remote.screen)
                 TranscriptionSection(transcription: remote.transcription, keyFocus: $keyFocus)
-                CallsSection(calls: remote.calls, transcription: remote.transcription) { addKey(scroll) }
+                CallsSection(calls: remote.calls, transcription: remote.transcription)
                 connection
                 tools
             }

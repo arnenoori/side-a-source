@@ -29,6 +29,19 @@ public struct WidgetSnapshot: Codable, Hashable, Sendable {
     /// A row in the Sessions widget: needs-you rows first, then working.
     public struct Session: Codable, Hashable, Sendable, Identifiable {
         public enum Phase: String, Codable, Sendable { case needsYou, working }
+        /// What a session that needs you waits for, as its row's glyph in the app says.
+        public enum Ask: String, Codable, Sendable {
+            case approval, question, attention
+
+            /// The glyph inside the amber disc, as the app's list draws it.
+            public var symbol: String {
+                switch self {
+                case .approval: "hand.raised"
+                case .question: "questionmark"
+                case .attention: "exclamationmark"
+                }
+            }
+        }
         public var id: String
         public var title: String
         public var project: String
@@ -37,8 +50,11 @@ public struct WidgetSnapshot: Codable, Hashable, Sendable {
         public var codex: Bool
         /// The Mac it's on, with several paired; nil means the snapshot's.
         public var mac: String?
-        public init(id: String, title: String, project: String, phase: Phase, line: String?, codex: Bool, mac: String? = nil) {
+        /// Nil on a working row, and in a snapshot an older app wrote.
+        public var ask: Ask?
+        public init(id: String, title: String, project: String, phase: Phase, line: String?, codex: Bool, mac: String? = nil, ask: Ask? = nil) {
             self.id = id; self.title = title; self.project = project; self.phase = phase; self.line = line; self.codex = codex; self.mac = mac
+            self.ask = ask
         }
     }
 
@@ -103,7 +119,8 @@ public struct WidgetSnapshot: Codable, Hashable, Sendable {
                      headline: "Allow Bash", detail: "swift test --filter SyncEngineTests", destructive: false),
         tightest: Limit(account: "Work", window: "5h", percent: 82, resetsAt: Date(timeIntervalSinceNow: 2 * 3600 + 840)),
         sessions: [
-            Session(id: "a", title: "Fix the flaky sync test", project: "side-a", phase: .needsYou, line: "Allow Bash · swift test", codex: false),
+            Session(id: "a", title: "Fix the flaky sync test", project: "side-a", phase: .needsYou, line: "Allow Bash · swift test", codex: false,
+                    ask: .approval),
             Session(id: "b", title: "Add LAN mode", project: "side-a", phase: .working, line: "Running swift build", codex: true),
             Session(id: "c", title: "Ship 0.5.37", project: "side-a", phase: .working, line: "Editing Island.swift", codex: false),
             Session(id: "d", title: "Move storefront to Postgres 17", project: "storefront", phase: .working, line: "Reading schema.sql", codex: false),

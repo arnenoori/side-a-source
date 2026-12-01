@@ -140,16 +140,20 @@ public extension AccountUsage {
     }
 
     /// The account as Fable sees it. Fable may use half of the weekly limit, so its room is the
-    /// smaller of what is left of the Fable cap and twice what is left of the weekly limit.
+    /// smaller of what is left of the Fable cap and twice what is left of the weekly limit, and it comes back when
+    /// the one of the two that leaves less resets. A window past its reset has nothing used.
     /// Nil for a plan without a Fable cap, where Fable is billed as extra usage.
-    var forFable: AccountUsage? {
-        let fable = windows.first { $0.id == "model:fable" }
+    func forFable(now: Double) -> AccountUsage? {
+        let cap = windows.first { $0.id == "model:fable" }
         // A Max plan whose usage lists no Fable cap yet has its whole Fable share left.
-        guard fable != nil || (capacity ?? 1) >= 5 else { return nil }
-        let room = min(100 - (fable?.percent ?? 0), 2 * (100 - (weekly?.percent ?? 0)))
+        guard cap != nil || (capacity ?? 1) >= 5 else { return nil }
+        let fable = Planner.live(cap, now), week = Planner.live(weekly, now)
+        let fableRoom = 100 - (fable?.percent ?? 0), weekRoom = 2 * (100 - (week?.percent ?? 0))
+        let binding = weekRoom < fableRoom ? week : fable
         var copy = self
         copy.windows = windows.filter { $0.id != "seven_day" }
-            + [UsageWindow(id: "seven_day", label: "Weekly Fable", percent: max(100 - room, 0), resetsAt: fable?.resetsAt ?? weekly?.resetsAt)]
+            + [UsageWindow(id: "seven_day", label: "Weekly Fable", percent: max(100 - min(fableRoom, weekRoom), 0),
+                           resetsAt: binding?.resetsAt ?? fable?.resetsAt ?? week?.resetsAt)]
         copy.capacity = (capacity ?? 1) / 2
         return copy
     }
@@ -442,7 +446,7 @@ public enum Planner {
                                   usage: [String: AccountUsage], health: [String: LoginHealth] = [:], excluded: Set<String>, full: Double, now: Double) -> (slot: String, account: String)? {
         guard needsFable(models[slot]) == true, let id = slots[slot], let mine = accounts.first(where: { $0.id == id }),
               best([mine], usage: usage, health: health, active: nil, full: full, now: now) == id else { return nil }
-        let fable = usage.compactMapValues(\.forFable)
+        let fable = usage.compactMapValues { $0.forFable(now: now) }
         let partners = slots.filter { other, account in
             other != slot && account != id && !excluded.contains(account) && needsFable(models[other]) == false
                 && slots.values.filter { $0 == account }.count == 1

@@ -31,6 +31,13 @@ enum NotificationAnswer {
     static let demoMac = PushOpener.demoMac
 
     static func send(_ answer: RemoteAnswer, to request: RequestID, macID: String, typed: (text: String, session: SessionKey)? = nil) async -> Result {
+        let result = await deliver(answer, to: request, macID: macID, typed: typed)
+        // Answered from here: off the app icon's count, whatever the app last saw.
+        if result.settles { AppBadge.cleared([request]) }
+        return result
+    }
+
+    private static func deliver(_ answer: RemoteAnswer, to request: RequestID, macID: String, typed: (text: String, session: SessionKey)?) async -> Result {
         // Signed with the unlock key, which works only while the phone is unlocked: a Lock Screen allow goes unsigned,
         // and the Mac takes it only if the request's gate is the Lock Screen.
         var confirm: String?
@@ -160,17 +167,6 @@ enum NotificationAnswer {
     }
 }
 
-extension PushPayload {
-    /// The decrypted payload, which the Service Extension puts in the notification's `userInfo`
-    /// under `p`. The demo's pushes carry it there in the clear.
-    init?(userInfo: [AnyHashable: Any]) {
-        guard let object = userInfo["p"], JSONSerialization.isValidJSONObject(object),
-              let data = try? JSONSerialization.data(withJSONObject: object),
-              let payload = try? JSONDecoder.reader().decode(PushPayload.self, from: data) else { return nil }
-        self = payload
-    }
-}
-
 enum NotificationCategories {
     enum Action {
         static let allow = "ALLOW"
@@ -190,7 +186,18 @@ enum NotificationCategories {
     }
 
     static func register(_ center: UNUserNotificationCenter = .current()) {
+        let categories: [PushCategory] = [.requestSafe, .request, .requestDestructive, .question, .questionOpen, .plan, .finished,
+                                          .finishedFaceID, .limit, .health, .rotation, .macQuiet, .test, .answered, .open]
+        center.setNotificationCategories(Set(categories.map { id in
+            UNNotificationCategory(identifier: id.rawValue, actions: actions(id), intentIdentifiers: [], options: [])
+        }))
+    }
+
+    /// A category's buttons, top to bottom. A request's go as the app's do, Deny before Allow; one that only the app
+    /// can allow says so on its way there.
+    static func actions(_ id: PushCategory) -> [UNNotificationAction] {
         let open = UNNotificationAction(identifier: Action.open, title: "Open", options: [.foreground])
+        let review = UNNotificationAction(identifier: Action.open, title: "Review in Side A", options: [.foreground])
         let deny = UNNotificationAction(identifier: Action.deny, title: "Deny", options: [.destructive])
         let allow = UNNotificationAction(identifier: Action.allow, title: "Allow", options: [.authenticationRequired])
         let allowSafe = UNNotificationAction(identifier: Action.allow, title: "Allow", options: [])
@@ -203,26 +210,17 @@ enum NotificationCategories {
                                                        textInputButtonTitle: "Next", textInputPlaceholder: "Follow up, then confirm in the app…")
         let answer = UNTextInputNotificationAction(identifier: Action.answer, title: "Answer", options: [.authenticationRequired],
                                                    textInputButtonTitle: "Send", textInputPlaceholder: "Your answer")
-        func category(_ id: PushCategory, _ actions: [UNNotificationAction]) -> UNNotificationCategory {
-            UNNotificationCategory(identifier: id.rawValue, actions: actions, intentIdentifiers: [], options: [])
+        return switch id {
+        case .requestSafe: [deny, allowSafe, open]
+        case .request: [deny, allow, open]
+        case .requestDestructive: [deny, review]
+        case .question: [answer, open]
+        case .plan: [approve, approveEdits, open]
+        case .finished: [reply, open]
+        case .finishedFaceID: [replyInApp, open]
+        case .test, .answered: []
+        default: [open]
         }
-        center.setNotificationCategories([
-            category(.requestSafe, [allowSafe, deny, open]),
-            category(.request, [allow, deny, open]),
-            category(.requestDestructive, [deny, open]),
-            category(.question, [answer, open]),
-            category(.questionOpen, [open]),
-            category(.plan, [approve, approveEdits, open]),
-            category(.finished, [reply, open]),
-            category(.finishedFaceID, [replyInApp, open]),
-            category(.limit, [open]),
-            category(.health, [open]),
-            category(.rotation, [open]),
-            category(.macQuiet, [open]),
-            category(.test, []),
-            category(.answered, []),
-            category(.open, [open]),
-        ])
     }
 
     static func answer(for action: String) -> RemoteAnswer? {
@@ -243,6 +241,7 @@ enum DeliveredRequests {
         guard !ids.isEmpty else { return }
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
         for id in ids { PushCache.remove(id) }
+        AppBadge.cleared(ids)
     }
 
     struct Delivered: Equatable {

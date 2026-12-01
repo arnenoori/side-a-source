@@ -89,7 +89,7 @@ extension AppModel {
     func reply(_ text: String, to session: SessionKey, mode: ReplyMode? = nil, submit: ReplySubmit? = nil, from source: ReplySource = .composer) {
         if (mode ?? predictedMode(session)) == .note, let waiting = transcripts.pendingNote(session), waiting.state == .note,
            let combined = transcripts.merge(text, into: waiting.id, in: session) {
-            deliver(combined, turn: waiting.id, to: session, mode: .note, source: source)
+            deliver(combined, turn: waiting.id, to: session, mode: .note, source: source, photos: joinedPhotos(waiting, in: session, from: source))
             return
         }
         let turn = transcripts.send(text, to: session, waits: waitsItsTurn(session, mode: mode, submit: submit))
@@ -195,10 +195,12 @@ extension AppModel {
                 return
             }
             transcripts.carry(in: id, with: turn.id)
+            let carried = transcripts.now()
             Task { @MainActor in
                 await self.turnEnded(id)
                 link?.flights.reply(text, turn: turn.id, to: id, mode: self.replyMode(id), photos: .taken(photos), seen: source.seen, ceiling: source.ceiling,
                                     call: source.grant)
+                link?.flights.noteCarry(turn: turn.id, in: id, since: carried)
             }
         }
     }
@@ -212,6 +214,7 @@ extension AppModel {
         if let link, tools.can(.interruptResend) {
             transcripts.notice(nil, in: id)
             stopResends.cancel(id)
+            transcripts.carryWaiting(in: id)
             link.flights.interrupt(id, when: .now, resend: true)
             return
         }
@@ -314,7 +317,7 @@ extension AppModel {
     func note(_ text: String, to session: SessionKey, from source: ReplySource = .composer) {
         if let waiting = transcripts.pendingNote(session), waiting.state == .note,
            let combined = transcripts.merge(text, into: waiting.id, in: session) {
-            deliver(combined, turn: waiting.id, to: session, mode: .note, source: source)
+            deliver(combined, turn: waiting.id, to: session, mode: .note, source: source, photos: joinedPhotos(waiting, in: session, from: source))
             return
         }
         let turn = transcripts.send(text, to: session)
@@ -385,10 +388,10 @@ extension AppModel {
     }
 
     private func deliver(_ text: String, turn: String, to session: SessionKey, mode: ReplyMode, submit: ReplySubmit? = nil,
-                         source: ReplySource = .composer) {
+                         source: ReplySource = .composer, photos: ReplyFlights.Photos? = nil) {
         if let link {
-            link.flights.reply(text, turn: turn, to: session, mode: mode, submit: submit, photos: source.photos, seen: source.seen, ceiling: source.ceiling,
-                               call: source.grant)
+            link.flights.reply(text, turn: turn, to: session, mode: mode, submit: submit, photos: photos ?? source.photos, seen: source.seen,
+                               ceiling: source.ceiling, call: source.grant)
             return
         }
         let delivery: ReplyResult.Delivery

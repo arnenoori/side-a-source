@@ -185,6 +185,15 @@ struct TranscriptView: View {
             atBottom = isAtBottom
             if isAtBottom { seenCount = items.count }
         }
+        // Until the reader scrolls, the end stays in view while the page settles. Pushed over another session's page (a
+        // banner's request), the request over the composer and the last rows measured in after the landing, and the page
+        // stopped short of them with the follow button up.
+        .onScrollGeometryChange(for: [CGFloat].self, of: { [$0.contentSize.height, $0.contentInsets.bottom] }) { _, _ in
+            guard !scrolled, match == nil, !hold.keepsLine else { return }
+            withTransaction(\.disablesAnimations, true) { position.scrollTo(edge: .bottom) }
+        }
+        // Rows that arrive with the end in view are read as they come: the follow button counts only what came after.
+        .onChange(of: items.count) { _, count in if atBottom { seenCount = count } }
         .onChange(of: streamingSeq, initial: true) { _, seq in if let seq { streamed.insert(seq) } }
         .onChange(of: LiveTurn.liveID(items), initial: true) { was, live in
             if let live { ranHere.insert(live) }
@@ -234,9 +243,7 @@ struct TranscriptView: View {
             } else if let past {
                 Button("Copy Conversation ID", systemImage: "doc.on.doc") { UIPasteboard.general.string = past.id }
             } else {
-                RenameButton(session: session)
-                PinButton(session: session)
-                Button("Session Info", systemImage: "info.circle") { showsInfo = true }
+                TranscriptTitleMenu(sessionID: sessionID, session: session, showsInfo: $showsInfo)
             }
         }
         .toolbar { if past == nil, subagent == nil { toolbarContent } }
@@ -329,6 +336,7 @@ struct TranscriptView: View {
             .animation(Motion.smooth(reduceMotion), value: MoveStatusLine.record(for: (session ?? lastSession)?.conversationID, in: model)?.state)
             .animation(Motion.smooth(reduceMotion), value: session.flatMap(model.tools.moves.waiting(for:))?.id)
             .followsWaitingMove((session ?? lastSession)?.conversationID, from: sessionID)
+            .followsNewKey(sessionID, hosted: (session ?? lastSession)?.hosted)
         }
     }
 
@@ -516,10 +524,6 @@ struct TranscriptView: View {
         }
     }
 
-    private func steer(_ steer: Steer) {
-        model.steer(steer, sessionID) { presenter.note = NoteTarget(session: sessionID) }
-    }
-
     private func followBadge(count: Int) -> FollowBadge {
         let fresh = count - seenCount
         if fresh > 0 { return .newMessages(fresh) }
@@ -564,47 +568,7 @@ struct TranscriptView: View {
             ToolbarItem(placement: .topBarTrailing) { ScreenButton(hosted: session?.hosted) }
         }
         ToolbarItem(placement: .topBarTrailing) {
-            Menu("More", systemImage: "ellipsis") {
-                if terminalInMore { Section { TerminalButton(session: session) } }
-                let steers = Steer.available(for: session)
-                if !steers.isEmpty || session?.mail != nil {
-                    Section("Steer") {
-                        ForEach([Steer.note, .stopBeforeNextStep, .interruptNow].filter(steers.contains), id: \.self) { steer in
-                            Button(steer.title, systemImage: steer.symbol, role: steer == .interruptNow ? .destructive : nil) { self.steer(steer) }
-                        }
-                        if session?.mail != nil {
-                            Button("Take Back", systemImage: "arrow.uturn.backward") { model.takeBack(sessionID) }
-                        }
-                    }
-                }
-                SettingsMenu(session: session) { choosingModel = true }
-                Section {
-                    if let session, let turn = session.turnID, session.abilities.contains(.turnDiff) {
-                        NavigationLink(value: Route.turnDiff(session.id, turn: turn)) {
-                            Label("Changes", systemImage: "plus.forwardslash.minus")
-                        }
-                    }
-                    ReviewButton(session: session)
-                    CompactButton(session: session)
-                }
-                Section("Session") {
-                    ShowOnMacButton(name: session?.hosted)
-                    ForkButton(session: session)
-                    RestartButton(session: session)
-                    ContinueButton(session: session)
-                    MoveButton(session: session)
-                    QuitButton(session: session)
-                }
-                if session?.ports?.isEmpty == false, model.tools.can(.ports) {
-                    Section("Ports") { PortButtons(session: session) }
-                }
-                Section {
-                    Button("Copy Transcript as Markdown", systemImage: "doc.on.doc") {
-                        UIPasteboard.general.string = Self.markdown(model.transcripts.wholeMessages(sessionID), agent: session?.agent)
-                    }
-                    .disabled(model.transcripts.messages[sessionID]?.isEmpty != false)
-                }
-            }
+            TranscriptMoreMenu(sessionID: sessionID, session: session, terminalInMore: terminalInMore)
         }
     }
 }
@@ -681,7 +645,7 @@ struct SessionInfoSheet: View {
             .navigationTitle("Session Info")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done", systemImage: "checkmark") { dismiss() }.keyboardShortcut(.cancelAction) }
+                ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { dismiss() }.keyboardShortcut(.cancelAction) }
             }
         }
         .presentationDetents([.medium, .large])

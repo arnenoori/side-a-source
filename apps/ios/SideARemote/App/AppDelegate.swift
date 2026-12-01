@@ -97,13 +97,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        Self.presentation(for: PushPayload(userInfo: notification.request.content.userInfo), active: UIApplication.shared.applicationState == .active,
-                          live: LiveLink.liveMacs)
-    }
-
-    static func presentation(for payload: PushPayload?, active: Bool, live: Set<String>) -> UNNotificationPresentationOptions {
-        if active, let payload, live.contains(payload.mac) { return [] }
-        return [.banner, .list, .sound]
+        let shown = ForegroundPresentation.of(PushPayload(userInfo: notification.request.content.userInfo),
+                                              active: UIApplication.shared.applicationState == .active, live: LiveLink.liveMacs, front: InFront.current)
+        shown.haptic?.play()
+        return shown.options
     }
 
     private func open(_ payload: PushPayload) {
@@ -124,7 +121,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         content.title = payload.title ?? "Side A needs you"
         content.subtitle = payload.subtitle ?? ""
         content.body = body
-        content.threadIdentifier = payload.sid ?? ""
+        content.threadIdentifier = PushOpener.thread(payload)
         var info: [String: Any] = ["p": (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(payload))) ?? [:]]
         if compose { info[Self.composeKey] = true }
         content.userInfo = info

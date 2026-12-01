@@ -37,7 +37,7 @@ struct AccountsView: View {
         .navigationTitle("Accounts")
         .toolbar {
             if root.macs.count > 1 {
-                ToolbarItem(placement: .topBarLeading) { MacsMenu() }
+                ToolbarItem(placement: .topBarLeading) { MacsMenu(namesState: false) }
             }
             ToolbarItem(placement: .topBarTrailing) { SheetButton(sheet: .settings) }
         }
@@ -66,30 +66,29 @@ struct AccountsView: View {
                 case .pairAgain(let reason):
                     PairAgainView(reason: reason, mac: root.current.mac.name).background(Color(.systemGroupedBackground))
                 case .waiting: ProgressView()
-                case .banner: EmptyView()
+                case .capsule: EmptyView()
                 }
             }
         }
     }
 
     enum Empty: Equatable {
-        case noAccounts, waiting, banner
+        /// `capsule`: the connection capsule over the empty list says why it's empty.
+        case noAccounts, waiting, capsule
         case pairAgain(MacConnection.Offline)
     }
 
     static func emptyState(_ states: [MacConnection.State]) -> Empty {
         if states.allSatisfy({ $0 == .live }) { return .noAccounts }
         if states.count == 1, case .offline(let reason) = states[0], reason.needsPairing { return .pairAgain(reason) }
-        if states.contains(where: \.isOffline) { return .banner }
+        if states.contains(where: \.isOffline) { return .capsule }
         return .waiting
     }
 
-    /// "Updated 2m ago" while every computer is reachable; "As of 9:12 PM" while one is reconnecting, naming the oldest of
-    /// them; nothing once one is offline, since its banner already says when it was last heard from.
+    /// "Updated 2m ago" while every computer is reachable; nothing while one isn't, since its capsule says when it was last
+    /// seen.
     static func freshness(_ macs: [AppModel], now: Date) -> String? {
-        if macs.contains(where: \.mac.shown.isOffline) { return nil }
-        let cached = macs.filter(\.mac.showsCached).compactMap(\.accounts.updated).min()
-        if let cached { return "As of \(Formatting.at(cached, now: now))" }
+        if macs.contains(where: \.mac.showsCached) { return nil }
         guard let updated = macs.compactMap(\.accounts.updated).max() else { return nil }
         return Formatting.age(of: updated, now: now) ?? "Updated just now"
     }
@@ -109,37 +108,52 @@ private struct MacAccounts: View {
     let now: Date
     let header: Bool
     @Environment(AppModel.self) private var model
+    /// As the list's rows fade (`ListFade`), so the capsule comes when it would on Sessions.
+    @State private var faded = false
 
     var body: some View {
+        content
+            .environment(\.rowsFaded, faded)
+            .modifier(FadeFollower(state: model.mac.shown, faded: $faded))
+    }
+
+    @ViewBuilder private var content: some View {
         let fableMode = model.tools.autopilot?.fableMode == true
         let cached = model.mac.showsCached
         let boards = ProviderBoard.boards(model.accounts.accounts, rooms: model.tools.outlook?.rooms ?? [], fableMode: fableMode, now: now)
         if header {
             Section {} header: {
                 HStack(spacing: 6) {
-                    ConnectionDot(state: model.mac.shown)
+                    ConnectionDot(state: model.mac.shown, tried: ConnectionTries.shared.at[model.macID])
                     Text(model.mac.name)
                 }
                 .foregroundStyle(.primary)
             }
             .headerProminence(.increased)
         }
-        ConnectionBanners()
+        if ConnectionNotice.shown(for: model, faded: faded) != nil {
+            Section { ConnectionCapsule().capsuleRow(grouped: true) }
+        }
         // With one account per provider there is nowhere to move, so the card only shows what is waiting, if anything.
-        if !model.accounts.accounts.isEmpty { AutopilotCard(now: now, canMove: boards.contains { $0.hero != nil && !$0.others.isEmpty }) }
+        // Past the fade, like Sessions, what the Mac said last dims (`faded`) and what needs it now is off (`needsLiveMac`).
+        if !model.accounts.accounts.isEmpty {
+            AutopilotCard(now: now, canMove: boards.contains { $0.hero != nil && !$0.others.isEmpty }).faded(faded)
+        }
         ForEach(boards) { board in
             Section {
                 if let hero = board.hero {
                     link(hero.account) {
                         if hero.read { LimitHero(gauge: hero, now: now, cached: cached) } else { UnreadHero(gauge: hero, now: now) }
                     }
+                    .faded(faded)
                 }
                 ForEach(board.others) { gauge in
                     link(gauge.account) { AccountRingRow(gauge: gauge, now: now, cached: cached) }
+                        .faded(faded)
                         .swipeActions(edge: .leading, allowsFullSwipe: true) { if usable(gauge.account) { useButton(gauge.account).tint(.accentColor) } }
                         .contextMenu { if usable(gauge.account) { useButton(gauge.account) } }
                 }
-                if let room = board.room { PoolRow(pool: ProviderBoard.pool(room, now: now)) }
+                if let room = board.room { PoolRow(pool: ProviderBoard.pool(room, now: now)).faded(faded) }
             } header: {
                 Label {
                     Text(board.provider.title)
@@ -153,7 +167,7 @@ private struct MacAccounts: View {
     private func usable(_ account: RemoteAccount) -> Bool { model.tools.can(.accountsUse) && !account.active && account.ready }
 
     private func useButton(_ account: RemoteAccount) -> some View {
-        Button("Use", systemImage: "arrow.left.arrow.right") { use(account) }.needsMac()
+        Button("Use", systemImage: "arrow.left.arrow.right") { use(account) }.needsLiveMac()
     }
 
     private func use(_ account: RemoteAccount) {
@@ -338,4 +352,21 @@ extension RemoteAccount {
                       sessions: sessions, priority: priority ?? self.priority, allowAuto: allowAuto ?? self.allowAuto, limited: limited,
                       fableOut: fableOut, backAt: backAt, issue: issue)
     }
+}
+
+/// For what the Mac does at once or not at all, unlike an answer, which waits in the outbox: off offline, and off once a
+/// reconnect has lasted long enough for the list to fade.
+struct NeedsLiveMac: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Environment(\.rowsFaded) private var faded
+
+    func body(content: Content) -> some View {
+        content
+            .needsMac()
+            .disabled(faded && model.mac.shown != .live)
+    }
+}
+
+extension View {
+    func needsLiveMac() -> some View { modifier(NeedsLiveMac()) }
 }

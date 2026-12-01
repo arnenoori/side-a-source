@@ -33,6 +33,7 @@ struct SideARemoteApp: App {
                     if let sample = NotificationCardSample(arguments: ProcessInfo.processInfo.arguments) { sample }
                     if let gallery = WidgetGallery(arguments: ProcessInfo.processInfo.arguments) { gallery }
                     if let gallery = ActivityGallery(arguments: ProcessInfo.processInfo.arguments) { gallery }
+                    if let gallery = SetupCardGallery(arguments: ProcessInfo.processInfo.arguments) { gallery }
                     if let loopback = CallLoopback(arguments: ProcessInfo.processInfo.arguments) { loopback }
                 }
                 #endif
@@ -50,6 +51,7 @@ struct SideARemoteApp: App {
         .commands { RemoteCommands(keys: keys, lock: lock) }
         .onChange(of: scenePhase, initial: true) { _, phase in
             root.setForeground(phase == .active)
+            BadgeKeeper.shared.follow(root, inFront: phase == .active)
             lock.phase(phase)
             if phase == .active { DeviceBiometry.shared.refresh() }
         }
@@ -64,7 +66,17 @@ final class AppRoot {
     var shown: String? { didSet { if shown != oldValue, !model.isDemo { ListPrefsStore.setShown(shown) } } }
     var newSession = NewSessionForm()
     private(set) var epoch = 0
+    /// A demo opened on the phone, which Leave Demo ends.
     private(set) var reviewing = false
+    /// App Review's link, unlike Look Around, also asks for notifications and starts the Live Activity, so the reviewer
+    /// can try a request from the Lock Screen.
+    private var showsLockScreen = false
+    @ObservationIgnored var startLockScreen: () -> Void = {
+        Task { @MainActor in
+            await ReviewDemo.askForNotifications()
+            ReviewDemo.startActivity()
+        }
+    }
     private let unpaired = AppModel.unpaired()
     /// The phone's one call, which a Mac leaving the app ends. Tests give their own.
     @ObservationIgnored var calls = Calls.shared
@@ -122,6 +134,8 @@ final class AppRoot {
                 }
             }
             if arguments.contains("--demo-activity") { DemoActivity.start() }
+            if arguments.contains("--demo-activity-stale") { DemoActivity.stale() }
+            if let index = arguments.firstIndex(of: "--demo-activity-focus") { DemoActivity.focus(doneAfter: arguments.dropFirst(index + 1).first.flatMap(Double.init)) }
             if let index = arguments.firstIndex(of: "--attention"), index + 1 < arguments.count {
                 let kind = HostedAttention.Kind(rawValue: arguments[index + 1])
                 let text = switch kind {
@@ -142,6 +156,8 @@ final class AppRoot {
                 }
             }
             DemoMacPanel.apply(to: self)
+            DemoAnswers.apply(to: macs[0], arguments: arguments)
+            DemoNoSessions.apply(to: macs[0], arguments: arguments)
             #endif
         } else {
             macs = PairedMac.all().map(AppModel.live)
@@ -165,7 +181,7 @@ final class AppRoot {
     }
 
     func setForeground(_ foreground: Bool) {
-        if reviewing { if foreground { ReviewDemo.cancelRequest() } else { ReviewDemo.scheduleRequest() } }
+        if showsLockScreen { if foreground { ReviewDemo.cancelRequest() } else { ReviewDemo.scheduleRequest() } }
         if foreground { relinkMacs() }
         if foreground { takeNotificationDrafts() }
         for mac in macs { mac.link?.setForeground(foreground) }
@@ -194,10 +210,14 @@ final class AppRoot {
         if model.isDemo {
             if reviewing { ReviewDemo.end() }
             reviewing = false
+            for mac in macs { calls.macGone(mac.macID) }
+            showsLockScreen = false
             macs = []
             epoch += 1
         }
         if let index = macs.firstIndex(where: { $0.macID == id }) {
+            // Its model goes, and nothing could show or end a call on it.
+            calls.macGone(id)
             macs[index].link?.stop()
             Paths.forget(macID: id)
             StateCache.remove(id)
@@ -212,7 +232,8 @@ final class AppRoot {
         for stale in macs where stale.macID != id && stale.tools.answersAs == id { forget(stale.macID) }
     }
 
-    func openDemo() {
+    /// Look Around asks for nothing: a prompt answered here would leave the real one after pairing unable to ask.
+    func openDemo(review: Bool = false) {
         for mac in macs {
             calls.macGone(mac.macID)
             mac.link?.stop()
@@ -220,16 +241,16 @@ final class AppRoot {
         macs = [.demo()]
         shown = nil
         reviewing = true
+        showsLockScreen = review
         epoch += 1
-        Task {
-            await ReviewDemo.askForNotifications()
-            ReviewDemo.startActivity()
-        }
+        if review { startLockScreen() }
     }
 
     func leaveDemo() {
         ReviewDemo.end()
         reviewing = false
+        for mac in macs { calls.macGone(mac.macID) }
+        showsLockScreen = false
         macs = PairedMac.all().map(AppModel.live)
         shown = Self.storedShown(in: macs)
         epoch += 1

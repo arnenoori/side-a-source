@@ -493,8 +493,10 @@ public struct IslandSession: Sendable, Equatable {
     public static func verdict(_ request: IslandRequest, arrived: Date, in sessions: [IslandSession],
                                alive: (Int) -> Bool, now: Date = Date()) -> Verdict {
         if let pid = request.pid, !alive(pid) { return .answered }
-        // Codex and headless runs show no prompt of their own while the hook waits.
-        guard request.agent == .claude, !request.headless,
+        // Codex and headless runs show no prompt of their own while the hook waits. Nor does a background subagent: its
+        // parent's registry moves on with the parent's own turn, and "ask" then would have Claude Code deny the call. Its
+        // request is closed by its transcript or handed back (IslandHold), a foreground one's card included.
+        guard request.agent == .claude, !request.headless, !request.subagent,
               let session = sessions.first(where: { $0.pid == request.pid })
                 ?? sessions.first(where: { request.sessionID != nil && $0.sessionID == request.sessionID }),
               !session.status.isWaiting, session.since > arrived else { return .open }

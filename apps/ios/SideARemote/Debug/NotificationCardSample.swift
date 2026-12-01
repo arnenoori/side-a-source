@@ -1,13 +1,14 @@
 #if DEBUG
 import SideAProtocol
 import SwiftUI
+import UserNotifications
 
-/// `--notification-card question|questions|question-open|plan|request|request-destructive`: the
-/// Content Extension's card on a demo push, drawn the way the system expands a notification, for
-/// screenshots where the Simulator can't be long-pressed. `DemoPushes/<name>.apns` is the payload.
+/// `--notification-card question|questions|question-open|plan|request|request-destructive [--notification-card-taps 0,1]`:
+/// the Content Extension's card on a demo push, drawn the way the system expands a notification, for screenshots where
+/// the Simulator can't be long-pressed. `DemoPushes/<name>.apns` is the payload; the taps pick those options in turn.
 struct NotificationCardSample: View {
     private let card: NotificationCardModel
-    private let actions: [String]
+    private let actions: [UNNotificationAction]
 
     init?(arguments: [String]) {
         guard let index = arguments.firstIndex(of: "--notification-card"), index + 1 < arguments.count,
@@ -15,11 +16,11 @@ struct NotificationCardSample: View {
               let push = (try? Data(contentsOf: url)).flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }),
               let aps = push["aps"] as? [String: Any], let category = aps["category"] as? String else { return nil }
         card = NotificationCardModel(category: category, payload: PushPayload(userInfo: push))
-        actions = switch category {
-        case "PLAN": ["Approve", "Approve + Accept Edits", "Open"]
-        case "REQUEST", "REQUEST_SAFE": ["Allow", "Deny", "Open"]
-        case "REQUEST_DESTRUCTIVE": ["Deny", "Open"]
-        default: ["Open"]
+        actions = NotificationCategories.actions(PushCategory(rawValue: category))
+        if let taps = arguments.firstIndex(of: "--notification-card-taps"), taps + 1 < arguments.count {
+            for index in arguments[taps + 1].split(separator: ",").compactMap({ Int($0) }) {
+                if let options = card.question?.options, options.indices.contains(index) { card.tap(options[index]) }
+            }
         }
     }
 
@@ -38,9 +39,9 @@ struct NotificationCardSample: View {
                 }
                 .background(.regularMaterial, in: .rect(cornerRadius: 24, style: .continuous))
                 VStack(spacing: 0) {
-                    ForEach(actions, id: \.self) { action in
-                        Text(action)
-                            .foregroundStyle(action == "Deny" ? .red : .primary)
+                    ForEach(actions, id: \.title) { action in
+                        Text(action.title)
+                            .foregroundStyle(action.options.contains(.destructive) ? .red : .primary)
                             .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
                             .padding(.horizontal, 16)
                         if action != actions.last { Divider() }

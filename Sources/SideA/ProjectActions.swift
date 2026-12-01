@@ -139,9 +139,8 @@ struct RunChip: View {
                         Text(action.command)
                     }
                 }
-            } label: { ChipLabel(symbol: "play", text: "Run") }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .accessibilityLabel("Run a project action")
+            } label: { OptionChip(symbol: "play", text: "Run", quiet: true) }
+                .chipMenu("Run a project action", value: "", help: "Run a project action")
         }
     }
 }

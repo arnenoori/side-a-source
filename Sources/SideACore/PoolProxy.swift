@@ -4,8 +4,8 @@ import Network
 
 @MainActor public protocol PoolDecisions: AnyObject {
     func poolAccount(_ provider: AgentProvider, session: String?, excluding: Set<String>) -> String?
-    /// `refused`: the service turned the last token down, so renew it unless a session already did.
-    func poolToken(_ account: String, refused: Bool) async throws -> PoolCredential
+    /// `refused`: the token the service just turned down, so renew it unless a session already did.
+    func poolToken(_ account: String, refused: PoolCredential?) async throws -> PoolCredential
     func poolTokenFailed(_ account: String, _ error: any Error)
     func poolAnswered(_ account: String, status: Int, headers: HTTPHeaders)
     /// A request the pool answered itself, with no account's reply.
@@ -248,11 +248,11 @@ public final class PoolProxy: @unchecked Sendable {
         while !Task.isCancelled, let account = await decisions?.poolAccount(service.provider, session: conversation, excluding: excluded) {
             excluded.insert(account)
             do {
-                var credential = try await token(account, refused: false)
+                var credential = try await token(account, refused: nil)
                 var answer = try await reach(request, to: url, as: service.provider, credential)
                 if answer.response.statusCode == 401 {
                     answer.cancel()
-                    let renewed = try await self.token(account, refused: true)
+                    let renewed = try await self.token(account, refused: credential)
                     if renewed != credential {
                         credential = renewed
                         answer = try await reach(request, to: url, as: service.provider, credential)
@@ -288,7 +288,7 @@ public final class PoolProxy: @unchecked Sendable {
 
     private struct PoolTokenError: Error { let underlying: any Error }
 
-    private func token(_ account: String, refused: Bool) async throws -> PoolCredential {
+    private func token(_ account: String, refused: PoolCredential?) async throws -> PoolCredential {
         guard let decisions else { throw CancellationError() }
         do { return try await decisions.poolToken(account, refused: refused) } catch { throw PoolTokenError(underlying: error) }
     }

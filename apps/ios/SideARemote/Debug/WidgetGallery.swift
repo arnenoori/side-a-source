@@ -3,15 +3,20 @@ import SideARemoteShared
 import SwiftUI
 import WidgetKit
 
-/// `--widget-gallery [dark]`: every widget at its iPhone size on the snapshot the app last wrote,
-/// for screenshots where the Simulator's Home Screen can't be edited from a script.
+/// `--widget-gallery [--stale] [--widget-state empty|unpaired]`: every widget at its iPhone size on the snapshot the app
+/// last wrote, with nothing running, or before pairing, for screenshots where the Simulator's Home Screen can't be edited
+/// from a script.
 struct WidgetGallery: View {
     private let entry: SnapshotEntry
 
     init?(arguments: [String]) {
         guard arguments.contains("--widget-gallery") else { return nil }
-        let snapshot = WidgetSnapshot.load() ?? .placeholder
-        entry = SnapshotEntry(date: .now, snapshot: arguments.contains("--stale") ? Self.stale(snapshot) : snapshot)
+        let state = arguments.firstIndex(of: "--widget-state").flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
+        var snapshot: WidgetSnapshot? = WidgetSnapshot.load() ?? .placeholder
+        if state == "empty" { snapshot = snapshot.map(Self.empty) }
+        if state == "unpaired" { snapshot = nil }
+        if arguments.contains("--stale") { snapshot = snapshot.map(Self.stale) }
+        entry = SnapshotEntry(date: .now, snapshot: snapshot)
     }
 
     var body: some View {
@@ -53,6 +58,15 @@ struct WidgetGallery: View {
             .frame(width: width, height: height)
             .background(.black.opacity(0.35), in: .rect(cornerRadius: 12))
             .environment(\.colorScheme, .dark)
+    }
+
+    private static func empty(_ snapshot: WidgetSnapshot) -> WidgetSnapshot {
+        var snapshot = snapshot
+        snapshot.sessions = []
+        snapshot.working = 0
+        snapshot.waiting = 0
+        snapshot.top = nil
+        return snapshot
     }
 
     private static func stale(_ snapshot: WidgetSnapshot) -> WidgetSnapshot {

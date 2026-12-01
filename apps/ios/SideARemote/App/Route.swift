@@ -14,6 +14,8 @@ enum Route: Hashable {
     case autopilot(mac: String)
     case starting(String, mac: String)
     case subagent(SubagentRef)
+    /// A session that has ended, from History or the list's Earlier results; `match` is the message a search found.
+    case past(PastSession, match: String?, mac: String)
 
     var session: SessionKey? {
         switch self {
@@ -99,7 +101,8 @@ struct RoutePage: View {
 
     private func owner(_ route: Route) -> AppModel {
         switch route {
-        case .account(_, let mac), .session(_, let mac), .waiting(let mac), .autopilot(let mac), .starting(_, let mac): if let owner = root.model(for: mac) { return owner }
+        case .account(_, let mac), .session(_, let mac), .waiting(let mac), .autopilot(let mac), .starting(_, let mac), .past(_, _, let mac):
+            if let owner = root.model(for: mac) { return owner }
         default: break
         }
         guard let session = route.session else { return model }
@@ -123,6 +126,7 @@ struct RoutePage: View {
         case .autopilot: AutopilotPage()
         case .starting(let name, _): StartingRoute(name: name)
         case .subagent(let ref): TranscriptView(sessionID: ref.key, subagent: ref)
+        case .past(let past, let match, _): PastSessionView(past: past, match: match)
         }
     }
 }

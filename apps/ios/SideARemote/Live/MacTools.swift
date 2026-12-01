@@ -354,6 +354,7 @@ final class MacTools {
             self.hosted[name] = try await signed { try await client().trust(hosted, confirm: confirm) }
         } catch let failure as RemoteFailure where failure.error.code == .cannotDeliver {}
         attention[name] = nil
+        await dismissedAtEngine(name)
     }
 
     func follow(_ ref: SubagentRef, into store: TranscriptStore) async {
@@ -562,11 +563,11 @@ final class MacTools {
     }
     func loadAutopilot() async throws {
         guard !isDemo, can(.autopilot) else { return }
-        autopilot = try await client().autopilot()
+        autopilot = await adopted(try await client().autopilot())
     }
 
     func moveNow() async throws {
-        autopilot = try await guarded(subject: ConfirmMessage.subject(action: .moveNow), reason: "Move sessions now") { try await client().moveNow(confirm: $0) }
+        autopilot = await adopted(try await guarded(subject: ConfirmMessage.subject(action: .moveNow), reason: "Move sessions now") { try await client().moveNow(confirm: $0) })
     }
 
     func setAutopilot(_ enabled: Bool) async throws {
@@ -577,7 +578,7 @@ final class MacTools {
         }
         let confirm = try await faceID(.autopilot, subject: ConfirmMessage.subject(autopilot: change),
                                        reason: enabled ? "Turn on Autopilot" : "Turn off Autopilot")
-        autopilot = try await signed { try await client().setAutopilot(change, confirm: confirm) }
+        autopilot = await adopted(try await signed { try await client().setAutopilot(change, confirm: confirm) })
     }
 
     func setAnswersRecommended(_ enabled: Bool) async throws {
@@ -588,7 +589,7 @@ final class MacTools {
         }
         let confirm = try await faceID(.autopilot, subject: ConfirmMessage.subject(autopilotAnswers: change),
                                        reason: enabled ? "Answer with recommended after 1 minute" : "Stop answering with recommended")
-        autopilot = try await signed { try await client().setAutopilotAnswers(change, confirm: confirm) }
+        autopilot = await adopted(try await signed { try await client().setAutopilotAnswers(change, confirm: confirm) })
     }
 
     func setContinuesStopped(_ enabled: Bool) async throws {
@@ -599,7 +600,7 @@ final class MacTools {
         }
         let confirm = try await faceID(.autopilot, subject: ConfirmMessage.subject(autopilotContinues: change),
                                        reason: enabled ? "Continue sessions once a limit lifts" : "Stop continuing sessions")
-        autopilot = try await signed { try await client().setAutopilotContinues(change, confirm: confirm) }
+        autopilot = await adopted(try await signed { try await client().setAutopilotContinues(change, confirm: confirm) })
     }
 
     func loadOutlook() async {
@@ -610,14 +611,14 @@ final class MacTools {
     func setSwapAt(_ percent: Int) async throws {
         if isDemo { autopilot = autopilot?.changing(swapAt: percent); return }
         let confirm = try await faceID(.rotation, subject: ConfirmMessage.subject(swapAt: percent), reason: "Move at \(Remaining.text(Remaining.left(usedThreshold: percent)))")
-        autopilot = try await signed { try await client().setSwapAt(percent, confirm: confirm) }
+        autopilot = await adopted(try await signed { try await client().setSwapAt(percent, confirm: confirm) })
     }
 
     func setFollowFable(_ enabled: Bool) async throws {
         if isDemo { autopilot = autopilot?.changing(followFable: enabled); return }
         let confirm = try await faceID(.rotation, subject: ConfirmMessage.subject(followFable: enabled),
                                        reason: enabled ? "Follow Fable" : "Stop following Fable")
-        autopilot = try await signed { try await client().setFollowFable(enabled, confirm: confirm) }
+        autopilot = await adopted(try await signed { try await client().setFollowFable(enabled, confirm: confirm) })
     }
 
     func setPriority(_ account: RemoteAccount, _ level: PriorityLevel) async throws {

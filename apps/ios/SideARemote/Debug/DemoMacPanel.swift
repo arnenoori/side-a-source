@@ -71,6 +71,8 @@ enum DemoMacPanel {
         mac.lastSeen = .now.addingTimeInterval(-4 * 60)
         switch state {
         case "stale": mac.state = .reconnecting(since: mac.lastSeen)
+        // Trying, for a screenshot: it reads as on its way back for a minute rather than eight seconds.
+        case "reconnecting": mac.state = .reconnecting(since: .now.addingTimeInterval(60))
         case "connecting": mac.state = .connecting
         case "tailscale": mac.state = .offline(.tailscaleOff)
         case "no-network": mac.state = .offline(.noNetwork)

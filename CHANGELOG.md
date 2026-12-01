@@ -2,6 +2,66 @@
 
 ## Unreleased
 
+## 0.5.69 — 2026-12-01
+
+In Settings > iPhone, Dictation and Calls are one block. The OpenAI key's row shows whether the key is saved, being tested or refused, and its menu holds Test, Replace Key and Remove Key, which now asks before it removes the key.
+When a test of the OpenAI key fails, the key's row says why, such as a key OpenAI doesn't recognize or an account with no credit, beside the button that fixes it.
+Transcribe with and Voice are now matching menus; Custom still takes any model's name. Calls stays in its place, dimmed, until a key is added, and Get Key beside the key field opens OpenAI's page for making one.
+A running session's model, effort and permission mode each have their own chip above its conversation, and a pick takes effect at once, without a Change button; a chip that can't change says why when you point at it, and one that applies from the next turn says so too. Auto and Bypass permissions still ask first.
+While one of those changes is still being applied, the chips wait for it, and a change from your iPhone at the same moment waits its turn: a second change can no longer undo the first, as a mode picked right after a model could on a Codex session.
+A Claude session running in a terminal Side A doesn't host shows its model, effort and mode in one chip, beside Continue in Side A, which moves it into Side A's terminal where they can change.
+New Session, Restart Fresh and New Session on another computer pick the model, effort and mode with the same chips, which wrap onto a second line when they don't fit. New Session asks about Auto or Bypass once, when you start.
+Restart Fresh keeps the session's effort along with its model, and can set a different one.
+On Side A Remote, Interrupt and Send no longer shows the messages it sends again as waiting bubbles beside the ones your Mac typed, nor does a message you confirmed again with Face ID.
+Ending a call on your iPhone while it is still connecting now ends it on your Mac too, and re-pairing your Mac or leaving the demo ends a call it was on.
+Taking back a message, or one your Mac was too late to change, puts its words back ahead of what you had typed since instead of losing them.
+A note joined to the one before it keeps the first note's photos, and Retry on a message that wasn't sent leaves a photo still uploading or failed in the tray instead of dropping it.
+A session whose conversation changes, as after `/clear` or a resume, keeps its page open on your iPhone and follows the new session, with your draft, unsent message and photos.
+A message sent while the keyboard is composing text, as with Japanese or Chinese input, no longer comes back into the message field.
+A hands-free call instruction that waited for Face ID is still sent as the call's instruction, and an account, Autopilot or Auto switch made on your iPhone no longer flips back for a moment.
+A notice on a hosted session that you dealt with on your iPhone, or that ended while it was away, no longer comes back.
+The new-messages count on the follow button counts only messages that came after you scrolled up, and a session that ends while you dictate stops the recording and keeps its words.
+Picking a command from Commands keeps what you had typed after it, with the cursor right after the command.
+Your iPhone says Connecting as soon as the network comes back, instead of No Network until the first attempt ends, and a transcript that failed to catch up tries again.
+When Autopilot moves sessions off an account that hit its limit, the sessions that limit had stopped get "Please continue" again; they used to be forgotten in the move and wait until you typed to them.
+A second note to a working session before it has read the first now goes with the first instead of replacing it, and a note sent after Stop before next step no longer takes the stop's place: it is refused until the session has stopped.
+A session moved to this Mac is no longer reported as running here when Claude Code or Codex quits as it starts, which had the other computer delete its copy: the move is refused and the session starts again where it was.
+When Side A quits while starting a session moved to this Mac, it no longer removes that session's folder on its next launch before it can see the session running: it waits until hosted sessions and the session list are back.
+A follow-up you queued from your iPhone for a session in Side A's terminals no longer stays Queued for good when its turn ended while Side A was closed: it is typed into the session, or comes back to your iPhone if it can't be.
+When Side A loses its connection to Codex, replies from your iPhone that Codex hadn't read yet come back unsent at once instead of staying open, and so do those an Interrupt and Send was holding.
+With Standby on, a moment when Side A couldn't list the running sessions no longer deletes every checkpoint on the standby computer.
+A call from Side A Remote no longer ends, or loses hands-free, because one reading of the running sessions missed the session while Claude Code was writing its file; a session that comes back after the call said it ended keeps the call going.
+On a call, an instruction that waits for the session's turn to end is now said to be queued, not sent, also when your Mac had already counted it as sent before your iPhone said so.
+When Autopilot's move between accounts is finished a moment late, after a first try that couldn't complete, it is now recorded as a move instead of reported as failed.
+Moving a session to another computer no longer leaves it stopped on this Mac when Side A can't write down the move's next step: it starts again here.
+A second message from your iPhone to an idle terminal session no longer replaces one it hasn't picked up yet, which was then counted as delivered; and a message is counted as delivered only when the session's hook says it woke the session with it.
+On Linux, `sidead revoke` now says so when it couldn't save the device list, instead of reporting the phone revoked while the list still had it; the phone is disconnected all the same and can't come back while `sidead` runs.
+On Linux, a session `sidead` starts again because a move didn't happen, when that is found out only on a later check, now runs on the account, model, effort and permission mode it had instead of the defaults.
+On Linux, a permission request's alert no longer stays on your iPhone's lock screen when the request ended while `sidead` was still sending the alert.
+When Side A quits while starting a session moved to this Mac, its next launch still knows what came with it: a session that started keeps its login here only, and one that didn't leaves no login, folder or copy of the conversation behind.
+A session moved to another computer with its login, and then moved on from there, no longer has the first computer put that login back as well, which left it signed in on two computers.
+A session that comes back to a computer it once left, as Side A or `sidead` quits, is no longer shown as away there for good after the restart.
+A permission request from a Claude Code subagent working in the background is no longer turned down when its main session's turn ends while the request waits on the island or your iPhone.
+After Remote is turned off and on again, the Mac shows again when your iPhone is viewing or controlling its screen, with the button to end it.
+An "Always" choice left open on the island after its request was answered on your iPhone no longer approves the next request with the first one's rule.
+After Remote is turned off and on again, your iPhone no longer skips session updates when it reconnects.
+A move called off while the other computer was starting the session no longer has Run Here say it is still starting there, for a day, after it has started.
+On a hands-free call, an instruction you take back, or one that waited too long, while your iPhone is sending it is no longer typed into the session anyway.
+On Linux, an iPhone approved in `sidead pair` just before you stopped it can no longer finish pairing afterwards.
+With Fable, Autopilot now expects an account back when the limit holding it resets, which can be days after the Fable cap's own reset, and no longer counts a weekly limit that has already reset against it.
+A call that ends over a connection to OpenAI that has stopped answering is now hung up there as well, so it no longer runs on until OpenAI times it out.
+Side A's pool no longer renews an account's login again when a request sent with the login it has just replaced is turned away.
+Turning the Dynamic Island off, here or from another Mac, now takes it off the screen at once and frees its Control-Option shortcuts.
+On Linux, `sidead` registers with the relay again when the relay no longer recognises it, instead of retrying its tunnel without registering.
+A message sent with Interrupt and Send that is short, or goes to a Mac with an older Side A, no longer stays as a bubble beside the prompt that already shows it, whichever of your Mac's answers comes first, and also when Side A Remote is closed and opened again before your Mac types it.
+A message handed off to a new session that ends before it starts comes back to the field ahead of anything you typed there since, instead of being lost.
+Side A Remote no longer drops your iPhone's live connection, and connects again, when your Mac is too busy to welcome it within five seconds of it saying hello.
+A hosted session that ends keeps its last screen, which a restart that fails quotes, and your iPhone is told once how it ended; a second look at the same ending used to blank the screen and report it again.
+A session moved to this Mac while hosting stays off, or while Side A can't list running sessions, no longer waits as arriving for good: after ten minutes it starts again on the computer it came from, and its folder, conversation and login stay on this Mac.
+A note sent while the session is picking up the one before it is no longer delivered twice: the earlier note used to arrive on its own and then again inside the joined one.
+On your iPhone, the Live Activity names the session that matters most: its title and current step with a timer while it works, and when its turn finishes it shows "Done" and the session's name, with Reply to open that session's composer. The turn's Finished notification is its one alert; with Finished notifications off, the Live Activity lights up instead, silently. A request that needs you still takes its place, with its words ahead of the counts. With nothing running, the Live Activity shows how much of your tightest limit is left rather than "0 working". The session's name and step never leave your Mac in the Live Activity's updates: your iPhone puts them to it from what it already has, and keeps them only while the Live Activity is on. This needs Side A Remote's next version and an update to Side A's notification relay; until both arrive, the Live Activity shows the counts as before.
+A finished turn's summary in a notification no longer shows a key or token the agent quoted.
+
 ## 0.5.68 — 2026-12-01
 
 On a call from Side A Remote, the voice no longer says an instruction was sent when your Mac refused it or couldn't type it, and the call screen shows it as not sent so you can send it again.

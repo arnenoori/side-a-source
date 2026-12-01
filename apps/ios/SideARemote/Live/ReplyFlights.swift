@@ -328,6 +328,7 @@ final class ReplyFlights {
             flights[item] = flight
             if case .queued = phase, settled[item] == nil { adopted.insert(item) }
             transcripts.adopt(flight.turn, text: flight.body.text, at: Date(timeIntervalSince1970: flight.at), to: flight.session)
+            if let carryAt = flight.carryAt { transcripts.noteCarry(flight.turn, since: Date(timeIntervalSince1970: carryAt), in: flight.session) }
             // Written back only when it changed, so a newer phase the other process wrote meanwhile isn't overwritten.
             if case .unsent(let reason) = phase {
                 settleUnsent(item, reason: reason, tell: false, refusal: ReplyRefusal(settled[item]))
@@ -369,7 +370,9 @@ final class ReplyFlights {
     func trackSteering(_ state: RemoteState) {
         guard let transcripts = model?.transcripts else { return }
         for (item, flight) in flights {
-            transcripts.bind(flight.turn, item: item, in: flight.session)
+            // By the key it goes under, which the Mac's receipts and rows name: a reply signed again or held goes as a new
+            // item under the key it first went with.
+            transcripts.bind(flight.turn, item: flight.key ?? item, in: flight.session)
             guard case .queued = flight.phase, let outcome = state.outcomes[item] else { continue }
             switch flight.next(after: outcome) {
             case .resign(let level):

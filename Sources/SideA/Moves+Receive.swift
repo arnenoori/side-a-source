@@ -31,7 +31,8 @@ extension Moves {
     private func inbox(_ id: String) -> URL { place(id).appendingPathComponent("in") }
 
     func loadIncoming() {
-        for entry in journal.all where entry.role == .destination && [.staging, .staged, .live].contains(entry.step) {
+        // `.starting` too: a relaunch's resolveStarting needs what it stored and made, to keep it or take it away.
+        for entry in journal.all where entry.role == .destination && [.staging, .staged, .starting, .live].contains(entry.step) {
             guard let data = FileManager.default.contents(atPath: place(entry.id).appendingPathComponent("incoming.json").path),
                   let saved = try? JSONDecoder().decode(Incoming.self, from: data) else { continue }
             incoming[entry.id] = saved
@@ -181,7 +182,7 @@ extension Moves {
     func commit(_ id: String, _ commit: MoveCommit = MoveCommit()) async throws -> MoveState {
         // The journal answers first: a session that started and has since moved on has no record left here, and
         // "it isn't waiting" would make the sender start it again.
-        if [.live, .gone].contains(journal[id]?.step), incoming[id] == nil { return MoveState(id: id, status: .live) }
+        if [.live, .gone].contains(journal[id]?.step), incoming[id] == nil { return MoveState(id: id, status: .live, account: journal[id]?.login) }
         guard var known = incoming[id] else { throw MoveFailure.refused("That move isn't waiting here.") }
         switch try record({ $0.commit(id, at: now()) }) {
         case .refused: throw MoveFailure.refused("That move isn't waiting here.")
@@ -197,13 +198,19 @@ extension Moves {
             if let login = commit.login, known.account == nil {
                 // The login that came is the one the offer named, or it is not taken.
                 guard login.email.caseInsensitiveCompare(known.offer.account?.email ?? "") == .orderedSame else { throw MoveFailure.refused("The login that arrived is for another account.") }
+                var stored = false
                 do {
                     let got = try await logins.receive(login, agent: known.offer.agent)
+                    stored = true
                     known.account = got.id; known.stored = got.id; known.storedEmail = login.email; known.storedNew = got.added ? got.id : nil
                     try keep(id, known)
+                    // The journal outlives `incoming`, which goes when the session moves on: the sender still hears the
+                    // login is here, and doesn't put back its own copy.
+                    try record { $0.carry(id, login: login.email) }
                 } catch where known.promised != MoveAnswer.Account.missing.rawValue {
-                    // Another account here can run it, as the sender was told.
-                    RemoteLog.shared("move \(id): the login that came with it wasn't stored: \(error.localizedDescription)")
+                    // Another account here can run it, as the sender was told; or the login did store, and only the note of it failed.
+                    let what = stored ? "the login that came with it is stored here, but writing that down failed" : "the login that came with it wasn't stored"
+                    RemoteLog.shared("move \(id): \(what): \(error.localizedDescription)")
                 }
             }
             guard known.account != nil || logins.hasAny(known.offer.agent) else { throw MoveFailure.refused("\(me().name) has no \(known.offer.agent.title) login to run it on.") }
@@ -213,8 +220,15 @@ extension Moves {
             start.permissionMode = known.mode
             start.key = id
             if let seat = known.account.map(logins.seat) { start.pin = seat.pin; start.codexAccount = seat.codexAccount }
-            known.session = try await hosted.start(start)
+            let name = try await hosted.start(start)
+            known.session = name
             try keep(id, known)
+            // tmux made the pane before the CLI checked the conversation, model or login; one that exits a moment later never
+            // ran, and "live" would have the sender delete its copy.
+            guard await hosted.survivedStartup(name, resuming: known.offer.conversationID) else {
+                let said = await hosted.lastWords(name).map { " It said: \($0)" } ?? ""
+                throw MoveFailure.refused("\(known.offer.agent.title) stopped as it started.\(said)")
+            }
             // Only now does this computer say it runs: an answer of "live" lets the sender delete its login.
             try record { $0.started(id, at: now()) }
             cameBack(known.offer.conversationID)
@@ -253,7 +267,7 @@ extension Moves {
     func state(_ id: String) -> MoveState {
         let known = incoming[id]
         return MoveState(id: id, status: MoveState.Status(rawValue: journal.status(id).rawValue), session: known?.session, folder: known?.folder,
-                         account: journal.status(id) == .live ? known?.storedEmail : nil)
+                         account: journal.status(id) == .live ? known?.storedEmail ?? journal[id]?.login : nil)
     }
 
     private func drop(_ id: String) async -> Bool {
@@ -277,15 +291,24 @@ extension Moves {
         return true
     }
 
+    /// How long one run of the app waits for hosting and the process list to say whether a move it was starting runs.
+    static let undecidedFor = 600.0
+
     /// A move this computer was starting when the app quit: it runs, or nothing of it is left and the sender is told so.
     func resolveStarting() async {
         let open = journal.all.filter { $0.role == .destination && $0.step == .starting && !starting.contains($0.id) }
         guard !open.isEmpty else { return }
         await hosted.refresh()
+        // Right after a relaunch, hosting may not be set up and the bridge may not answer yet: neither then says anything
+        // of what runs, and taking that for "never started" would delete the checkout under a running agent. A later
+        // pass decides, unless it stays that way.
+        guard hosted.available, let running = await live() else { return giveUpUndecided(open) }
+        undecided = [:]
         for entry in open {
-            let listed = await live()?.contains { $0.sessionID == entry.session } == true
+            let listed = running.contains { $0.sessionID == entry.session }
             if listed || hosted.sessions.contains(where: { $0.sessionID == entry.session }) {
                 note { $0.started(entry.id, at: now()) }
+                cameBack(entry.session)
                 continue
             }
             if let known = incoming[entry.id] {
@@ -293,6 +316,22 @@ extension Moves {
                 _ = await remove(known, entry.id)
             }
             note { $0.failed(entry.id, at: now()) }
+        }
+    }
+
+    /// Hosting that stays off (or a bridge that never answers) would leave these starting for good, and the sender waiting.
+    /// After `undecidedFor` in this run each is written down as not started, so the sender runs its session again. What
+    /// came with it stays, the checkout, the conversation and the login alike: an agent this computer can't see may be
+    /// working in them. A relaunch starts the wait over, since hosting may come up then.
+    private func giveUpUndecided(_ open: [MoveJournal.Entry]) {
+        let at = now()
+        for entry in open {
+            let since = undecided[entry.id] ?? at
+            undecided[entry.id] = since
+            guard at - since >= Self.undecidedFor else { continue }
+            undecided[entry.id] = nil
+            RemoteLog.shared("move \(entry.id): nothing could say whether it started here, so \(entry.peerName) runs it again; its files stay")
+            note { $0.failed(entry.id, at: at) }
         }
     }
 

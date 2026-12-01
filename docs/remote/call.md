@@ -481,10 +481,12 @@ In `docs/remote/protocol.md` (Calls) and `SideAProtocol/Call.swift`: capability 
   `ResponsesCallDelegate`; `CallDelegate+Stream.swift`: `ClaudeStream`, the call's warm `claude`.
 - `bridge/sessions.py`: the session mode the phone and the broker read (`mode_before`, `codex_mode`).
 - `bridge/sidea_bridge.py` `call-delegate`: the account, binary and environment for the Claude delegate.
-- Settings › iPhone › Calls, under Dictation: "Call sessions from iPhone", off by default. Without the OpenAI key the
-  row is an Add OpenAI Key button that goes to Dictation's key field; with it, a switch, and when on, the voice and the
-  price a minute. A switch, voice or key changed from the phone shows here at once: they are the same settings and the
-  same keychain item.
+- Settings › iPhone › Dictation and Calls (`DictationCallsSection.swift`): one block for the OpenAI key, dictation's
+  model and calls. "Call sessions from iPhone" is a switch, off by default, with the price a minute beside it; it is
+  dimmed until the key is added in the block's own key row, and when on the voice follows it. The key's menu holds Test
+  (the one request Settings sends, only when chosen; adding a key sends nothing), Replace Key… and Remove Key…, which
+  asks first. A switch, voice or key changed from the phone shows here at once: they are the same settings and the same
+  keychain item.
 - `Sources/SideA/Remote/CallSetup.swift` and `RemoteRoutes+CallSetup.swift`: the phone's setup routes. A key from the
   phone is checked as Dictation's Test checks one (a short transcription, in a session of its own that gives up after
   25 s) and saved through Dictation's own store, unless the check outlasted the phone's wait or the phone was unpaired

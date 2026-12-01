@@ -143,6 +143,10 @@ private func ready(_ server: RemoteServer) async {
     let keychain = try TestKeychain()
     let (server, port, pin) = try makeServer(keychain, token: DeviceToken.make())
     defer { server.stop() }
+    // The budgets refill with time (a stranger's by one hello in six seconds), and fourteen handshakes on a loaded Mac
+    // can take that long: time stands still here, so the sixth hello is refused however slowly the five went.
+    let now = Date().timeIntervalSince1970
+    server.clock = { now }
     let closed = OSAllocatedUnfairLock(initialState: [UInt64]())
     server.connectionClosed = { id in closed.withLock { $0.append(id) } }
     await ready(server)
@@ -159,8 +163,7 @@ private func ready(_ server: RemoteServer) async {
     }
     for _ in 0..<5 { #expect(await status("GET /v1/hello HTTP/1.1\r\n\(host)\r\n") == "HTTP/1.1 200") }
     #expect(await status("GET /v1/hello HTTP/1.1\r\n\(host)\r\n") == "HTTP/1.1 429")
-    await eventually { closed.withLock({ $0.count }) >= 14 }
-    #expect(closed.withLock { $0.count } >= 14)
+    #expect(await eventually { closed.withLock { $0.count } >= 14 })
 }
 
 @Test func requestsPipelinedBehindASlowOneWaitInABoundedQueueAndAllGetAnswers() async throws {

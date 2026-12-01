@@ -126,35 +126,9 @@ struct RequestPayload: View {
         return text
     }
 
-    /// A command's words kept whole on a line: `--filter` broken after its dashes reads as two things. A word joiner
-    /// goes either side of each mark inside a word that fits on a line. One longer than `longest` characters can't, and
-    /// breaks where the line ends, as a terminal breaks it: left to itself the system would hyphenate it, adding a dash
-    /// the command doesn't have. Only for text that can't be copied, which would carry the joiners with it.
+    /// A command's words kept whole on a line (`CommandBreaks`); one longer than `longest` breaks where the line ends.
     static func unbroken(_ text: String, longest: Int = InlineCodeBreaks.longest) -> String {
-        var result = ""
-        var word: [Character] = []
-        func flush() {
-            let fits = word.count <= longest
-            for (index, character) in word.enumerated() {
-                if index > 0, !fits {
-                    result.append("\u{200B}")
-                } else if index > 0, !(word[index - 1].isLetter || word[index - 1].isNumber) || !(character.isLetter || character.isNumber) {
-                    result.append("\u{2060}")
-                }
-                result.append(character)
-            }
-            word = []
-        }
-        for character in text {
-            if character.isWhitespace {
-                flush()
-                result.append(character)
-            } else {
-                word.append(character)
-            }
-        }
-        flush()
-        return result
+        CommandBreaks.unbroken(text, longest: longest)
     }
 
     /// `unbroken`: keep words whole on a line that holds this many characters (see `unbroken(_:longest:)`).

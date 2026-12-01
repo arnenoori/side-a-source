@@ -432,7 +432,7 @@ final class AccountStore {
             if keepAwake.settings.enabled != enabled { keepAwake.setEnabled(enabled) }
         }
         if keys.contains(WaitingNotifier.enabledKey), WaitingNotifier.enabled, Bundle.main.bundleURL.pathExtension == "app" { WaitingNotifier.requestPermission() }
-        if !keys.isDisjoint(with: [Island.onKey, Island.waitingKey, WaitingNotifier.enabledKey]) { startNotifications() }
+        if !keys.isDisjoint(with: [Island.onKey, Island.waitingKey, WaitingNotifier.enabledKey]) { island.settingChanged(); startNotifications() }
     }
 
     /// Codex asks the user to trust each new hook; until the mail hooks are, its notes wait. Read after every change
@@ -744,19 +744,19 @@ final class AccountStore {
             heldMoves[move.slot] = nil
             throw BridgeFailure(message: "\(name(move.from)) isn't in that slot any more, so nothing moved.")
         }
-        let moved = rotationSessions(on: move.from)
+        let moved = rotationSessions(on: move.from), limited = limitedSessions
         let reason = move.share ? "Fable share" : "Moved now from the phone"
-        if !isDemo { try await swap(move.slot, move.to, share: move.share) }
+        if !isDemo || testBridge != nil { try await swap(move.slot, move.to, share: move.share) }
         heldMoves[move.slot] = nil
         autopilotLog.write("\(name(move.from)) → \(name(move.to)): moved now from the phone.")
-        recordRotation(RotationRecord(at: Date().timeIntervalSince1970, kind: .moved, from: name(move.from), to: name(move.to), reason: reason, sessions: moved))
+        recordRotation(RotationRecord(at: Date().timeIntervalSince1970, kind: .moved, from: name(move.from), to: name(move.to), reason: reason, sessions: moved), limited: limited)
         pushMoved(to: name(move.to), reason: reason)
         return move
     }
 
     /// Trades the login in `slot` with `to`'s, so every session reading it continues as `to`; see bridge swap().
     private func swap(_ slot: String, _ to: String, share: Bool = false) async throws {
-        _ = try await bridgeOutput(["swap", slot, to] + (share ? ["--share"] : []), timeout: 90)
+        try await bridgeSwap(slot, to, share: share)
         selectionGeneration += 1
         Sounds.play(.trackChange)
         _ = await refreshActive()
@@ -987,7 +987,7 @@ final class AccountStore {
         perAccount[id]?.failing != true && now - (readAt[id]?.timeIntervalSince1970 ?? 0) < 3600
     }
     var fableMode: Bool { config.followFable != false && claudeModel?.localizedCaseInsensitiveContains("fable") == true }
-    func planning(_ values: [String: AccountUsage]) -> [String: AccountUsage] { fableMode ? values.compactMapValues(\.forFable) : values }
+    func planning(_ values: [String: AccountUsage]) -> [String: AccountUsage] { fableMode ? values.compactMapValues { $0.forFable(now: Date().timeIntervalSince1970) } : values }
     func setPriority(_ id: String, _ priority: AccountPriority) {
         guard let index = config.accounts.firstIndex(where: { $0.id == id }) else { return }
         config.accounts[index].priority = priority == .normal ? nil : priority
@@ -1228,7 +1228,7 @@ final class AccountStore {
         let accounts = config.accounts.filter { $0.provider == provider }
         let current = activeIDs[provider]
         let plannable = planning(self.plannable)
-        let fable = self.plannable.compactMapValues(\.forFable)
+        let fable = self.plannable.compactMapValues { $0.forFable(now: now) }
         let planned = { (slot: String) in
             switch Planner.needsFable(self.slotModels[slot]) { case true?: fable; case false?: self.plannable; case nil: plannable }
         }
@@ -1293,7 +1293,7 @@ final class AccountStore {
             }
             let attempt = "\(slot) \(best)"
             // Before the trade: afterwards these sessions read as the new account's, and its numbers are the old login's.
-            let moved = rotationSessions(on: id)
+            let moved = rotationSessions(on: id), limited = limitedSessions
             let reason = partner != nil ? "Fable share" : config.accounts.first { $0.id == best }.map { MoveReason.text(from: account, to: $0, usage: planned(slot)[id], now: now, full: config.moveAt) } ?? ""
             do {
                 try await swap(slot, best, share: partner != nil)
@@ -1310,7 +1310,7 @@ final class AccountStore {
             slotMovedAt[slot] = now
             autopilotLog.note(key, nil)
             autopilotLog.write("\(account.name) → \(name(best)): moved\(partner.map { " (Fable share with \(name($0)))" } ?? "").")
-            recordRotation(RotationRecord(at: now, kind: .moved, from: account.name, to: name(best), reason: reason, sessions: moved))
+            recordRotation(RotationRecord(at: now, kind: .moved, from: account.name, to: name(best), reason: reason, sessions: moved), limited: limited)
             pushMoved(to: name(best), reason: reason)
             slots[slot] = best
             if let partner {

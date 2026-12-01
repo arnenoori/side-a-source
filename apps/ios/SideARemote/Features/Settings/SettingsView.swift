@@ -25,16 +25,12 @@ struct SettingsView: View {
             } header: {
                 Text(root.macs.map(\.mac.kind).shared.titlePlural)
             }
-            if root.macs.count == 1, let mac = root.macs.first {
-                Section("Notifications") {
-                    PrefToggle("Requests", .requests, mac: mac.macID) { mac.link?.reportPush() }
-                    PrefToggle("Questions", .questions, mac: mac.macID) { mac.link?.reportPush() }
-                    PrefToggle("Finished", .finished, mac: mac.macID) { mac.link?.reportPush() }
-                    PrefToggle("Limit warnings", .limits, mac: mac.macID) { mac.link?.reportPush() }
-                    NavigationLink("More", value: SettingsPage.mac(mac.macID))
+            if !root.macs.isEmpty {
+                Section {
+                    NavigationLink(value: SettingsPage.notifications) { NotificationsSummaryRow(title: "Notifications", macs: root.macs) }
                 }
-                if mac.tools.setsUpCalls { CallsSettingsSection(model: mac) }
             }
+            if root.macs.count == 1, let mac = root.macs.first, mac.tools.setsUpCalls { CallsSettingsSection(model: mac) }
             Section("Appearance") {
                 Picker("Theme", selection: $theme) {
                     ForEach(Theme.allCases) { Text($0.title).tag($0) }
@@ -96,6 +92,8 @@ struct SettingsView: View {
             switch page {
             case .privacy: PrivacyView()
             case .acknowledgements: AcknowledgementsView()
+            case .notifications: NotificationsPage(macID: nil)
+            case .macNotifications(let id): NotificationsPage(macID: id)
             case .mac, .name, .test: MacPage(page: page)
             }
         }
@@ -117,6 +115,8 @@ struct SettingsView: View {
 /// tab view again, and a page known only to its link would close.
 enum SettingsPage: Hashable {
     case mac(String), name(String), test(String), privacy, acknowledgements
+    /// Every computer's notification switches, and one computer's when several are paired.
+    case notifications, macNotifications(String)
 }
 
 enum Support {
@@ -162,7 +162,7 @@ private struct MacRow: View {
                 .overlay(alignment: .bottomTrailing) { ConnectionDot(state: mac.shown).offset(x: 2, y: 2) }
             VStack(alignment: .leading, spacing: 2) {
                 Text(mac.name)
-                Text([version.map { "Side A \($0)" }, mac.shown == .live ? mac.status : Formatting.age(of: mac.lastSeen)]
+                Text([version.map { "Side A \($0)" }, mac.shown == .live ? mac.status : ConnectionNotice.lastSeen(mac.lastSeen)]
                         .compactMap { $0 }.joined(separator: " · "))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -204,61 +204,5 @@ struct MacNameView: View {
             mac.rename(text == mac.reportedName ? nil : text, macID: macID)
             if mac.name != before { WidgetPublisher.shared.refresh() }
         }
-    }
-}
-
-struct MacNotificationSections: View {
-    let macID: String, host: HostOS
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var notificationsDenied = false
-    @State private var notificationsUndetermined = false
-
-    var body: some View {
-        Section {
-            if notificationsDenied { OpenNotificationSettings() }
-            if notificationsUndetermined {
-                Button("Turn On Notifications", systemImage: "bell.badge") {
-                    Task {
-                        await NotificationsCard.requestAccess()
-                        notificationsUndetermined = await NotificationsCard.undetermined()
-                    }
-                }
-            }
-            PrefToggle("Requests", .requests, mac: macID)
-            PrefToggle("Questions", .questions, mac: macID)
-            PrefToggle("Plans", .plans, mac: macID)
-            PrefToggle("Finished", .finished, mac: macID)
-            PrefToggle("Limit warnings", .limits, mac: macID)
-            PrefToggle("Stuck sessions", .health, mac: macID)
-            PrefToggle("Autopilot moves", .rotation, mac: macID)
-            PrefToggle("\(host.titleNoun) goes quiet", .macQuiet, mac: macID)
-            PrefToggle("Time Sensitive for requests", .timeSensitive, mac: macID)
-        } header: {
-            Text("Notifications")
-        }
-        .task(id: scenePhase) {
-            notificationsDenied = await NotificationsCard.denied()
-            notificationsUndetermined = await NotificationsCard.undetermined()
-        }
-        Section("Live Activity") {
-            PrefToggle("On the Lock Screen", .liveActivity, mac: macID) { PushRegistrar.shared.endActivitiesIfOff() }
-        }
-    }
-}
-
-private struct PrefToggle: View {
-    let title: String
-    let changed: (() -> Void)?
-    @AppStorage private var isOn: Bool
-
-    init(_ title: String, _ key: NotificationPrefs.Key, mac: String, changed: (() -> Void)? = nil) {
-        self.title = title
-        self.changed = changed
-        _isOn = AppStorage(wrappedValue: key.value(mac: mac), key.key(mac: mac))
-    }
-
-    var body: some View {
-        Toggle(title, isOn: $isOn)
-            .onChange(of: isOn) { changed?() }
     }
 }

@@ -54,13 +54,16 @@ final class RemoteController {
     @ObservationIgnored var server: RemoteServer?
     @ObservationIgnored var hub: EventHub?
     @ObservationIgnored private(set) var terminals: TerminalHub?
-    @ObservationIgnored private(set) var screens: ScreenHub?
+    /// ScreenShare follows it: a new hub, or none after tearDown, and its reports start over.
+    @ObservationIgnored private(set) var screens: ScreenHub? { didSet { screen.hub = screens } }
     let screen = ScreenShare()
     @ObservationIgnored private(set) var transcripts: TranscriptStream?
     @ObservationIgnored private(set) var events: RemoteEvents?
     @ObservationIgnored private(set) var tunnel: TunnelClient?
     @ObservationIgnored private(set) var pairTicket: Data?
-    @ObservationIgnored let epoch = String(UInt64.random(in: 1...UInt64.max), radix: 16)
+    /// New with each server (`renewEpoch`): its event ring starts at seq 0, so a phone's place in the last one must not be
+    /// replayed from.
+    @ObservationIgnored var epoch = RemoteController.freshEpoch()
     @ObservationIgnored private var monitor: NWPathMonitor?
     @ObservationIgnored private var busySince: Date?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
@@ -201,7 +204,7 @@ final class RemoteController {
             return
         }
         if server == nil, let identity {
-            let server = RemoteServer(identity: identity, epoch: epoch, idempotency: IdempotencyStore(url: idempotencyURL),
+            let server = RemoteServer(identity: identity, epoch: renewEpoch(), idempotency: IdempotencyStore(url: idempotencyURL),
                                       handler: RemoteRoutes.handler(self))
             server.proxy = { request, port, target, cookie in await PreviewProxy.forward(request, port: port, target: target, cookie: cookie) }
             server.stateChanged = { [weak self] states in
@@ -250,7 +253,6 @@ final class RemoteController {
                 guard let tab = await self?.store?.hosted.clients(name).first(where: { !$0.phone }) else { return nil }
                 return TerminalFocus.host(of: Int(tab.pid))?.pid
             }
-            screen.hub = screens
             screen.deviceName = { [weak self] id in self?.devices.devices.first { $0.id == id }?.name }
             server.opened = { [weak hub, weak terminals, weak screens] peer in
                 switch peer.path {
@@ -347,6 +349,7 @@ final class RemoteController {
         transcripts?.stop(); transcripts = nil
         terminals = nil
         if let screens { screens.queue.sync { screens.stopAll() } }
+        // ScreenShare drops its reports still on their way, and nobody is watching: the watcher would outlive the socket.
         screens = nil
         server?.stop()
         server = nil
@@ -653,13 +656,13 @@ final class RemoteController {
                                                 .repliesSeen, .repliesPromote, .interruptResend, .screen, .pullRequests, .snooze, .failures, .ping, .callSetup]
 
     func noteCapabilities(_ device: String, _ capabilities: Set<Capability>) {
-        let rotation = capabilities.contains(.rotation), groups = capabilities.contains(.readyGroups)
+        let rotation = capabilities.contains(.rotation), groups = capabilities.contains(.readyGroups), focus = capabilities.contains(.activityFocus)
         guard let known = devices.devices.first(where: { $0.id == device }),
-              known.rotationPushes ?? false != rotation || known.readyGroups ?? false != groups else { return }
+              known.rotationPushes ?? false != rotation || known.readyGroups ?? false != groups || known.activityFocus ?? false != focus else { return }
         do {
             try devices.update(device) {
                 $0.rotationPushes = rotation
-                $0.readyGroups = groups
+                $0.readyGroups = groups; $0.activityFocus = focus
             }
         } catch { RemoteLog.shared("couldn't save device \(device.prefix(6))'s capabilities: \(error.localizedDescription)") }
     }

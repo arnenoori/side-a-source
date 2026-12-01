@@ -4,8 +4,8 @@ import SideARemoteKit
 import SideARemoteShared
 
 /// What a computer's card says about its connection, under its name: the state in a few words, what helps, and the one
-/// fix that fits. The words and the fix are the connection capsule's (`ConnectionWords.swift`), so a state reads and
-/// offers the same on the list and in the panel.
+/// fix that fits. The words, the fix and the timing are the connection capsule's (`ConnectionWords.swift`), so a state
+/// reads and offers the same on the list and in the panel.
 struct MacCardStatus: Equatable {
     enum Tone: Equatable {
         /// Connected: a green dot.
@@ -26,10 +26,12 @@ struct MacCardStatus: Equatable {
     let title: String
     /// What the person can do when only they can (no button does it), else nil.
     let hint: String?
-    /// "Last seen 4m ago" while the computer is out of reach, as the capsule says how old the list is.
+    /// "Last seen 4m ago" while the computer is out of reach, as the capsule says it.
     let seen: String?
     let tone: Tone
     let symbol: String?
+    /// On its way back: the symbol turns, as the capsule's does.
+    let trying: Bool
     let fix: ConnectionNotice.Action?
     /// Out of reach so long that the pairing may be one to drop: the card offers Unpair beside its fix.
     let offersUnpair: Bool
@@ -37,11 +39,13 @@ struct MacCardStatus: Equatable {
     /// Unseen this long, a pairing is likely a computer that's gone.
     static let unpairAfter: TimeInterval = 14 * 86_400
 
-    init(_ state: MacConnection.State, route: MacConnection.Route?, mac: String, host: HostOS = .macos, lastSeen: Date,
-         needsKeys: Bool = false, now: Date = .now) {
-        let notice = ConnectionNotice(state, mac: mac, needsKeys: needsKeys)
-        let age = Formatting.age(of: lastSeen, now: now, lead: "Last seen")
+    /// The capsule's words (`ConnectionNotice`), with "this Mac" for the computer whose name is over them.
+    init(_ state: MacConnection.State, route: MacConnection.Route?, host: HostOS = .macos, lastSeen: Date, needsKeys: Bool = false,
+         now: Date = .now, tried: Date? = nil) {
+        let notice = ConnectionNotice(state, mac: "this \(host.noun)", needsKeys: needsKeys, now: now, tried: tried)
+        let age = ConnectionNotice.lastSeen(lastSeen, now: now)
         fix = notice?.action
+        trying = notice?.trying == true
         symbol = state == .live && !needsKeys || state == .offline(.noNetwork) ? nil : notice?.symbol
         offersUnpair = state.isOffline && now.timeIntervalSince(lastSeen) > Self.unpairAfter
         switch state {
@@ -51,14 +55,9 @@ struct MacCardStatus: Equatable {
             seen = nil
             tone = needsKeys ? .attention : .live
         case .connecting:
-            title = "Connecting…"
+            title = "Connecting\u{2026}"
             hint = nil
             seen = nil
-            tone = .waiting
-        case .reconnecting:
-            title = "Reconnecting…"
-            hint = nil
-            seen = age
             tone = .waiting
         case .offline(.noNetwork):
             // The phone is what's offline; the panel says so once over the cards, and each card only how old it is.
@@ -66,6 +65,11 @@ struct MacCardStatus: Equatable {
             hint = nil
             seen = nil
             tone = .away
+        case .reconnecting, .offline where trying:
+            title = notice?.title ?? ConnectionNotice.reconnecting
+            hint = nil
+            seen = age
+            tone = trying ? .waiting : .away
         case .offline(let reason):
             (title, hint) = reason.card(host: host)
             seen = age
@@ -74,15 +78,14 @@ struct MacCardStatus: Equatable {
     }
 
     init(_ model: AppModel, now: Date = .now) {
-        self.init(model.mac.shown, route: model.mac.route, mac: model.mac.name, host: model.mac.kind, lastSeen: model.mac.lastSeen,
-                  needsKeys: model.tools.needsKeys, now: now)
+        self.init(model.mac.shown, route: model.mac.route, host: model.mac.kind, lastSeen: model.mac.lastSeen, needsKeys: model.tools.needsKeys,
+                  now: now, tried: ConnectionTries.shared.at[model.macID])
     }
 
     /// One line for VoiceOver: the state, then what helps.
     var spoken: String { [title, hint, seen].compactMap { $0 }.joined(separator: ", ") }
 
-    /// The card's button: the capsule's, except while reconnecting, when the card shows it trying rather than offering
-    /// to try.
+    /// The card's button: the capsule's, which has none while the computer is on its way back.
     var button: ConnectionNotice.Action? { tone == .waiting ? nil : fix }
 }
 
@@ -104,7 +107,9 @@ enum MacFixEffect: Equatable {
     /// `pairAgain` puts up the view's own pairing sheet.
     func run(on model: AppModel, open: (URL) -> Void, pairAgain: () -> Void) {
         switch self {
-        case .reconnect: if let engine = model.link?.engine { Task { await engine.reconnectNow() } }
+        case .reconnect:
+            ConnectionTries.shared.tried(model.macID)
+            if let engine = model.link?.engine { Task { await engine.reconnectNow() } }
         case .pairAgain: pairAgain()
         case .open(let url): open(url)
         }

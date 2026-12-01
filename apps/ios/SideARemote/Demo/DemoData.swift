@@ -274,7 +274,7 @@ struct DemoData {
                         lastAt: ago(60 * 20), snippet: "Order changes are held while a touch is down"),
             PastSession(id: "h2", agent: .claude, title: "Open the session's own Warp tab", project: "side-a", cwd: "~/Coding/side-a", branch: "main",
                         lastAt: ago(60 * 6), snippet: "Warp's focus link opens the exact tab"),
-            PastSession(id: "h3", agent: .codex, title: "Rank-check script", project: "storefront", cwd: "~/Coding/storefront", branch: "rank",
+            PastSession(id: "idle-3", agent: .codex, title: "Rank-check script", project: "storefront", cwd: "~/Coding/storefront", branch: "rank",
                         lastAt: ago(60 * 30), snippet: "pnpm rank:check --region west"),
             PastSession(id: "h4", agent: .claude, title: "Restore the uptime prober", project: "uptime", cwd: "~/Coding/uptime", branch: "main",
                         lastAt: ago(60 * 48), snippet: "The mini's launchd job lost its PATH"),

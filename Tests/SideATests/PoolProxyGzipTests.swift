@@ -7,7 +7,7 @@ import Testing
 
 @MainActor private final class OneAccount: PoolDecisions {
     func poolAccount(_ provider: AgentProvider, session: String?, excluding: Set<String>) -> String? { excluding.isEmpty ? "ok" : nil }
-    func poolToken(_ account: String, refused: Bool) async throws -> PoolCredential { PoolCredential(token: "tok") }
+    func poolToken(_ account: String, refused: PoolCredential?) async throws -> PoolCredential { PoolCredential(token: "tok") }
     func poolRefused(_ provider: AgentProvider?, session: String?, status: Int, message: String) {}
     func poolHealthReport() -> [String: Int] { [:] }
     func poolTokenFailed(_ account: String, _ error: any Error) {}

@@ -352,6 +352,7 @@ final class LiveLink {
         // Until the first snapshot the engine's state is empty, and the cache drawn at launch stays.
         if state.epoch != nil {
             model.sessions.replace(Array(state.sessions.values), finished: state.finished)
+            model.sessions.noteReplaced(state.replaced)
             model.requests.replace(state.requests) { [self] id in resolutionLine(state.resolved[id]) }
             model.accounts.replace(Array(state.accounts.values))
             placeKeptAnswers(state, in: model.transcripts)

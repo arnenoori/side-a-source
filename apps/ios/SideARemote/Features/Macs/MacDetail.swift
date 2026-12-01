@@ -138,9 +138,10 @@ private struct MacActionsSection: View {
 /// says the same from Settings as from the card.
 private struct MacHero: View {
     @Environment(AppModel.self) private var model
+    @State private var now = Date.now
 
     var body: some View {
-        let status = MacCardStatus(model)
+        let status = MacCardStatus(model, now: now)
         VStack(spacing: Space.xs) {
             MacTile(symbol: model.mac.symbol, tone: status.tone, selected: false, side: 68)
                 .padding(.bottom, Space.xxs)
@@ -153,6 +154,7 @@ private struct MacHero: View {
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .contain)
+        .modifier(ConnectionClock(state: model.mac.shown, tried: ConnectionTries.shared.at[model.macID], now: $now))
     }
 }
 
@@ -171,7 +173,7 @@ struct MacPage: View {
                 default: MacDetailView(model: mac)
                 }
             }
-        case .privacy, .acknowledgements:
+        case .privacy, .acknowledgements, .notifications, .macNotifications:
             EmptyView()
         }
     }

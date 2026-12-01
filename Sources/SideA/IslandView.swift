@@ -483,7 +483,7 @@ private struct RequestCard: View {
                 .accessibilityHint("Control Option N")
             if request.offersAlways, let first = request.suggestions.first {
                 if request.suggestions.count == 1 {
-                    Button { island.always(first) } label: { Text(request.agent == .codex ? "This session" : "Always").frame(maxWidth: .infinity) }
+                    Button { island.always(first, item.id) } label: { Text(request.agent == .codex ? "This session" : "Always").frame(maxWidth: .infinity) }
                         .buttonStyle(IslandButtonStyle(kind: .secondary))
                         .help("\(first.title)  ⌃⌥A")
                         .accessibilityLabel(first.title)
@@ -491,7 +491,7 @@ private struct RequestCard: View {
                 } else {
                     Menu {
                         ForEach(request.suggestions, id: \.json) { suggestion in
-                            Button(suggestion.title) { island.always(suggestion) }
+                            Button(suggestion.title) { island.always(suggestion, item.id) }
                         }
                     } label: { Text("Always…").frame(maxWidth: .infinity) }
                         .menuStyle(.button).buttonStyle(IslandButtonStyle(kind: .secondary))

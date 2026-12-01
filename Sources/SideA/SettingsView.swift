@@ -937,7 +937,7 @@ struct IslandSettings: View {
                 on = value
                 // Remote keeps the hooks; only the notch goes.
                 if value || !store.remote.active { Task { await store.setIsland(value ? .claude : nil, value ? "on" : "off") } }
-                store.startNotifications()
+                store.island.settingChanged(); store.startNotifications()
             })) {
                 Text("Dynamic Island")
             }

@@ -1,25 +1,20 @@
 import SideAProtocol
 import SwiftUI
 
+/// Every past session to browse, Mac by Mac, with what's archived a tap away. Search is the list's: what it finds here
+/// shows there, under Earlier (`EarlierSection`).
 struct HistoryView: View {
     @Environment(AppRoot.self) private var root
-    let query: String
     @State private var lists: [String: HistoryList] = [:]
-    @State private var searches: [String: HistorySearch] = [:]
 
-    private var trimmed: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var macs: [AppModel] { root.visible }
 
     var body: some View {
         Group {
             if macs.count > 1 {
-                if trimmed.isEmpty {
-                    EveryMacBrowse(macs: macs, lists: lists)
-                } else {
-                    EveryMacResults(macs: macs, lists: lists, searches: searches, query: trimmed)
-                }
+                EveryMacBrowse(macs: macs, lists: lists)
             } else if let mac = macs.first {
-                OneMacHistory(list: lists[mac.macID], search: searches[mac.macID], query: trimmed)
+                OneMacHistory(list: lists[mac.macID])
                     .environment(mac)
             }
         }
@@ -28,9 +23,7 @@ struct HistoryView: View {
         .sessionActions()
         .task(id: macs.map { "\($0.macID):\($0.tools.can(.history))" }) {
             for mac in macs where lists[mac.macID] == nil {
-                let demo = mac.isDemo ? mac.history : nil
-                lists[mac.macID] = HistoryList(tools: mac.tools, archived: false, demo: demo?.past)
-                searches[mac.macID] = HistorySearch(tools: mac.tools, demo: demo)
+                lists[mac.macID] = HistoryList(tools: mac.tools, archived: false, demo: mac.isDemo ? mac.history.past : nil)
             }
             await withTaskGroup { group in
                 for mac in macs where mac.tools.can(.history) && lists[mac.macID]?.loaded == false {
@@ -39,31 +32,16 @@ struct HistoryView: View {
                 }
             }
         }
-        .task(id: [trimmed] + macs.map(\.macID)) {
-            if !trimmed.isEmpty { try? await Task.sleep(for: .milliseconds(250)) }
-            guard !Task.isCancelled else { return }
-            let text = trimmed
-            await withTaskGroup { group in
-                for mac in macs {
-                    let search = searches[mac.macID]
-                    group.addTask { await search?.search(text) }
-                }
-            }
-        }
     }
 }
 
 private struct OneMacHistory: View {
     let list: HistoryList?
-    let search: HistorySearch?
-    let query: String
     @Environment(AppModel.self) private var model
 
     var body: some View {
         if model.mac.state == .live && !model.tools.can(.history) && !model.tools.can(.search) {
             ContentUnavailableView("Update Side A on \(model.mac.name)", systemImage: "arrow.down.circle")
-        } else if !query.isEmpty, let search {
-            HistoryResults(search: search, list: list, query: query)
         } else if let list {
             HistoryBrowse(list: list)
         }
@@ -71,13 +49,12 @@ private struct OneMacHistory: View {
 }
 
 enum HistoryRoute: Hashable {
-    case past(PastSession, match: String?, mac: String)
     case archive(mac: String)
     case mac(String)
 
     var mac: String {
         switch self {
-        case .past(_, _, let mac), .archive(let mac), .mac(let mac): mac
+        case .archive(let mac), .mac(let mac): mac
         }
     }
 }
@@ -90,7 +67,6 @@ private struct HistoryDestinations: ViewModifier {
         content.navigationDestination(for: HistoryRoute.self) { route in
             Group {
                 switch route {
-                case .past(let past, let match, _): PastSessionView(past: past, match: match)
                 case .archive: ArchiveView()
                 case .mac: MacHistoryPage()
                 }
@@ -108,12 +84,28 @@ extension HistoryList {
     fileprivate var layout: [String] { sessions.map { "\($0.id)|\($0.isPinned)|\($0.title)" } }
 }
 
+/// Keeps a list of a Mac's history in step with a change made in another: unarchived from Archived, it's back in History.
+private struct FollowsChanges: ViewModifier {
+    let list: HistoryList
+    @Environment(AppModel.self) private var model
+
+    func body(content: Content) -> some View {
+        content.onChange(of: model.tools.past.lastChange) { _, change in
+            if let change { list.apply(change) }
+        }
+    }
+}
+
+extension View {
+    fileprivate func followsChanges(of list: HistoryList) -> some View { modifier(FollowsChanges(list: list)) }
+}
+
 private struct MacHeader: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         HStack(spacing: 6) {
-            ConnectionDot(state: model.mac.shown)
+            ConnectionDot(state: model.mac.shown, tried: ConnectionTries.shared.at[model.macID])
             Text(model.mac.name)
         }
         .foregroundStyle(.primary)
@@ -163,10 +155,14 @@ private struct MacRecent: View {
             } else {
                 NavigationLink(value: HistoryRoute.mac(model.macID)) { Text("All History") }
             }
+            if list.loaded, model.tools.can(.history) || model.isDemo {
+                NavigationLink(value: HistoryRoute.archive(mac: model.macID)) { Text("Archived") }
+            }
         } header: {
             MacHeader()
         }
         .headerProminence(.increased)
+        .followsChanges(of: list)
     }
 }
 
@@ -184,71 +180,6 @@ private struct MacHistoryPage: View {
             guard list == nil else { return }
             list = HistoryList(tools: model.tools, archived: false, demo: model.isDemo ? model.history.past : nil)
             await list?.refresh()
-        }
-    }
-}
-
-private struct EveryMacResults: View {
-    let macs: [AppModel]
-    let lists: [String: HistoryList]
-    let searches: [String: HistorySearch]
-    let query: String
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var done: Bool { macs.allSatisfy { searches[$0.macID]?.query == query || isOffline($0) } }
-    private var empty: Bool { macs.allSatisfy { searches[$0.macID]?.results.isEmpty != false } }
-
-    private func isOffline(_ mac: AppModel) -> Bool { mac.mac.isOffline && !mac.isDemo }
-
-    var body: some View {
-        List {
-            ForEach(macs, id: \.macID) { mac in
-                if let search = searches[mac.macID] {
-                    MacResults(search: search, list: lists[mac.macID], query: query, offline: isOffline(mac)).environment(mac)
-                }
-            }
-        }
-        .listStyle(.insetGrouped)
-        .animation(Motion.smooth(reduceMotion), value: macs.map { searches[$0.macID]?.results.map(\.id) ?? [] })
-        .overlay {
-            Group {
-                if empty && done && !macs.allSatisfy(isOffline) {
-                    ContentUnavailableView.search(text: query)
-                } else if empty && !done {
-                    ProgressView()
-                }
-            }
-            .animation(Motion.smooth(reduceMotion), value: empty && done)
-        }
-    }
-}
-
-private struct MacResults: View {
-    let search: HistorySearch
-    let list: HistoryList?
-    let query: String
-    let offline: Bool
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        if !search.results.isEmpty || offline || search.error != nil {
-            Section {
-                ForEach(search.results) { past in
-                    HistoryRow(past: past, list: list, search: search, query: query)
-                        .onAppear { if past.id == search.results.last?.id { Task { await search.loadMore() } } }
-                }
-                if search.next != nil {
-                    ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
-                }
-                if offline {
-                    Text("Search needs a connection to \(model.mac.name).").foregroundStyle(.secondary)
-                } else if let error = search.error, search.results.isEmpty {
-                    Text(error).foregroundStyle(.secondary)
-                }
-            } header: {
-                MacHeader()
-            }
-            .headerProminence(.increased)
         }
     }
 }
@@ -282,15 +213,21 @@ private struct HistoryBrowse: View {
                 ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
                     .task(id: list.sessions.count) { await list.loadMore() }
             }
-            if list.loaded {
-                Section {
-                    NavigationLink(value: HistoryRoute.archive(mac: model.macID)) { Label("Show Archived", systemImage: "archivebox") }
-                }
-            }
         }
         .listStyle(.insetGrouped)
         .animation(Motion.smooth(reduceMotion), value: list.layout)
         .refreshable { await list.refresh() }
+        .followsChanges(of: list)
+        .toolbar {
+            // At the top rather than past the last page: a long history reads every page to reach the end.
+            if model.tools.can(.history) || model.isDemo {
+                ToolbarItem(placement: .topBarTrailing) {
+                    // In words: a bare archive box read as an action (archive these), not as the way to what's archived.
+                    NavigationLink(value: HistoryRoute.archive(mac: model.macID)) { Label("Archived", systemImage: "archivebox") }
+                        .labelStyle(.titleOnly)
+                }
+            }
+        }
         .overlay {
             if list.loaded && list.sessions.isEmpty && list.error == nil {
                 ContentUnavailableView("No Past Sessions", systemImage: "clock",
@@ -337,43 +274,6 @@ enum HistoryTree {
     }
 }
 
-private struct HistoryResults: View {
-    @Environment(AppModel.self) private var model
-    let search: HistorySearch
-    let list: HistoryList?
-    let query: String
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var offline: Bool { model.mac.isOffline && !model.isDemo }
-
-    var body: some View {
-        List {
-            ForEach(search.results) { past in
-                HistoryRow(past: past, list: list, search: search, query: query)
-                    .onAppear { if past.id == search.results.last?.id { Task { await search.loadMore() } } }
-            }
-            if search.next != nil {
-                ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
-            }
-        }
-        .listStyle(.insetGrouped)
-        .animation(Motion.smooth(reduceMotion), value: search.results.map(\.id))
-        .overlay {
-            if offline {
-                ContentUnavailableView("Can't Search", systemImage: "wifi.slash",
-                                       description: Text("Search needs a connection to \(model.mac.name)."))
-            } else if let error = search.error, search.results.isEmpty {
-                ContentUnavailableView("Can't Search", systemImage: "exclamationmark.triangle", description: Text(error))
-            } else if search.query == query && search.results.isEmpty && !search.searching {
-                ContentUnavailableView.search(text: query)
-            } else if search.results.isEmpty {
-                ProgressView()
-            }
-        }
-        .animation(Motion.smooth(reduceMotion), value: search.query == query && !search.searching)
-    }
-}
-
 private struct ArchiveView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -391,6 +291,7 @@ private struct ArchiveView: View {
                 .listStyle(.insetGrouped)
                 .animation(Motion.smooth(reduceMotion), value: list.layout)
                 .refreshable { await list.refresh() }
+                .followsChanges(of: list)
                 .overlay {
                     if list.loaded && list.sessions.isEmpty {
                         ContentUnavailableView("Nothing Archived", systemImage: "archivebox")
@@ -412,7 +313,9 @@ private struct ArchiveView: View {
     }
 }
 
-private struct HistoryRow: View {
+/// A past session: opens its transcript, or the live session it became; Resume and Fork are on a long press, and with
+/// its `list` to change it, Pin, Rename and Archive too.
+struct HistoryRow: View {
     @Environment(AppModel.self) private var model
     @Environment(SessionActions.self) private var actions
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -421,6 +324,8 @@ private struct HistoryRow: View {
     var search: HistorySearch?
     var query = ""
     var depth = 0
+    /// With several Macs, which one it was on.
+    var macName: String?
     @State private var renaming = false
     @State private var title = ""
     @State private var failure: String?
@@ -433,16 +338,13 @@ private struct HistoryRow: View {
         model.sessions.sessions.first { $0.conversationID == past.id || $0.id == past.id }
     }
 
+    private var changes: Bool { list != nil && (model.tools.can(.history) || model.isDemo) }
+
     var body: some View {
-        Group {
-            if let live {
-                NavigationLink(value: Route.session(live.id, mac: model.macID)) { label }
-            } else {
-                NavigationLink(value: HistoryRoute.past(past, match: query.isEmpty ? nil : past.snippetUUID, mac: model.macID)) { label }
-            }
-        }
+        SidebarLink(live.map { Route.session($0.id, mac: model.macID) }
+                    ?? .past(past, match: query.isEmpty ? nil : past.snippetUUID, mac: model.macID)) { label }
         .swipeActions(edge: .leading) {
-            if model.tools.can(.history) || model.isDemo {
+            if changes {
                 Button(past.isPinned ? "Unpin" : "Pin", systemImage: past.isPinned ? "pin.slash" : "pin") {
                     change(HistoryChange(pinned: !past.isPinned))
                 }
@@ -450,7 +352,7 @@ private struct HistoryRow: View {
             }
         }
         .swipeActions(edge: .trailing) {
-            if model.tools.can(.history) || model.isDemo {
+            if changes {
                 Button(past.isArchived ? "Unarchive" : "Archive", systemImage: past.isArchived ? "tray.and.arrow.up" : "archivebox") {
                     change(HistoryChange(archived: !past.isArchived))
                 }
@@ -491,8 +393,12 @@ private struct HistoryRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
                     Text(past.title).font(.body.weight(.semibold)).lineLimit(large ? 5 : 2)
+                    // Still running: a shape of its own as well as green, and the row opens the live session.
                     if live != nil {
-                        Circle().fill(.green).frame(width: 7, height: 7).accessibilityLabel("Live")
+                        Image(systemName: "dot.radiowaves.left.and.right")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.green)
+                            .accessibilityLabel("Running")
                     }
                 }
                 Text(facts)
@@ -508,8 +414,7 @@ private struct HistoryRow: View {
     }
 
     private var facts: String {
-        [past.project, past.branch, past.lastAt.map { Date(timeIntervalSince1970: $0).formatted(.dateTime.month(.abbreviated).day()) }]
-            .compactMap { $0 }.joined(separator: " · ")
+        [past.project, past.branch, past.day, macName].compactMap { $0 }.joined(separator: " · ")
     }
 
     @ViewBuilder private var menu: some View {
@@ -519,7 +424,7 @@ private struct HistoryRow: View {
             }
             Button("Fork", systemImage: "arrow.triangle.branch") { actions.on(model).resume(past, .init(fork: true)) }
         }
-        if model.tools.can(.history) || model.isDemo {
+        if changes {
             Button(past.isPinned ? "Unpin" : "Pin", systemImage: past.isPinned ? "pin.slash" : "pin") {
                 change(HistoryChange(pinned: !past.isPinned))
             }
@@ -578,4 +483,9 @@ private struct HistoryRow: View {
         }
         return text
     }
+}
+
+extension PastSession {
+    /// When it was last used, "Nov 30", the one way History and the empty list date a past session.
+    var day: String? { lastAt.map { Date(timeIntervalSince1970: $0).formatted(.dateTime.month(.abbreviated).day()) } }
 }

@@ -129,7 +129,10 @@ final class ControlConnection: ChannelInboundHandler {
             guard let id = object["id"] as? String else { return send(channel, ["ok": false, "error": "Say which device."]) }
             let match = await daemon.devices.devices.first { $0.id == id || $0.id.hasPrefix(id) }
             guard let match else { return send(channel, ["ok": false, "error": "No such device."]) }
-            await daemon.revoke(match.id)
+            guard await daemon.revoke(match.id) else {
+                return send(channel, ["ok": false, "error": "\(match.name) is disconnected, but the device list couldn't be saved, so it would be paired again "
+                                          + "after sidead restarts. sidead tries again when it stops: check the state folder's permissions and free space before then."])
+            }
             send(channel, ["ok": true, "revoked": match.name])
         case "pair":
             await daemon.pairing.open()

@@ -5,6 +5,7 @@ struct RemoteCommandActions {
     var newSession: () -> Void
     var show: (AppTab) -> Void
     var sheet: (AppSheet) -> Void
+    var search: () -> Void
     var previousSession: () -> Void
     var nextSession: () -> Void
 }
@@ -17,6 +18,9 @@ final class KeyRequests {
     nonisolated deinit {}
 
     var newSession = 0
+    /// ⌘F or a search link: the list puts its search field up when it next can (Sessions owns it), so a link opened at
+    /// launch, before the list is there, still lands in it.
+    var search = false
     var actions: RemoteCommandActions?
 
     static var coverIsUp: Bool {
@@ -51,7 +55,9 @@ struct RemoteCommands: Commands {
             Group {
                 Button("Sessions") { run { $0.show(.sessions) } }.keyboardShortcut("1")
                 Button("Accounts") { run { $0.show(.accounts) } }.keyboardShortcut("2")
-                Button("Search") { run { $0.sheet(.search) } }.keyboardShortcut("f")
+                Button("Search") { run { $0.search() } }.keyboardShortcut("f")
+                // Safari's key for History.
+                Button("History") { run { $0.sheet(.history) } }.keyboardShortcut("y")
                 Divider()
                 Button("Previous Session") { run { $0.previousSession() } }
                     .keyboardShortcut(.upArrow, modifiers: [.command, .option])

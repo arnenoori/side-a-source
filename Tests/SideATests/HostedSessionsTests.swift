@@ -379,8 +379,10 @@ func worktreeSessionsCleanUpAfterThemselvesAndAmbiguityIsRaisedNotPressed() asyn
 
         _ = try? await hosted.reply(name, text: "/exit")
         #expect(await eventually(8) { await hosted.refresh(); return hosted.sessions.isEmpty && !FileManager.default.fileExists(atPath: tree) })
-        let branches = await HostedSessions.process("/usr/bin/git", ["-C", fixture.project.path, "branch", "--list", "sidea/*"], timeout: 10)
-        #expect(branches.output.isEmpty)
+        // The branch goes last, after the folder: the watcher's refresh may still be deleting it when the test's sees the folder gone.
+        #expect(await eventually {
+            await HostedSessions.process("/usr/bin/git", ["-C", fixture.project.path, "branch", "--list", "sidea/*"], timeout: 10).output.isEmpty
+        })
     } catch { Issue.record(error) }
     await fixture.cleanUp()
 }

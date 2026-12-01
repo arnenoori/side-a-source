@@ -35,14 +35,17 @@ extension CallBroker {
     }
 
     /// The grant was for a session that runs without asking. Whenever the Mac reads its mode under the grant (each tick, each
-    /// proposal, each reply naming the call, each follow-up it queued) and can't find the session, can't read the mode, or
-    /// reads any other, the grant ends, and a later switch back doesn't bring it back: the Face ID at the start was for the
-    /// mode the caller saw then. False once it has ended.
+    /// proposal, each reply naming the call, each follow-up it queued) and can't read the mode, or reads any other, the
+    /// grant ends, and a later switch back doesn't bring it back: the Face ID at the start was for the mode the caller saw
+    /// then. A session it can't find doesn't hold the grant either; that ends it once a second tick in a row can't find it
+    /// (`tick`), as one reading of the list can miss a session whose file Claude Code was writing. False when it doesn't hold.
     @discardableResult
-    func followGrant(_ call: Call) -> Bool {
+    func followGrant(_ call: Call, tick: Bool = false) -> Bool {
         guard call.grant.on else { return false }
-        switch sources.mode(call.session) {
-        case .none: endHandsFree(call, "the session can't be found")
+        let mode = sources.mode(call.session)
+        if mode != nil { call.unfound = 0 } else if tick { call.unfound += 1 }
+        switch mode {
+        case .none: if call.unfound >= 2 { endHandsFree(call, "the session can't be found") }
         case .some(.none): endHandsFree(call, "the session's mode can't be read")
         case .some(.some(let mode)) where !PermissionMode.withoutAsking.contains(mode):
             endHandsFree(call, PermissionMode.known.contains(mode) ? "the session now asks before it acts" : "the session's mode is one Side A doesn't know")
@@ -81,10 +84,12 @@ extension CallBroker {
         return true
     }
 
-    /// Where a reply goes: the grant still holds and the proposal it names is the one this key took.
+    /// Where a reply goes: the grant still holds, the proposal it names is the one this key took, and that proposal is still
+    /// the hands-free one waiting: taken back by voice, or lapsed, since it was taken, the voice has said it didn't go.
     func grantHeld(_ reply: RemoteReply, session: SessionKey, device: String, key: String?) -> Bool {
         guard let named = reply.call, let key, let call = held(session, device: device), call.id == named.callID,
-              let taken = call.grantTaken else { return false }
+              let taken = call.grantTaken, let waiting = call.proposals.pending, waiting.id == named.proposalID, waiting.handsFree,
+              waiting.state == .proposed else { return false }
         return taken.proposal == named.proposalID && taken.key == key
     }
 

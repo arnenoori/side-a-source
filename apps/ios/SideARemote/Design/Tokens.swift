@@ -84,6 +84,11 @@ enum Motion {
     static func settle(_ reduceMotion: Bool, velocity: Double = 0) -> Animation {
         reduceMotion ? .easeOut(duration: 0.2) : .interpolatingSpring(duration: 0.3, bounce: 0, initialVelocity: velocity)
     }
+    /// A change made away from any view (a timer in the model) that moves rows: a List animates its rows only inside an
+    /// animated transaction, not from a view's `animation(_:value:)`.
+    static func moving(_ change: () -> Void) {
+        withAnimation(move(UIAccessibility.isReduceMotionEnabled), change)
+    }
 }
 
 extension AgentProvider {

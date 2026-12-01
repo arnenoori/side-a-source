@@ -209,6 +209,10 @@ func commandsThatDeleteOrRunUnseenCodeNeedAClick(command: String, expected: Isla
     let codex = IslandRequest(agent: .codex, sessionID: "s1", cwd: "/r", tool: "Bash", action: .command("ls"), pid: 42)
     let headless = IslandRequest(agent: .claude, sessionID: "s1", cwd: "/r", tool: "Bash", action: .command("ls"), pid: 42, headless: true)
     #expect(verdict("busy", at: 1004, for: codex) == .open && verdict("busy", at: 1004, for: headless) == .open)
+    // A subagent's request matched to its parent by pid: the parent's turn ending says nothing of it.
+    let subagent = IslandRequest(agent: .claude, sessionID: "s1", cwd: "/r", tool: "Bash", action: .command("ls"), pid: 42, subagent: true)
+    #expect(verdict("idle", at: 1004, for: subagent) == .open && verdict("busy", at: 1004, for: subagent) == .open)
+    #expect(verdict("idle", at: 1004, alive: false, for: subagent) == .answered)
     #expect(IslandSession.verdict(request, arrived: arrived, in: [], alive: { _ in true }) == .open)
 }
 

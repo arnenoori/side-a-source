@@ -74,7 +74,7 @@ struct SessionViewer: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(session.name).font(.title3.weight(.semibold)).lineLimit(1).truncationMode(.tail)
                     Button { showDetails.toggle() } label: {
-                        Text(meta(session)).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                        MetaLine(parts: meta(session)).font(.callout).foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
                     .help("Details")
@@ -138,7 +138,7 @@ struct SessionViewer: View {
             }
             .disabled(stale)
             if let live {
-                HStack(spacing: 6) {
+                ChipFlow {
                     SettingsChip(model: model, live: live)
                     ChangesChip(model: model, live: live)
                     RunChip(model: model)
@@ -149,7 +149,7 @@ struct SessionViewer: View {
         .padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 12)
     }
 
-    private func meta(_ session: SessionInfo) -> String {
+    private func meta(_ session: SessionInfo) -> [String] {
         var parts: [String?] = [session.project.isEmpty ? nil : session.project]
         if let branch = session.branch, !["HEAD", "main", "master"].contains(branch) { parts.append(branch) }
         if let live = model.liveByID[session.id], let id = model.accountID(of: live, agent: live.provider) {
@@ -157,7 +157,7 @@ struct SessionViewer: View {
         }
         parts.append(session.lastTs.map { Date(timeIntervalSince1970: $0).formatted(.relative(presentation: .named)) })
         if let cost = session.cost, cost >= 0.01 { parts.append(cost.formatted(.currency(code: "USD"))) }
-        return parts.compactMap { $0 }.joined(separator: "  ·  ")
+        return parts.compactMap { $0 }
     }
 
     private var resend: ((String) -> Void)? {

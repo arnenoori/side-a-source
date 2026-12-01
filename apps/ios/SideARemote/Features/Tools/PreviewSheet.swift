@@ -23,8 +23,8 @@ struct PreviewSheet: View {
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done", systemImage: "checkmark") { dismiss() }.keyboardShortcut(.cancelAction)
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close", systemImage: "xmark") { dismiss() }.keyboardShortcut(.cancelAction)
                 }
                 if let page { bottomBar(page) }
             }

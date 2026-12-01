@@ -127,7 +127,8 @@ extension Moves {
             await forgetCheckpoints()
             return
         }
-        let sessions = await live() ?? []
+        // A list that couldn't be read says nothing of what is gone: taken for empty, it would delete every checkpoint there.
+        guard let sessions = await live() else { return }
         for session in sessions where session.hosted != nil {
             do { try await checkpoint(session, to: peer) } catch { RemoteLog.shared("standby: no checkpoint this time: \(Self.sentence(error, peer: peer.name))") }
         }
@@ -162,6 +163,8 @@ extension Moves {
                 await self.dropOldCheckpoints()
                 // Staged copies nobody started are dropped here too, on a computer that only ever receives.
                 await self.expire()
+                // An arrival the first pass after a relaunch couldn't decide, its sessions not yet listable.
+                await self.resolveStarting()
                 if self.journal.all.contains(where: { $0.role == .source && !self.inFlight.contains($0.id) && self.journal.recovery($0.id) != .nothing }) { await self.settle() }
             }
         }

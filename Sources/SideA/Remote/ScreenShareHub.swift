@@ -32,7 +32,7 @@ final class ScreenHub: @unchecked Sendable {
             viewer.stop()
             if self.viewer === viewer { self.viewer = nil }
             let share = share, device = peer.device, order = self.order()
-            Task { @MainActor in share.ended(device: device, order: order) }
+            Task { @MainActor in share.ended(device: device, order: order, from: self) }
         }
         RemoteLog.shared("screen: #\(peer.id) device \(peer.device.prefix(6)) opened to \(mode.rawValue) over \(viewer.route.rawValue)")
     }
@@ -316,7 +316,7 @@ final class ScreenViewer: @unchecked Sendable {
         sendQuality()
         guard let hub else { return }
         let share = hub.share, device = peer.device, mode = mode, route = route, order = hub.order()
-        Task { @MainActor in share.began(device: device, mode: mode, route: route, order: order) }
+        Task { @MainActor in share.began(device: device, mode: mode, route: route, order: order, from: hub) }
     }
 
     private static func whole(_ display: SCDisplay) -> (SCContentFilter, CGSize, ScreenTarget) {

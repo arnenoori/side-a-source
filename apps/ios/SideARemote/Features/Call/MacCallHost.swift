@@ -47,7 +47,11 @@ final class MacCallHost: CallHost {
     func exchange(_ offer: String, handsFree reason: String?) async throws -> CallAnswer {
         let started: CallStarted
         let asked = ContinuousClock.now
-        do { started = try await tools.startCall(session, offer: offer, key: startKey, handsFree: reason) } catch {
+        guard !over else { throw CancellationError() }
+        // Its own task, so ending the call while it connects can't abort the request: the Mac may start the call all the
+        // same, and only its answer names the call the `over` check below hangs up.
+        let start = Task { [tools, session, startKey] in try await tools.startCall(session, offer: offer, key: startKey, handsFree: reason) }
+        do { started = try await start.value } catch {
             guard let trouble = CallTrouble.host(error) else { throw CancellationError() }
             throw CallEnd.trouble(trouble)
         }

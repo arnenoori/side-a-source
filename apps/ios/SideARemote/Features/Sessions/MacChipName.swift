@@ -35,7 +35,33 @@ struct MacChipName: View {
 
     var body: some View {
         if inSidebar || !compact {
-            Text(name).font(.subheadline.weight(.medium)).lineLimit(1)
+            // A long name ends in an ellipsis rather than pushing the bar's own buttons into an overflow menu.
+            CappedWidth(cap: Self.cap) {
+                Text(name).font(.subheadline.weight(.medium)).lineLimit(1)
+            }
         }
+    }
+
+    /// About "MacBook Pro" and a little more, where the chip still leaves the bar its title and buttons.
+    private static let cap: CGFloat = 130
+}
+
+/// Its content at its own width up to `cap`, and truncated past it, even where the chip asks for its ideal size.
+private struct CappedWidth: Layout {
+    let cap: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let content = subviews.first else { return .zero }
+        return content.sizeThatFits(capped(proposal, content))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let content = subviews.first else { return }
+        content.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+
+    private func capped(_ proposal: ProposedViewSize, _ content: LayoutSubview) -> ProposedViewSize {
+        let ideal = content.sizeThatFits(.unspecified).width
+        return ProposedViewSize(width: min(ideal, cap, proposal.width ?? .infinity), height: proposal.height)
     }
 }

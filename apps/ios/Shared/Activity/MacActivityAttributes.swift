@@ -16,10 +16,18 @@ public struct MacActivityAttributes: ActivityAttributes {
         /// ActivityKit's default date coding (seconds since 2001), as the Mac sends it.
         public var soonestReset: Date?
         public var tightestPercent: Int?
+        /// The session that matters most, as `ActivityFocusTag` names it to this phone; its words come from `ActivityFocusCache`.
+        public var focus: String?
+        /// "working" or "done"; anything else is drawn as no focus.
+        public var focusPhase: String?
+        /// When the focused turn started working, or finished.
+        public var focusSince: Date?
 
-        public init(working: Int, waiting: Int, topRequest: String? = nil, soonestReset: Date? = nil, tightestPercent: Int? = nil) {
+        public init(working: Int, waiting: Int, topRequest: String? = nil, soonestReset: Date? = nil, tightestPercent: Int? = nil,
+                    focus: String? = nil, focusPhase: String? = nil, focusSince: Date? = nil) {
             self.working = working; self.waiting = waiting; self.topRequest = topRequest
             self.soonestReset = soonestReset; self.tightestPercent = tightestPercent
+            self.focus = focus; self.focusPhase = focusPhase; self.focusSince = focusSince
         }
     }
 

@@ -74,6 +74,7 @@ final class AppLock {
     /// Once per launch and per return from the background, not at every active: the Face ID sheet itself makes the app
     /// inactive and then active, and a declined prompt must not ask again at once.
     @ObservationIgnored private var warmDue = true
+    @ObservationIgnored private var wasActive = false
 
     init(arguments: [String] = ProcessInfo.processInfo.arguments) {
         #if DEBUG
@@ -86,12 +87,16 @@ final class AppLock {
 
     var covered: Bool { locked || away }
 
+    /// Launching with no Mac paired there's nothing to hide yet, and the cover's icon would flash before the welcome
+    /// screen's own.
+    private var hides: Bool { wasActive || !PairedMac.all().isEmpty }
+
     static var enabled: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
 
     func phase(_ phase: ScenePhase) {
         switch phase {
         case .background:
-            away = true
+            if hides { away = true }
             leftAt = .now
             warmDue = true
         case .active:
@@ -101,6 +106,7 @@ final class AppLock {
             }
             leftAt = nil
             away = false
+            wasActive = true
             if locked {
                 warmDue = false
                 Task { await unlock() }
@@ -112,7 +118,7 @@ final class AppLock {
                 Task { await DeviceKeys.prewarm(macIDs: PairedMac.all().map(\.endpoint.macID)) }
             }
         default:
-            away = true
+            if hides { away = true }
         }
     }
 

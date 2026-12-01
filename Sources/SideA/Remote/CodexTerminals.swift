@@ -457,7 +457,8 @@ final class CodexTerminals {
         reset(link)
     }
 
-    private func reset(_ link: Link) {
+    func reset(_ link: Link) {
+        letGo(link.threads)
         link.threads = [:]
         link.attaching = []
         link.loaded = nil

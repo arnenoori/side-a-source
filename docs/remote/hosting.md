@@ -735,6 +735,10 @@ Moves an unhosted session into tmux. It's always the user's explicit choice, nev
 - for Codex: the last rollout turn is positively complete (`task_complete` or `turn_aborted` for
   the last `turn_id`); a tail with no turn evidence is `unknown` and doesn't qualify.
 
+The Mac offers the same move as **Continue in Side A**, in the transcript header of an unhosted Claude session, where
+its model, effort and mode can't change; it asks first, then opens the hosted session in a new tab of the resume
+terminal. Both go through `AccountStore.continueInSideA`.
+
 The sheet always says: "Ends it in <terminal> and continues it here. The Mac tab goes back to its
 prompt; `sidea attach <name>` there joins again. The next reply starts without the prompt cache."
 

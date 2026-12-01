@@ -2482,6 +2482,10 @@ struct MacActivityAttributes: ActivityAttributes {
         var topRequest: String?          // a random request id, or nil
         var soonestReset: Date?          // encoded as seconds since 2001 (ActivityKit's default Date decoding)
         var tightestPercent: Int?        // 0–100
+        // capability activity.focus (phone) and relay feature activity.focus; all three absent otherwise
+        var focus: String?               // ActivityFocusTag of the session that matters most, 16 characters
+        var focusPhase: String?          // "working" or "done" (ActivityPhase, open)
+        var focusSince: Date?            // seconds since 2001: when that turn started working, or finished
     }
 }
 ```
@@ -2491,6 +2495,54 @@ All words (session title, project, account, command) come from the phone's decry
 `topRequest` isn't there, the activity says "1 needs you" and its buttons open the app. A
 push-to-start carries `attributes: {macID}` and the generic alert iOS requires
 (`ACTIVITY_START_TITLE`, `ACTIVITY_START_BODY` loc-keys).
+
+**Focus.** `focus` names one session without saying which:
+`K = HKDF-SHA256(pushKey, salt: none, info: "SideA activity focus v1", 32 bytes)` and
+`ActivityFocusTag = base64url(HMAC-SHA256(K, sessionID)[0..<12])`, from that phone's own push key
+but not the key that seals its notifications, so Apple and the relay can't tell a session id (a
+UUID, or `tmux-<name>`, which can hold words) from it, nor match it across phones or to a collapse
+id. It is stable: every update about a session carries the same tag while the phone stays paired,
+so the relay and Apple can link those updates to each other (SECURITY.md). The Mac keeps the
+session id beside the counts, never in the wire type, and makes each phone's tag only as it builds
+that phone's send; `focusSince` goes in whole seconds. The fixtures
+`ActivityContentState.working-focus` and `.done-focus` pin the tag for the key of 32 bytes of 7
+(`xx5UIAHvYXlbvDTf` for session `8c1d2f3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f`). The phone looks the tag up
+in its App Group store, which only the phone writes (ios-app 5.4): the title, the step and a
+finished turn's summary never travel in a Live Activity push. The relay's check that `focus` is 16
+base64url characters is a shape check: it refuses a UUID, but a 16-character `tmux-` id would pass,
+so the tag is what keeps an id off the wire, not the relay.
+
+The Mac picks the focus: the newest finished turn still in Ready (not snoozed, its session still
+listed) while it finished under 2 minutes ago or nothing else works, `done`, `focusSince` = when it
+finished; else the session that has worked longest, `working`, `focusSince` = when it went working,
+held for as long as it stays working so a row's status time moving never changes the state; else
+none. Neither changes as steps go by, so the focus adds no updates of its own beyond the one that
+hands a finished turn's focus back to a working session after the 2 minutes, and that one rides the
+next update the counts cause: Done stays on the compact island while nothing else works, and with
+other sessions working it gives way to the longest-working one's timer.
+
+**Done alert.** A finished turn signals a phone once. A phone sent the turn's `FINISHED`
+notification gets the update that shows it `done` quietly, queued behind that notification, so the
+Service Extension has written the turn's words before the card changes; the notification brings
+the sound. A phone that draws the focus but has Finished notifications off gets that update as
+`alert: "done"` instead (relay-and-release, Send), which lights the phone with no sound. A phone
+that wasn't notified for another reason (a snoozed session, a short turn, someone at the Mac) gets
+it quietly. The Mac numbers each phone's sends, and a done update that waited behind a notification
+is dropped if a newer one has gone meanwhile, so it never puts an older card back.
+
+**Compatibility.** A phone without `activity.focus` in its `hello`, and every phone behind a relay
+whose responses don't say `sidea-features: activity.focus`, is sent the five older fields only and
+no alert; its card is compared on those alone, so a focus change sends it nothing. A phone before
+the focus decodes the newer state and ignores the three fields. The Mac takes the header only from
+the relay's own answers. Until it has one, a phone that draws the focus waits for the relay's answer
+to one request (asked at most once a minute) before its card moves, so its first card can already
+carry the focus; a phone that doesn't draw it, and a card with a request waiting, goes at once, and
+the focus follows with the answer. Turning Remote off drops whatever waited. A relay that answers
+400 about the focus or the alert is sent that state again without them, and no focus until its
+`sidea-features` header changes from what it said then (a relay rolled back and deployed again is
+tried again); a 400 about anything else is that send's alone. `focusPhase` is open on the phone, but the relay takes only the
+phases it knows: a new phase needs a new feature word, or a relay that doesn't know it refuses the
+send and the Mac stops sending that relay the focus.
 
 ## Versioning and compatibility
 

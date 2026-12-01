@@ -143,7 +143,8 @@ quiet for five minutes, because the move costs them their prompt cache.
   files other than build output (`node_modules`, `.build`, `dist` and the like). Listing worktrees
   runs read-only git commands in the repositories your sessions ran in, and `lsof` for working folders.
 - **Quitting sessions and servers (on request only).** Quit Session and Quit Idle send the
-  session's process a quit signal (SIGTERM), which also stops what it started; Stop Server
+  session's process a quit signal (SIGTERM), which also stops what it started, as Continue in Side A
+  does before resuming the session in Side A's terminal; Stop Server
   signals only the process listening on that port. Each asks first. Right before signalling, Side A
   lists again and checks it is the same process (pid and start time), that a session is still idle
   and a server still belongs to that session; it never signals pid 0, launchd or itself. Memory and
@@ -487,8 +488,17 @@ connection that presents another key, so nothing else on the network can stand i
   - The relay sees push tokens, timing, the kind of notification, a collapse id and ciphertext.
     Collapse ids are request and turn ids, except that health and limit notifications use session
     and account ids. A short id is sent as it is, so the relay can read those.
-  - Live Activity updates carry only counts, times and a random request id, because iOS shows
-    them without decrypting anything.
+  - Live Activity updates carry only counts, times, a random request id and, for the session in
+    focus, a tag only that phone can make (an HMAC of the session id under a key derived from its
+    push key; never the session id or its words), because iOS shows them without decrypting
+    anything. A session keeps its tag for as long as the phone stays paired, so the relay and Apple
+    can tell that two updates name the same session, and for how long it worked, without learning
+    which session it is; another phone's tag for it differs. The phone puts the title, step and
+    summary to the tag from what it already decrypted, in its App Group's
+    `Library/Caches/activity-focus`: out of backups, protected until first unlock, removed after a
+    day unwritten, and kept only while that Mac's Live Activity is on.
+  - A finished turn's summary, the agent's last words, leaves the Mac with anything shaped like a
+    key or token redacted, as error text does.
   - The relay accepts a phone's token only after that phone proves it receives pushes there. Apple
     offers no such proof for Live Activity tokens, so each one stays with the first proven phone to
     use it, and sends from any other phone's registration are refused.

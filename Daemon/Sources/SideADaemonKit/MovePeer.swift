@@ -122,8 +122,12 @@ struct LinkedPeer: MovePeer {
         try await answered(MoveState.self) { try await call("POST", path(move, "/commit"), body: try json(commit), key: "\(move)-commit", timeout: .seconds(180)) }
     }
 
+    /// Not an abort sent twice: its answer is the move's state now (a "starting" kept would be replayed for a day), and the
+    /// other computer's journal already makes a second abort a no-op.
     func abort(_ move: String) async throws -> MoveState {
-        try await answered(MoveState.self) { try await call("POST", path(move, "/abort"), body: try json(Nothing()), key: "\(move)-abort", timeout: .seconds(120)) }
+        try await answered(MoveState.self) {
+            try await call("POST", path(move, "/abort"), body: try json(Nothing()), key: "\(move)-abort-\(UUID().uuidString.lowercased())", timeout: .seconds(120))
+        }
     }
 
     func state(_ move: String) async throws -> MoveState {

@@ -85,6 +85,8 @@ final class Moves {
     @ObservationIgnored var inFlight: Set<String> = []
     /// Arriving moves whose session this computer is starting right now.
     @ObservationIgnored var starting: Set<String> = []
+    /// Arriving moves left starting by an earlier run, by when this run first found it couldn't tell whether they run.
+    @ObservationIgnored var undecided: [String: Double] = [:]
     /// Conversations a move has been agreed for and not finished: no second move of one starts meanwhile.
     @ObservationIgnored var claimed: Set<String> = []
     /// Moves started for another device, which watches `records()`.
@@ -263,6 +265,7 @@ final class Moves {
     private func carry(_ plan: Plan, to peer: any MovePeer) async throws -> MoveState {
         let id = plan.offer.id, session = plan.session, agent = plan.agent
         let seat = plan.ended.map(arrivalSeat) ?? seat(session)
+        var stopped = false
         do {
             var entry = MoveJournal.Entry(id: id, role: .source, session: plan.conversation, agent: agent.rawValue, peer: peer.id, peerName: peer.name,
                                           step: .prepared, at: now(), folder: plan.cwd, name: plan.name)
@@ -279,11 +282,14 @@ final class Moves {
                 guard await live()?.first(where: { $0.pid == session.pid })?.status.isIdle ?? true else { throw MoveFailure.refused("It started working. Move it when it has finished its turn.") }
                 try await hosted.end(plan.name)
                 guard await gone(session) else { throw MoveFailure.refused("It didn't quit, so it's still running here.") }
+                stopped = true
             }
             try record { $0.advance(id, to: .held, at: now()) }
         } catch {
             note { $0.returned(id, at: now()) }
             _ = try? await peer.abort(id)
+            // Stopped for the move and the move went no further: it runs here again.
+            if stopped { await comeBack(id, session: session, agent: agent, seat: seat) }
             throw MoveFailure.refused(Self.sentence(error, peer: nil))
         }
         var login: MoveLogin?

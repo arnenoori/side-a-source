@@ -13,9 +13,12 @@ final class WidgetPublisher {
     var sources: () -> [AppModel] = { [] }
 
     func refresh(now: Date = .now) {
-        let macs = sources().filter { $0.isDemo || $0.mac.state == .live || !$0.sessions.sessions.isEmpty }
+        let all = sources()
+        let macs = all.filter { $0.isDemo || $0.mac.state == .live || !$0.sessions.sessions.isEmpty }
         guard !macs.isEmpty else { return }
         publish(WidgetSnapshot(macs, now: now), now: now)
+        // The demo's sessions are made up, and its Macs aren't the paired ones whose words the store keeps.
+        if !all.contains(where: \.isDemo) { ActivityFocusPublisher.publish(macs, paired: Set(all.map(\.macID)), now: now) }
     }
 
     private func publish(_ fresh: WidgetSnapshot, now: Date) {
@@ -34,6 +37,7 @@ final class WidgetPublisher {
     func clear() {
         last = nil
         WidgetSnapshot.remove()
+        ActivityFocusPublisher.clear()
         WidgetCenter.shared.reloadAllTimelines()
     }
 }
@@ -65,8 +69,10 @@ extension WidgetSnapshot {
         let open = model.requests.open
         func request(in session: RemoteSession) -> RemoteRequest? { open.first { $0.sessionID == session.id } }
         let needsYou = model.sessions.rows(.needsYou).map { session in
-            Session(id: session.id, title: session.title, project: session.project, phase: .needsYou,
-                    line: request(in: session)?.accessoryTitle ?? session.step, codex: session.agent == .codex)
+            let asked = request(in: session)
+            return Session(id: session.id, title: session.title, project: session.project, phase: .needsYou,
+                           line: asked?.accessoryTitle ?? session.step, codex: session.agent == .codex,
+                           ask: asked.map { $0.isQuestion ? .question : .approval } ?? .attention)
         }
         let working = model.sessions.rows(.working).map { session in
             Session(id: session.id, title: session.title, project: session.project, phase: .working, line: session.step,

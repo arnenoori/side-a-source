@@ -55,6 +55,10 @@ APNs's reason (`Unregistered`, `BadDeviceToken` after trying the other host, or
 `bundleID`, or the other way round). A device leaves the list when it brings a new token.
 `paused` means sends are answering 503 `paused`. It spends a nonce, like any signed request.
 
+Every answer, this one included, carries `sidea-features: activity.focus`: the shapes this relay
+takes beyond what every shipped Mac sends. A Mac sends the Live Activity focus and its done alert
+only after a relay has said so; one deployed before it says nothing, and gets the older shape.
+
 ## Verifying a device
 
 Knowing a token isn't enough to get pushes onto it. `PUT /v1/devices/{id}` with a token the relay
@@ -96,10 +100,15 @@ Notification Service Extension can't run:
 | `TEST` (always passive, 5 an hour per install) | `PUSH_TEST_FALLBACK` |
 | `ANSWERED` (from `kind: "dismiss"`) | `PUSH_ANSWERED` |
 | Live Activity start (title, body) | `ACTIVITY_START_TITLE`, `ACTIVITY_START_BODY` |
+| Live Activity `update` with `alert: "done"` (title, body; `sound: "Silence.caf"`, only at priority 10) | `ACTIVITY_DONE_TITLE`, `ACTIVITY_DONE_BODY` |
 
 Live Activity `contentState` is exactly `{working, waiting, topRequest?, soonestReset?,
-tightestPercent?}`. `soonestReset` is passed through as a number, so the Mac encodes it the way
-ActivityKit's default `JSONDecoder` reads a `Date` (seconds since 2001-01-01). The start
+tightestPercent?, focus?, focusPhase?, focusSince?}`. `soonestReset` and `focusSince` are passed
+through as numbers, so the Mac encodes them the way ActivityKit's default `JSONDecoder` reads a
+`Date` (seconds since 2001-01-01); `focusSince` must be whole seconds from 0 to 2^32. `focus` is
+exactly 16 base64url characters (a tag the phone's push key makes of a session id, never the id;
+the shape check refuses a UUID but can't tell a 16-character id from a tag), `focusPhase` is
+`working` or `done`, and a new phase needs a new `sidea-features` word. The start
 attributes are `{macID}`, a hash of the install id. An `end` that APNs accepts forgets the
 activity's token.
 

@@ -33,10 +33,11 @@ struct ModelChip: View {
             ModelChipLabel(title: draft == nil ? Self.family(session, tools: model.tools) : nil, effort: effort)
         }
         .buttonStyle(ComposerChipStyle(open: isPresented))
+        .contextMenu { if ModeQuickMenu.offers(session) { ModeQuickMenu(session: session) } }
         .accessibilityLabel("Model")
         .accessibilityValue(draft.map { "Hands off to \(Self.handoffTarget(draft: $0, tools: model.tools)) when you send" }
             ?? [model.tools.modelTitle(of: session), effort.flatMap { $0 == .auto ? nil : $0.title }].compactMap { $0 }.joined(separator: " · "))
-        .accessibilityHint("Changes the model and effort")
+        .accessibilityHint("Changes the model, effort and mode")
     }
 }
 

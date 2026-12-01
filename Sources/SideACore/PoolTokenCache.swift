@@ -10,15 +10,16 @@ import Foundation
 
     public init() {}
 
-    /// `refused`: the account just turned the cached token away, so the bridge must renew it rather than read it back.
-    public func token(_ account: String, refused: Bool, codex: Bool, now: Double,
+    /// `refused`: the token the account just turned away, so the bridge must renew it rather than read it back. A late
+    /// refusal of a token already renewed (one request still out on it when another's 401 renewed it) gets the new one.
+    public func token(_ account: String, refused: PoolCredential?, codex: Bool, now: Double,
                       bridge: @escaping ([String]) async throws -> Data) async throws -> PoolCredential {
         // The bridge renews five minutes ahead, so a token kept until four minutes ahead is never one it would keep too.
-        if !refused, let cached = tokens[account], cached.expires - 240 > now { return cached.credential }
+        if let cached = tokens[account], cached.expires - 240 > now, cached.credential != refused { return cached.credential }
         // A session's subagents ask at once; one bridge run answers them all. A read that wasn't forced may bring back
         // the very token just refused, so a refusal doesn't wait on one.
-        if let pending = reads[account], pending.forced || !refused { return try await pending.task.value }
-        let args = [codex ? "codex-pool-token" : "pool-token", account] + (refused ? hashes[account].map { ["--refused", $0] } ?? [] : [])
+        if let pending = reads[account], pending.forced || refused == nil { return try await pending.task.value }
+        let args = [codex ? "codex-pool-token" : "pool-token", account] + (refused != nil ? hashes[account].map { ["--refused", $0] } ?? [] : [])
         let id = UUID()
         let task = Task { [weak self] in
             struct Token: Decodable { let accessToken: String; let accountId: String?; let expiresAt: Double; let hash: String }
@@ -31,7 +32,7 @@ import Foundation
             }
             return credential
         }
-        reads[account] = (id, refused, task)
+        reads[account] = (id, refused != nil, task)
         defer { if reads[account]?.id == id { reads[account] = nil } }
         return try await task.value
     }

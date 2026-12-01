@@ -34,13 +34,7 @@ struct StartingSessionView: View {
             markTaken()
         }
         .onChange(of: ended) { _, ended in
-            guard ended else { return }
-            model.sessions.endLaunch(name)
-            model.transcripts.dropFirstPrompt(name, giveBackTo: giveBackTo)
-            if let giveBackTo, let message = model.handoffs.move(giveBackTo, .ended(name: name)) {
-                model.transcripts.restore(message, in: giveBackTo)
-                model.transcripts.notice("It ended before it took this.", in: giveBackTo)
-            }
+            if ended { model.startEnded(name, giveBackTo: giveBackTo) }
         }
     }
 
@@ -111,7 +105,7 @@ struct StartingSessionView: View {
             .navigationTitle(title)
             .navigationSubtitle(started.project)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarTitleMenu { StartingTitleMenu() }
+            .toolbarTitleMenu { StartingTitleMenu(name: name, tools: model.tools) }
             .toolbar { SessionPageToolbar(name: name, compact: width == .compact, tools: model.tools) }
             .hidesTabBar()
             .sessionActions()
@@ -152,7 +146,8 @@ struct SessionPageToolbar: ToolbarContent {
     }
 }
 
-/// The session page's ⋯ while the session starts: Terminal when the bar has no room for it, and Open on Mac.
+/// The session page's ⋯ while the session starts: Terminal when the bar has no room for it. Its turn has nothing to act
+/// on yet, so otherwise the ⋯ is dimmed in its place, as the session's page dims it.
 struct SessionMoreMenu: View {
     let name: String?
     let compact: Bool
@@ -161,26 +156,34 @@ struct SessionMoreMenu: View {
     /// As the session's page: a phone's bar has room for Call or Terminal, not both.
     static func terminalInMore(compact: Bool, tools: MacTools) -> Bool { compact && tools.callEntry.shown }
 
+    private var holdsTerminal: Bool { tools.can(.terminal) && Self.terminalInMore(compact: compact, tools: tools) }
+
     var body: some View {
         Menu("More", systemImage: "ellipsis") {
-            if tools.can(.terminal), Self.terminalInMore(compact: compact, tools: tools) {
+            if holdsTerminal {
                 if let name { OpenTerminalButton(name: name, inMenu: true) } else { Button("Terminal", systemImage: "terminal") {}.disabled(true) }
             }
+        }
+        .disabled(!holdsTerminal)
+    }
+}
+
+/// The title's menu as the session's page has it, for the same chevron beside the same title; there is nothing to rename
+/// or look up until the computer lists the session, but it can be opened on the computer once it has a name.
+struct StartingTitleMenu: View {
+    var name: String?
+    let tools: MacTools
+
+    var body: some View {
+        Button("Session Info", systemImage: "info.circle") {}
+            .disabled(true)
+        Section {
             if let name {
                 ShowOnMacButton(name: name)
             } else if tools.can(.hostedShow) {
                 Button("Open on Mac", systemImage: "macwindow") {}.disabled(true)
             }
         }
-    }
-}
-
-/// The title's menu as the session's page has it, for the same chevron beside the same title; there is nothing to rename
-/// or look up until the computer lists the session.
-struct StartingTitleMenu: View {
-    var body: some View {
-        Button("Session Info", systemImage: "info.circle") {}
-            .disabled(true)
     }
 }
 

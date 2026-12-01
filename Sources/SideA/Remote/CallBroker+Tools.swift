@@ -163,8 +163,16 @@ extension CallBroker {
     }
 
     func observe(_ call: Call, _ now: Date) async {
-        followGrant(call)
+        followGrant(call, tick: true)
         let session = sources.session(call.session)
+        call.missed = session == nil ? call.missed + 1 : 0
+        // Running again after the feed said it ended: the call goes on.
+        if let session, session.status != .exited, call.endAt != nil {
+            call.endAt = nil
+            say(call, [.commentary("The session is running again after all, so the call goes on.")])
+        }
+        // Missing from one reading of the list is not the session ending: Claude Code may have been writing its file.
+        guard session != nil || call.missed >= 2 else { return }
         let headlines = Dictionary((session?.openRequests ?? []).compactMap { id in sources.request(id).map { (id, $0.headline) } }) { first, _ in first }
         for item in call.feed.observe(session.map { LiveCallFeed.View($0, headlines: headlines) }, now: now.timeIntervalSince1970) {
             switch item {

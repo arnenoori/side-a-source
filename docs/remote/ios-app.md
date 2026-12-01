@@ -257,13 +257,13 @@ and Live Activity cards after pairing, not during it, and setup's failure-card t
 "HTTPS certificates" card: the tailnet needs no HTTPS or MagicDNS). The wire is protocol's
 Pairing. This section keeps the visual design of each screen.
 
-**Welcome.** Plain `systemBackground`. Centered app icon at 96 pt (the real icon, not a
-redraw), title "Side A Remote" (`.largeTitle.bold`), one line "Your Mac's Claude Code and Codex
-sessions, on your iPhone." Below, three feature rows (SF Symbol in a 28 pt
-`secondarySystemFill` circle + one line each): "See every session, on every account", "Answer
-requests from the Lock Screen", "Start a session from anywhere". Bottom: `.glassProminent`
-full-width **Continue** button, and setup's Try a Demo and "Don't have Side A on your Mac?" under
-it. Reference: Apple's own "What's New" sheets; no carousel, no illustrations.
+**Welcome.** Plain `systemBackground`. Centered app icon at 120 pt (the real icon, not a
+redraw) and the title "Side A Remote" (`.largeTitle.bold`). Bottom: `.glassProminent` full-width
+**Pair with Your Mac**, and under it, about 80 ms later (together under Reduce Motion), **Look
+Around**, which opens the demo without asking for notifications or starting a Live Activity (only
+App Review's link does), and **Get Side A for Mac**, a share of `https://getsidea.com/` previewed as
+"Side A for Mac" with the icon. Reference: Apple's own "What's New" sheets; no carousel, no
+illustrations.
 
 **Scanner.** Full-screen camera (`DataScannerViewController`, no highlight overlay drawn by
 VisionKit). A 260 pt rounded square (radius 36, continuous, white 2 pt stroke at 80% opacity)
@@ -454,22 +454,25 @@ the way v0's does. The top edge uses the same soft edge effect under the navigat
 **Navigation bar.** The system bar, which iOS 26 already draws as floating glass over content
 (the look of Grok Bot's back button and title pill, without building either). Title: the session
 title, 1 line; `navigationSubtitle` `side-a · Work · opus` in mono. The title gets a
-`toolbarTitleMenu`, so tapping it opens a system menu: Rename…, Pin / Unpin, Session Info. Session
-Info is a sheet (medium / large) with everything the Mac knows about the session: status and how
+`toolbarTitleMenu`, so tapping it opens a system menu with what the session is: Rename…, Pin /
+Unpin, Session Info; Fork, Move to…, Restart Fresh…, Continue on iPhone, Show on Mac; Copy
+Transcript (Markdown; only once there's a transcript to copy); and Quit Session… last, in a section
+of its own, which asks first even for an idle session. Session Info is a sheet
+(medium / large, × to close) with everything the Mac knows about the session: status and how
 long, the health flag, account and model, context size, ports and memory, branch and worktree,
 the conversation id (copyable mono).
 
-**Toolbar.** Trailing: `terminal` (hosted only; opens Terminal), then an `ellipsis.circle` menu
-in sections:
+**Toolbar.** Trailing: Call, `terminal` (hosted only; opens Terminal; under ⋯ on a phone that
+shows Call), Screen, then an `ellipsis` menu with what acts on the running turn, in sections:
 
 - Steer: Send a Message…, Stop Before Next Step, Interrupt Now (hosted), Take Back (only while a
   message or stop waits).
-- Session: Restart Fresh…, Continue on iPhone, Quit Session….
+- Changes, Review Changes, Compact.
 - Ports (only while the session listens): Preview :3000, Stop Server on :3000….
-- Share: Copy Transcript as Markdown, Share, Show on Mac.
 
-With iOS 27 the terminal button is `.topBarPinnedTrailing` and the rest overflow. Section 4.14
-says what each action does.
+With nothing to act on, the ⋯ is dimmed in its place. The model, effort, mode and fast mode are on
+the composer's model chip. With iOS 27 the terminal button is `.topBarPinnedTrailing` and the rest
+overflow. Section 4.14 says what each action does.
 
 **Message anatomy.**
 
@@ -664,11 +667,14 @@ holding three glass shapes that blend and morph together:
 The follow-mode button (section 4.3) lives in the same container with its own `glassEffectID`, so
 it buds off the composer and melts back into it.
 
-**Model chip.** On a session page, while the field is focused or holds text, a glass capsule
-beside the `+` shows the model's short name and a gauge for its effort (`Effort.gauge`); a tap
-opens the same `LiveModelSheet` as ⋯ › Model. It shows only when the session takes a model or
-effort change from the phone and the Mac lists its models, and in the one-row composer it gives
-way to the delivery menu and to accessibility type sizes. It fades in from 0.96 scale with
+**Model chip.** On a session page, beside the `+`, a capsule shows the model's short name and a
+gauge for its effort (`Effort.gauge`); a tap opens `LiveModelSheet`: the models and effort, then
+the mode as a segmented control, with Bypass Permissions apart under it as a red switch (Auto and
+Bypass ask for Face ID when Done sends them), and Fast Mode where the Mac offers it, all sent as
+one change on Done. Done stays dimmed until something changed, and while it has, a swipe down
+doesn't close the sheet: × does, and drops the change. A setting the Mac can't change now shows
+its value dimmed. A long press on the chip lists the modes, each sent at once as the same single
+change. The chip shows whenever the composer takes a reply. It fades in from 0.96 scale with
 `Motion.snappy` while the field narrows in the same animation (`ComposerRow`). While the + menu's
 photo grid takes the keyboard's place, the composer stacks: the field takes the whole width with
 mic, delivery and Send inside it, and the `+` and the chip sit under it. The one layout moves
@@ -984,8 +990,8 @@ finger holds the photo strip.
   the nearest stop with a critically damped spring that keeps the release speed (`Motion.settle`),
   a tap on a stop jumping to it, a selection haptic per stop crossed. The stop's name and the
   model's `defaultEffort` "Recommended" sit above and blur-cross-fade; VoiceOver adjusts it as one
-  element. A running session's ⋯ › Model (or the composer's model chip) opens the same sheet and
-  sends model and effort as one change on Done. The sheet has × at the leading edge and the title
+  element. A running session's model chip opens the same sheet and sends model, effort and mode as
+  one change on Done. The sheet has × at the leading edge and the title
   "Model" centred, in New Session and on a running session alike. With `restart.agent`, and when the
   Mac says the other agent is installed and signed in (`AgentOptions.signedIn`), a running session's
   sheet adds a second section for that agent, headed "Codex" (or "Claude") with no caption, its models in the same focus list and, with more than one account
@@ -1179,13 +1185,20 @@ The Settings tab, between Accounts and Search. Inset grouped `Form`.
   hellos; cleared, it's the Mac's name again; Forget clears it), Connection, Tailscale address (copyable mono), **Remove this iPhone** (destructive, confirmation;
   revokes the token on the Mac when reachable). **Pair Another Mac** opens the scanner.
 - **Macs** detail also has **Test Connection** (setup, Diagnostics), and that Mac's own
-  Notifications and Live Activity switches:
-  - **Notifications:** Requests, Questions, Plans, Finished, Limit warnings, Stuck sessions,
-    Autopilot moves, "Time Sensitive for requests", "Quiet while I'm watching the session".
-    These are `NotificationPrefs`, sent in `PushRegistration.prefs` with every push registration
-    to that Mac, so it doesn't send what's off. Stored as `<key>.<macID>`; a Mac never set reads
-    the switch from before there was one per Mac.
-  - **Live Activity:** on/off (`prefs.liveActivity`); off ends that Mac's running activity.
+  notification switches, in the groups below.
+- **Notifications:** one row, with how much is on under it: "All", "All but Autopilot Moves",
+  "5 of 8" or "Off" (iOS shows none, or every switch is off), the count where the longer line won't
+  fit (`NotificationSummary`; Time Sensitive and the Live Activity are how it comes, so they don't
+  count). It opens **Badge App Icon**, then the switches in three groups:
+  - **Asks:** Requests, Time Sensitive Requests (only while Requests is on), Questions, Plans.
+  - **Progress:** Finished, Stuck Sessions, Limit Warnings, Autopilot Moves, Live Activity (off
+    ends that Mac's running activity).
+  - **The Mac:** Mac Goes Quiet.
+
+  With several computers each has its own row (its icon, name and summary) to its own page. These
+  are `NotificationPrefs`, sent in `PushRegistration.prefs` with every push registration to that
+  Mac, so it doesn't send what's off. Stored as `<key>.<macID>`; a Mac never set reads the switch
+  from before there was one per Mac.
 - **Security:** a fixed explanation, not toggles: "From the Lock Screen you can allow reading and
   searching, and edits inside the project. Commands, MCP tools and anything that widens
   permissions need the iPhone unlocked. Destructive requests need Face ID in the app." The Mac
@@ -1380,7 +1393,7 @@ message waiting for the next step on screen.
   `WebView` (iOS 26 WebKit for SwiftUI) on that URL, which Side A serves through its own pinned
   listener; the WebView's navigation delegate pins the Mac's key like every other connection.
   Glass bottom toolbar: Back, Forward, Reload, the port in mono, Share URL (no Open in Safari:
-  Safari can't pin). Swipe down closes it when the page is at its top; Done always does; closing
+  Safari can't pin). Swipe down closes it when the page is at its top; × always does; closing
   sends `DELETE` so the preview goes down.
 - **Quit Idle…**: on the folded "6 idle sessions" row, as its trailing swipe and in its context
   menu, when any have sat idle 30 minutes or more. Confirmation names the count and says each can
@@ -1476,9 +1489,9 @@ easier.
 
 | Category | Actions | Interruption | Notes |
 |---|---|---|---|
-| `REQUEST_SAFE` (local only) | Allow (no authentication), Deny (`.destructive` style), Open | `.timeSensitive` | Set by the Service Extension only for a `REQUEST` whose decrypted payload says `gate: lockScreen`: reads and searches, edits inside the project. |
-| `REQUEST` | Allow (`.authenticationRequired`), Deny, Open | `.timeSensitive` | Gate `.unlock`: any shell command, MCP or unknown tool, fetch. Allow asks for Face ID / passcode before it runs. Also what a request shows when decryption fails, but then Allow has no request id and opens the app instead. |
-| `REQUEST_DESTRUCTIVE` | Deny, Open | `.timeSensitive` | Gate `.biometric`. Allow only in the app behind Face ID. Body says "Destructive · Open to review". |
+| `REQUEST_SAFE` (local only) | Deny (`.destructive` style), Allow (no authentication), Open | `.timeSensitive` | Set by the Service Extension only for a `REQUEST` whose decrypted payload says `gate: lockScreen`: reads and searches, edits inside the project. |
+| `REQUEST` | Deny, Allow (`.authenticationRequired`), Open | `.timeSensitive` | Gate `.unlock`: any shell command, MCP or unknown tool, fetch. Allow asks for Face ID / passcode before it runs. Also what a request shows when decryption fails, but then Allow has no request id and opens the app instead. |
+| `REQUEST_DESTRUCTIVE` | Deny, Review in Side A (opens it) | `.timeSensitive` | Gate `.biometric`. Allow only in the app behind Face ID. Body says "Destructive · Open to review". |
 | `QUESTION` | Answer (`UNTextInputNotificationAction`, `.authenticationRequired`, placeholder "Your answer"), Open | `.timeSensitive` | One question, all of it in the payload. The typed words go as that question's `other`. The Content Extension shows the options as tappable rows above the actions. |
 | `QUESTION_OPEN` (local only) | Open | `.timeSensitive` | Set by the Service Extension for a set of several questions or one that isn't `full`: one typed answer can't settle it. The Content Extension pages through a full set; otherwise "Open to answer". |
 | `PLAN` | Approve (`.authenticationRequired`), Approve + accept edits (`.authenticationRequired`), Open | `.active` | Content Extension renders the plan's first screen when `full`. Approving starts work and accept edits widens permissions, so both need unlock. |
@@ -1491,8 +1504,9 @@ easier.
 
 - Title: the payload's `title` ("Allow Bash"); subtitle: `side-a · Work` (plus Mac name with 2+
   Macs); body: the command or question, truncated by the system.
-- `threadIdentifier` = session id so a session's notifications stack; `relevanceScore` 1.0 for
-  requests, 0.3 for finished.
+- `threadIdentifier` = the project (the subtitle's first part), else the payload's kind, so a
+  project's notifications stack, and a notice the app posts about a push joins the push's stack;
+  `relevanceScore` 1.0 for requests, 0.3 for finished.
 - `apns-collapse-id` = request id. When answered on the Mac, the Mac sends the relay's dismiss for
   the same collapse id.
 - Actions run in the background: the action handler (app delegate, background launch) posts
@@ -1519,6 +1533,16 @@ easier.
   quietly and `passive`, to the phones that show it, or the relay's "Answered" once nothing is left.
   The app also clears, at each connection and whenever a turn leaves Ready while it runs, any
   Finished notification for a turn that isn't Ready any more, and every "Answered".
+- **The app icon's badge** counts the requests, questions and plans waiting on every paired Mac
+  (`AppBadge`; Settings › Notifications › Badge App Icon turns it off). In front, the app sets it
+  from its own open requests whenever they change and each time it comes back, which also clears a
+  count an extension left stale. Away from the front, the Service Extension sets it on every push
+  it opens, and an answer from a notification, the expanded card or the Live Activity, or the
+  stale sweep, sets it again: from the requests the app last saw open (kept in the App Group's
+  defaults), plus every delivered notification that asks and the push arriving, less every
+  request whose notification the relay's "Answered" replaced. That push has no
+  `mutable-content`, so a request answered on the Mac while the app is away leaves the count at
+  the next push or when the app is opened. The relay and the Mac send nothing for it.
 - **Token verification:** the relay's silent `verify` push (protocol, Push payloads) is answered in
   `application(_:didReceiveRemoteNotification:)` with `POST /v1/device/verify` to the relay.
 
@@ -1594,9 +1618,56 @@ paired-Mac record matched by `macID`; the request headline, command, project, ac
 gate from the Service Extension's entry for `topRequest` in `shared.sqlite`; the limit's account
 and window from the widget snapshot. When `topRequest` isn't in the cache (alert not delivered
 yet, phone just rebooted), the activity says "1 needs you" and its buttons open the app.
-`staleDate` = 30 minutes after the last update; stale views show "Updated 32 min ago".
+`staleDate` = an hour after the Mac sends each update (`ActivityContentState.staleAfter`); a stale
+card looks it (below).
 
-Live Activity views are snapshots: they can't spin continuously. The "spinning disc" from
+**The session that matters most** (`activity.focus`; protocol, Live Activity content state). With
+nothing waiting and a focus in the state, the activity names one session. Its words come from
+`ActivityFocusCache`, by `ActivityFocusTag`, in the App Group's `Library/Caches/activity-focus/<mac>/`:
+`ActivityFocusPublisher` writes `<tag>.json` for every listed session of each Mac this phone holds a
+push key for, whenever `WidgetPublisher` refreshes, and `ActivityFocusNotes` (Service Extension)
+writes `<tag>.done.json` for each opened `FINISHED` turn (title and summary). The app keeps a folder
+only for a Mac whose Live Activity is on, and Live Activities allowed; the extension writes only into
+a folder it finds. The app removes a `.done.json` when a connected Mac says its session went working
+after that finish (`statusAt` against the notification's send time, both the Mac's clock), never on
+the state it restores at launch; files unwritten for a day go, removed by the app and by the
+extension each time it writes; and `--demo` and `--activity-gallery` use their own
+`activity-focus-demo`. A step shows only if the app saw it during this turn and within 2 minutes; a
+summary only if its notification came no more than 2 seconds before the finish the state names.
+`ActivityShown` is the one place the state and the store become what is drawn (`MacActivityFocusTests`).
+
+- **Working:** Lock Screen row 1 is the disc, the title (`.headline`, which gets the room before the
+  timer) and, trailing, the time since the turn started, `Text(timerInterval:)`, which ticks with no
+  update, framed to its digits; row 2 the step and "2 more working". Compact trailing: the timer,
+  framed to its digits. Expanded: "3 working" leading, the timer trailing, the title in the center,
+  the step alone under it, or the limit when there's no step.
+- **Stale** (no update for an hour): "Not updated" where the timer or the state was, on the Lock Screen
+  and the expanded island; the compact and minimal island show a clock in place of a number, and the
+  disc or ring is dimmed to 40%. A done card stays as it is: the turn did finish, and Reply works. Not
+  "Updated 2:04 PM": the view is told only `isStale`, and ActivityKit in the widget's process doesn't
+  list the activity whose stale date would say (tried; the expanded island showed the fallback).
+- **Done:** a green check in place of the disc, centred on the title's first line, "Done · <title>",
+  the turn's summary (two lines), and **Reply**, a link to `sidea-remote://compose/<mac>/<session>`:
+  the session opens with its composer; on the island Reply is a wide button tinted green. Compact
+  trailing: "Done" in green; minimal: the check. The check comes in with a scale and fade, a fade with
+  Reduce Motion. A phone sent the turn's notification gets this quietly, behind it; one with Finished
+  notifications off gets it as a silent alert (`Silence.caf`). After 2 minutes, with other sessions
+  working, the card goes back to the longest-working one's timer at the next update; with nothing
+  else working, Done stays.
+- **Needs you:** the request's title (`.headline`) leads; the counts above it are `.subheadline`.
+  Minimal and compact show the raised hand in amber.
+- **No words yet** (a session the app never listed, a notification not delivered): "2 working" with
+  the timer, or "Done" with no Reply, and a tap opens the app.
+- **Nothing working, waiting or finished:** the limit, never "0 working". Lock Screen: "Work 5h 18%
+  left" as the headline, its bar and reset time. Compact: the limit's ring leading and "18%" trailing;
+  minimal: the ring; expanded: the ring and "5h 18% left" leading, the reset time trailing. The limit
+  is drawn in the accent colour, red only once it's out, so amber on the card always means something
+  needs you; the footer is `.caption` with tabular digits at 80% of the primary colour.
+- A Mac or relay without the focus sends the counts, and the activity looks as it did before.
+
+Live Activity views are snapshots: they can't spin continuously, and an animation runs only when an
+update changes the view, for at most two seconds (WidgetKit, "Animating data updates in widgets and
+Live Activities"), so a working glyph can't pulse between updates. The "spinning disc" from
 `remote.md` becomes a static disc glyph (custom SF Symbol, section 7.6) whose count changes use
 `.contentTransition(.numericText())`. The disc only exists in the app's own drawing; no animated
 GIF tricks.
@@ -1658,7 +1729,7 @@ target, the relay also sends widget pushes; otherwise the Service Extension's re
 | Widget | Families | Content |
 |---|---|---|
 | **Limit** | systemSmall, accessoryCircular, accessoryInline | Small: the LCD plate (section 7.1) filling the widget: account name, the tightest window, percent large in mono, "resets 2:14". Circular: `Gauge` `.accessoryCircularCapacity` with the percent. Inline: "Work 5h 82% · 2:14". Configurable account (AppIntent configuration: In use, or a specific account). |
-| **Sessions** | systemMedium, systemLarge, accessoryRectangular | Medium: "3 working · 1 needs you" header, then up to 3 rows (status glyph, title, step in mono). Large: up to 7 rows grouped Needs you / Working. Rectangular: counts + top waiting headline. Rows deep-link to the session. No Allow buttons on Home Screen widgets (too easy to tap by accident); answering stays in notifications, the Live Activity and the app. |
+| **Sessions** | systemMedium, systemLarge, accessoryRectangular | Medium: "1 needs you · 3 working" header, "needs you" in amber, then up to 3 rows (status glyph, title, step in mono); a row that needs you has the list's amber disc with what it waits for (`hand.raised`, `questionmark`, `exclamationmark`). Large: up to 7 rows grouped Needs you / Working. Rectangular: three lines, one thing each: "2 needs you" (or "3 working", or "Nothing running"), the first session in line, and what it asks or is doing, as its row says it. Rows deep-link to the session. No Allow buttons on Home Screen widgets (too easy to tap by accident); answering stays in notifications, the Live Activity and the app. |
 | **Accounts** | systemMedium | Up to 4 accounts as small ring pairs with mono percents (Jomo-style). |
 
 Widgets support the tinted and clear Home Screen modes: rings and glyphs use `widgetAccentable()`
@@ -1744,7 +1815,7 @@ waiting request.
 | Long press on a message, tool row, session row | long press lifts it with a preview | release outside, tap outside | `.contextMenu(menuItems:preview:)` |
 | Swipe actions on session rows (4.2, 4.14) | swipe | swipe back, tap elsewhere | `List` `.swipeActions(edge:allowsFullSwipe:)`; full swipe off for anything that sends or quits |
 | Swipe actions on transcript rows (iOS 27) | swipe | same | `swipeActionsContainer()` on the `LazyVStack`, `.swipeActions` on the row |
-| Preview dev server (4.14) | Preview :port | swipe down when the page is at its top, Done | `.sheet`, `.large`, SwiftUI `WebView` with a pinning navigation delegate |
+| Preview dev server (4.14) | Preview :port | swipe down when the page is at its top, × | `.sheet`, `.large`, SwiftUI `WebView` with a pinning navigation delegate |
 | Confirmations (Quit, Stop Server, Remove worktree) | tap the action | tap outside, Cancel | `confirmationDialog`, anchored to its source (iOS 26 shows it as a popover from the button); iOS 27 `confirmationDialog(item:)` |
 | Rename | Title menu or context menu → Rename… | Cancel, swipe | `.alert` with a `TextField` |
 | Send a Message (4.14) | context menu, swipe, toolbar | swipe down, Send | `.sheet` with `presentationDetents([.height(240), .medium])`, field focused on appear |

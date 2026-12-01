@@ -175,7 +175,9 @@ struct Composer: View {
         .sensoryFeedback(.error, trigger: unsent) { _, new in new != nil }
         .sheet(isPresented: $showsAdd) {
             AddSheet(session: session) { command in
-                text = command + " "
+                let picked = ComposerCommand.put(command, before: text)
+                text = picked.text
+                selection = NSRange(location: picked.caret, length: 0)
                 focused = true
             }
         }
@@ -184,6 +186,9 @@ struct Composer: View {
         #endif
         .attachments(surface, key: session?.id, tools: model.tools)
         .dictation(dictation, text: $text, selection: $selection, focused: $focused, session: session)
+        // A field turned off mid-recording (the session ended) turns off its mic button too: the recording stops and its words
+        // are kept, rather than the microphone staying on with nothing left to stop it.
+        .onChange(of: disabledReason != nil) { _, disabled in if disabled { dictation.leave() } }
     }
 
     #if DEBUG
@@ -513,7 +518,7 @@ struct AddSheet: View {
             .navigationTitle("Commands")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done", systemImage: "checkmark") { dismiss() }.keyboardShortcut(.cancelAction) }
+                ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { dismiss() }.keyboardShortcut(.cancelAction) }
             }
             .task {
                 await model.tools.loadOptions()

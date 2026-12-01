@@ -125,7 +125,7 @@ struct AutopilotCard: View {
         .tint(Color(uiColor: accent.uiColor.underWhiteText))
         .fixedSize()
         .disabled(moving)
-        .needsMac()
+        .needsLiveMac()
     }
 
     @ViewBuilder private var off: some View {
@@ -140,7 +140,7 @@ struct AutopilotCard: View {
                 }
             }
             .disabled(turningOn)
-            .needsMac()
+            .needsLiveMac()
         } else {
             Label("Turn on in Side A on \(model.mac.name)", systemImage: "desktopcomputer").foregroundStyle(.secondary)
         }

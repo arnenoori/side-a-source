@@ -136,8 +136,8 @@ struct NewSessionSheet: View {
         .onChange(of: plan.model) { if !efforts.map(\.rawValue).contains(plan.effort) { plan.effort = Effort.auto.rawValue } }
         .confirmationDialog("Start in \(confirming?.mode.title ?? "") mode?", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }), presenting: confirming) { ask in
             Button("Start", role: .destructive) { begin(background: ask.background) }
-        } message: { _ in
-            Text("The agent runs commands and edits files in \(folderName) without asking first.")
+        } message: { ask in
+            Text(ask.mode.warning(agent, in: folderName))
         }
         .onDisappear { model.attachments[Self.photos] = nil }
     }
@@ -145,7 +145,7 @@ struct NewSessionSheet: View {
     // MARK: Chips
 
     private var chips: some View {
-        HStack(spacing: 6) {
+        ChipFlow {
             Menu {
                 ForEach(projects ?? []) { project in
                     Button(project.branch.map { "\(project.name)  ·  \($0)" } ?? project.name) { plan.cwd = project.path }
@@ -155,7 +155,7 @@ struct NewSessionSheet: View {
                 }
                 Divider()
                 Button("Choose…", action: chooseFolder)
-            } label: { StartChip(symbol: "folder", text: projects == nil && plan.cwd.isEmpty ? "Loading…" : folderName.isEmpty ? "Folder" : folderName) }
+            } label: { OptionChip(symbol: "folder", text: projects == nil && plan.cwd.isEmpty ? "Loading…" : folderName.isEmpty ? "Folder" : folderName) }
                 .help("Folder (⌘O chooses any folder)")
             Menu {
                 ForEach(installed, id: \.self) { one in Button(Self.name(one)) { choose([one]) } }
@@ -163,63 +163,47 @@ struct NewSessionSheet: View {
                     Divider()
                     Button(installed.map(Self.name).joined(separator: " + ")) { choose(installed) }
                 }
-            } label: { StartChip(symbol: nil, text: plan.agents.map(Self.name).joined(separator: " + ")) }
+            } label: { OptionChip(symbol: nil, text: plan.agents.map(Self.name).joined(separator: " + ")) }
                 .help(several ? "One session each, in its own worktree, from the one prompt" : "Agent (⇧⌘A)")
-            Menu {
-                Picker("Model", selection: $plan.model) {
-                    Text("Default").tag("")
-                    ForEach(mine?.models ?? [], id: \.id) { Text($0.title).tag($0.id) }
-                }
-                .pickerStyle(.inline)
+            if several {
+                OptionChip(symbol: nil, text: "Each agent's last model", menu: false, quiet: true)
+                    .help("Each agent starts with the model and effort last used with it")
+            } else {
+                ModelMenu(models: mine?.models ?? [], selection: plan.model, help: "Model (⇧⌘M)") { plan.model = $0 }
                 if !efforts.isEmpty {
-                    Picker("Effort", selection: $plan.effort) {
-                        ForEach(efforts, id: \.rawValue) { Text($0 == .auto ? "Default" : $0.title).tag($0.rawValue) }
-                    }
-                    .pickerStyle(.inline)
+                    EffortMenu(efforts: efforts, selection: Effort(rawValue: plan.effort), help: "Effort (⇧⌘E)") { plan.effort = ($0 ?? .auto).rawValue }
                 }
-            } label: { StartChip(symbol: nil, text: several ? "Each agent's last model" : modelText) }
-                .disabled(several)
-                .help("Model (⇧⌘M) and effort (⇧⌘E)")
-            Toggle(isOn: Binding(get: { plan.worktree || several }, set: { plan.worktree = $0 })) {
-                StartChip(symbol: "arrow.triangle.branch", text: plan.worktree && !plan.base.isEmpty ? "Worktree from \(plan.base)" : "Worktree", menu: false)
             }
-            .toggleStyle(.button).buttonStyle(.plain)
-            .disabled(!hosting || !git || several)
-            .help(!hosting ? "Needs terminal hosting or Remote" : !git ? "This folder isn't a Git repository" : "In a new worktree (⇧⌘B)")
-            .contextMenu { baseItems }
-            if plan.worktree, !several, !(project?.branches ?? []).isEmpty {
-                Menu { baseItems } label: { StartChip(symbol: nil, text: plan.base.isEmpty ? "from here" : "from \(plan.base)") }.help("The branch the worktree is cut from")
-            }
+            // Asked about once, at Start, when it takes effect.
+            ModeMenu(modes: NewSessionPlan.modes(agent), selection: plan.mode, agent: agent, help: "Permission mode (⇧⌘Y)",
+                     state: ChipState(locked: !hosting ? "Needs terminal hosting or Remote" : several ? "Each agent starts in the mode last used with it" : nil),
+                     confirms: false) { plan.mode = $0 }
             Menu {
                 Picker("Account", selection: $plan.account) {
                     Text("Autopilot's pick").tag("")
                     ForEach(accounts) { account in Text(Self.account(account, usage: store.usage[account.id])).tag(account.id) }
                 }
                 .pickerStyle(.inline)
-            } label: { StartChip(symbol: "person.crop.circle", text: accounts.first { $0.id == plan.account }?.name ?? "Autopilot") }
+            } label: { OptionChip(symbol: "person.crop.circle", text: accounts.first { $0.id == plan.account }?.name ?? "Autopilot") }
                 .disabled(!hosting || several)
                 .help(hosting ? "Account (⇧⌘U)" : "Needs terminal hosting or Remote")
-            Menu {
-                Picker("Mode", selection: $plan.mode) {
-                    ForEach(NewSessionPlan.modes(agent), id: \.self) { Text($0 == .default ? "Ask before acting" : $0.title).tag($0) }
-                }
-                .pickerStyle(.inline)
-            } label: { StartChip(symbol: plan.mode.raises ? "exclamationmark.shield" : "shield", text: plan.mode == .default ? "Ask" : plan.mode.title) }
-                .disabled(!hosting || several)
-                .help(hosting ? "Permission mode (⇧⌘Y)" : "Needs terminal hosting or Remote")
-            Spacer(minLength: 0)
+            // Last, so the model, effort and mode stay together.
+            ToggleChip(text: plan.worktree && !plan.base.isEmpty ? "Worktree from \(plan.base)" : "Worktree",
+                       isOn: Binding(get: { plan.worktree || several }, set: { plan.worktree = $0 }), help: "In a new worktree (⇧⌘B)",
+                       locked: !hosting ? "Needs terminal hosting or Remote" : !git ? "This folder isn't a Git repository"
+                           : several ? "Each agent starts in a worktree of its own" : nil)
+                .contextMenu { baseItems }
+            if plan.worktree, !several, !(project?.branches ?? []).isEmpty {
+                Menu { baseItems } label: { OptionChip(symbol: nil, text: plan.base.isEmpty ? "from here" : "from \(plan.base)") }.help("The branch the worktree is cut from")
+            }
         }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize(horizontal: false, vertical: true)
+        // Drawn by SwiftUI, as the option chips are: a borderless pop-up button would drop each capsule.
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder private var baseItems: some View {
         Button("From Where It Is Now") { plan.base = "" }
         ForEach(project?.branches ?? [], id: \.self) { branch in Button(branch) { plan.base = branch; plan.worktree = true } }
-    }
-
-    private var modelText: String {
-        let effort = plan.effort == Effort.auto.rawValue ? nil : Effort(rawValue: plan.effort).title
-        return [picked?.title ?? "Default model", effort].compactMap { $0 }.joined(separator: " · ")
     }
 
     /// The chips' keys, which work while the prompt has the keyboard. Each steps to the next choice.
@@ -354,23 +338,5 @@ struct NewSessionSheet: View {
                          base: plan.base.isEmpty ? nil : plan.base)
         }
         if background { started = model.desk.launches.first?.id } else { dismiss() }
-    }
-}
-
-/// A choice in the New Session sheet's row: what is chosen now, opening to the others.
-struct StartChip: View {
-    let symbol: String?
-    let text: String
-    var menu = true
-    var body: some View {
-        HStack(spacing: 4) {
-            if let symbol { Image(systemName: symbol).font(.system(size: 10.5)) }
-            Text(text).font(.system(size: 12)).lineLimit(1)
-            if menu { Image(systemName: "chevron.down").font(.system(size: 7.5, weight: .bold)).foregroundStyle(.tertiary) }
-        }
-        .padding(.horizontal, 8).frame(height: 24)
-        .background(Ink.field, in: Capsule())
-        .overlay(Capsule().strokeBorder(Ink.line))
-        .contentShape(Capsule())
     }
 }

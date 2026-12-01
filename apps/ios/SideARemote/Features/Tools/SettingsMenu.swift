@@ -2,123 +2,6 @@ import SideAProtocol
 import SideARemoteKit
 import SwiftUI
 
-struct SettingsMenu: View {
-    enum Style { case menu, form }
-
-    let session: RemoteSession?
-    var style: Style = .menu
-    var chooseModel: (() -> Void)?
-    @Environment(AppModel.self) private var model
-    @Environment(SessionActions.self) private var actions
-
-    var body: some View {
-        if let session {
-            let settings = model.tools.settings(of: session)
-            let models = model.tools.models(for: session)
-            let current = models.first { $0.id == settings.model || $0.title == settings.model }
-            let busy = actions.isBusy("settings-\(session.id)")
-            Section {
-                if let chooseModel, session.takesModelSettings {
-                    Button(action: chooseModel) {
-                        Label("Model", systemImage: "cpu")
-                        Text(current.map { ModelOption.chipText($0, effort: settings.effort) } ?? model.tools.modelTitle(of: session))
-                    }
-                    .disabled(busy)
-                } else {
-                    modelAndEffort(session, settings: settings, models: models, current: current, busy: busy)
-                }
-                let mode = settings.mode
-                setting("Mode", symbol: "shield.lefthalf.filled", ability: .settingsMode, value: mode?.title, session: session) {
-                    Picker(selection: Binding(get: { mode ?? .default }, set: { mode in
-                        change(session, SettingsChange(mode: mode), title: mode.title)
-                    })) {
-                        ForEach(PermissionMode.offered(session.agent, current: mode), id: \.self) { mode in
-                            Text(mode.title).accessibilityHint(mode.raises ? "Asks for \(Biometry.current.phrase)" : "")
-                        }
-                    } label: {
-                        Label("Mode", systemImage: "shield.lefthalf.filled")
-                        if style == .menu { Text((mode ?? .default).title) }
-                    }
-                    .disabled(busy)
-                }
-                // Claude Code saves a fast toggle as the user's default, so the Mac offers it rarely; like the Mac's
-                // chip, it shows only when it does.
-                if session.abilities.contains(.settingsFast) {
-                    Toggle("Fast Mode", systemImage: "bolt", isOn: Binding(get: { settings.fast ?? false }, set: { fast in
-                        change(session, SettingsChange(fast: fast), title: fast ? "fast mode" : "standard speed")
-                    }))
-                    .disabled(busy)
-                }
-            } footer: {
-                if style == .form, !session.takesModelSettings,
-                   let reason = session.reason(.settingsModel) {
-                    Text(reason)
-                }
-            }
-            .pickerStyle(.menu)
-        }
-    }
-
-    @ViewBuilder
-    private func modelAndEffort(_ session: RemoteSession, settings: SessionSettings, models: [ModelOption], current: ModelOption?,
-                                busy: Bool) -> some View {
-        setting("Model", symbol: "cpu", ability: .settingsModel, value: model.tools.modelTitle(of: session),
-                session: session) {
-            Picker(selection: Binding(get: { current?.id ?? "" }, set: { id in
-                change(session, SettingsChange(model: id), title: models.first { $0.id == id }?.title ?? ModelName.short(id))
-            })) {
-                ForEach(models, id: \.id) { Text($0.title).tag($0.id) }
-            } label: {
-                Label("Model", systemImage: "cpu")
-                if style == .menu { Text(model.tools.modelTitle(of: session)) }
-            }
-            .disabled(busy)
-        }
-        let efforts = current?.efforts ?? []
-        if !efforts.isEmpty || settings.effort != nil {
-            setting("Effort", symbol: "gauge.with.dots.needle.50percent", ability: efforts.isEmpty ? nil : .settingsEffort,
-                    value: settings.effort?.title, session: session) {
-                Picker(selection: Binding(get: { settings.effort ?? current?.defaultEffort ?? .auto }, set: { effort in
-                    change(session, SettingsChange(effort: effort), title: "\(effort.title) effort")
-                })) {
-                    ForEach(efforts, id: \.self) { Text($0.title).tag($0) }
-                } label: {
-                    Label("Effort", systemImage: "gauge.with.dots.needle.50percent")
-                    if style == .menu { Text((settings.effort ?? current?.defaultEffort)?.title ?? "Default") }
-                }
-                .disabled(busy)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func setting(_ title: String, symbol: String, ability: SessionAbility?, value: String?, session: RemoteSession,
-                         @ViewBuilder picker: () -> some View) -> some View {
-        if let ability, session.abilities.contains(ability) {
-            picker()
-        } else if let value {
-            switch style {
-            case .menu:
-                Button {} label: {
-                    Label("\(title): \(value)", systemImage: symbol)
-                    if let reason = ability.flatMap(session.reason), !(title != "Model" && modelRowSaysIt(reason, session)) { Text(reason) }
-                }
-                .disabled(true)
-            case .form:
-                LabeledContent { Text(value) } label: { Label(title, systemImage: symbol) }
-            }
-        }
-    }
-
-    private func modelRowSaysIt(_ reason: String, _ session: RemoteSession) -> Bool {
-        !session.abilities.contains(.settingsModel) && session.reason(.settingsModel) == reason
-    }
-
-    private func change(_ session: RemoteSession, _ change: SettingsChange, title: String) {
-        actions.on(model).change(session, change, title: title)
-    }
-}
-
 struct LiveModelSheet: View {
     let session: RemoteSession
     let models: [ModelOption]
@@ -128,6 +11,7 @@ struct LiveModelSheet: View {
     @State private var otherEffort: Effort?
     @State private var otherAccountID: String?
     private let was: (model: String?, effort: Effort?)
+    private let wasDraft: HandoffDraft?
     @Environment(AppModel.self) private var model
     @Environment(SessionActions.self) private var actions
 
@@ -136,6 +20,7 @@ struct LiveModelSheet: View {
         self.models = models
         let id = models.first { $0.id == settings.model || $0.title == settings.model }?.id ?? settings.model
         was = (id, settings.effort)
+        wasDraft = draft
         _modelID = State(initialValue: id)
         _effort = State(initialValue: settings.effort)
         _otherModelID = State(initialValue: draft?.modelID)
@@ -151,33 +36,62 @@ struct LiveModelSheet: View {
     }
 
     var body: some View {
+        // No note why a setting is dimmed: it would only explain. Continue on iPhone, which makes it changeable, is in the
+        // title's menu.
         ModelEffortSheet(models: models, modelID: $modelID, effort: $effort,
                          canChangeModel: session.abilities.contains(.settingsModel),
                          canChangeEffort: { session.abilities.contains(.settingsEffort) && $0.canChangeEffortMidSession != false },
-                         note: session.reason(.settingsModel) ?? session.reason(.settingsEffort),
-                         other: other, mode: mode, apply: apply)
+                         other: other, mode: mode, fast: fast, edited: edited, apply: apply)
     }
 
-    /// The modes that lift every check stay in the session's menu, where each asks for Face ID.
+    private var edited: Bool {
+        modelID != was.model || effort != was.effort || otherModelID != wasDraft?.modelID || otherEffort != wasDraft?.effort
+            || otherAccountID != wasDraft?.accountID
+    }
+
+    private var live: SessionSettings { model.tools.settings(of: model.sessions.session(session.id) ?? session) }
+
+    /// Every mode the agent takes: one that lifts its checks asks for Face ID when Done sends it. A mode the host can't
+    /// change now still shows, dimmed.
     private var mode: ModelEffortSheet.ModeRow? {
-        guard session.abilities.contains(.settingsMode) else { return nil }
-        let current = model.tools.settings(of: model.sessions.session(session.id) ?? session).mode ?? .default
-        let offered = PermissionMode.offered(session.agent, current: current).filter { !$0.raises || $0 == current || $0 == .auto }
-        return .init(offered: offered, current: current, busy: actions.isBusy("settings-\(session.id)")) { mode in
-            actions.on(model).change(session, SettingsChange(mode: mode), title: mode.title)
-        }
+        let canChange = session.abilities.contains(.settingsMode)
+        guard canChange || live.mode != nil else { return nil }
+        let current = live.mode ?? .default
+        return .init(offered: PermissionMode.offered(session.agent, current: current), current: current,
+                     busy: actions.isBusy("settings-\(session.id)"), canChange: canChange)
     }
 
-    private func apply() {
+    /// Claude Code saves a fast toggle as the user's default, so the host offers it rarely; like the Mac's chip, it shows only
+    /// when it does.
+    private var fast: ModelEffortSheet.FastRow? {
+        guard session.abilities.contains(.settingsFast) else { return nil }
+        return .init(isOn: live.fast ?? false, busy: actions.isBusy("settings-\(session.id)"))
+    }
+
+    private func apply(_ picks: ModelEffortSheet.Picks) {
+        let handsOff = other?.agent != nil && otherModelID != nil
         if let agent = other?.agent, let otherModelID {
             model.handoffs.move(session.id, .picked(HandoffDraft(agent: agent, modelID: otherModelID, effort: otherEffort, accountID: otherAccountID)))
-            return
+        } else {
+            model.handoffs.move(session.id, .dropped)
         }
-        model.handoffs.move(session.id, .dropped)
-        let change = SettingsChange(model: modelID == was.model ? nil : modelID, effort: effort == was.effort ? nil : effort)
-        guard change.model != nil || change.effort != nil else { return }
-        let title = ModelOption.chipText(models.first { $0.id == modelID }, effort: effort)
-        actions.on(model).change(session, change, title: title)
+        guard let change = Self.change(from: was, to: handsOff ? was : (modelID, effort), picks: picks) else { return }
+        let picked = change.model != nil || change.effort != nil ? ModelOption.chipText(models.first { $0.id == modelID }, effort: effort) : nil
+        actions.on(model).change(session, change, title: Self.title(change, model: picked))
+    }
+
+    /// Everything Done took, as one change: sent apart, the second would find the first still running and be dropped.
+    /// Nil when nothing changed.
+    static func change(from was: (model: String?, effort: Effort?), to now: (model: String?, effort: Effort?),
+                       picks: ModelEffortSheet.Picks) -> SettingsChange? {
+        let change = SettingsChange(model: now.model == was.model ? nil : now.model, effort: now.effort == was.effort ? nil : now.effort,
+                                    mode: picks.mode, fast: picks.fast)
+        return change == SettingsChange() ? nil : change
+    }
+
+    /// What Face ID's reason and a next-turn notice call the change: "Opus 5.5 · High, Plan".
+    static func title(_ change: SettingsChange, model picked: String?) -> String {
+        [picked, change.mode?.title, change.fast.map { $0 ? "fast mode" : "standard speed" }].compactMap { $0 }.joined(separator: ", ")
     }
 }
 

@@ -40,7 +40,7 @@ enum PushOpener {
         content.title = shown.title
         content.subtitle = shown.subtitle
         content.body = shown.body
-        content.threadIdentifier = payload.subtitle?.components(separatedBy: " · ").first ?? payload.t
+        content.threadIdentifier = thread(payload)
         content.relevanceScore = payload.kind.asks ? 1 : 0.3
         var local = offersOnlyOpen(payload) ? PushCategory.open : category.local(for: payload)
         if local == .finished, payload.faceID == true { local = .finishedFaceID }
@@ -64,6 +64,12 @@ enum PushOpener {
         PushCache.store(data, for: identifier)
         PushCache.store(data, for: own(identifier, digest))
         if let rid = payload.rid, rid != identifier { PushCache.store(data, for: rid) }
+    }
+
+    /// The stack a notification joins: its project, the subtitle's first part ("side-a · Work"), else its kind. The app's
+    /// own notices about a payload join the same one.
+    nonisolated static func thread(_ payload: PushPayload) -> String {
+        payload.subtitle?.components(separatedBy: " · ").first ?? payload.t
     }
 
     /// Names one opened payload: Ready reuses one notification id per Mac, so the id alone can name a later turn's.
@@ -116,7 +122,10 @@ enum PushOpener {
     static func words(_ payload: PushPayload) -> Words {
         var text = body(payload)
         if payload.kind == .request, cutOff(payload) { text += "\nOpen to see the full command." }
-        return Words(title: RequestText.visible(payload.title ?? defaultTitle(payload)),
+        var title = payload.title ?? defaultTitle(payload)
+        // Asked as the request's card and sheet ask it: "Allow Bash?".
+        if payload.kind == .request, !title.isEmpty, !title.hasSuffix("?") { title += "?" }
+        return Words(title: RequestText.visible(title),
                      subtitle: RequestText.visible(payload.subtitle ?? ""), body: RequestText.visible(text))
     }
 
@@ -196,5 +205,16 @@ enum PushOpener {
             return payload.resetsAt.map { "\(account) back \(Date(timeIntervalSince1970: $0).formatted(date: .omitted, time: .shortened))" } ?? account
         default: return payload.body ?? ""
         }
+    }
+}
+
+extension PushPayload {
+    /// The decrypted payload, which the Service Extension puts in the notification's `userInfo`
+    /// under `p`. The demo's pushes carry it there in the clear.
+    nonisolated init?(userInfo: [AnyHashable: Any]) {
+        guard let object = userInfo["p"], JSONSerialization.isValidJSONObject(object),
+              let data = try? JSONSerialization.data(withJSONObject: object),
+              let payload = try? JSONDecoder.reader().decode(PushPayload.self, from: data) else { return nil }
+        self = payload
     }
 }

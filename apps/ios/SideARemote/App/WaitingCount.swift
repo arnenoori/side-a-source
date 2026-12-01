@@ -26,6 +26,8 @@ struct BackBadge: UIViewControllerRepresentable {
         var waiting = 0
         private weak var badge: UILabel?
         private weak var pinned: UIView?
+        private weak var height: NSLayoutConstraint?
+        private weak var width: NSLayoutConstraint?
         private var showing = false
         private var looking: Task<Void, Never>?
 
@@ -60,14 +62,17 @@ struct BackBadge: UIViewControllerRepresentable {
             if label.superview !== bar || pinned !== back {
                 label.removeFromSuperview()
                 bar.addSubview(label)
+                let height = label.heightAnchor.constraint(equalToConstant: Self.side)
+                let width = label.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.side)
                 NSLayoutConstraint.activate([
                     label.centerYAnchor.constraint(equalTo: back.topAnchor, constant: 4),
                     label.centerXAnchor.constraint(equalTo: back.trailingAnchor, constant: -4),
-                    label.heightAnchor.constraint(equalToConstant: 18),
-                    label.widthAnchor.constraint(greaterThanOrEqualToConstant: 18),
+                    height, width,
                 ])
+                (self.height, self.width) = (height, width)
                 pinned = back
             }
+            fit(label, to: bar.traitCollection)
             label.text = "\(waiting)"
             bar.bringSubviewToFront(label)
             back.accessibilityValue = waiting == 1 ? "1 other session needs you" : "\(waiting) other sessions need you"
@@ -92,6 +97,29 @@ struct BackBadge: UIViewControllerRepresentable {
             }
         }
 
+        /// The badge at the default text size; it grows with the text size, up to `largest`, since the bar's own back
+        /// button doesn't grow at all.
+        private static let side: CGFloat = 18
+        private static let largest: CGFloat = 17
+
+        /// The count in the caption size the person reads at, the badge's round ends kept round.
+        private func fit(_ label: UILabel, to traits: UITraitCollection) {
+            let base = UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+            let font = UIFontMetrics(forTextStyle: .caption1).scaledFont(for: base, maximumPointSize: Self.largest, compatibleWith: traits)
+            let side = max(Self.side, (font.lineHeight + 4).rounded())
+            if label.font != font { label.font = font }
+            if height?.constant != side {
+                height?.constant = side
+                width?.constant = side
+                label.layer.cornerRadius = side / 2
+            }
+        }
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: Self, _) in self.pin() }
+        }
+
         private func make() -> UILabel {
             let label = BadgeLabel()
             label.translatesAutoresizingMaskIntoConstraints = false
@@ -99,7 +127,7 @@ struct BackBadge: UIViewControllerRepresentable {
             label.textAlignment = .center
             label.textColor = .black
             label.backgroundColor = UIColor(Color.amber)
-            label.layer.cornerRadius = 9
+            label.layer.cornerRadius = Self.side / 2
             label.layer.masksToBounds = true
             label.isAccessibilityElement = false
             label.isUserInteractionEnabled = false

@@ -76,7 +76,7 @@ public struct ClientInfo: Sendable, Hashable {
         #endif
         return ClientInfo(version: info["CFBundleShortVersionString"] as? String ?? "0", build: Int(info["CFBundleVersion"] as? String ?? "") ?? 0,
                           system: "\(name) \(os.majorVersion).\(os.minorVersion)",
-                          capabilities: [.events, .transcriptStream, .images, .diffs, .answersQuestions, .answersPlans, .rotation, .readyGroups, .gzip])
+                          capabilities: [.events, .transcriptStream, .images, .diffs, .answersQuestions, .answersPlans, .rotation, .readyGroups, .activityFocus, .gzip])
     }()
 }
 

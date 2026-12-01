@@ -173,12 +173,17 @@ struct NewSessionConnection: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openURL) private var openURL
     @State private var pairingAgain = false
+    @State private var now = Date.now
+
+    private var tried: Date? { ConnectionTries.shared.at[model.macID] }
 
     var body: some View {
-        if case .offline(let reason) = model.mac.shown, let notice = ConnectionNotice(model.mac.shown, mac: model.mac.name) {
+        if case .offline(let reason) = model.mac.shown,
+           let notice = ConnectionNotice(model.mac.shown, mac: model.mac.name, now: now, tried: tried) {
             ComposerNotice(symbol: notice.symbol, title: notice.title, detail: detail(notice, comesBack: reason.comesBack),
                            action: notice.action.map { action in (title: action.title, perform: { perform(action) }) })
                 .pairAgain($pairingAgain, mac: model.mac.name)
+                .modifier(ConnectionClock(state: model.mac.shown, tried: tried, now: $now))
         }
     }
 

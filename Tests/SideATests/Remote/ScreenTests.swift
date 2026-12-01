@@ -57,15 +57,35 @@ struct ScreenTests {
 
     @Test func aReportThatCameLateIsDroppedSoTheWatcherNeverOutlivesTheSocket() {
         let share = ScreenShare()
-        share.began(device: "a", mode: .view, route: .direct, order: 1)
+        let hub = ScreenHub(queue: DispatchQueue(label: "screen-test"), share: share) { _ in nil }
+        share.hub = hub
+        share.began(device: "a", mode: .view, route: .direct, order: 1, from: hub)
         #expect(share.watcher?.device == "a")
-        share.ended(device: "a", order: 2)
+        share.ended(device: "a", order: 2, from: hub)
         #expect(share.watcher == nil)
-        share.began(device: "a", mode: .view, route: .direct, order: 1)
+        share.began(device: "a", mode: .view, route: .direct, order: 1, from: hub)
         #expect(share.watcher == nil)
-        share.began(device: "b", mode: .control, route: .relay, order: 4)
-        share.ended(device: "a", order: 3)
+        share.began(device: "b", mode: .control, route: .relay, order: 4, from: hub)
+        share.ended(device: "a", order: 3, from: hub)
         #expect(share.watcher?.device == "b" && share.watcher?.route == .relay)
+    }
+
+    /// Remote off and on again: the new hub counts from 1, and what the old one still had on its way changes nothing.
+    @Test func aNewHubsFirstReportsAreHeardAndTheOldOnesLateOnesAreNot() {
+        let share = ScreenShare()
+        let old = ScreenHub(queue: DispatchQueue(label: "screen-test-old"), share: share) { _ in nil }
+        share.hub = old
+        for order in 1...6 { share.began(device: "a", mode: .view, route: .direct, order: order, from: old) }
+        share.hub = nil
+        #expect(share.watcher == nil)
+        let new = ScreenHub(queue: DispatchQueue(label: "screen-test-new"), share: share) { _ in nil }
+        share.hub = new
+        share.began(device: "a", mode: .control, route: .relay, order: 1, from: new)
+        #expect(share.watcher?.device == "a" && share.watcher?.mode == .control)
+        share.ended(device: "a", order: 7, from: old)
+        #expect(share.watcher?.device == "a")
+        share.ended(device: "a", order: 2, from: new)
+        #expect(share.watcher == nil)
     }
 
     @Test func everyRefusalHasItsOwnCodeAndWordsThatNameTheFix() {

@@ -47,6 +47,17 @@ private let flat = WeekRhythm((0..<30).map { offset in
     #expect(!Planner.isLimited(spent, now: now, full: 95))
 }
 
+/// Fable's share comes back when the window that binds it resets: the weekly limit's, days after the Fable cap's when the
+/// week leaves less; and a week that has already reset holds nothing back.
+@Test func fablesShareResetsWithTheWindowThatBindsIt() {
+    let week = usage(five: 10, week: 80, fable: 10, capacity: 5)
+    #expect(week.forFable(now: now)?.weekly == UsageWindow(id: "seven_day", label: "Weekly Fable", percent: 60, resetsAt: now + 3 * day))
+    #expect(usage(five: 10, week: 20, fable: 90, capacity: 5).forFable(now: now)?.weekly?.resetsAt == now + 2 * day)
+    let over = usage(five: 10, week: 99, fable: 10, capacity: 5, weekResets: now - 60)
+    #expect(over.forFable(now: now)?.weekly?.percent == 10)
+    #expect(!Planner.isFableOut(over, now: now, full: 95) && Planner.backAt(over, now: now, full: 95) == nil)
+}
+
 @Test func aFableCapAloneIsFableOutNeverLimited() {
     let out = usage(five: 10, week: 20, fable: 100, capacity: 5)
     #expect(!Planner.isLimited(out, now: now, full: 95))

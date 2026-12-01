@@ -29,7 +29,7 @@ struct SessionsWidgetView: View {
             default: medium(snapshot)
             }
         } else if family == .accessoryRectangular {
-            Text("Pair Side A Remote with your Mac").font(.headline).widgetAccentable()
+            PairFirst(compact: true)
         } else {
             PairFirst()
         }
@@ -60,9 +60,14 @@ struct SessionsWidgetView: View {
                     let rows = snapshot.sessions.filter { $0.phase == phase }
                     if !rows.isEmpty {
                         VStack(alignment: .leading, spacing: 7) {
-                            Text(phase == .needsYou ? "Needs you" : "Working")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(phase == .needsYou ? Color.accentColor : .secondary)
+                            Group {
+                                if phase == .needsYou {
+                                    Text("Needs you").foregroundStyle(NeedsYou.text).widgetAccentable()
+                                } else {
+                                    Text("Working").foregroundStyle(.secondary)
+                                }
+                            }
+                            .font(.caption.weight(.semibold))
                             ForEach(rows) { row($0, in: snapshot) }
                         }
                     }
@@ -76,7 +81,7 @@ struct SessionsWidgetView: View {
     private func header(_ snapshot: WidgetSnapshot) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
             if snapshot.waiting > 0 {
-                Text("\(snapshot.waiting) needs you").foregroundStyle(Color.accentColor).widgetAccentable()
+                Text("\(snapshot.waiting) needs you").foregroundStyle(NeedsYou.text).widgetAccentable()
                     .contentTransition(.numericText(value: Double(snapshot.waiting)))
                 Text(" · ").foregroundStyle(.secondary)
             }
@@ -95,14 +100,14 @@ struct SessionsWidgetView: View {
     private func row(_ session: WidgetSnapshot.Session, in snapshot: WidgetSnapshot) -> some View {
         Link(destination: snapshot.sessionURL(session.id) ?? URL(string: "sidea-remote://")!) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                glyph(session.phase)
+                glyph(session)
                 VStack(alignment: .leading, spacing: 1) {
                     // A Link tints its label; titles stay in the label colour.
                     Text(session.title).font(.subheadline.weight(.medium)).foregroundStyle(Color(.label)).lineLimit(1)
                     if let line = session.line {
                         Text(line)
                             .font(session.phase == .working ? .caption.monospaced() : .caption)
-                            .foregroundStyle(session.phase == .needsYou ? Color("AmberText") : Color(.secondaryLabel))
+                            .foregroundStyle(session.phase == .needsYou ? NeedsYou.text : Color(.secondaryLabel))
                             .lineLimit(1)
                     }
                 }
@@ -111,13 +116,10 @@ struct SessionsWidgetView: View {
         }
     }
 
-    private func glyph(_ phase: WidgetSnapshot.Session.Phase) -> some View {
+    private func glyph(_ session: WidgetSnapshot.Session) -> some View {
         Group {
-            if phase == .needsYou {
-                Image(systemName: "circle.circle.fill")
-                    .symbolRenderingMode(.palette)
-                    .foregroundStyle(Color.accentColor, Color.accentColor.opacity(0.3))
-                    .widgetAccentable()
+            if session.phase == .needsYou {
+                NeedsYouGlyph(ask: session.ask)
             } else {
                 Image(systemName: "progress.indicator").foregroundStyle(Color(.secondaryLabel))
             }
@@ -127,34 +129,44 @@ struct SessionsWidgetView: View {
     }
 
     private var empty: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("Nothing running").font(.subheadline.weight(.medium))
-            Text("Start a session from the app or a terminal.").font(.caption).foregroundStyle(.secondary)
-        }
-        .padding(.top, 4)
+        Text("Nothing running").font(.subheadline.weight(.medium)).padding(.top, 4)
     }
 
+    /// What the first session waiting asks for, as its row's disc.
+    private func waitingSymbol(_ snapshot: WidgetSnapshot) -> String {
+        (snapshot.sessions.first { $0.phase == .needsYou }?.ask ?? .attention).symbol + ".circle.fill"
+    }
+
+    /// Three lines, one thing each: how many and how they are, the session first in line, and what it asks or is doing,
+    /// in the words its row uses.
     @ViewBuilder private func rectangular(_ snapshot: WidgetSnapshot) -> some View {
+        let first = snapshot.sessions.first { $0.phase == .needsYou } ?? snapshot.sessions.first
         VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 4) {
-                Image(systemName: snapshot.waiting > 0 ? "circle.circle.fill" : "progress.indicator")
-                Text(snapshot.waiting > 0 ? "\(snapshot.waiting) needs you" : "\(snapshot.working) working")
-                    .contentTransition(.numericText(value: Double(snapshot.waiting > 0 ? snapshot.waiting : snapshot.working)))
+                Image(systemName: snapshot.waiting > 0 ? waitingSymbol(snapshot) : "progress.indicator")
+                Group {
+                    if snapshot.waiting > 0 {
+                        Text("\(snapshot.waiting) needs you").contentTransition(.numericText(value: Double(snapshot.waiting)))
+                    } else if snapshot.working > 0 {
+                        Text("\(snapshot.working) working").contentTransition(.numericText(value: Double(snapshot.working)))
+                    } else {
+                        Text("Nothing running")
+                    }
+                }
+                .lineLimit(1)
             }
             .contentTransition(.symbolEffect(.replace))
             .font(.headline)
             .widgetAccentable()
-            if let top = snapshot.top {
-                Text("\(top.headline) · \(top.detail)").font(.caption).lineLimit(1)
-                Text(top.sessionTitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            } else if snapshot.waiting > 0 || snapshot.working > 0 {
-                Text("\(snapshot.working) working on \(snapshot.macName)").font(.caption).lineLimit(1)
-            } else {
-                Text("Nothing running").font(.caption).foregroundStyle(.secondary)
+            if let first {
+                Text(first.title).font(.caption.weight(.medium)).lineLimit(1)
+                if let line = first.line {
+                    Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .widgetURL(snapshot.sessions.first.flatMap { snapshot.sessionURL($0.id) })
+        .widgetURL(first.flatMap { snapshot.sessionURL($0.id) })
     }
 }
 

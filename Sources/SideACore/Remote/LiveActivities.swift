@@ -13,24 +13,38 @@ public struct LiveActivities: Sendable {
     /// Push-to-starts per busy spell: a phone that makes activities without reporting them must not collect one a minute.
     public static let maxStarts = 3
 
+    /// How long a done alert waits for the update that shows that turn done.
+    public static let alertWait: TimeInterval = 30
+
     public struct Device: Sendable, Equatable {
         public let id: String
         public let wanted: Bool
         public let canStart: Bool
-        public init(id: String, wanted: Bool, canStart: Bool) { self.id = id; self.wanted = wanted; self.canStart = canStart }
+        /// Its phone draws the focus (`activity.focus`) and the relay takes it. Otherwise it is sent, and its card compared
+        /// on, the counts alone, so a focus change costs it nothing.
+        public let focus: Bool
+        public init(id: String, wanted: Bool, canStart: Bool, focus: Bool = false) {
+            self.id = id; self.wanted = wanted; self.canStart = canStart; self.focus = focus
+        }
     }
 
     public enum Action: Sendable, Equatable {
         case start(device: String)
-        case update(device: String, activity: String, priority: Int)
+        /// `alert`: it shows a turn done on a phone that was sent no FINISHED notification for it, silently.
+        case update(device: String, activity: String, priority: Int, alert: Bool = false)
         case end(device: String, activity: String)
+    }
+
+    struct Alert: Sendable, Equatable {
+        let session: SessionKey
+        let at: TimeInterval
     }
 
     /// One phone's activity. No entry: none, and free to start one.
     enum Card: Sendable, Equatable {
         /// Push-to-start sent, the phone hasn't reported the activity yet.
-        case starting(since: TimeInterval, attempts: Int, state: ActivityContentState)
-        case running(id: String, started: TimeInterval, state: ActivityContentState?)
+        case starting(since: TimeInterval, attempts: Int, state: Shown)
+        case running(id: String, started: TimeInterval, state: Shown?)
         /// Swiped away; none until the next busy spell.
         case dismissed
         /// `maxStarts` went unreported; none until the next busy spell.
@@ -40,8 +54,11 @@ public struct LiveActivities: Sendable {
     var cards: [String: Card] = [:]
     /// Activities sent an `.end` that the phone may still list, so they're neither adopted nor ended again.
     var ending: [String: Set<String>] = [:]
+    /// The counts; never a focus, which stays in `focus` with its session id until a send tags it for one phone.
     public private(set) var state = ActivityContentState(working: 0, waiting: 0)
+    public private(set) var focus: ActivityFocusPicker.Focus?
     var idleSince: TimeInterval?
+    var alerts: [String: Alert] = [:]
 
     public init() {}
 
@@ -82,14 +99,15 @@ public struct LiveActivities: Sendable {
         return extras.map { .end(device: device, activity: $0) }
     }
 
-    public mutating func forget(_ device: String) { cards[device] = nil; ending[device] = nil }
+    public mutating func forget(_ device: String) { cards[device] = nil; ending[device] = nil; alerts[device] = nil }
 
-    public mutating func changed(_ next: ActivityContentState, devices: [Device], now: TimeInterval) -> [Action] {
+    public mutating func changed(_ next: ActivityContentState, focus: ActivityFocusPicker.Focus? = nil, devices: [Device], now: TimeInterval) -> [Action] {
         let busy = next.working + next.waiting > 0
         if busy { idleSince = nil } else if idleSince == nil { idleSince = now }
         if busy, state.working + state.waiting == 0 { cards = cards.filter { $0.value != .dismissed && $0.value != .gaveUp } }
         let urgent = next.waiting != state.waiting || next.topRequest != state.topRequest
-        state = next
+        state = next.withoutFocus
+        self.focus = focus
         var actions: [Action] = []
         for device in devices {
             actions += step(device, busy: busy, urgent: urgent, now: now)
@@ -107,16 +125,18 @@ public struct LiveActivities: Sendable {
                 actions = end(device.id, id)
                 if !old || !busy { return actions }
             } else {
-                guard shown != state else { return [] }
-                cards[device.id] = .running(id: id, started: started, state: state)
-                return [.update(device: device.id, activity: id, priority: urgent ? 10 : 5)]
+                let view = view(for: device)
+                let alert = takeAlert(device, showing: view, now: now)
+                guard shown != view || alert else { return [] }
+                cards[device.id] = .running(id: id, started: started, state: view)
+                return [.update(device: device.id, activity: id, priority: urgent || alert ? 10 : 5, alert: alert)]
             }
         case .starting(let since, let attempts, _):
             guard now - since >= Self.startWait else { return [] }
             guard device.wanted, busy else { cards[device.id] = nil; return [] }
             guard device.canStart else { return [] }
             guard attempts < Self.maxStarts else { cards[device.id] = .gaveUp; return [] }
-            cards[device.id] = .starting(since: now, attempts: attempts + 1, state: state)
+            cards[device.id] = .starting(since: now, attempts: attempts + 1, state: view(for: device))
             return [.start(device: device.id)]
         case .dismissed, .gaveUp:
             return []
@@ -125,7 +145,7 @@ public struct LiveActivities: Sendable {
         }
         if device.wanted, busy, device.canStart {
             actions.append(.start(device: device.id))
-            cards[device.id] = .starting(since: now, attempts: 1, state: state)
+            cards[device.id] = .starting(since: now, attempts: 1, state: view(for: device))
         }
         return actions
     }

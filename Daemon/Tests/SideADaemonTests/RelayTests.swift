@@ -75,6 +75,28 @@ final class StubRelay: @unchecked Sendable {
 
     func dropSocket() { lock.withLock { sockets.last }?.close(promise: nil) }
 
+    /// The relay's answer to the next alert waits for `releaseAlerts()`, as a slow relay's would. Only that one: what the
+    /// daemon sends after it (a withdrawal goes as an alert too) is answered at once, so nothing waits out a timeout.
+    private var holdNext_ = false
+    private var held_: [(channel: Channel, reply: String)] = []
+    func holdNextAlert() { lock.withLock { holdNext_ = true } }
+    var heldAlerts: Int { lock.withLock { held_.count } }
+    func releaseAlerts() {
+        let held = lock.withLock { () -> [(channel: Channel, reply: String)] in
+            defer { held_ = [] }
+            return held_
+        }
+        for (channel, reply) in held { channel.writeAndFlush(ByteBuffer(string: reply), promise: nil) }
+    }
+    fileprivate func hold(_ channel: Channel, _ reply: String) -> Bool {
+        lock.withLock {
+            guard holdNext_ else { return false }
+            holdNext_ = false
+            held_.append((channel, reply))
+            return true
+        }
+    }
+
     fileprivate func record(_ call: Call) { lock.withLock { calls_.append(call) } }
     fileprivate func attach(_ socket: Channel) { lock.withLock { sockets.append(socket); connections += 1 } }
     fileprivate func text(_ text: String) { lock.withLock { texts_.append(text) } }
@@ -195,7 +217,9 @@ final class StubRelay: @unchecked Sendable {
                     let results = devices.map { "{\"device\":\"\($0)\",\"result\":\"ok\"}" }.joined(separator: ",")
                     answer = "{\"results\":[\(results)]}"
                 } else if method == "PUT" { answer = "{\"verified\":true}" } else { answer = "{}" }
-                context.writeAndFlush(wrap("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(answer.utf8.count)\r\n\r\n\(answer)"), promise: nil)
+                let reply = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(answer.utf8.count)\r\n\r\n\(answer)"
+                let alert = path == "/v1/send" && String(decoding: body, as: UTF8.self).contains("\"kind\":\"alert\"")
+                if !(alert && owner.hold(context.channel, reply)) { context.writeAndFlush(wrap(reply), promise: nil) }
                 if rest.isEmpty { return }
                 buffer = rest
             }
@@ -313,6 +337,20 @@ private func withRelay<T>(_ stub: StubRelay, _ body: (SideADaemon, URL) async th
     }
 }
 
+/// A relay that no longer knows this computer answers the tunnel 401: it registers again before the next try.
+@Test func aTunnelTheRelayDoesntRecogniseRegistersAgain() async throws {
+    let stub = try StubRelay()
+    defer { stub.shutdown() }
+    try await withRelay(stub) { _, _ in
+        #expect(await eventually { stub.connections == 1 })
+        let registrations = { stub.calls.filter { $0.method == "POST" && $0.path == "/v1/installs" }.count }
+        #expect(registrations() == 1)
+        stub.refuseWith = 401
+        stub.dropSocket()
+        #expect(await eventually(30) { registrations() >= 2 }, "\(stub.calls.map(\.path))")
+    }
+}
+
 @Test func aStreamTheDaemonCantServeIsResetAndTooManyFromOneSlotAreRefused() async throws {
     let stub = try StubRelay()
     defer { stub.shutdown() }
@@ -380,6 +418,32 @@ private func withRelay<T>(_ stub: StubRelay, _ body: (SideADaemon, URL) async th
         #expect(RelayLink.skips(EventHub.Presence(foreground: true, viewing: nil, at: Date()), now: Date()))
         #expect(!RelayLink.skips(EventHub.Presence(foreground: true, viewing: nil, at: Date(timeIntervalSinceNow: -60)), now: Date()))
         #expect(!RelayLink.skips(EventHub.Presence(foreground: false, viewing: nil, at: Date()), now: Date()))
+    }
+}
+
+/// A request that ends while its alert is still on the way to the relay: the removal finds nothing to remove then, so it
+/// goes once the alert has reached the phone, and nothing is left recorded as showing.
+@Test func aRequestThatEndsWhileItsAlertGoesHasItTakenAwayOnceItArrives() async throws {
+    let stub = try StubRelay()
+    defer { stub.shutdown() }
+    try await withRelay(stub) { daemon, _ in
+        let paired = try await FakePhone().pair(with: daemon, pin: daemon.identity.spkiHash)
+        _ = try await daemon.devices.update(paired.deviceID) { $0.push = PushRegistration(apnsToken: "ab12") }
+        let request = RemoteRequest(id: "r-late", sessionID: "s1", agent: .claude, tool: "Bash", action: .command("npm test"), headline: "npm test",
+                                    detail: "", risk: .normal, answers: [], title: "Build", arrivedAt: 1)
+        let collapse = RelayHTTP.collapse(request.id)
+        stub.holdNextAlert()
+        let opened = Task { await daemon.requestOpened(request) }
+        #expect(await eventually { stub.heldAlerts == 1 })
+        await daemon.requestSettled(request, RequestResolution(requestID: request.id, by: .sessionEnded, at: 2))
+        #expect(daemon.relay?.requests.showing(collapse).isEmpty == true)
+        stub.releaseAlerts()
+        await opened.value
+        let withdrawn = stub.calls.filter { $0.path == "/v1/send" }.compactMap { try? JSONSerialization.jsonObject(with: $0.body) as? [String: Any] }
+            .last { $0["category"] as? String == "HEALTH" }
+        #expect(withdrawn?["collapseId"] as? String == collapse && withdrawn?["devices"] as? [String] == [paired.deviceID], "\(stub.calls.map(\.path))")
+        #expect(daemon.relay?.requests.showing(collapse).isEmpty == true)
+        #expect(stub.heldAlerts == 0, "the withdrawal was answered, not left to time out")
     }
 }
 

@@ -97,7 +97,8 @@ extension ReplyFlights {
                 let key = state.outcomes[item] == nil ? item : Self.retryKey(item)
                 if key != item { setFlight(nil, item: item) }
                 setFlight(ReplyFlight(session: flight.session, turn: turn, body: body, at: flight.at, phase: .queued(resigned: false), needs: flight.needs,
-                                      since: flight.since, queuedAt: Date.now.timeIntervalSince1970, key: flight.key, ceiling: flight.ceiling),
+                                      since: flight.since, queuedAt: Date.now.timeIntervalSince1970, key: flight.key, ceiling: flight.ceiling,
+                                      carryAt: flight.carryAt),
                           item: key)
                 await flightWrites?.value
                 await engine.reply(flight.session, body, confirm: confirm, id: key, key: flight.key)
@@ -138,13 +139,15 @@ extension ReplyFlights {
         return nil
     }
 
-    private func refreshed(_ flight: ReplyFlight) -> RemoteReply {
+    func refreshed(_ flight: ReplyFlight) -> RemoteReply {
         let old = flight.body
         let mode = old.mode == .auto ? model?.replyMode(flight.session) ?? .auto : old.mode
         var body = RemoteReply(text: old.text, mode: mode, keys: old.keys, attachments: old.attachments, turnID: old.turnID, submit: old.submit)
         body.replaces = old.replaces
         body.seen = old.seen
         body.promotes = old.promotes
+        // A call's instruction held through a reconnect still goes under the call's grant, not as one waiting for Face ID.
+        body.call = state.macCan(.callHandsFree) ? old.call : nil
         return body
     }
 }

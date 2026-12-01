@@ -451,6 +451,8 @@ import SideAProtocol
             switch error {
             case .hooksOff, .empty: throw .cannotDeliver(.setup)
             case .notClaude: throw .cannotDeliver(.cannot)
+            case .stopWaiting:
+                throw Failure(status: 409, code: .cannotDeliver, message: "A stop is waiting for this session. Send this once it has stopped.")
             case .failed: throw Self.internalFailure("Side A couldn't leave the note for this session.")
             }
         }

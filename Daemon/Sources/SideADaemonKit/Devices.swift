@@ -63,7 +63,15 @@ public actor DeviceRegistry {
         try save(next)
     }
 
-    public func remove(_ id: String) throws { try save(devices.filter { $0.id != id }) }
+    /// Gone from the list in memory even when the file can't be written: a removed device never gets in again while this
+    /// process runs. The file is tried again with the next write (`flush`); the error says it still lists the device.
+    public func remove(_ id: String) throws {
+        do { try save(devices.filter { $0.id != id }) } catch {
+            devices.removeAll { $0.id == id }
+            dirty = true
+            throw error
+        }
+    }
 
     @discardableResult
     public func update(_ id: String, _ change: (inout PairedDevice) -> Void) throws -> Bool {

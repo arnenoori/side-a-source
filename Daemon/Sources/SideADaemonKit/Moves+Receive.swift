@@ -190,7 +190,8 @@ extension DaemonMoves {
         let saved = incoming[id]
         switch try record({ $0.commit(id, at: now()) }) {
         case .refused: throw MoveFailure.refused("That move isn't waiting here.")
-        case .alreadyLive: return MoveState(id: id, status: .live, session: saved?.session, folder: saved?.folder, account: saved?.storedEmail)
+        case .alreadyLive:
+            return MoveState(id: id, status: .live, session: saved?.session, folder: saved?.folder, account: saved?.storedEmail ?? journal[id]?.login)
         // Neither a yes nor a no: the first request is still starting it, and the sender asks again.
         case .starting: throw MoveFailure.unknown(peer: me().name)
         case .start: break
@@ -208,13 +209,19 @@ extension DaemonMoves {
                 guard login.email.caseInsensitiveCompare(known.offer.account?.email ?? "") == .orderedSame else {
                     throw MoveFailure.refused("The login that arrived is for another account.")
                 }
+                var stored = false
                 do {
                     let got = try logins.receive(login, agent: known.offer.agent)
+                    stored = true
                     known.account = got.id; known.stored = got.id; known.storedEmail = login.email; known.storedNew = got.added ? got.id : nil
                     keep(id, known)
+                    // The journal outlives `incoming`, which goes when the session moves on: the sender still hears the
+                    // login is here, and doesn't put back its own copy.
+                    try record { $0.carry(id, login: login.email) }
                 } catch where known.promised != MoveAnswer.Account.missing.rawValue {
-                    // Another account here can run it, as the sender was told.
-                    DaemonLog.line("move \(id): the login that came with it wasn't stored: \(Self.sentence(error, peer: nil))")
+                    // Another account here can run it, as the sender was told; or the login did store, and only the note of it failed.
+                    let what = stored ? "the login that came with it is stored here, but writing that down failed" : "the login that came with it wasn't stored"
+                    DaemonLog.line("move \(id): \(what): \(Self.sentence(error, peer: nil))")
                 }
             }
             guard known.account != nil || logins.hasAny(known.offer.agent) else {
@@ -289,7 +296,7 @@ extension DaemonMoves {
     func state(_ id: String) -> MoveState {
         let known = incoming[id]
         return MoveState(id: id, status: MoveState.Status(rawValue: journal.status(id).rawValue), session: known?.session, folder: known?.folder,
-                         account: journal.status(id) == .live ? known?.storedEmail : nil)
+                         account: journal.status(id) == .live ? known?.storedEmail ?? journal[id]?.login : nil)
     }
 
     private func drop(_ id: String) async -> Bool {
@@ -323,6 +330,7 @@ extension DaemonMoves {
         for entry in open {
             if rows.contains(where: { $0.id == entry.session }) || panes.contains(where: { $0.session == entry.session && !$0.dead }) {
                 note { $0.started(entry.id, at: now()) }
+                cameBack(entry.session)
                 continue
             }
             if let known = incoming[entry.id] {

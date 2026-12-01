@@ -5,22 +5,41 @@ import SideAProtocol
 /// What a waiting permission request has told the phones: which of them were sent its alert (so an answer takes it away from the
 /// others), which are still open, and the follow-up that goes to a phone that was in front when the request came.
 final class RequestPushes: @unchecked Sendable {
+    /// How a request ended: why nobody answered it, or who did.
+    struct Ending { let why: String?; let device: String? }
+
     private let lock = NSLock()
     private var shown = PushDismissals()
     private var open: Set<String> = []
     private var watchers: [String: Task<Void, Never>] = [:]
+    /// Requests with an alert on its way, by how many; and how those that ended meanwhile ended.
+    private var going: [String: Int] = [:]
+    private var endedGoing: [String: Ending] = [:]
 
     func opened(_ id: String) { lock.withLock { _ = open.insert(id) } }
     func isOpen(_ id: String) -> Bool { lock.withLock { open.contains(id) } }
-    func sent(_ collapse: String, to devices: [String]) { lock.withLock { shown.sent(collapse, to: devices) } }
     func showing(_ collapse: String) -> [String] { lock.withLock { shown.showing(collapse) } }
 
+    func sending(_ id: String) { lock.withLock { going[id, default: 0] += 1 } }
+
+    /// The alert reached `devices`. Nil while the request is open; otherwise how it ended while the alert went, when its
+    /// removal found nothing to remove yet.
+    func sent(_ id: String, _ collapse: String, to devices: [String]) -> Ending? {
+        lock.withLock {
+            shown.sent(collapse, to: devices)
+            going[id, default: 1] -= 1
+            if going[id] == 0 { going[id] = nil }
+            return open.contains(id) ? nil : endedGoing.removeValue(forKey: id)
+        }
+    }
+
     /// The phones that still show the alert, once; the one that answered already took it away.
-    func settled(_ id: String, collapse: String, answeredBy device: String?) -> [String] {
+    func settled(_ id: String, collapse: String, _ ending: Ending) -> [String] {
         lock.withLock {
             open.remove(id)
             watchers.removeValue(forKey: id)?.cancel()
-            return shown.settled(collapse, answeredBy: device)
+            if going[id] != nil { endedGoing[id] = ending }
+            return shown.settled(collapse, answeredBy: ending.device)
         }
     }
 
@@ -45,9 +64,10 @@ extension RelayLink {
         requests.opened(request.id)
         let (category, payload) = RemotePushPayload.request(request, mac: daemon.config.hostID, now: Date().timeIntervalSince1970)
         let wanted: KeyPath<NotificationPrefs, Bool> = \.requests
+        requests.sending(request.id)
         let delivery = await send(RemotePushPayload.encoded(payload), category: category, collapse: collapse, daemon: daemon, expiresIn: 3600, sound: true,
                                   wanted: wanted, timeSensitive: true)
-        requests.sent(collapse, to: delivery.reached)
+        if let ending = requests.sent(request.id, collapse, to: delivery.reached) { return await clear(request, ending, daemon: daemon) }
         guard !delivery.watching.isEmpty else { return }
         requests.watch(request.id, Task { [weak self, weak daemon] in
             var waiting = Set(delivery.watching)
@@ -55,10 +75,11 @@ extension RelayLink {
                 try? await Task.sleep(for: Self.watchEvery)
                 guard let self, let daemon, !Task.isCancelled, self.requests.isOpen(request.id) else { return }
                 let now = Date().timeIntervalSince1970
+                self.requests.sending(request.id)
                 let again = await self.send(RemotePushPayload.encoded(RemotePushPayload.request(request, mac: daemon.config.hostID, now: now).payload),
                                             category: category, collapse: collapse, daemon: daemon, expiresIn: 3600, sound: true, wanted: wanted,
                                             only: waiting, timeSensitive: true)
-                self.requests.sent(collapse, to: again.reached)
+                if let ending = self.requests.sent(request.id, collapse, to: again.reached) { return await self.clear(request, ending, daemon: daemon) }
                 waiting = Set(again.watching)
             }
         })
@@ -75,9 +96,16 @@ extension RelayLink {
     }
 
     func settled(_ request: RemoteRequest, _ resolution: RequestResolution, daemon: SideADaemon) async {
-        let collapse = RelayHTTP.collapse(request.id)
         let why = Self.unanswered(resolution.by)
-        let devices = requests.settled(request.id, collapse: collapse, answeredBy: why == nil ? resolution.deviceID : nil)
+        await clear(request, RequestPushes.Ending(why: why, device: why == nil ? resolution.deviceID : nil), daemon: daemon)
+    }
+
+    /// Takes the request's alert away from the phones still showing it: when it ends, and again for an alert that was on
+    /// its way then and reached a phone after the removal went.
+    private func clear(_ request: RemoteRequest, _ ending: RequestPushes.Ending, daemon: SideADaemon) async {
+        let collapse = RelayHTTP.collapse(request.id)
+        let why = ending.why
+        let devices = requests.settled(request.id, collapse: collapse, ending)
         guard !devices.isEmpty else { return }
         if let why {
             // The relay's own removal says "Answered", which would be untrue.

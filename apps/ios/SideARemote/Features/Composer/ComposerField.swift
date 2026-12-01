@@ -255,6 +255,8 @@ struct ComposerField: UIViewRepresentable {
         var parent: ComposerField
         weak var view: ComposerTextView?
         private var applying = false
+        /// What the field last said it holds; a composer's text unlike it was changed under the field.
+        private var reported: String?
         private var focusTask: Task<Void, Never>?
         private var editableTask: Task<Void, Never>?
 
@@ -270,8 +272,10 @@ struct ComposerField: UIViewRepresentable {
         func apply(text: String, selection: NSRange, to view: ComposerTextView) {
             applying = true
             defer { applying = false }
-            // Never rewrite the text while the user is composing; it is theirs until they commit.
-            if view.text != text, view.markedTextRange == nil {
+            // Never rewrite the text while the user is composing; it is theirs until they commit. Unless the composer changed
+            // it meanwhile (Send emptied it): left as it is, the composition's next change would report the sent words back.
+            if view.text != text, view.markedTextRange == nil || text != reported {
+                if view.markedTextRange != nil { view.unmarkText() }
                 view.text = text
             }
             let length = (view.text as NSString).length
@@ -285,6 +289,7 @@ struct ComposerField: UIViewRepresentable {
             (textView as? ComposerTextView)?.updatePlaceholder()
             (textView as? ComposerTextView)?.restyle(parent.highlights(textView.text), tint: parent.accent.uiColor)
             guard !applying else { return }
+            reported = textView.text
             parent.text = textView.text
             parent.selection = textView.selectedRange
         }

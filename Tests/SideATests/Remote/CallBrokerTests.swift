@@ -260,6 +260,25 @@ private func failure<T>(_ result: Result<T, CallFailure>) -> CallFailure? { if c
     #expect(!scene.spoken("was sent to the agent"))
 }
 
+/// A12: a call closed over a control socket gone half-open, which takes session.close and says nothing, or that drops
+/// before OpenAI said the call closed, is hung up by its id too, so it doesn't run on at OpenAI.
+@MainActor @Test func aCallWhoseCloseOpenAINeverConfirmedIsHungUpToo() async throws {
+    let scene = try await CallScene()
+    defer { scene.close() }
+    scene.broker.timing.closing = 0.2
+    let first = try await scene.start()
+    scene.live.stall()
+    #expect((try? scene.broker.hangUp("s1", first.callID, device: "d1").get()) != nil)
+    #expect(await eventually { scene.live.hangups == ["/v1/live/sessions/live_1/hangup"] })
+
+    scene.broker.timing.closing = 60
+    let second = try await scene.start()
+    #expect((try? scene.broker.hangUp("s1", second.callID, device: "d1").get()) != nil)
+    #expect(await eventually { scene.live.commands("session.close").count == 2 })
+    scene.live.drop()
+    #expect(await eventually { scene.live.hangups.count == 2 }, "\(scene.live.hangups)")
+}
+
 @MainActor @Test func aControlSocketThatGoesSilentEndsTheCall() async throws {
     let scene = try await CallScene()
     defer { scene.close() }

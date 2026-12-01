@@ -70,10 +70,17 @@ private let encoder: JSONEncoder = {
     return encoder
 }()
 
+/// Foundation's JSON writer prints a number through the C library's `dtoa`, whose shared big-number cache it fills as it
+/// goes; round-trip cases writing at once crashed in it (SIGSEGV in `__pow5mult_D2A`). The writes here take turns.
+private let writing = NSLock()
+
+private func written(_ object: Any, options: JSONSerialization.WritingOptions = []) throws -> Data {
+    try writing.withLock { try JSONSerialization.data(withJSONObject: object, options: options) }
+}
+
 private func canonical(_ data: Data) throws -> String {
     let object = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
-    return String(decoding: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes, .fragmentsAllowed]),
-                  as: UTF8.self)
+    return String(decoding: try written(object, options: [.sortedKeys, .withoutEscapingSlashes, .fragmentsAllowed]), as: UTF8.self)
 }
 
 private func type(of name: String) -> String { String(name.split(separator: "/").last!.split(separator: ".")[0]) }
@@ -171,7 +178,7 @@ func comparisonCodesMatchTheKnownAnswers(_ name: String) throws {
     // An older Mac's per-account worth is ignored.
     var olderAccount = try #require(JSONSerialization.jsonObject(with: Fixtures.data("RemoteAccount.claude")) as? [String: Any])
     olderAccount["worth"] = ["days7": 1, "days30": 2, "currency": "USD"]
-    _ = try JSONDecoder().decode(RemoteAccount.self, from: JSONSerialization.data(withJSONObject: olderAccount))
+    _ = try JSONDecoder().decode(RemoteAccount.self, from: written(olderAccount))
 
     let session = try JSONDecoder().decode(RemoteSession.self, from: Fixtures.data("future/RemoteSession.new-values"))
     #expect(session.status.rawValue == "napping" && session.abilities.contains(SessionAbility(rawValue: "teleport")))

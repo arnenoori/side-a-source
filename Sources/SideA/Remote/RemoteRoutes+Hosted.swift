@@ -146,12 +146,8 @@ extension RemoteRoutes {
             if let name = live.hosted, let session = store.hosted.sessions.first(where: { $0.name == name }),
                let wire = WireBuilders.hosted(session, hosted: store.hosted, store: store, viewers: 0) { return json(200, wire) }
             if let refusal = HostedSessions.continueRefusal(live) { return RemoteServer.error(409, .cannotDeliver, refusal) }
-            let home = store.sessions.transcriptSource?.home ?? FileManager.default.homeDirectoryForCurrentUser
-            let transcript = live.provider == .claude ? live.sessionID.flatMap { RemoteRoutes.claudeTranscript($0, home: home) } : nil
             do {
-                let name = try await store.hosted.continueHere(live, transcript: transcript, registry: home.appendingPathComponent(".claude/sessions")) { environment in
-                    store.accountID(codexHome: ProcessEnvironment.codexHome(environment, root: store.root.path, home: home.path))
-                }
+                let name = try await store.continueInSideA(live)
                 guard let session = store.hosted.sessions.first(where: { $0.name == name }),
                       let wire = WireBuilders.hosted(session, hosted: store.hosted, store: store, viewers: 0) else {
                     return RemoteServer.error(500, .internalError, "The session moved but Side A lost track of it.")

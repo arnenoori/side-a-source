@@ -87,6 +87,24 @@ import Testing
     #expect(await broker.phase == .stopped(.timeout))
 }
 
+/// Pair answered at the machine, then `sidead pair` stopped (Ctrl-C) before the phone collected it: a late wait for that
+/// attempt gets no token, and neither does one after the next pairing opens.
+@Test func aPairingClosedBeforeThePhoneCollectedItGivesNoToken() async throws {
+    let broker = PairingBroker()
+    await broker.open(now: Date(timeIntervalSince1970: 1_000))
+    let code = try #require(await broker.currentCode)
+    guard case .success(let pending) = await broker.submit(FakePhone().request(code: code, spki: "AAAA"), spki: Data([0, 0, 0]), source: "a",
+                                                           now: Date(timeIntervalSince1970: 1_001)) else {
+        Issue.record("a right code should be accepted"); return
+    }
+    await broker.decide(.pair)
+    await broker.close()
+    #expect(await broker.wait(pending.attemptID) == .cancel)
+    #expect(await broker.takeApproved(pending.attemptID) == nil)
+    await broker.open(now: Date(timeIntervalSince1970: 1_002))
+    #expect(await broker.wait(pending.attemptID) == .cancel)
+}
+
 @Test func anExpiredCodeIsReplacedSixTimesThenStops() async throws {
     let broker = PairingBroker()
     var now = Date(timeIntervalSince1970: 5_000)
@@ -181,4 +199,53 @@ import Testing
         #expect(link.hasPrefix("https://getsidea.com/pair#v=2&a=127.0.0.1%3A\(daemon.port)") || link.contains("a=127.0.0.1:\(daemon.port)"))
         #expect(link.contains("&fp=\(daemon.identity.spkiHash)&") && link.contains("&c=K7Q29XMD") && link.contains("&m=\(HostInfo.machineID())"))
     }
+}
+
+/// The state files, until told to refuse every write as a full or read-only disk would.
+private final class RefusingStore: SecretStore, @unchecked Sendable {
+    let files: FileSecretStore
+    private let lock = NSLock()
+    private var refusing_ = false
+    var refusing: Bool {
+        get { lock.withLock { refusing_ } }
+        set { lock.withLock { refusing_ = newValue } }
+    }
+    var kind: String { files.kind }
+
+    init(directory: URL) { files = FileSecretStore(directory: directory) }
+
+    func read(_ name: String) throws -> Data? { try files.read(name) }
+    func write(_ name: String, _ data: Data) throws {
+        if refusing { throw POSIXError(.ENOSPC) }
+        try files.write(name, data)
+    }
+    func delete(_ name: String) throws { try files.delete(name) }
+}
+
+/// `sidead revoke` says so when the device list can't be saved, and the phone is out all the same: its token opens
+/// nothing while the daemon runs, and the list is saved without it once it can be.
+@Test func aRevokeWhoseListCantBeSavedSaysSoAndTheDeviceStaysOut() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    var config = DaemonConfig(paths: DaemonPaths(state: directory))
+    config.port = 0; config.discover = false; config.os = .linux
+    let store = RefusingStore(directory: directory)
+    let daemon = try SideADaemon(config: config, store: store)
+    try await daemon.start()
+    let paired = try await FakePhone().pair(with: daemon, pin: daemon.identity.spkiHash)
+    let control = try await ControlServer.start(daemon: daemon, path: daemon.config.paths.socket.path)
+    let client = try ControlClient(path: control.path)
+    store.refusing = true
+    client.send(["cmd": "revoke", "id": paired.deviceID])
+    let answer = try #require(client.receive())
+    #expect(answer["ok"] as? Bool == false && (answer["error"] as? String)?.contains("couldn't be saved") == true, "\(answer)")
+    #expect(await daemon.devices.device(token: paired.token) == nil)
+    let connection = try await TestConnection.open(port: daemon.port, pin: daemon.identity.spkiHash)
+    let hello = try await connection.request("GET", "/v1/hello", headers: ["Authorization": "Bearer \(paired.token)"]).json(Hello.self)
+    #expect(hello.paired != true)
+    await connection.close()
+    try await control.stop()
+    store.refusing = false
+    try await daemon.stop()
+    #expect(await DeviceRegistry(store: store).devices.isEmpty)
 }

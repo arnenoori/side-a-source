@@ -11,11 +11,24 @@ struct ModelEffortSheet: View {
         @Binding var accountID: String?
     }
 
+    /// A running session's mode. Where the host says it can't change now, the row still shows which it is.
     struct ModeRow {
         let offered: [PermissionMode]
         let current: PermissionMode
         let busy: Bool
-        let set: (PermissionMode) -> Void
+        var canChange = true
+    }
+
+    struct FastRow {
+        let isOn: Bool
+        let busy: Bool
+    }
+
+    /// What Done changes beside the model and effort: nil where it stays as it was.
+    struct Picks {
+        var mode: PermissionMode?
+        // swiftlint:disable:next discouraged_optional_boolean -- nil leaves fast mode as it was, as `SettingsChange.fast` does
+        var fast: Bool?
     }
 
     let models: [ModelOption]
@@ -27,16 +40,30 @@ struct ModelEffortSheet: View {
     var note: String?
     var other: OtherAgent?
     var mode: ModeRow?
-    var apply: (() -> Void)?
+    var fast: FastRow?
+    /// The model, effort or handoff differ from what the sheet opened with.
+    var edited = false
+    var apply: ((Picks) -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @State private var pickedMode: PermissionMode?
+    @State private var beforeBypass: PermissionMode?
+    // swiftlint:disable:next discouraged_optional_boolean -- nil until the toggle is touched: the row shows the session's own
+    @State private var pickedFast: Bool?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showsStops = false
     @Namespace private var focus
 
     private var chosen: ModelOption? { models.first { $0.id == modelID } }
     private var handingOff: Bool { other?.modelID != nil }
+
+    private var picks: Picks {
+        Picks(mode: pickedMode.flatMap { $0 == mode?.current ? nil : $0 }, fast: pickedFast.flatMap { $0 == fast?.isOn ? nil : $0 })
+    }
+
+    private var changed: Bool { edited || picks.mode != nil || picks.fast != nil }
+    /// A change still running would drop one sent now.
+    private var busy: Bool { mode?.busy == true || fast?.busy == true }
 
     var body: some View {
         NavigationStack {
@@ -52,8 +79,8 @@ struct ModelEffortSheet: View {
                     }
                     .padding(.horizontal, Space.m)
                     .padding(.top, Space.xs)
-                    if let other { otherSection(other) }
-                    if let mode { modeSection(mode) }
+                    // Before the other agent's models, so a medium sheet shows them, and why they can't change, without a scroll.
+                    if mode != nil || fast != nil { settingsSection }
                     if let note {
                         Text(note)
                             .font(.footnote)
@@ -62,6 +89,7 @@ struct ModelEffortSheet: View {
                             .padding(.horizontal, Space.m * 2)
                             .padding(.top, Space.s)
                     }
+                    if let other { otherSection(other) }
                 }
                 .onChange(of: showsStops) { _, shown in
                     // A medium detent can leave the stops of a lower row out of view.
@@ -77,11 +105,11 @@ struct ModelEffortSheet: View {
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Done", systemImage: "checkmark") {
-                            apply()
-                            if let mode, let pickedMode, pickedMode != mode.current { mode.set(pickedMode) }
+                            apply(picks)
                             dismiss()
                         }
                             .keyboardShortcut(.defaultAction)
+                            .disabled(!changed || busy)
                     }
                 } else {
                     ToolbarItem(placement: .cancellationAction) {
@@ -91,7 +119,9 @@ struct ModelEffortSheet: View {
                 }
             }
         }
-        .presentationDetents(other == nil && mode == nil ? [.medium] : [.medium, .large])
+        .presentationDetents(other == nil && mode == nil && fast == nil ? [.medium] : [.medium, .large])
+        // A swipe would otherwise drop what Done hasn't sent yet: Cancel says so, a swipe doesn't.
+        .interactiveDismissDisabled(apply != nil && changed)
         .presentationContentInteraction(.scrolls)
         .sensoryFeedback(.selection, trigger: modelID)
         .sensoryFeedback(.selection, trigger: other?.modelID)
@@ -146,20 +176,65 @@ struct ModelEffortSheet: View {
         }
     }
 
-    private func modeSection(_ mode: ModeRow) -> some View {
+    private var settingsSection: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
-            Text("Mode").font(.headline)
-                .padding(.horizontal, Space.m)
-                .accessibilityAddTraits(.isHeader)
-            Picker("Mode", selection: Binding(get: { pickedMode ?? mode.current }, set: { apply == nil ? mode.set($0) : (pickedMode = $0) })) {
-                ForEach(mode.offered, id: \.self) { Text($0.brief).tag($0) }
+            if let mode {
+                let shown = pickedMode ?? mode.current
+                let bypassing = shown == .bypassPermissions
+                Text("Mode").font(.headline)
+                    .padding(.horizontal, Space.m)
+                    .accessibilityAddTraits(.isHeader)
+                // While bypassing, the segment dimmed is the mode turning it off goes back to.
+                Picker("Mode", selection: Binding(get: { bypassing ? safe(mode) : shown }, set: { pickedMode = $0 })) {
+                    ForEach(mode.offered.filter { $0 != .bypassPermissions }, id: \.self) { mode in
+                        Text(mode.brief)
+                            .accessibilityLabel(mode.title)
+                            .accessibilityHint(mode.raises ? "Asks for \(Biometry.current.phrase)" : "")
+                            .tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .disabled(mode.busy || !mode.canChange || bypassing)
+                .sensoryFeedback(.selection, trigger: shown)
+                if mode.offered.contains(.bypassPermissions) {
+                    let enabled = !mode.busy && mode.canChange
+                    // Apart from the other modes and red: it lets the agent run anything without asking.
+                    Toggle(isOn: Binding(get: { bypassing }, set: { bypass(mode, $0) })) {
+                        Label {
+                            Text("Bypass Permissions").foregroundStyle(enabled ? .primary : .secondary)
+                        } icon: {
+                            Image(systemName: "exclamationmark.shield.fill").foregroundStyle(.red).opacity(enabled ? 1 : 0.45)
+                        }
+                    }
+                    .tint(.red)
+                    .disabled(!enabled)
+                    .frame(minHeight: 44)
+                    .padding(.horizontal, Space.m)
+                    .accessibilityHint("Lets it run anything without asking. Asks for \(Biometry.current.phrase).")
+                }
             }
-            .pickerStyle(.segmented)
-            .disabled(mode.busy)
+            if let fast {
+                Toggle("Fast Mode", systemImage: "bolt", isOn: Binding(get: { pickedFast ?? fast.isOn }, set: { pickedFast = $0 }))
+                    .disabled(fast.busy)
+                    .frame(minHeight: 44)
+                    .padding(.horizontal, Space.m)
+            }
         }
         .padding(.horizontal, Space.m)
         .padding(.top, Space.l)
-        .sensoryFeedback(.selection, trigger: pickedMode ?? mode.current)
+    }
+
+    private func safe(_ mode: ModeRow) -> PermissionMode {
+        beforeBypass ?? (mode.current == .bypassPermissions ? .default : mode.current)
+    }
+
+    private func bypass(_ mode: ModeRow, _ on: Bool) {
+        if on {
+            beforeBypass = pickedMode ?? mode.current
+            pickedMode = .bypassPermissions
+        } else {
+            pickedMode = safe(mode)
+        }
     }
 
     private func pickOther(_ option: ModelOption, in other: OtherAgent) {
@@ -198,6 +273,7 @@ struct ModelEffortSheet: View {
                             .hitArea(horizontal: Space.xs, vertical: Space.xs)
                         }
                         .buttonStyle(.borderless)
+                        .disabled(!canChangeEffort)
                         .accessibilityLabel("Effort, \(shown.title)")
                         .accessibilityHint(showsStops ? "Hides the effort stops" : "Shows the effort stops")
                     } else {

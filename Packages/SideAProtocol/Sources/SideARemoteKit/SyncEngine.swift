@@ -84,6 +84,9 @@ public struct RemoteState: Sendable, Equatable {
     public var autopilot: AutopilotState?
     /// The latest attention notice per hosted session, until the session changes.
     public var attention: [String: HostedAttention] = [:]
+    /// Sessions whose key changed (`session.remove{replacedBy}`: `/clear`, a resume, a Codex thread starting), from the
+    /// old key to the latest one, so a page open on the old key can follow the session. The last 50.
+    public var replaced: [SessionKey: SessionKey] = [:]
     /// How fresh each slice refreshed over REST is; never moves `seq`.
     public var sliceSeq: [Slice: Int] = [:]
     /// Optimistic: answers and replies not yet confirmed.
@@ -264,7 +267,7 @@ public actor SyncEngine {
     public func setNetwork(_ up: Bool) {
         guard up != networkUp else { return }
         networkUp = up
-        if up { return reconnectNow() }
+        if up { return networkReturned() }
         if case .offline(let retryAt, let reason, .unknown) = stored.connection { set(.offline(retryAt: retryAt, reason: reason, cause: .noNetwork)) }
     }
 
@@ -444,23 +447,23 @@ public actor SyncEngine {
     /// Switches the active account and applies the list the Mac answers with.
     public func useAccount(_ id: String, confirm: String) async throws {
         let asked = stored.epoch
-        apply(try await client.useAccount(id, confirm: confirm), asked: asked)
+        apply(try await client.useAccount(id, confirm: confirm), asked: asked, own: true)
     }
 
     /// Changes an account's priority and applies the list the Mac answers with.
     public func setPriority(_ id: String, _ priority: PriorityLevel, confirm: String) async throws {
         let asked = stored.epoch
-        apply(try await client.setPriority(id, priority, confirm: confirm), asked: asked)
+        apply(try await client.setPriority(id, priority, confirm: confirm), asked: asked, own: true)
     }
 
     /// Changes an account's Auto and applies the list the Mac answers with.
     public func setAuto(_ id: String, _ enabled: Bool, confirm: String) async throws {
         let asked = stored.epoch
-        apply(try await client.setAuto(id, enabled, confirm: confirm), asked: asked)
+        apply(try await client.setAuto(id, enabled, confirm: confirm), asked: asked, own: true)
     }
 
-    private func apply(_ list: AccountList, asked: String?) {
-        guard recon.replace(list, asked: asked) else { return }
+    private func apply(_ list: AccountList, asked: String?, own: Bool = false) {
+        guard recon.replace(list, asked: asked, own: own) else { return }
         publish()
     }
 

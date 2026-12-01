@@ -695,7 +695,6 @@ final class HostedSessions {
         phoneViewers = phones
         for (session, ended) in dead where !finishing.contains(session.name) {
             finishing.insert(session.name)
-            onEnded?(session.name, ended.hasPrefix("status ") ? Int(ended.dropFirst(7)) : nil, ending.remove(session.name) != nil ? .killed : .ended)
             await finish(session, ended: ended)
             finishing.remove(session.name)
         }
@@ -704,12 +703,15 @@ final class HostedSessions {
 
     /// The last screen is kept, then the session goes: an attached Mac tab returns to its prompt,
     /// as when Claude exits in a plain tab. A clean worktree Side A made goes with it.
-    private func finish(_ session: Session, ended: String) async {
+    func finish(_ session: Session, ended: String) async {
+        // Two refreshes can both list a pane dead, and one finish it while the other waits: the session is gone by the
+        // time the second gets here, and its capture would replace the kept screen with nothing and report the end twice.
+        let screen = await run(["capture-pane", "-p", "-J", "-t", pane(session.name), "-S", "-200"])
+        guard screen.status == 0 else { return }
         cancelVerifier(session.name)
-        let folder = runtime.appendingPathComponent("hosted/\(session.name)")
-        let screen = await run(["capture-pane", "-p", "-J", "-t", pane(session.name), "-S", "-200"]).output
+        onEnded?(session.name, ended.hasPrefix("status ") ? Int(ended.dropFirst(7)) : nil, ending.remove(session.name) != nil ? .killed : .ended)
         do {
-            try PrivateFile.writeText(screen + "\n" + "Session ended (\(ended)).\n", to: folder.appendingPathComponent("last.txt"))
+            try PrivateFile.writeText(screen.output + "\n" + "Session ended (\(ended)).\n", to: runtime.appendingPathComponent("hosted/\(session.name)/last.txt"))
         } catch {
             log.error("couldn't keep \(session.name, privacy: .public)'s last screen: \(error.localizedDescription, privacy: .public)")
         }

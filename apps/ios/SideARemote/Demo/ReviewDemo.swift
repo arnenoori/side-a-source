@@ -30,7 +30,7 @@ enum ReviewDemo {
     }
 
     static func askForNotifications() async {
-        _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+        _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: NotificationsCard.options)
     }
 
     /// The Live Activity, started locally as a push-to-start would; ActivityKit only starts one in the foreground.
@@ -56,9 +56,11 @@ enum ReviewDemo {
 
     static func content(_ payload: PushPayload) -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
-        content.title = payload.title ?? "Allow Bash"
-        content.subtitle = payload.subtitle ?? ""
-        content.body = payload.body ?? ""
+        // The words a sealed push for it would get, which is what `PushOpener.verified` checks it against.
+        let shown = PushOpener.words(payload)
+        content.title = shown.title
+        content.subtitle = shown.subtitle
+        content.body = shown.body
         content.sound = .default
         content.interruptionLevel = .timeSensitive
         content.categoryIdentifier = PushCategory.request.rawValue

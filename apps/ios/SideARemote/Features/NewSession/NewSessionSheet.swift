@@ -118,7 +118,7 @@ struct NewSessionSheet: View {
                     if launch == nil {
                         NewSessionContext(form: form, folders: folders, tools: tools, computer: model.mac.name) { picking = true }
                     } else {
-                        StartingTitleMenu()
+                        StartingTitleMenu(tools: tools)
                     }
                 }
                 .toolbar { toolbar }

@@ -31,8 +31,8 @@ struct QueueSheet: View {
             .navigationTitle("Queued")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done", systemImage: "checkmark") { dismiss() }.keyboardShortcut(.cancelAction)
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close", systemImage: "xmark") { dismiss() }.keyboardShortcut(.cancelAction)
                 }
             }
             .alert("Couldn't Change the Queue", isPresented: Binding { failure != nil } set: { if !$0 { failure = nil } }) {

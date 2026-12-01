@@ -368,3 +368,19 @@ import Testing
     #expect(planned)
     #expect(GrantScene.code(sent) == ErrorCode.gateChanged.rawValue, "\(sent.status) \(String(decoding: sent.body, as: UTF8.self))")
 }
+
+/// A7: the voice takes the instruction back after the reply took the grant and before it is typed: nothing is typed,
+/// as the voice has already said.
+@MainActor @Test func anInstructionTakenBackBetweenThePlanAndTheSendIsNotSent() async throws {
+    let scene = try await GrantScene(hosted: "sa-handsfree-\(UUID().uuidString.prefix(8).lowercased())")
+    defer { scene.close() }
+    let callID = try await scene.started().callID
+    let proposal = try #require(await scene.propose("Run the full check.", id: "call_1"))
+    var withdrawn = false
+    scene.broker.grantedReplyPlanned = {
+        if case .withdrawn = scene.broker.current?.proposals.withdraw() { withdrawn = true }
+    }
+    let sent = try await scene.reply(proposal.text, naming: proposal.id, callID: callID)
+    #expect(withdrawn)
+    #expect(GrantScene.code(sent) == ErrorCode.gateChanged.rawValue, "\(sent.status) \(String(decoding: sent.body, as: UTF8.self))")
+}

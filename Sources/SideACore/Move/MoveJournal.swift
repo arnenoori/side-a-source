@@ -56,7 +56,8 @@ public struct MoveJournal: Codable, Equatable, Sendable {
         public var folder: String?
         /// The hosted session's name on this computer.
         public var name: String?
-        /// The account whose login went with the session, when one did.
+        /// Source: the account whose login went with the session, when one did. Destination: the email of the login that
+        /// came with it and was stored here, which the computer that sent it hears for as long as it asks.
         public var login: String?
         /// What the session was called and the repository it worked in, for lists of moved sessions.
         public var title: String?
@@ -275,9 +276,14 @@ public struct MoveJournal: Codable, Equatable, Sendable {
         }
     }
 
-    /// The session started here.
+    /// The session started here, and wherever this computer last saw it go, it is back: in the same change, so no start
+    /// noted later (after a relaunch) leaves it away.
     @discardableResult
-    public mutating func started(_ id: String, at: Double) -> Bool { advance(id, to: .live, at: at) }
+    public mutating func started(_ id: String, at: Double) -> Bool {
+        guard advance(id, to: .live, at: at) else { return false }
+        if let session = entries[id]?.session { cameBack(session, at: at) }
+        return true
+    }
 
     /// It was asked to start and did not: nothing of it runs here.
     public mutating func failed(_ id: String, at: Double) { advance(id, to: .discarded, at: at) }

@@ -61,6 +61,7 @@ final class HistoryList {
         if demo != nil {
             updated = session.applying(change)
             demo = demo?.map { $0.id == session.id ? updated : $0 }
+            tools.past.set(updated, renamed: false)
         } else {
             updated = try await tools.change(session.id, change)
         }
@@ -68,11 +69,17 @@ final class HistoryList {
         return updated
     }
 
+    /// A change made here or in another list of the same Mac's: one archived leaves this list and one unarchived comes
+    /// back to it, in its place by when it was last used.
     func apply(_ session: PastSession) {
         if (session.archived ?? false) != archived {
             sessions.removeAll { $0.id == session.id }
         } else if let index = sessions.firstIndex(where: { $0.id == session.id }) {
-            sessions[index] = session
+            if sessions[index] != session { sessions[index] = session }
+        } else if loaded {
+            let at = sessions.firstIndex { ($0.lastAt ?? 0) < (session.lastAt ?? 0) }
+            // Past the last page read, it shows when that page loads.
+            if at != nil || next == nil { sessions.insert(session, at: at ?? sessions.endIndex) }
         }
     }
 }

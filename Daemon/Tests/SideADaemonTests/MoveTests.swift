@@ -629,6 +629,8 @@ private func codexAuth(_ email: String) -> Data {
             let state = try await moved
             #expect(state.status == .live)
             #expect(await b.moves.journal[id]?.step == .live)
+            // Asked again, a drop is answered as things are now, not with the "starting" it was answered first.
+            #expect(try await peer.abort(id).status == .live)
             #expect(await b.running(conversation) != nil)
             #expect(await a.running(conversation) == nil)
             #expect(b.machine.resumes(conversation) == 1)

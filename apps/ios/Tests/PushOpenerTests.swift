@@ -41,7 +41,7 @@ final class PushOpenerTests: XCTestCase {
         let content = UNMutableNotificationContent()
         content.userInfo = ["e": sealed]
         PushOpener.fill(content, with: payload, data: data, category: .request, identifier: "r1")
-        XCTAssertEqual(content.title, "Allow Bash")
+        XCTAssertEqual(content.title, "Allow Bash?", "asked as the card and sheet ask it")
         XCTAssertEqual(content.body, "swift test")
         XCTAssertEqual(content.threadIdentifier, "side-a")
         XCTAssertEqual(content.categoryIdentifier, "REQUEST")
@@ -204,7 +204,7 @@ final class PushOpenerTests: XCTestCase {
 
     func testACardShowsThePayloadsWords() {
         let card = NotificationCardModel(category: "REQUEST", payload: request(gate: .unlock))
-        XCTAssertEqual(card.title, "Allow Bash")
+        XCTAssertEqual(card.title, "Allow Bash?")
         XCTAssertEqual(card.subtitle, "side-a · Work")
         XCTAssertEqual(card.body, "swift test")
     }

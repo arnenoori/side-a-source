@@ -128,6 +128,8 @@ final class PushRegistrar {
 
     func endActivitiesIfOff() {
         let macs = PairedMac.all()
+        // The words go with the card: the store keeps a folder only for a Mac whose Live Activity is on.
+        ActivityFocusCache.keep(macs: Set(macs.map(\.endpoint.macID).filter(ActivityFocusPublisher.liveActivityOn)))
         Task {
             for activity in Activity<MacActivityAttributes>.activities {
                 let macID = activity.attributes.macID

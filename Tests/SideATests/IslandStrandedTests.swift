@@ -78,6 +78,21 @@ private func session(_ id: String, status: String = "idle", running tasks: Int =
         #expect(heard.queued.map(\.1) == [.dropped(.cannotWait)])
     }
 
+    /// A session Side A hosts gets what was stranded typed into its pane; one whose pane can't take it gives it back. Either
+    /// way nothing stays Queued for good.
+    @Test func aHostedSessionsStrandedQueueIsNotLeftQueued() async {
+        let (_, island, heard) = fresh()
+        #expect(island.queue("s1", "after the relaunch"))
+        var hosted = session("s1")
+        hosted.hosted = "sa-app-1"
+        let start = Date()
+        island.observeLive([hosted], now: start)
+        island.observeLive([hosted], now: start + Island.strandedAfter)
+        #expect(island.queued["s1"] == nil)
+        // There is no such pane here, so it comes back to the phone.
+        #expect(await eventually { heard.queued.map(\.1) == [.dropped(.cannotWait)] })
+    }
+
     @Test func aQueuePersistedBeforeARelaunchIsReleasedAfterIt() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("sa-\(UUID().uuidString.prefix(8))")
         let beforeStore = AccountStore(demo: true, root: root)

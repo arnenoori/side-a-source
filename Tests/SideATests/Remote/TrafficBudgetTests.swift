@@ -1,4 +1,5 @@
 import Foundation
+import os
 @testable import SideA
 import SideACore
 import SideAProtocol
@@ -131,14 +132,17 @@ private actor Heard {
             Hello(app: "", build: 0, mac: MacInfo(id: "", name: ""), capabilities: [], epoch: "e1", serverTime: 0, remoteOn: true,
                   endpoints: Endpoints(tailnet: ""), keyID: "")
         })
-        server.opened = { peer in hub.attach(peer) }
+        // This socket's own count: `Traffic.shared` is the whole process's, which other tests' sockets add to and any
+        // server's minute timer drains.
+        let peers = OSAllocatedUnfairLock(initialState: [WebSocketPeer]())
+        server.opened = { peer in
+            peers.withLock { $0.append(peer) }
+            hub.attach(peer)
+        }
         let token = DeviceToken.make()
         server.setDevices([(id: "d1", hash: DeviceToken.hash(token))])
-        let port = freePort()
-        server.serve(addresses: ["127.0.0.1"], port: port)
         defer { server.stop() }
-        await eventually { server.listenerStates.values.first == .ready }
-        _ = Traffic.shared.drain()
+        let port = try await listening(server)
 
         var request = URLRequest(url: try #require(URL(string: "wss://127.0.0.1:\(port)/v1/ws/events")))
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -157,8 +161,8 @@ private actor Heard {
         if gzip { capabilities.insert(.gzip) }
         try await socket.send(.text(String(decoding: try JSONEncoder().encode(ClientMessage.hello(epoch: nil, lastSeq: nil, capabilities: capabilities)), as: UTF8.self)))
         #expect(await eventually { await heard.snapshots == 1 })
-        let sent = Traffic.shared.drain()["WS /v1/ws/events"]?.sent ?? 0
-        sizes[gzip] = sent
+        let peer = try #require(peers.withLock { $0.count == 1 ? $0.first : nil })
+        sizes[gzip] = server.queue.sync { peer.bytesOut }
         #expect(gzip == (await heard.binaries == 1), "only a phone that asked gets a binary frame")
         socket.close(code: 1000, reason: nil)
     }

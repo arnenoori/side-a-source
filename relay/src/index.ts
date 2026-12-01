@@ -6,7 +6,7 @@ import { deliver, type Outcome } from './apns';
 import { PAGE_AFTER, probe } from './health';
 import type { Ledger } from './ledger';
 import type { ApnsRoute, Answer, DeviceInput, DeviceResult, Install, MacOp, PhoneOp, Plan, Reply, Report, Target } from './install';
-import { DEFAULT_BUNDLE, DEFAULT_BUNDLES, Invalid, MAX_APNS_PAYLOAD, parseSend } from './send';
+import { DEFAULT_BUNDLE, DEFAULT_BUNDLES, FEATURES, Invalid, MAX_APNS_PAYLOAD, parseSend } from './send';
 
 export { Install } from './install';
 export { Health } from './health';
@@ -21,7 +21,7 @@ const VERSION = /^[0-9A-Za-z.+() -]{1,32}$/;
 type Json = Record<string, unknown>;
 
 function respond(reply: Reply): Response {
-  const headers: Record<string, string> = { date: new Date().toUTCString() };
+  const headers: Record<string, string> = { date: new Date().toUTCString(), 'sidea-features': FEATURES.join(' ') };
   if (reply.retryAfter !== undefined) headers['retry-after'] = String(reply.retryAfter);
   if (reply.code) {
     return Response.json(errorBody(reply.status, reply.code, reply.message ?? ''), { status: reply.status, headers });

@@ -14,3 +14,6 @@
 "PUSH_MAC_BACK" = "Your Mac is connected again";
 "ACTIVITY_START_TITLE" = "Side A";
 "ACTIVITY_START_BODY" = "Sessions are working";
+/* A Live Activity update that lights the phone up when a turn finishes. iOS shows the activity itself; these words are for Apple Watch and the relay never has more. */
+"ACTIVITY_DONE_TITLE" = "Side A";
+"ACTIVITY_DONE_BODY" = "A session finished";

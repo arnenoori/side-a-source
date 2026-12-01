@@ -24,7 +24,7 @@ struct SessionsView: View {
     @State private var showsMac: MacPick?
     @State private var query = ""
     @State private var searching = false
-    @Environment(\.searchHistory) private var searchHistory
+    @State private var earlier = EarlierSearch()
     @Environment(KeyRequests.self) private var keys: KeyRequests?
 
     private var canStart: Bool { root.canStartSession }
@@ -47,13 +47,12 @@ struct SessionsView: View {
                     .environment(\.rowsFaded, faded)
             }
             if root.reviewing {
-                // App Review's demo never passes for a real Mac.
-                Label("Demo · nothing is connected", systemImage: "play.rectangle")
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(.secondary)
+                // The demo's way out, above its sample sessions, so it never passes for a real Mac's list.
+                Button("Leave Demo", systemImage: "rectangle.portrait.and.arrow.right") { root.leaveDemo() }
+                    .buttonStyle(.glass)
                     .frame(maxWidth: .infinity)
                     .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
             }
             if showsNotificationsCard {
                 NotificationsCard { withAnimation(Motion.smooth(reduceMotion)) { notificationsCardDone = true } }
@@ -74,15 +73,20 @@ struct SessionsView: View {
                 MacSessions(query: query, header: false) {}
                     .environment(model)
             }
-            if !query.isEmpty, !noMatches, let searchHistory {
-                Button("Search History", systemImage: "clock.arrow.circlepath") { searchHistory(query) }
-            }
+            if !query.isEmpty { EarlierSection(query: query, search: earlier) }
         }
         .modifier(SystemTypeSize())
         .modifier(SessionListStyle())
         // A hard edge under the bar: a pinned header meets it flush, with no band of rows showing through between them.
         .scrollEdgeEffectStyle(.hard, for: .top)
-        .searchable(text: $query, isPresented: $searching, placement: .navigationBarDrawer, prompt: "Title, project, branch, model")
+        // Always in view under the title: with no magnifier in the bar, search is found where it is, not by pulling down.
+        .searchable(text: $query, isPresented: $searching, placement: .navigationBarDrawer(displayMode: .always))
+        .task(id: [query] + root.visible.map { "\($0.macID):\(EarlierSearch.asks($0))" }) { await earlier.run(query, macs: root.visible) }
+        .onChange(of: keys?.search == true, initial: true) { _, asked in
+            guard asked else { return }
+            searching = true
+            keys?.search = false
+        }
         .environment(\.defaultMinListRowHeight, 28)
         .animation(Motion.move(reduceMotion), value: layout)
         .task(id: scenePhase) {
@@ -99,25 +103,24 @@ struct SessionsView: View {
         .navigationTitle("Sessions")
         .overlay {
             if noMatches {
-                ContentUnavailableView {
-                    Label("No Sessions for \u{201C}\(query)\u{201D}", systemImage: "magnifyingglass")
-                } actions: {
-                    if let searchHistory { Button("Search History") { searchHistory(query) }.buttonStyle(.glassProminent) }
+                if earlier.pending(query, macs: root.visible) {
+                    ProgressView()
+                } else if earlier.rows(query, macs: root.visible).isEmpty {
+                    ContentUnavailableView.search(text: query)
                 }
             } else if everyMac {
                 if root.macs.allSatisfy({ $0.sessions.sessions.isEmpty && $0.tools.unlisted(in: []).isEmpty && $0.movedRows.isEmpty && $0.standbyRows.isEmpty && $0.mac.shown == .live }) {
-                    ContentUnavailableView {
-                        Label { Text("No sessions running") } icon: { DiscGlyph(size: 44) }
-                    } actions: {
-                        if canStart { Button("New Session") { keys?.newSession += 1 }.buttonStyle(.glassProminent) }
-                    }
+                    NoSessionsRunning(canStart: canStart, macs: root.macs) { keys?.newSession += 1 }
                 }
             } else if model.coversAsleep {
                 ContentUnavailableView {
                     Label("\(model.mac.name) Is Asleep", systemImage: "moon.zzz")
                 } actions: {
-                    if let engine = model.link?.engine {
-                        Button("Try Again") { Task { await engine.reconnectNow() } }.buttonStyle(.glassProminent)
+                    if model.link != nil {
+                        Button(ConnectionNotice.Action.tryAgain.title) {
+                            MacFixEffect.reconnect.run(on: model, open: { _ in }, pairAgain: {})
+                        }
+                        .buttonStyle(.glassProminent)
                     }
                 }
                 .background(Color(.systemGroupedBackground))
@@ -125,18 +128,21 @@ struct SessionsView: View {
                 PairAgainView(reason: reason, mac: model.mac.name)
                     .background(Color(.systemGroupedBackground))
             } else if model.sessions.sessions.isEmpty, model.tools.unlisted(in: []).isEmpty, model.movedRows.isEmpty, model.standbyRows.isEmpty, model.mac.shown == .live {
-                ContentUnavailableView {
-                    Label { Text("No sessions running") } icon: { DiscGlyph(size: 44) }
-                } actions: {
-                    if model.tools.can(.hosted) {
-                        Button("New Session") { keys?.newSession += 1 }.buttonStyle(.glassProminent)
-                    }
-                }
+                NoSessionsRunning(canStart: model.tools.can(.hosted), macs: [model]) { keys?.newSession += 1 }
             }
         }
         .toolbar {
             ToolbarItem(placement: .topBarLeading) { MacsMenu(namesState: false) }
-            ToolbarItem(placement: .topBarTrailing) { Button("Search", systemImage: "magnifyingglass") { searching = true } }
+            // The chip has the bar's width beside History and Settings: the small title would be cut to "Sessi…" whenever it
+            // grows, and the large one and the tab already name the screen. VoiceOver still hears it as the heading.
+            ToolbarItem(placement: .principal) {
+                Color.clear
+                    .frame(width: 1, height: 1)
+                    .accessibilityElement()
+                    .accessibilityLabel("Sessions")
+                    .accessibilityAddTraits(.isHeader)
+            }
+            ToolbarItem(placement: .topBarTrailing) { SheetButton(sheet: .history) }
             ToolbarSpacer(.fixed, placement: .topBarTrailing)
             ToolbarItem(placement: .topBarTrailing) { SheetButton(sheet: .settings) }
         }
@@ -165,8 +171,8 @@ struct SessionsView: View {
     private var layout: [String] {
         root.visible.flatMap { mac in
             [SessionPhase.needsYou, .working, .ready, .idle].flatMap { phase in
-                mac.sessions.sorted((phase == .working ? mac.bootingRows : []) + mac.sessions.rows(phase)).map {
-                    "\(mac.macID)/\(mac.tools.snooze(of: $0) != nil ? "snoozed" : mac.tools.isPinned($0) ? "pinned" : "\(phase)")/\($0.rowID)"
+                mac.sessions.sorted((phase == .working ? mac.bootingRows : []) + mac.sessions.listed(phase)).map {
+                    "\(mac.macID)/\(mac.tools.snooze(of: $0) != nil ? "snoozed" : mac.tools.isPinned($0) ? "pinned" : "\(phase)")/\(mac.sessions.listID($0))"
                 }
             }
         }
@@ -231,7 +237,7 @@ private struct MacSessions: View {
             } header: {
                 Button(action: status) {
                     HStack(spacing: 6) {
-                        ConnectionDot(state: model.mac.shown)
+                        ConnectionDot(state: model.mac.shown, tried: ConnectionTries.shared.at[model.macID])
                         Text(model.mac.name)
                         Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
                     }
@@ -255,7 +261,9 @@ private struct MacSessions: View {
                         if let title = group.title, headed {
                             ProjectSubheader(title: title, grouping: model.sessions.groupBy)
                         }
-                        ForEach(group.rows, id: \.rowID) { SessionLink(session: $0, under: headed ? model.sessions.groupBy : .none) }
+                        ForEach(group.rows.map { (id: model.sessions.listID($0), session: $0) }, id: \.id) {
+                            SessionLink(session: $0.session, under: headed ? model.sessions.groupBy : .none, hold: model.sessions.held[$0.session.id])
+                        }
                     }
                 } header: {
                     PhaseHeader(title: phase.title, count: groups.reduce(0) { $0 + $1.rows.count },
@@ -356,6 +364,8 @@ private struct StartingRow: View {
 private struct SessionLink: View {
     let session: RemoteSession
     var under: GroupBy = .none
+    /// Its answer held in place, as the list had it when it last drew the row: a row leaving keeps it to the end.
+    var hold: AnswerHold?
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -368,7 +378,7 @@ private struct SessionLink: View {
             .id(session.rowID)
         } else {
             SidebarLink(Route.session(session.id, mac: model.macID)) {
-                SessionRow(session: session, under: under)
+                SessionRow(session: session, under: under, frozen: hold)
                     .rowTypeSize()
             }
             // The row's own trailing time and gauge need the width more than a chevron says it opens.
@@ -452,32 +462,72 @@ private struct PairAgainCover: ViewModifier {
     }
 }
 
+/// A computer's connection beside its name, in a shape of its own for each state so none is told by colour alone: a green
+/// dot live, the reconnect's arrows (still, at this size) while it's on its way back, and an exclamation mark once it's
+/// out of reach, as the capsule turns to "Can't reach" then.
 struct ConnectionDot: View {
     let state: MacConnection.State
+    /// When Try Now was last pressed for it: the dot turns to the arrows as the capsule does.
+    var tried: Date?
+    @State private var now = Date.now
+
+    enum Shape: Equatable { case live, trying, away }
+
+    static func shape(_ state: MacConnection.State, now: Date, tried: Date? = nil) -> Shape {
+        if state == .live { return .live }
+        return ConnectionNotice.isTrying(state, now: now, tried: tried) ? .trying : .away
+    }
 
     var body: some View {
-        switch state {
-        case .live: Circle().fill(.green).frame(width: 7, height: 7)
-        case .offline: Circle().strokeBorder(.red, lineWidth: 1.5).frame(width: 7, height: 7)
-        default: Circle().strokeBorder(.secondary, lineWidth: 1.5).frame(width: 7, height: 7)
+        Group {
+            switch Self.shape(state, now: now, tried: tried) {
+            case .live: Circle().fill(.green).frame(width: 8, height: 8)
+            case .trying:
+                Image(systemName: ConnectionNotice.tryingSymbol)
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.secondary)
+            case .away:
+                Image(systemName: "exclamationmark.circle.fill")
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(.white, .red)
+                    .font(.system(size: 11, weight: .semibold))
+            }
         }
+        .accessibilityHidden(true)
+        .modifier(ConnectionClock(state: state, tried: tried, now: $now))
     }
 }
 
 private struct NeedsMac: ViewModifier {
+    /// A session row's Allow and Deny: off, they fade with the rows they sit on.
+    let fades: Bool
     @Environment(AppModel.self) private var model
+    @Environment(\.rowsFaded) private var rowsFaded
+    @State private var now = Date.now
+
+    private var tried: Date? { ConnectionTries.shared.at[model.macID] }
 
     func body(content: Content) -> some View {
-        if case .offline(let reason) = model.mac.state {
-            content
-                .disabled(true)
-                .accessibilityHint(reason.message(mac: model.mac.name))
-        } else {
-            content
-        }
+        let state = model.mac.state
+        let off = !ConnectionNotice.takesAnswers(state, now: now, tried: tried)
+        hinted(content.disabled(off), off ? hint(state) : nil)
+            // While they still answer they look it, on rows that have faded.
+            .faded(fades && off && rowsFaded)
+            .modifier(ConnectionClock(state: state, tried: tried, now: $now))
+    }
+
+    @ViewBuilder private func hinted(_ content: some View, _ hint: String?) -> some View {
+        if let hint { content.accessibilityHint(hint) } else { content }
+    }
+
+    private func hint(_ state: MacConnection.State) -> String {
+        if case .offline(let reason) = state { return reason.message(mac: model.mac.name) }
+        return MacConnection.Offline.macUnreachable.message(mac: model.mac.name)
     }
 }
 
 extension View {
-    func needsMac() -> some View { modifier(NeedsMac()) }
+    /// Off while the Mac can't take what it does: offline, or out of reach past a reconnect's first seconds
+    /// (`ConnectionNotice.takesAnswers`), as the capsule says. `fades`: also faded on a faded list.
+    func needsMac(fades: Bool = false) -> some View { modifier(NeedsMac(fades: fades)) }
 }

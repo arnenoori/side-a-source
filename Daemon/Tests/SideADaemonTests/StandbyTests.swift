@@ -65,10 +65,15 @@ extension MoveTests {
             _ = await a.engine.tmux.run(["send-keys", "-t", HostedTmux.target(name), "-l", "and another"])
             _ = await a.engine.tmux.run(["send-keys", "-t", HostedTmux.target(name), "Enter"])
             #expect(await eventually(60) { await !b.moves.copies().isEmpty })
+            // The copy is kept there before this computer is done with it: it notes when it went, then lets go of the ref
+            // the capture made in the repository. A pass of its own still under way makes another one for that session
+            // stand aside, so each step below starts once none is, and counts its minute from the time noted here.
+            func quiet() async -> Bool { await eventually { await a.moves.checkpointing.isEmpty } }
+            #expect(await quiet())
             let first = try #require(await b.moves.kept.values.first)
             #expect(first.offer.conversationID == conversation && first.complete && first.offer.from.id == a.machine.hostID)
             #expect(await b.moves.copies().map(\.computerName) == ["build-box"])
-            let sentAt = Date().timeIntervalSince1970
+            let sentAt = try #require(await a.moves.sent.checkpoints[conversation]?.at)
             // Where it went is written down here.
             #expect(FileManager.default.fileExists(atPath: a.machine.state.appendingPathComponent("standby-sent.json").path))
 
@@ -77,11 +82,13 @@ extension MoveTests {
             #expect(await b.moves.kept.keys.sorted() == [first.id])
             // A minute on and unchanged: nothing goes.
             await a.moves.set(clock: { sentAt + 61 })
+            #expect(await quiet())
             await a.moves.checkpointAll()
             #expect(await b.moves.kept.keys.sorted() == [first.id])
             // Changed: the new one replaces the old there.
             try Data("later\n".utf8).write(to: folder.appendingPathComponent("later.txt"))
             await a.moves.set(clock: { sentAt + 130 })
+            #expect(await quiet())
             await a.moves.checkpointAll()
             let second = try #require(await b.moves.kept.values.first)
             #expect(await b.moves.kept.count == 1 && second.id != first.id)

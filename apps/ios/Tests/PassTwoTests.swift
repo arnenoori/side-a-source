@@ -164,9 +164,9 @@ final class PassTwoTests: XCTestCase {
         XCTAssertEqual(AccountsView.emptyState([.live, .live]), .noAccounts)
         XCTAssertEqual(AccountsView.emptyState([.connecting]), .waiting)
         XCTAssertEqual(AccountsView.emptyState([.live, .connecting]), .waiting)
-        XCTAssertEqual(AccountsView.emptyState([.offline(.macUnreachable)]), .banner)
-        XCTAssertEqual(AccountsView.emptyState([.offline(.incompatible(installed: "0.5"))]), .banner)
+        XCTAssertEqual(AccountsView.emptyState([.offline(.macUnreachable)]), .capsule)
+        XCTAssertEqual(AccountsView.emptyState([.offline(.incompatible(installed: "0.5"))]), .capsule)
         XCTAssertEqual(AccountsView.emptyState([.offline(.revoked)]), .pairAgain(.revoked))
-        XCTAssertEqual(AccountsView.emptyState([.offline(.revoked), .live]), .banner)
+        XCTAssertEqual(AccountsView.emptyState([.offline(.revoked), .live]), .capsule)
     }
 }

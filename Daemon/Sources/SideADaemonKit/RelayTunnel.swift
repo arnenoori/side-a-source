@@ -377,8 +377,9 @@ private final class TunnelSession: ChannelInboundHandler, RemovableChannelHandle
             fields[line[..<colon].lowercased()] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
         }
         guard status == 101, fields["sec-websocket-accept"] == WebSocketFrames.acceptKey(nonce) else {
-            let (owner, generation, date) = (owner, generation, fields["date"])
-            context.eventLoop.execute { owner?.refused(generation, status: status, date: date) }
+            // Before the close, on this loop (the tunnel's own): its channelInactive would report a plain close first, and a
+            // 401 that means "register again" would then come for a connection already given up, and be dropped.
+            owner?.refused(generation, status: status, date: fields["date"])
             context.close(promise: nil)
             return
         }

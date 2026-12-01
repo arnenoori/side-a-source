@@ -78,8 +78,8 @@ final class RemotePush {
             RemoteLog.shared("device \(device) reported a new push token")
             NotificationRouter.deviceMoved(device, name: record.name)
         }
-        perform(activities.reported(device, activities: Array(registration.activityTokens.keys), now: Date().timeIntervalSince1970), state: activities.state)
-        defer { activity(activities.state) }
+        perform(activities.reported(device, activities: Array(registration.activityTokens.keys), now: Date().timeIntervalSince1970))
+        defer { refreshActivities() }
         return await put(device, registration, secretHash: record.secretHash, app: record.app)
     }
 
@@ -216,17 +216,22 @@ final class RemotePush {
         var group = PushSpec(payload: RemotePushPayload.ready(turns, mac: RemoteController.macID, now: now, quiet: quiet, faceID: needsFaceID),
                              category: .finished, collapse: Self.readyCollapse, wanted: \.finished, level: "active", sound: !quiet)
         group.only = Self.groupsReady
-        dismissals.sent(Self.readyCollapse, to: send(group).sent)
+        let grouped = send(group).sent
+        dismissals.sent(Self.readyCollapse, to: grouped)
+        var newest = Dictionary(grouped.map { ($0, Self.readyCollapse) }, uniquingKeysWith: { a, _ in a })
         var sounded = quiet
         for turn in turns.reversed() where !perTurnSent.contains(turn.turnID) {
             perTurnSent.insert(turn.turnID)
             let payload = RemotePushPayload.finished(turn, mac: RemoteController.macID, now: now, quiet: sounded, faceID: needsFaceID(turn.sessionID))
             var each = PushSpec(payload: payload, category: .finished, collapse: Self.collapse(turn.turnID), wanted: \.finished, level: "active", sound: !sounded)
             each.only = { !Self.groupsReady($0) }
-            dismissals.sent(each.collapse, to: send(each).sent)
+            let sent = send(each).sent
+            dismissals.sent(each.collapse, to: sent)
+            if turn.turnID == turns.first?.turnID { for device in sent { newest[device] = each.collapse } }
             sounded = true
         }
         perTurnSent.formIntersection(turns.map(\.turnID))
+        if let turn = turns.first { activitiesFinished(turn.sessionID, notified: newest) }
     }
 
     private func needsFaceID(_ session: SessionKey) -> Bool {
@@ -396,29 +401,60 @@ final class RemotePush {
 
     private var activities = LiveActivities()
     private var ticker: Task<Void, Never>?
+    /// Per phone, the FINISHED notification the card that first shows that turn done goes after, so its words are there.
+    var finishedCollapse: [String: (session: SessionKey, collapse: String)] = [:]
+    /// The relay's `sidea-features` as last heard this run, word for word; nil until it has answered.
+    var relayFeatures: String?
+    /// What `sidea-features` said when the relay refused the focus: none goes again until it says something else.
+    var focusRefused: String?
+    var relayAsked: Date?
+    var askingFeatures = false
+    /// Cards went, or waited, while the relay's answer was awaited: the answer brings them all up to date.
+    var awaitingFeatures = false
+    /// Per phone, the activity sends made, so a card that waited behind a notification never replaces a newer one.
+    var activitySends: [String: Int] = [:]
+    #if DEBUG
+    var activityTransmit: ((RelayClient.Activity) async throws -> [RelayClient.Result])?
+    var featuresProbe: (() async -> String?)?
+    #endif
 
-    func activity(_ state: ActivityContentState) {
-        let devices = targets { $0.push != nil }.map {
-            LiveActivities.Device(id: $0.id, wanted: $0.push?.prefs.liveActivity == true, canStart: $0.push?.pushToStartToken != nil)
-        }
-        perform(activities.changed(state, devices: devices, now: Date().timeIntervalSince1970), state: state)
+    func activity(_ state: ActivityContentState, focus: ActivityFocusPicker.Focus? = nil) {
+        perform(activities.changed(state, focus: focus, devices: activityDevicesNow(for: state), now: Date().timeIntervalSince1970))
         if !activities.active { ticker?.cancel(); ticker = nil } else if ticker == nil {
             ticker = Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(60))
                     guard let self else { return }
-                    activity(activities.state)
+                    refreshActivities()
                 }
             }
         }
+    }
+
+    func refreshActivities() { activity(activities.state, focus: activities.focus) }
+
+    func relayAnswered() { relayState = "ok" }
+
+    /// The newest turn's FINISHED went to `notified` (phone → collapse id): that notification is the turn's one alert, and
+    /// their card shows the turn done quietly, after it. A phone that draws the focus but has Finished notifications off was
+    /// sent nothing, so its card alerts instead, silently: there the activity is where the turn's end shows.
+    private func activitiesFinished(_ session: SessionKey, notified: [String: String]) {
+        for (device, collapse) in notified { finishedCollapse[device] = (session, collapse) }
+        let records = controller?.devices.devices ?? []
+        let alerting = activityDevices().filter { device in
+            notified[device.id] == nil && records.first { $0.id == device.id }?.push?.prefs.finished == false
+        }
+        perform(activities.finished(session, alerting: alerting, now: Date().timeIntervalSince1970))
     }
 
     private func endActivities() {
         ticker?.cancel()
         ticker = nil
         let devices = (controller?.devices.devices ?? []).map { LiveActivities.Device(id: $0.id, wanted: false, canStart: false) }
-        perform(activities.changed(activities.state, devices: devices, now: Date().timeIntervalSince1970), state: activities.state)
+        perform(activities.changed(activities.state, focus: activities.focus, devices: devices, now: Date().timeIntervalSince1970))
         activities = LiveActivities()
+        finishedCollapse = [:]
+        awaitingFeatures = false
     }
 
     #if DEBUG
@@ -426,33 +462,21 @@ final class RemotePush {
     var ticking: Bool { ticker != nil }
     #endif
 
-    private func perform(_ actions: [LiveActivities.Action], state: ActivityContentState) {
+    private func perform(_ actions: [LiveActivities.Action]) {
         #if DEBUG
         if !actions.isEmpty { acting?(actions) }
         #endif
-        guard let relay else { return }
+        guard canSendActivities else { return }
+        let devices = Dictionary(activityDevices().map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        func shown(_ device: String) -> LiveActivities.Shown {
+            activities.view(for: devices[device] ?? LiveActivities.Device(id: device, wanted: false, canStart: false))
+        }
         for action in actions {
             switch action {
-            case .start(let device): activitySend(relay, device, "start", id: nil, state: state, priority: 10)
-            case .update(let device, let id, let priority): activitySend(relay, device, "update", id: id, state: state, priority: priority)
-            case .end(let device, let id): activitySend(relay, device, "end", id: id, state: state, dismissal: Date().timeIntervalSince1970)
+            case .start(let device): activitySend(device, "start", id: nil, shown: shown(device), priority: 10)
+            case .update(let device, let id, let priority, let alert): activitySend(device, "update", id: id, shown: shown(device), priority: priority, alert: alert)
+            case .end(let device, let id): activitySend(device, "end", id: id, shown: shown(device), dismissal: Date().timeIntervalSince1970)
             }
-        }
-    }
-
-    private func activitySend(_ relay: RelayClient, _ device: String, _ event: String, id: String?, state: ActivityContentState,
-                              priority: Int = 5, dismissal: Double? = nil) {
-        let body = RelayClient.Activity(devices: [device], event: event, activityId: id, contentState: state,
-                                        staleDate: event == "end" ? nil : Date().timeIntervalSince1970 + 3600, dismissalDate: dismissal, priority: priority)
-        Task { await deliver(relay, body, doing: "\(event) the Live Activity") }
-    }
-
-    private func deliver(_ relay: RelayClient, _ body: some Encodable & Sendable, doing: String) async {
-        do {
-            for result in try await relay.send(body) { note(result.device, result.result) }
-            relayState = "ok"
-        } catch {
-            failed(error, device: nil, doing: doing)
         }
     }
 

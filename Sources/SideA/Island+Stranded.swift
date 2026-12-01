@@ -16,12 +16,12 @@ extension Island {
     }
 
     /// Idle for `strandedAfter` with follow-ups still waiting and no Stop hook to hand them to: they go to the session's
-    /// inbox hook as one note when it has one, and are given back to the phone otherwise, never left as "queued" for good.
+    /// inbox hook as one note when it has one, are typed into its pane when Side A hosts it, and are given back to the
+    /// phone otherwise, never left as "queued" for good.
     func releaseStranded(_ live: [LiveSession], now: Date) {
         for session in queued.keys {
             let key = "idle:" + session
-            guard let running = live.first(where: { $0.sessionID == session }), running.status.isIdle, running.hosted == nil,
-                  !hasWaiter(session) else {
+            guard let running = live.first(where: { $0.sessionID == session }), running.status.isIdle, !hasWaiter(session) else {
                 queuedGoneSince[key] = nil
                 continue
             }
@@ -37,9 +37,11 @@ extension Island {
     private func hand(_ session: String, to running: LiveSession) {
         guard let items = queued[session], !items.isEmpty else { return }
         let inbox = store?.remote.inbox
-        // A paused turn's Stop hook waits for mail, so a note wakes it; one that simply ended has an inbox hook or nothing.
+        // A paused turn's Stop hook waits for mail, so a note wakes it; one that simply ended has a pane Side A hosts, an
+        // inbox hook, or nothing.
         let paused = (running.runningTasks ?? 0) > 0
-        guard paused || inbox?.watching(running) == true, let inbox else {
+        let pane = paused ? nil : running.hosted
+        guard paused || pane != nil || inbox?.watching(running) == true, let inbox else {
             RemoteLog.shared("queued: \(items.count) for session \(session.prefix(8)) stranded, the turn ended without its Stop hook; giving them back")
             return dropQueued(session, .cannotWait)
         }
@@ -55,6 +57,10 @@ extension Island {
         }
         guard !kept.isEmpty else { return }
         let joined = kept.map(\.text).joined(separator: "\n\n")
+        if let pane {
+            Task { await type(joined, kept, for: session, into: pane) }
+            return
+        }
         guard paused ? leaveNote(joined, to: running) : inbox.leave(joined, to: running) else {
             RemoteLog.shared("queued: \(kept.count) for session \(session.prefix(8)) stranded and the inbox refused them; giving them back")
             for item in kept { reportDropped(session, item.text, .cannotWait, from: item.origin) }
@@ -62,6 +68,19 @@ extension Island {
         }
         RemoteLog.shared("queued: \(kept.count) for session \(session.prefix(8)) stranded; left in its inbox")
         for item in kept { watcher?.queued(session: session, text: item.text, became: .delivered) }
+    }
+
+    /// As a reply to the idle session would go: typed into its pane and sent, starting the turn it was queued for.
+    private func type(_ text: String, _ kept: [(text: String, origin: QueuedFollowUp.Origin?)], for session: String, into pane: String) async {
+        do {
+            guard let hosted = store?.hosted else { throw HostedError.notHosted }
+            try await hosted.reply(pane, text: text, submit: .steer, working: false)
+            RemoteLog.shared("queued: \(kept.count) for session \(session.prefix(8)) stranded; typed into its pane")
+            for item in kept { watcher?.queued(session: session, text: item.text, became: .delivered) }
+        } catch {
+            RemoteLog.shared("queued: \(kept.count) for session \(session.prefix(8)) stranded and its pane refused them; giving them back")
+            for item in kept { reportDropped(session, item.text, .cannotWait, from: item.origin) }
+        }
     }
 
     private func leaveNote(_ text: String, to running: LiveSession) -> Bool {

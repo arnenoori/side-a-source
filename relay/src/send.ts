@@ -44,6 +44,17 @@ function levelOf(category: string, asked: string): string {
   return CALM.includes(category) && asked === 'time-sensitive' ? 'active' : asked;
 }
 const OPAQUE = /^[A-Za-z0-9_-]{1,64}$/;
+// ActivityFocusTag: 12 bytes of an HMAC under the phone's push key, base64url. Exactly that, so a session id the Mac
+// forgot to tag (a UUID, `tmux-<name>`) is refused rather than relayed.
+const FOCUS_TAG = /^[A-Za-z0-9_-]{16}$/;
+const PHASES = ['working', 'done'];
+// focusSince is whole seconds since 2001 (ActivityKit's Date); beyond this a phone's timer range could not be built.
+const LAST_FOCUS_SINCE = 2 ** 32;
+// What this relay takes beyond what every shipped Mac sends, said on every response (`sidea-features`), so a Mac
+// sends the newer shape only to a relay that knows it and keeps working against one deployed before.
+export const FEATURES = ['activity.focus'];
+// In the app bundle from the build that first sends `activity.focus`, the only phones a done alert goes to.
+export const ACTIVITY_DONE_SOUND = 'Silence.caf';
 
 interface Common {
   devices: string[];
@@ -71,6 +82,9 @@ export interface ContentState {
   topRequest?: string | null;
   soonestReset?: number | null;
   tightestPercent?: number | null;
+  focus?: string | null;
+  focusPhase?: string | null;
+  focusSince?: number | null;
 }
 
 // The phone reports an activity's id after its start, so only an update or an end names one.
@@ -80,6 +94,9 @@ export type LiveActivity = Common & {
   staleDate?: number;
   dismissalDate?: number;
   relevance?: number;
+  // A turn finished on a phone that was sent no notification for it: the phone lights up with the activity, silently.
+  // Words fixed here; the view says which session.
+  alert?: 'done';
 } & ({ event: 'start'; activityId?: undefined } | { event: 'update' | 'end'; activityId: string });
 
 export type Send = Alert | Dismiss | LiveActivity;
@@ -108,26 +125,33 @@ function sealedEnvelope(value: unknown): string {
 
 function contentState(value: unknown): ContentState {
   if (!isObject(value)) return fail('contentState: not an object');
-  only(value, ['working', 'waiting', 'topRequest', 'soonestReset', 'tightestPercent'], 'contentState');
-  const { working, waiting, topRequest, soonestReset, tightestPercent } = value;
+  only(value, ['working', 'waiting', 'topRequest', 'soonestReset', 'tightestPercent', 'focus', 'focusPhase', 'focusSince'], 'contentState');
+  const { working, waiting, topRequest, soonestReset, tightestPercent, focus, focusPhase, focusSince } = value;
   if (!isCount(working) || !isCount(waiting)) fail('contentState: working and waiting are counts');
   if (topRequest != null && (typeof topRequest !== 'string' || !OPAQUE.test(topRequest))) fail('contentState: topRequest is an opaque id');
   if (soonestReset != null && (typeof soonestReset !== 'number' || !Number.isFinite(soonestReset))) fail('contentState: soonestReset is a number');
   if (tightestPercent != null && !isCount(tightestPercent, 100)) fail('contentState: tightestPercent is 0-100');
+  if (focus != null && (typeof focus !== 'string' || !FOCUS_TAG.test(focus))) fail('contentState: focus is a 16-character tag');
+  if (focusPhase != null && (typeof focusPhase !== 'string' || !PHASES.includes(focusPhase))) fail('contentState: focusPhase is working or done');
+  if (focusSince != null && (typeof focusSince !== 'number' || !Number.isInteger(focusSince) || focusSince < 0 || focusSince > LAST_FOCUS_SINCE)) {
+    fail('contentState: focusSince is a whole number of seconds since 2001');
+  }
   return value as unknown as ContentState;
 }
 
 function liveActivity(value: Record<string, unknown>, common: Common): LiveActivity {
-  only(value, ['devices', 'kind', 'event', 'activityId', 'contentState', 'staleDate', 'dismissalDate', 'relevance', 'priority', 'expiresIn'], 'liveactivity');
-  const { event, activityId, staleDate, dismissalDate, relevance } = value;
+  only(value, ['devices', 'kind', 'event', 'activityId', 'contentState', 'staleDate', 'dismissalDate', 'relevance', 'priority', 'expiresIn', 'alert'],
+    'liveactivity');
+  const { event, activityId, staleDate, dismissalDate, relevance, alert } = value;
   if (event !== 'start' && event !== 'update' && event !== 'end') return fail('event: start, update or end');
   if (event === 'start' && activityId !== undefined) fail('activityId: the phone reports it after a start');
+  if (alert !== undefined && (alert !== 'done' || event !== 'update')) fail('alert: done, on an update');
   if (staleDate !== undefined && !isTime(staleDate)) fail('staleDate: unix seconds');
   if (dismissalDate !== undefined && !isTime(dismissalDate)) fail('dismissalDate: unix seconds');
   if (relevance !== undefined && !isCount(relevance, 100)) fail('relevance: 0-100');
   const activity = {
     ...common, kind: 'liveactivity' as const, contentState: contentState(value.contentState), staleDate: staleDate as number | undefined,
-    dismissalDate: dismissalDate as number | undefined, relevance: relevance as number | undefined,
+    dismissalDate: dismissalDate as number | undefined, relevance: relevance as number | undefined, alert: alert === 'done' ? 'done' as const : undefined,
   };
   if (event === 'start') return { ...activity, event };
   if (typeof activityId !== 'string' || !OPAQUE.test(activityId)) return fail('activityId: required for update and end');
@@ -225,6 +249,13 @@ export function activityRequest(send: LiveActivity, priority: 5 | 10, macID: str
     aps['attributes-type'] = 'MacActivityAttributes';
     aps.attributes = { macID };
     aps.alert = { title: { 'loc-key': 'ACTIVITY_START_TITLE' }, body: { 'loc-key': 'ACTIVITY_START_BODY' } };
+  }
+  // Only at priority 10: past the budget the update goes at 5, quietly, and an alert there would light the phone anyway.
+  // Explicitly silent: Apple's "Starting and updating Live Activities with ActivityKit push notifications" puts `sound`
+  // inside `alert`, and ActivityKit's AlertConfiguration.AlertSound has only `.default` and `.named(_:)`; neither says
+  // what an alert without `sound` plays, so this names a silent file the app ships.
+  if (send.alert === 'done' && priority === 10) {
+    aps.alert = { title: { 'loc-key': 'ACTIVITY_DONE_TITLE' }, body: { 'loc-key': 'ACTIVITY_DONE_BODY' }, sound: ACTIVITY_DONE_SOUND };
   }
   return {
     pushType: 'liveactivity', topic: activityTopic(bundle), priority,

@@ -8,6 +8,7 @@ struct SessionRow: View {
     @Environment(AppModel.self) private var model
     @Environment(ApprovalPresenter.self) private var approvals
     @Environment(SessionActions.self) private var actions
+    @Environment(AppRoot.self) private var root
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.rowContext) private var context
     /// The Mac stopped answering a while ago (`ListFade`): the row is what it said last, and looks it.
@@ -15,12 +16,21 @@ struct SessionRow: View {
     let session: RemoteSession
     /// What the subheader over the row names already.
     var under: GroupBy = .none
+    /// The hold as the list passed it in: once the hold ends and the row leaves, it leaves showing this, not the session's
+    /// new state.
+    var frozen: AnswerHold?
 
     private var phase: SessionPhase { SessionPhase(session) }
     private var snooze: SessionSnooze? { model.tools.snooze(of: session) }
     private var snoozable: Bool { model.tools.can(.snooze) && phase != .needsYou && session.snoozable }
     private var extras: SessionExtras? { model.sessions.extras[session.id] }
-    private var request: RemoteRequest? { session.openRequests.first.flatMap(model.requests.request) }
+    /// Answered from this row a moment ago: the row keeps the request it answered and shows what was sent.
+    private var hold: AnswerHold? { frozen ?? model.sessions.held[session.id] }
+    /// The answer has been on its way past `AnswerHold.quiet`: say so. Sooner, the buttons stay put (and untouchable) so
+    /// a quick answer goes straight to its result with no spinner flashing between.
+    @State private var slow = false
+    private var showsAnswer: Bool { hold.map { model.shown($0) != .sending || slow } ?? false }
+    private var request: RemoteRequest? { hold?.request ?? session.openRequests.first.flatMap(model.requests.request) }
     private var attention: HostedAttention? { model.tools.attention(for: session) }
     private var title: String { model.tools.title(for: session) }
     private var glyph: RowGlyph { RowGlyph(session, request: request, attention: attention != nil) }
@@ -45,9 +55,10 @@ struct SessionRow: View {
                 titleLine.faded(faded)
                 detailLine.faded(faded)
                 if let request, !request.isQuestion {
-                    // While the Mac reconnects an answer waits in the outbox and goes when it's back, so the buttons stay
-                    // as they are; offline they're disabled, and fade with the row.
-                    answers(request).faded(faded && model.mac.isOffline)
+                    // Not faded with the row: while the Mac reconnects they still answer (the answer waits in the outbox,
+                    // and the row says it's on its way until the Mac has it), so they look live. Once it reads as out of
+                    // reach they're off, and `needsMac` fades them.
+                    answers(request)
                 }
             }
         }
@@ -59,7 +70,10 @@ struct SessionRow: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText)
         .accessibilityActions {
-            if let request, !request.isQuestion, live { answerButtons(request) }
+            if let request, !request.isQuestion, live, hold == nil { answerButtons(request) }
+            if let hold, model.shown(hold) == .notSent, model.canRetry(hold) {
+                Button("Retry") { model.retryHeld(session.id) }
+            }
             if let waiting = model.tools.moves.waiting(for: session) { CancelMoveButton(record: waiting) }
         }
         .swipeActions(edge: .leading, allowsFullSwipe: phase != .needsYou) { leadingActions }
@@ -156,17 +170,37 @@ struct SessionRow: View {
         if let meter = marks.meter { ContextMeterView(meter: meter) }
     }
 
+    /// The buttons, or once answered here what was sent, in the buttons' own room so the row keeps its height.
     private func answers(_ request: RemoteRequest) -> some View {
         RequestRowButtons(request: request)
+            .opacity(showsAnswer ? 0 : 1)
+            .allowsHitTesting(hold == nil)
+            .accessibilityHidden(hold != nil)
+            // Swapped, not crossfaded: the result never sits over the buttons' words.
+            .overlay {
+                if showsAnswer, let hold {
+                    AnswerPill(hold: hold).transition(.identity)
+                }
+            }
+            .transaction(value: showsAnswer) { $0.animation = nil }
             .padding(.top, Space.xxs)
+            // From the first tap only: a retry's spinner shows at once, with no buttons flashing back in between.
+            .task(id: hold != nil) {
+                slow = false
+                guard let since = hold?.since else { return }
+                let wait = since.addingTimeInterval(AnswerHold.quiet).timeIntervalSinceNow
+                if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+                if !Task.isCancelled { slow = true }
+            }
     }
 
     @ViewBuilder private func answerButtons(_ request: RemoteRequest) -> some View {
-        RequestRowButtons.actions(for: request, model: model, approvals: approvals)
+        RequestRowButtons.actions(for: request, model: model, root: root, approvals: approvals)
     }
 
     private var accessibilityText: String {
         var parts = [title, glyph.title + (faded ? ", last known" : "")]
+        if let hold { parts.append(model.shown(hold).title) }
         if let fact { parts.append(fact.text) }
         if let risk = request?.riskText { parts.append("Risk: \(risk)") }
         if let snooze, fact?.symbol != "moon.zzz" { parts.append("Snoozed, \(snooze.untilText)") }
@@ -184,10 +218,10 @@ struct SessionRow: View {
 
     @ViewBuilder private var leadingActions: some View {
         if phase == .needsYou {
-            if let request, request.allowsFromRow {
+            if let request, request.allowsFromRow, hold == nil {
                 Button("Allow", systemImage: "checkmark") {
-                    DecisionHaptics.answered(.allow(confirmDestructive: false))
-                    model.requests.answer(request.id, .allow(confirmDestructive: false))
+                    let allow = RemoteAnswer.allow(confirmDestructive: false)
+                    if model.answerFromRow(request, allow, movedAt: root.rowsMovedAt) { DecisionHaptics.answered(allow) }
                 }
                     .needsMac()
                     .tint(.amber)
@@ -215,7 +249,7 @@ struct SessionRow: View {
     @ViewBuilder private var contextActions: some View {
         switch phase {
         case .needsYou:
-            if let request {
+            if let request, hold == nil {
                 Button("Answer…", systemImage: "hand.raised") { approvals.request = request }
             }
             TerminalButton(session: session, title: "Open Terminal")
@@ -288,8 +322,9 @@ private struct Marks {
     var isEmpty: Bool { metadata.isEmpty && !agent && handoff == nil && ports == nil && pull == nil && meter == nil }
 }
 
-private extension View {
-    /// The Mac isn't answering: every line fades by the same step, so the row keeps its order of importance.
+extension View {
+    /// The Mac isn't answering: every line fades by the same step, so the row keeps its order of importance. Accounts
+    /// fades its rows by the same step.
     func faded(_ on: Bool) -> some View { saturation(on ? 0 : 1).opacity(on ? 0.45 : 1) }
 }
 

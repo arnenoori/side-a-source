@@ -56,7 +56,9 @@ enum WireBuilders {
 
     static func finished(_ row: Island.Ready, island: Island) -> FinishedSession? {
         guard let session = row.finish.sessionID else { return nil }
-        return FinishedSession(sessionID: session, turnID: row.id.uuidString.lowercased(), title: row.title, summary: String(row.finish.summary.prefix(maxString)),
+        // The summary is the agent's last words, which can quote a key; it reaches the phone's notification and its disk.
+        return FinishedSession(sessionID: session, turnID: row.id.uuidString.lowercased(), title: row.title,
+                               summary: String(Redact.secrets(row.finish.summary).prefix(maxString)),
                                at: row.at.timeIntervalSince1970, canFollowUp: island.canReply(row))
     }
 

@@ -168,7 +168,7 @@ public enum PoolBridge {
         return chosen
     }
 
-    public func poolToken(_ account: String, refused: Bool) async throws -> PoolCredential {
+    public func poolToken(_ account: String, refused: PoolCredential?) async throws -> PoolCredential {
         let codex = plan.members.first { $0.id == account }?.provider == .codex
         return try await tokens.token(account, refused: refused, codex: codex, now: clock(), bridge: bridge)
     }

@@ -1,10 +1,17 @@
 import Carbon.HIToolbox
 import Foundation
 
+/// What takes and frees the island's keys: `HotKeys`, or a test's stand-in, which can't take system-wide ones.
+@MainActor
+protocol HotKeyRegistrar: AnyObject {
+    func register(_ bindings: [(HotKeys.Key, () -> Void)])
+    func unregister()
+}
+
 /// System-wide shortcuts through Carbon, which needs no Accessibility permission. Registered only while
 /// the island has something to answer, so the keys stay free for other apps the rest of the time.
 @MainActor
-final class HotKeys {
+final class HotKeys: HotKeyRegistrar {
     struct Key: Hashable {
         let code: UInt32
         let modifiers: UInt32

@@ -158,3 +158,48 @@ private func opening(_ seqs: ClosedRange<Int>, prompts: [Int]) -> TranscriptPage
     #expect(window.messages.map(\.seq) == Array(0...9) && !window.hasEarlier)
     #expect(await pages.asked.last == .before(cursor("g1", 5, 0)))
 }
+
+/// The delta that found the gap held the newest rows: a repair whose pages fail is asked for again until they come, since
+/// no other delta may arrive to start one.
+@Test func aRepairWhosePagesFailIsAskedAgainUntilTheNewestRowsArrive() async throws {
+    let pages = Pages([.success(page(5...9))])
+    let feed = feed(pages)
+    try await feed.loadLatest()
+    await pages.add([.failure(URLError(.notConnectedToInternet)), .failure(URLError(.timedOut)), .success(page(10...12))])
+    await feed.receive(.transcriptAppend(delta([message(12)], rev: 12)))
+    try await until("the newest rows") { await feed.window.messages.last?.seq == 12 }
+    await feed.settled()
+    #expect(await seqs(feed) == Array(5...12))
+    #expect(await !feed.window.repairing)
+    #expect(await Array(pages.asked.dropFirst()) == [RemoteClient.Page](repeating: .after(cursor("g1", 9, 9)), count: 3))
+}
+
+private actor PageGate {
+    private(set) var waiting = false
+    private var opened = false
+    func pass() async {
+        waiting = true
+        while !opened { try? await Task.sleep(for: .milliseconds(2)) }
+    }
+    func open() { opened = true }
+}
+
+/// A screen that leaves while its page loads closes the feed and its subscription: the page arriving after doesn't
+/// subscribe the session again, which would have the Mac stream to a feed nobody holds.
+@Test func aFeedClosedWhileItsPageLoadsDoesNotSubscribeAgain() async throws {
+    for held in [false, true] {
+        let pages = Pages([.success(page(5...9)), .success(page(10...11))])
+        let gate = PageGate()
+        let feed = TranscriptFeed(sessionID: "s", reloadWait: .milliseconds(5), opening: 0, fetch: { query in
+            await gate.pass()
+            return try await pages.next(query)
+        }, subscribe: { _, cursor in await pages.subscribe(cursor) }, unsubscribe: { _ in })
+        if held { await feed.seed(TranscriptWindow(generation: "g1", messages: (5...9).map { message($0) }, after: cursor("g1", 9, 9))) }
+        let loading = Task { try await feed.loadLatest() }
+        try await until("the page asked for") { await gate.waiting }
+        await feed.close()
+        await gate.open()
+        try await loading.value
+        #expect(await pages.subscribed.isEmpty, "rows held before: \(held)")
+    }
+}

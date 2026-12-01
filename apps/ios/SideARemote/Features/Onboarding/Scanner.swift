@@ -112,7 +112,7 @@ struct ScannerScreen: View {
             Button("Cancel", role: .cancel) { model.release() }
         }
         .demoConfirmation(isPresented: $askingDemo) {
-            root.openDemo()
+            root.openDemo(review: true)
             dismiss()
         }
         .onChange(of: askingDemo) { _, asking in if !asking, model.run == nil { model.release() } }
@@ -157,7 +157,7 @@ struct ScannerScreen: View {
         if let url = URL(string: code.payload), ReviewDemo.matches(url) {
             lock(code)
             guard root.action(for: url) == .openDemo else { return askingDemo = true }
-            root.openDemo()
+            root.openDemo(review: true)
             return dismiss()
         }
         guard let url = URL(string: code.payload), let invitation = PairingLink.invitation(url) else {

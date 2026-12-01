@@ -50,7 +50,8 @@ final class ClaudeInbox {
     }
 
     /// Leaves the message for the session's hook. Within `pickup` the hook takes it; one still there then is taken
-    /// back and flagged on the session, so the phone never believes a message that sat unread.
+    /// back and flagged on the session, so the phone never believes a message that sat unread. False while the last one
+    /// waits to be taken: written over, it would be lost and still count as delivered.
     func leave(_ text: String, to live: LiveSession) -> Bool {
         #if DEBUG
         if staged != nil { return true }
@@ -58,6 +59,12 @@ final class ClaudeInbox {
         guard let folder else { return false }
         let id = UUID().uuidString.lowercased()
         let url = folder.appendingPathComponent("\(live.pid).json")
+        if let made = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date {
+            // Older than `pickup`, it was left before Side A last quit, and would have been taken back.
+            guard Date().timeIntervalSince(made) > Double(Self.pickup.components.seconds) else { return false }
+            try? FileManager.default.removeItem(at: url)
+        }
+        let leftAt = Date().timeIntervalSince1970
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             let data = try JSONSerialization.data(withJSONObject: ["text": text, "id": id])
@@ -78,11 +85,23 @@ final class ClaudeInbox {
                 self.unsent[pid] = text
                 RemoteLog.shared("inbox: no hook took a message for pid \(pid) within \(Self.pickup)")
                 self.store?.remote.events?.liveChanged()
+            } else if !Self.delivered(id, since: leftAt, in: folder, pid: pid) {
+                self.unsent[pid] = text
+                RemoteLog.shared("inbox: a message for pid \(pid) was taken, and no hook said it woke the session with it")
+                self.store?.remote.events?.liveChanged()
             } else if Island.on {
                 self.store?.island.show(.track, "From iPhone", String(text.prefix(120)), pid: pid, cwd: live.cwd)
             }
         }
         return true
+    }
+
+    /// The hook that woke the session writes `<pid>.delivered` with the message's id. Naming a later one is as good: with
+    /// one message waiting at a time, a later one was left only after this one was taken.
+    private static func delivered(_ id: String, since leftAt: Double, in folder: URL, pid: Int) -> Bool {
+        guard let data = FileManager.default.contents(atPath: folder.appendingPathComponent("\(pid).delivered").path),
+              let marker = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        return marker["id"] as? String == id || (marker["at"] as? Double ?? 0) > leftAt
     }
 
     func unsent(_ live: LiveSession) -> String? { unsent[live.pid] }

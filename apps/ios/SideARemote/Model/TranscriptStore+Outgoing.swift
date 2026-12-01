@@ -72,7 +72,7 @@ extension TranscriptStore {
     /// Now, or after the last message held when the Mac's clock runs ahead of this one.
     private func afterEverything(in session: SessionKey) -> Date {
         let last = messages[session]?.compactMap(\.at).max().map(Date.init(timeIntervalSince1970:))
-        return max(.now, last ?? .distantPast)
+        return max(now(), last ?? .distantPast)
     }
 
     /// Only along `ReplyProgress`'s table, so a late answer never undoes what a receipt already said.
@@ -80,7 +80,7 @@ extension TranscriptStore {
 
     func advance(_ id: String, in session: SessionKey, _ event: ReplyBubble.Event) {
         guard case .stays(let bubble)? = move(id, in: session, event)?.next else { return }
-        if let index = outgoing[session]?.firstIndex(where: { $0.id == id }) { outgoing[session]?[index].since = .now }
+        if let index = outgoing[session]?.firstIndex(where: { $0.id == id }) { outgoing[session]?[index].since = now() }
         if ReplyBubble.showable.contains(bubble.stage) { settleOutgoing(session) }
     }
 
@@ -228,17 +228,27 @@ extension TranscriptStore {
         if drafts[session, default: ""].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { drafts[session] = text }
     }
 
+    /// Words with nowhere else to go (a note taken back, a stop that didn't take): ahead of what the field holds now, never
+    /// dropped for it. An unsent reply's words keep their Not-sent line instead, whose Retry sends them.
+    func restoreJoining(_ text: String, in session: SessionKey) {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines), draft = drafts[session, default: ""]
+        let typed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if typed.isEmpty { return restore(text, in: session) }
+        guard !words.isEmpty, typed != words, !typed.hasPrefix(words + "\n\n") else { return }
+        drafts[session] = words + "\n\n" + draft
+    }
+
     func clearUnsent(_ session: SessionKey) { unsent[session] = nil }
 
     @discardableResult func withdraw(_ id: String, in session: SessionKey, restoring: Bool = true) -> String? {
         guard let turn = move(id, in: session, .withdrawn)?.turn else { return nil }
-        if restoring { restore(turn.text, in: session) }
+        if restoring { restoreJoining(turn.text, in: session) }
         return turn.text
     }
 
     func editTooLate(_ id: String, in session: SessionKey) {
         guard let turn = outgoing[session]?.first(where: { $0.id == id }) else { return }
-        restore(turn.text, in: session)
+        restoreJoining(turn.text, in: session)
         notice("Already sent. Your text is in the field as a new message.", in: session)
     }
 
@@ -260,6 +270,7 @@ extension TranscriptStore {
         for other in outgoing[session] ?? [] {
             move(other.id, in: session, other.id != turn && other.item != nil ? .carry(with: turn) : .uncarry)
         }
+        noteCarry(turn, since: now(), in: session)
     }
 
     func restarted(mac: String, receipts: Set<String>) {
@@ -304,6 +315,7 @@ extension TranscriptStore {
 
     func settleOutgoing(_ session: SessionKey) {
         settleByEcho(session)
+        settleCarry(session)
         guard let turns = outgoing[session], turns.contains(where: { ReplyBubble.showable.contains($0.state) }) else { return }
         // A row the Mac says came from a reply (`replyID`) is that reply's and no look-alike's.
         var users = (messages[session] ?? []).filter { $0.role == .user && $0.replyID == nil && settledBy[session]?.contains($0.uuid) != true }
@@ -334,6 +346,7 @@ extension TranscriptStore {
         settledBy[session, default: []].formUnion(holders.keys)
         for (user, turn) in holders { echoes[user] = turn.id }
         shown += joined
+        shown += carriedTurns(turns, shown: shown, echoes: echoes, in: session)
         // A first prompt the agent rewrote (a slash command is logged as its expansion) goes once any user turn follows it.
         let rewritten = carried.filter { $0.value == session }.compactMap { firstPrompts[$0.key] }.filter { turn in
             users.contains { ($0.at ?? 0) >= turn.at.timeIntervalSince1970 - Self.aboutThen }

@@ -51,7 +51,13 @@ final class RelayClient: @unchecked Sendable {
         var staleDate: Double?
         var dismissalDate: Double?
         var priority: Int?
+        /// "done": the phone lights up with the activity, silently (relay feature `activity.focus`).
+        var alert: String?
     }
+
+    /// What the relay said it takes beyond what every shipped Mac sends: `activity.focus`, the Live Activity's focus and
+    /// its done alert. A focus phase or field the relay must newly take needs a new word, not this one.
+    static let focusFeature = "activity.focus"
 
     struct Result: Decodable, Equatable {
         let device: String
@@ -67,6 +73,11 @@ final class RelayClient: @unchecked Sendable {
     private let lock = NSLock()
     private var skew = 0
     private var registered = false
+    private var heard: String?
+
+    /// The relay's last `sidea-features`, as it said it: "" from a relay deployed before it said any, nil until one answered.
+    var featuresHeader: String? { lock.withLock { heard } }
+    var features: Set<String>? { featuresHeader.map { Set($0.split(separator: " ").map(String.init)) } }
 
     init(base: URL, key: Curve25519.Signing.PrivateKey, session: URLSession = .shared) {
         self.base = base; self.key = key; self.session = session
@@ -131,6 +142,13 @@ final class RelayClient: @unchecked Sendable {
         let (reply, response): (Data, URLResponse)
         do { (reply, response) = try await session.data(for: request) } catch { throw Failure.unreachable }
         guard let http = response as? HTTPURLResponse else { throw Failure.unreachable }
+        // Only the relay's own answers say what it takes: its errors carry the header too, while a page from the edge or a
+        // proxy in front of it carries none and says nothing either way.
+        if let header = http.value(forHTTPHeaderField: "sidea-features") {
+            lock.withLock { heard = header }
+        } else if (200..<300).contains(http.statusCode) {
+            lock.withLock { heard = "" }
+        }
         if (200..<300).contains(http.statusCode) { return reply }
         let error = try? JSONDecoder().decode(Envelope.self, from: reply).error
         let failure = Failure(status: http.statusCode, code: error?.code ?? "http_\(http.statusCode)", message: error?.message ?? "",

@@ -127,10 +127,8 @@ private func say(_ text: String, uuid: String, session: String, to home: URL) th
     server.opened = { peer in hub.attach(peer) }
     let token = DeviceToken.make()
     server.setDevices([(id: "d1", hash: DeviceToken.hash(token))])
-    let port = freePort()
-    server.serve(addresses: ["127.0.0.1"], port: port)
     defer { server.stop() }
-    await eventually { server.listenerStates.values.first == .ready }
+    let port = try await listening(server)
 
     var request = URLRequest(url: URL(string: "wss://127.0.0.1:\(port)/v1/ws/events")!)
     request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")

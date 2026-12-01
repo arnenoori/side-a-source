@@ -9,7 +9,17 @@ extension SessionCommands {
     /// Fast mode: Claude Code saves every mid-session toggle as the user's default (2.1.303).
     nonisolated static let fastRefusal = "Fast mode can't change for one session without becoming your default. Start a session with it instead."
 
+    /// One at a time for each session, from the phone and this Mac alike (`settle`): each change is made from what the
+    /// session reports once the one before it has landed.
     func settings(_ id: String, _ change: SettingsChange) async throws(Failure) -> SettingsResult {
+        guard let live = Target(id, store: store)?.live else { throw .noSession }
+        let key = WireBuilders.key(live)
+        await Self.settle(key)
+        defer { Self.settled(key) }
+        return try await settingsNow(id, change)
+    }
+
+    private func settingsNow(_ id: String, _ change: SettingsChange) async throws(Failure) -> SettingsResult {
         guard let target = Target(id, store: store), let live = target.live else { throw .noSession }
         if live.provider == .claude, let name = live.hosted {
             return try await claudeSettings(target, change) { [store] model, effort, mode in

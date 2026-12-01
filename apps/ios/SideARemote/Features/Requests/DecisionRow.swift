@@ -260,6 +260,8 @@ struct RequestDecision: View {
     let request: RemoteRequest
     let surface: RequestSurface
     var size: DecisionSize = .regular
+    /// Sends an answer in place of the plain one; false when it didn't go.
+    var send: ((RemoteAnswer, PermissionMode?) -> Bool)?
     let review: () -> Void
     @Environment(AppModel.self) private var model
     @State private var asking = false
@@ -267,7 +269,7 @@ struct RequestDecision: View {
 
     var body: some View {
         DecisionRow(choices: request.choices(on: surface), size: size, busy: asking, act: act)
-            .needsMac()
+            .needsMac(fades: true)
             .sensoryFeedback(.error, trigger: failures)
     }
 
@@ -284,35 +286,48 @@ struct RequestDecision: View {
             }
         default:
             guard let sent = button.answer else { return }
+            if let send {
+                if send(sent.answer, sent.mode) { DecisionHaptics.answered(sent.answer) }
+                return
+            }
             DecisionHaptics.answered(sent.answer)
             model.requests.answer(request.id, sent.answer, mode: sent.mode)
         }
     }
 }
 
-/// A session row's answers: the decision row at its small size, for the row to place under its text.
+/// A session row's answers: the decision row at its small size, for the row to place under its text. An answer holds
+/// the row in place (`AnswerHold`).
 struct RequestRowButtons: View {
     let request: RemoteRequest
     @Environment(ApprovalPresenter.self) private var approvals
+    @Environment(AppModel.self) private var model
+    @Environment(AppRoot.self) private var root
 
     var body: some View {
-        RequestDecision(request: request, surface: .row, size: .small) { approvals.request = request }
+        RequestDecision(request: request, surface: .row, size: .small, send: { answer, mode in
+            model.answerFromRow(request, answer, mode: mode, movedAt: root.rowsMovedAt)
+        }) { approvals.request = request }
     }
 
     /// The same answers as VoiceOver actions on the row, the way ahead first.
-    @ViewBuilder static func actions(for request: RemoteRequest, model: AppModel, approvals: ApprovalPresenter) -> some View {
+    @ViewBuilder static func actions(for request: RemoteRequest, model: AppModel, root: AppRoot, approvals: ApprovalPresenter) -> some View {
         let choices = request.choices(on: .row)
         ForEach([choices.trailing] + [choices.leading].compactMap { $0 }, id: \.self) { button in
             Button(button.title) {
                 if let sent = button.answer {
-                    DecisionHaptics.answered(sent.answer)
-                    model.requests.answer(request.id, sent.answer, mode: sent.mode)
+                    if model.answerFromRow(request, sent.answer, mode: sent.mode, movedAt: root.rowsMovedAt) { DecisionHaptics.answered(sent.answer) }
                 } else {
                     approvals.request = request
                 }
             }
         }
     }
+}
+
+extension AppRoot {
+    /// When the rows of any list on screen last moved: with every Mac listed, one Mac's rows move another's.
+    var rowsMovedAt: Date? { macs.compactMap(\.sessions.movedAt).max() }
 }
 
 /// A session row's tag for its open request: the risk in red when it has one, so a force-push never reads as one

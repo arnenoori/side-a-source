@@ -43,6 +43,9 @@ public struct ReplyFlight: Codable, Sendable, Equatable {
     /// The most it may be signed with: `.unlock` for one nobody tapped Send on (a call's hands-free reply), so Face ID
     /// never comes up by itself and a reply that needs it goes unsent instead. Nil: whatever the Mac asks for.
     public var ceiling: ConfirmLevel?
+    /// Interrupt and Send's reply: when its stop was answered. The Mac types what that stop took back ahead of it, as one
+    /// prompt, so a relaunch before that prompt arrives still knows the row that settles its bubble. Nil: none.
+    public var carryAt: Timestamp?
 
     /// An unsent reply is kept this long for its Retry.
     public static let unsentLifetime: Double = 86_400
@@ -51,9 +54,9 @@ public struct ReplyFlight: Codable, Sendable, Equatable {
     public static let waitingLifetime: Double = 43_200
 
     public init(session: SessionKey, turn: String, body: RemoteReply, at: Timestamp, phase: Phase = .signing, needs: ConfirmLevel? = nil,
-                since: String? = nil, queuedAt: Timestamp? = nil, key: String? = nil, ceiling: ConfirmLevel? = nil) {
+                since: String? = nil, queuedAt: Timestamp? = nil, key: String? = nil, ceiling: ConfirmLevel? = nil, carryAt: Timestamp? = nil) {
         self.session = session; self.turn = turn; self.body = body; self.at = at; self.phase = phase; self.needs = needs; self.since = since
-        self.queuedAt = queuedAt; self.key = key; self.ceiling = ceiling
+        self.queuedAt = queuedAt; self.key = key; self.ceiling = ceiling; self.carryAt = carryAt
     }
 
     public func unanswered(_ outcome: OutboxOutcome, now: Timestamp) -> Bool {

@@ -53,7 +53,7 @@ final class SessionStore {
         return nil
     }
     /// What each process's environment says about its login, read once per process: a pid reused later starts at another time.
-    @ObservationIgnored private var identities: [Int: (started: Double?, slot: String?, codexHome: ProcessEnvironment.CodexHome?)] = [:]
+    @ObservationIgnored var identities: [Int: (started: Double?, slot: String?, codexHome: ProcessEnvironment.CodexHome?)] = [:]
     var finished: [Island.Ready] {
         let busy = Set((waiting + running.filter(\.status.isWorking)).compactMap(\.sessionID))
         return store.island.ready.filter { $0.finish.sessionID.map { !busy.contains($0) } ?? false }
@@ -744,17 +744,18 @@ final class SessionStore {
         command { commands throws(SessionCommands.Failure) in try commands.takeBack(WireBuilders.key(session)) }
     }
 
-    enum MailError: Error { case hooksOff, notClaude, empty, failed(String) }
+    /// `stopWaiting`: a note can't go while a stop the session hasn't acted on is in its mail.
+    enum MailError: Error, Equatable { case hooksOff, notClaude, empty, stopWaiting, failed(String) }
 
     func leaveMail(_ kind: String, text: String? = nil, to session: LiveSession) throws(MailError) {
         // Codex takes notes only: it runs the tool a stop's hook answer would hold back.
         guard session.provider == .claude || kind == "note", let file = mailFile(session) else { throw .notClaude }
         guard store.isDemo || store.island.installed[session.provider == .codex ? .codex : .claude] == true else { throw .hooksOff }
-        var note = ["kind": kind]
+        var note = try Self.mail(kind, over: file)
         if let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty { note["text"] = text } else if kind == "note" { throw .empty }
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            try JSONEncoder().encode(note).write(to: file, options: .atomic)
+            try Self.post(note, to: file)
         } catch {
             throw .failed(error.localizedDescription)
         }
@@ -788,7 +789,7 @@ final class SessionStore {
             let name = file.deletingPathExtension().lastPathComponent
             if let pid = codex ? threads[name] : Int(name), running.contains(pid) {
                 if since == nil { left.insert(pid) }
-                if since.map({ Date().timeIntervalSince1970 - $0 < 10 }) ?? true { continue }
+                if since.map({ Date().timeIntervalSince1970 - $0 < Self.stopHold }) ?? true { continue }
             }
             try? FileManager.default.removeItem(at: file)
         }

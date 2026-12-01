@@ -19,6 +19,7 @@ struct Reconciler {
     /// answer that is later dropped brings its request back to the row.
     private var heard: [SessionKey: RemoteSession] = [:]
     private var resolvedOrder: [RequestID] = []
+    private var replacedOrder: [SessionKey] = []
     /// A welcome that can't replay came: events wait for the snapshot that follows it.
     var awaitingSnapshot = false
     /// The Mac's `seq` at a welcome that replays: `state.caughtUp` once events reach it.
@@ -83,8 +84,10 @@ struct Reconciler {
         return true
     }
 
-    mutating func replace(_ list: AccountList, asked: String?) -> Bool {
-        guard fresher(list.seq, .accounts, asked: asked) else { return false }
+    /// `own`: the Mac's answer to this phone's own change, which it makes before the event that tells of it (debounced on
+    /// the Mac) has a `seq` of its own: at the `seq` held, it is still newer than what is held.
+    mutating func replace(_ list: AccountList, asked: String?, own: Bool = false) -> Bool {
+        guard fresher(list.seq, .accounts, asked: asked, own: own) else { return false }
         state.accounts = Self.keyed(list.accounts, \.id)
         return true
     }
@@ -92,9 +95,10 @@ struct Reconciler {
     /// A list replaces its slice only when newer than both `seq` and the slice's last refresh, and was asked for in the
     /// epoch the state is in now: the lists carry no epoch, and a relaunched Mac's `seq` starts again, so an old one's
     /// answer could look newer than the snapshot that replaced it. Asked before any epoch was known, it can't tell.
-    private mutating func fresher(_ seq: Int, _ slice: Slice, asked: String?) -> Bool {
+    private mutating func fresher(_ seq: Int, _ slice: Slice, asked: String?, own: Bool = false) -> Bool {
         guard asked == nil || asked == state.epoch else { return false }
-        guard seq > state.seq, seq > state.sliceSeq[slice] ?? -1 else { return false }
+        let held = max(state.seq, state.sliceSeq[slice] ?? -1)
+        guard own ? seq >= held : seq > held else { return false }
         state.sliceSeq[slice] = seq
         return true
     }
@@ -131,7 +135,10 @@ struct Reconciler {
         state.sessions = heard
         state.finished = Self.keyed(snapshot.finished, \.sessionID)
         open = Self.keyed(snapshot.requests, \.id)
-        state.hosted = Self.keyed(snapshot.hosted, \.name)
+        let hosted = Self.keyed(snapshot.hosted, \.name)
+        // A notice lasts until its session changes (`hostedUpsert`) or goes: the snapshot says which did while it was away.
+        state.attention = state.attention.filter { hosted[$0.key] != nil && hosted[$0.key] == state.hosted[$0.key] }
+        state.hosted = hosted
         state.accounts = Self.keyed(snapshot.accounts, \.id)
         state.mac = snapshot.mac
         state.incidents = snapshot.incidents ?? []
@@ -142,7 +149,7 @@ struct Reconciler {
     mutating func apply(_ event: ServerEvent) -> [Effect] {
         switch event {
         case .sessionUpsert(let session): heard[session.id] = session; project()
-        case .sessionRemove(let id, _): heard[id] = nil; project()
+        case .sessionRemove(let id, let replacedBy): heard[id] = nil; replace(id, with: replacedBy); project()
         case .requestAdd(let request): open[request.id] = request
         case .requestResolve(let resolution): return resolve(resolution)
         case .finishedAdd(let finished): state.finished[finished.sessionID] = finished
@@ -160,6 +167,17 @@ struct Reconciler {
         default: break
         }
         return []
+    }
+
+    /// A key that changed again carries the keys before it along, so each names the session's latest.
+    private mutating func replace(_ id: SessionKey, with next: SessionKey?) {
+        guard let next, next != id else { return }
+        for (old, new) in state.replaced where new == id { state.replaced[old] = next }
+        state.replaced[id] = next
+        state.replaced[next] = nil
+        replacedOrder.removeAll { $0 == id }
+        replacedOrder.append(id)
+        while replacedOrder.count > 50 { state.replaced[replacedOrder.removeFirst()] = nil }
     }
 
     private mutating func resolve(_ resolution: RequestResolution) -> [Effect] {

@@ -136,9 +136,11 @@ targets:
       - path: Linked/PairedMac.swift
       - path: Linked/Revocations.swift
       - path: Linked/PushOpener.swift
+      - path: Linked/ActivityFocusNotes.swift
       - path: Linked/Diagnostics.swift
       - path: Linked/DeviceKeys.swift
       - path: Linked/FaceIDHold.swift
+      - path: Linked/AppBadge.swift
     dependencies:
       - target: SideARemoteShared
         embed: false

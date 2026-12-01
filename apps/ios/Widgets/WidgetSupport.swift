@@ -31,15 +31,3 @@ struct SnapshotProvider: TimelineProvider {
         completion(Timeline(entries: entries, policy: .never))
     }
 }
-
-struct PairFirst: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Image(systemName: "laptopcomputer.and.iphone").font(.title3).foregroundStyle(.secondary)
-            Spacer(minLength: 0)
-            Text("Pair with your Mac").font(.subheadline.weight(.semibold))
-            Text("Open Side A Remote to start.").font(.caption).foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-    }
-}

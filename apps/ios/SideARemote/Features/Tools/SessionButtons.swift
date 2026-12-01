@@ -67,6 +67,8 @@ struct QuitButton: View {
     /// removes the cell at once, and a quit that asks first (or fails) leaves the row in the data, so the next list
     /// update trips "invalid number of items in section" and aborts the app.
     var swipe = false
+    /// Asks first even for an idle session, where nothing would show the quit or take it back.
+    var asks = false
     @Environment(AppModel.self) private var model
     @Environment(SessionActions.self) private var actions
 
@@ -74,8 +76,9 @@ struct QuitButton: View {
 
     var body: some View {
         if let session, !session.headless, model.tools.can(.quit) {
-            Button(title ?? (SessionActions.quitAsks(session) ? "Quit Session…" : "Quit Session"), systemImage: "xmark.circle", role: Self.role(swipe: swipe)) {
-                actions.on(model).requestQuit(session, undoable: undoable)
+            let confirms = asks || SessionActions.quitAsks(session)
+            Button(title ?? (confirms ? "Quit Session…" : "Quit Session"), systemImage: "xmark.circle", role: Self.role(swipe: swipe)) {
+                if asks { actions.on(model).quitting = session } else { actions.on(model).requestQuit(session, undoable: undoable) }
             }
                 .tint(swipe ? .red : nil)
                 .disabled(actions.isBusy(session.id))

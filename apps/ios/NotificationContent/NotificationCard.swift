@@ -1,3 +1,4 @@
+import LocalAuthentication
 import Observation
 import SideAProtocol
 import SideARemoteShared
@@ -31,6 +32,23 @@ final class NotificationCardModel {
         title = words?.title ?? "Side A"
         subtitle = words?.subtitle ?? ""
         body = words?.body ?? ""
+    }
+
+    /// Why it's dangerous, as the app's callout says it: when it's destructive or Allow asks for Face ID.
+    var riskText: String? {
+        guard let payload, payload.kind == .request,
+              payload.risk == .destructive || payload.gate == .biometric || category == PushCategory.requestDestructive.rawValue else { return nil }
+        return RequestText.visible(payload.riskReason ?? (payload.risk == .destructive ? "Destructive" : "Needs \(Self.biometry)"))
+    }
+
+    private static var biometry: String {
+        let context = LAContext()
+        _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+        return switch context.biometryType {
+        case .touchID: "Touch ID"
+        case .opticID: "Optic ID"
+        default: "Face ID"
+        }
     }
 
     var questions: [IslandQuestion] { payload?.full == false ? [] : payload?.questions ?? [] }
@@ -199,16 +217,9 @@ private struct QuestionBody: View {
                 rows(question)
                 if question.multiSelect {
                     let count = card.picked[card.page]?.count ?? 0
-                    Button {
-                        card.advance()
-                    } label: {
-                        Text(card.page + 1 < card.questions.count ? "Continue" : "Send")
-                            .fontWeight(.semibold)
-                            .frame(maxWidth: .infinity, minHeight: 30)
-                    }
-                    .buttonStyle(.glassProminent)
-                    .controlSize(.large)
-                    .disabled(count == 0 || (card.sending != .idle && !card.sending.isRetryable))
+                    Button(card.page + 1 < card.questions.count ? "Continue" : "Send", action: card.advance)
+                        .buttonStyle(AmberCardButton())
+                        .disabled(count == 0 || (card.sending != .idle && !card.sending.isRetryable))
                 }
             }
         } else {
@@ -384,36 +395,80 @@ private struct PlanMarkdown: View {
 
 private struct RequestBody: View {
     let card: NotificationCardModel
-    @State private var height: CGFloat = 0
+    @State private var size = CGSize.zero
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if let risk = card.riskText {
+                CardRiskCallout(text: risk)
+            }
             if !card.body.isEmpty {
                 // All of it, as the plan: the Allow under the card is for this command, so none of it is cut; a long
                 // one scrolls.
                 ScrollView {
-                    Text(card.body)
+                    Text(CardCommand.unbroken(card.body, perLine: CardCommand.perLine(size.width)))
                         .font(.callout.monospaced())
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .onGeometryChange(for: CGFloat.self, of: \.size.height) { height = $0 }
+                        .onGeometryChange(for: CGSize.self, of: \.size) { size = $0 }
+                        .accessibilityLabel(card.body)
                 }
                 .scrollBounceBehavior(.basedOnSize)
-                .frame(height: min(max(height, 1), 400))
+                .frame(height: min(max(size.height, 1), 400))
                 .padding(12)
-                .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 12, style: .continuous))
-            }
-            if card.payload?.risk == .destructive || card.category == "REQUEST_DESTRUCTIVE" {
-                Label {
-                    Text(RequestText.visible(["Destructive", card.payload?.riskReason].compactMap(\.self).joined(separator: " · ")))
-                } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                }
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(.red)
-                if card.category == "REQUEST_DESTRUCTIVE" {
-                    Text("Allow only in the app, after Face ID.").font(.footnote).foregroundStyle(.secondary)
-                }
+                // A fill, not a background colour: it reads on the light card as on the dark one.
+                .background(.fill.tertiary, in: .rect(cornerRadius: 12, style: .continuous))
             }
         }
     }
 }
+
+/// The command as the app sets it (`CommandBreaks`), for as many characters as a line of the card holds.
+private enum CardCommand {
+    static func perLine(_ width: CGFloat) -> Int {
+        let font = UIFont.monospacedSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .callout).pointSize, weight: .regular)
+        let advance = ("0" as NSString).size(withAttributes: [.font: font]).width
+        return advance > 0 ? Int(width / advance) : 0
+    }
+
+    /// As it came until the card has a width.
+    static func unbroken(_ text: String, perLine: Int) -> String {
+        perLine > 0 ? CommandBreaks.unbroken(text, longest: perLine) : text
+    }
+}
+
+/// The app's risk callout: red words on a red wash, above what it's about.
+private struct CardRiskCallout: View {
+    let text: String
+
+    var body: some View {
+        Label(text, systemImage: "exclamationmark.triangle.fill")
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(cardRisk)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(cardRisk.opacity(0.12), in: .rect(cornerRadius: 12, style: .continuous))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Risk: \(text)")
+    }
+}
+
+/// The app's way ahead: amber with a dark label, which reads at 9:1 or more where white would be about 2:1.
+private struct AmberCardButton: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.weight(.semibold))
+            .foregroundStyle(isEnabled ? AnyShapeStyle(.black) : AnyShapeStyle(.tertiary))
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .background(isEnabled ? Color("Amber") : Color(.tertiarySystemFill), in: .capsule)
+            .overlay { Capsule().fill(.primary.opacity(configuration.isPressed ? 0.15 : 0)) }
+            .contentShape(.capsule)
+            .animation(configuration.isPressed ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+/// The app's risk red: the system red in dark, deeper in light, where the system red is under 4:1 on the card.
+private let cardRisk = Color(UIColor { $0.userInterfaceStyle == .dark ? .systemRed : UIColor(red: 0.84, green: 0, blue: 0.08, alpha: 1) })

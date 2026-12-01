@@ -233,6 +233,10 @@ final class LiveTests: XCTestCase {
     func testTheCoverIsUpWheneverTheAppIsntActive() {
         let lock = AppLock(arguments: ["--no-lock"])
         XCTAssertFalse(lock.covered)
+        lock.phase(.background)
+        lock.phase(.inactive)
+        XCTAssertFalse(lock.covered, "launching with no Mac paired, with nothing to hide yet")
+        lock.phase(.active)
         lock.phase(.inactive)
         XCTAssertTrue(lock.covered)
         lock.phase(.active)
@@ -245,6 +249,7 @@ final class LiveTests: XCTestCase {
 
     func testTheLockSitsAboveEverySheet() throws {
         let lock = AppLock(arguments: ["--no-lock"])
+        lock.phase(.active)
         lock.phase(.inactive)
         LockWindow.shared.update(lock)
         let window = try XCTUnwrap(LockWindow.shared.window)

@@ -75,7 +75,7 @@ final class AppModel {
         let transcripts = TranscriptStore(data.transcripts, earlier: data.earlier)
         let model = AppModel(mac: MacConnection(name: name, state: .live, lastSeen: now),
                              sessions: sessions, requests: requests, transcripts: transcripts,
-                             accounts: AccountsStore(data.accounts, autopilot: data.autopilot), history: HistoryStore(data.history),
+                             accounts: AccountsStore(data.accounts, autopilot: data.autopilot), history: HistoryStore(data.history + DemoData.archived(now: now)),
                              isDemo: true, paired: true)
         model.demoID = id
         model.mac.onPower = true

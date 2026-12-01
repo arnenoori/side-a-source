@@ -54,8 +54,8 @@ private func bridgeRefusals(_ commands: [[String]]) throws -> [[String]: String]
         return Data(#"{"accessToken":"t","accountId":null,"expiresAt":4102444800000,"hash":"h1"}"#.utf8)
     }
     for codex in [false, true] {
-        _ = try await cache.token("acct", refused: false, codex: codex, now: 0, bridge: bridge)
-        _ = try await cache.token("acct", refused: true, codex: codex, now: 0, bridge: bridge)
+        _ = try await cache.token("acct", refused: nil, codex: codex, now: 0, bridge: bridge)
+        _ = try await cache.token("acct", refused: PoolCredential(token: "t"), codex: codex, now: 0, bridge: bridge)
     }
     return await calls.argv
 }

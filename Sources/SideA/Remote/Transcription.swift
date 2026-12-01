@@ -10,7 +10,7 @@ final class RemoteTranscription {
     static let modelKey = "remote.transcription.model"
     static let presets = ["gpt-4o-transcribe", "gpt-4o-mini-transcribe", "whisper-1"]
 
-    enum Test: Equatable { case idle, running, heard(String), failed(String) }
+    enum Test: Equatable { case idle, running, heard(String), failed(Problem) }
 
     private(set) var hasKey = false
     private(set) var masked: String?
@@ -19,15 +19,21 @@ final class RemoteTranscription {
     private(set) var error: String?
 
     @ObservationIgnored private let keychain: RemoteKeychain
+    @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var key: String?
     @ObservationIgnored private var loaded = false
     /// The key was removed, or replaced by another from the phone or in Settings: a call made with it ends.
     @ObservationIgnored var removed: (@MainActor () -> Void)?
+    /// Test's recording and its one request to OpenAI, apart so that a test can stand in for both and never reach OpenAI.
+    @ObservationIgnored var testSample: @MainActor () async -> Data? = { await TranscriptionSample.make() }
+    @ObservationIgnored var testSend: @MainActor (_ sample: Data, _ key: String, _ model: String) async
+        -> Result<OpenAITranscription.Answer, OpenAITranscription.Failure> = { await OpenAITranscription.testSend($0, key: $1, model: $2) }
 
-    init(keychain: RemoteKeychain) {
+    // swiftlint:disable:next user_defaults_standard -- this type owns the chosen transcription model; a test passes its own store
+    init(keychain: RemoteKeychain, defaults: UserDefaults = UserDefaults.standard) {
         self.keychain = keychain
-        // swiftlint:disable:next user_defaults_standard -- this type owns the chosen transcription model
-        model = UserDefaults.standard.string(forKey: Self.modelKey) ?? Self.presets[0]
+        self.defaults = defaults
+        model = defaults.string(forKey: Self.modelKey) ?? Self.presets[0]
     }
 
     func load() {
@@ -79,33 +85,39 @@ final class RemoteTranscription {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed != model else { return }
         model = trimmed
-        // swiftlint:disable:next user_defaults_standard -- this type owns the chosen transcription model
-        UserDefaults.standard.set(trimmed, forKey: Self.modelKey)
+        defaults.set(trimmed, forKey: Self.modelKey)
         test = .idle
     }
 
+    /// The only request Settings sends, and only when Test is chosen: saving a key keeps it without asking OpenAI.
     func runTest() async {
         guard let credentials = credentials(), test != .running else { return }
         test = .running
-        guard let sample = await TranscriptionSample.make() else {
-            test = .failed("The Mac couldn't make the test recording.")
-            return
-        }
+        guard let sample = await testSample() else { return tested(.failed(.noRecording), key: credentials.key) }
         let started = ContinuousClock.now
-        do throws(OpenAITranscription.Failure) {
-            let text = try await OpenAITranscription.transcribe(sample, mime: "audio/mp4", key: credentials.key, model: credentials.model,
-                                                                prompt: nil, language: nil)
-            RemoteLog.shared("transcription test ok with \(credentials.model), \(sample.count / 1024) KB in \(OpenAITranscription.elapsed(since: started))")
-            test = .heard(text)
-        } catch {
-            RemoteLog.shared("transcription test failed (\(error.logName)) with \(credentials.model)")
-            test = .failed(error.message)
+        let outcome: Test
+        switch await testSend(sample, credentials.key, credentials.model) {
+        case .success(let answer): outcome = Self.outcome(answer)
+        case .failure(let failure): outcome = .failed(Problem(failure))
         }
+        if case .failed(let problem) = outcome {
+            RemoteLog.shared("transcription test failed (\(problem.logName)) with \(credentials.model)")
+        } else {
+            RemoteLog.shared("transcription test ok with \(credentials.model), \(sample.count / 1024) KB in \(OpenAITranscription.elapsed(since: started))")
+        }
+        tested(outcome, key: credentials.key)
+    }
+
+    /// A key replaced or removed while its test was out has already been reset: the answer was about the old one.
+    private func tested(_ outcome: Test, key tested: String) {
+        guard key == tested else { return }
+        test = outcome
     }
 
     private func shown() {
         hasKey = key != nil
-        masked = key.map { $0.count > 12 ? "\($0.prefix(3))…\($0.suffix(4))" : String(repeating: "•", count: 8) }
+        // The last four only, after the "sk-" that OpenAI's keys start with.
+        masked = key.map { $0.count > 12 ? "\($0.hasPrefix("sk-") ? "sk-" : "")…\($0.suffix(4))" : String(repeating: "•", count: 8) }
     }
 }
 
@@ -169,7 +181,27 @@ enum OpenAITranscription {
         return URLSession(configuration: configuration)
     }()
 
+    /// OpenAI's answer as it came, for Settings' Test, which reads a refusal more closely than dictation does.
+    struct Answer: Sendable, Equatable {
+        var status: Int
+        var body: Data
+    }
+
     static func transcribe(_ audio: Data, mime: String, key: String, model: String, prompt: String?, language: String?) async throws(Failure) -> String {
+        let answer = try await post(audio, mime: mime, key: key, model: model, prompt: prompt, language: language)
+        return try text(of: answer)
+    }
+
+    /// Settings' Test: the Mac's own phrase, sent as dictation sends a recording.
+    static func testSend(_ sample: Data, key: String, model: String) async -> Result<Answer, Failure> {
+        do throws(Failure) {
+            return .success(try await post(sample, mime: "audio/mp4", key: key, model: model, prompt: nil, language: nil))
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    static func post(_ audio: Data, mime: String, key: String, model: String, prompt: String?, language: String?) async throws(Failure) -> Answer {
         let boundary = "SideA-\(UUID().uuidString)"
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
@@ -182,14 +214,18 @@ enum OpenAITranscription {
         let data: Data, response: URLResponse
         do { (data, response) = try await session.data(for: request) } catch { throw .unreachable }
         guard let http = response as? HTTPURLResponse else { throw .unreachable }
-        switch http.statusCode {
+        return Answer(status: http.statusCode, body: data)
+    }
+
+    static func text(of answer: Answer) throws(Failure) -> String {
+        switch answer.status {
         case 200..<300:
-            guard let result = try? JSONDecoder().decode(TranscribeResult.self, from: data) else { throw .provider("OpenAI's answer couldn't be read.") }
+            guard let result = try? JSONDecoder().decode(TranscribeResult.self, from: answer.body) else { throw .provider("OpenAI's answer couldn't be read.") }
             return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
         case 401, 403: throw .refused
         case 413: throw .tooLong
         case 429: throw .provider("OpenAI is busy, or the account is out of credit.")
-        default: throw .provider(said(data).map { "OpenAI: \($0)" } ?? "OpenAI answered \(http.statusCode).")
+        default: throw .provider(said(answer.body).map { "OpenAI: \($0)" } ?? "OpenAI answered \(answer.status).")
         }
     }
 

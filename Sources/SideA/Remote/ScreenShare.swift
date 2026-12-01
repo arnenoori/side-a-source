@@ -31,7 +31,10 @@ final class ScreenShare {
     private(set) var recording = CGPreflightScreenCaptureAccess()
     private(set) var accessibility = AXIsProcessTrusted()
     private(set) var watcher: Watcher?
-    @ObservationIgnored weak var hub: ScreenHub?
+    /// Each hub counts its reports from 1 (`order`), so a new one starts over: what the last one said is over with it.
+    @ObservationIgnored weak var hub: ScreenHub? {
+        didSet { applied = 0; watcher = nil }
+    }
     @ObservationIgnored var deviceName: (String) -> String? = { _ in nil }
 
     func setOn(_ value: Bool) {
@@ -63,17 +66,18 @@ final class ScreenShare {
         hub.map { hub in hub.queue.async { hub.end(reason) } }
     }
 
-    /// `order` is the hub's count: a report older than one already applied came late and is dropped.
+    /// `order` is the hub's count: a report older than one already applied came late and is dropped, and so is one from a
+    /// hub that is no longer this one (Remote turned off and on again).
     @ObservationIgnored private var applied = 0
 
-    func began(device: String, mode: ScreenMode, route: ScreenRoute, order: Int) {
-        guard order > applied else { return }
+    func began(device: String, mode: ScreenMode, route: ScreenRoute, order: Int, from hub: ScreenHub) {
+        guard hub === self.hub, order > applied else { return }
         applied = order
         watcher = Watcher(device: device, name: deviceName(device) ?? "An iPhone", mode: mode, route: route, since: Date())
     }
 
-    func ended(device: String, order: Int) {
-        guard order > applied else { return }
+    func ended(device: String, order: Int, from hub: ScreenHub) {
+        guard hub === self.hub, order > applied else { return }
         applied = order
         if watcher?.device == device { watcher = nil }
     }

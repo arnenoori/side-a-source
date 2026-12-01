@@ -75,6 +75,8 @@ final class RemoteServer: @unchecked Sendable {
     private var perDevice: [String: RemotePolicy.TokenBucket] = [:]
     private var answers: [String: RemotePolicy.TokenBucket] = [:]
     private let idempotency: IdempotencyStore
+    /// The time requests are counted by. A test's can stand still, so a rate limit doesn't refill while a loaded Mac is slow.
+    var clock: @Sendable () -> TimeInterval = { Date().timeIntervalSince1970 }
     /// Asked before each request whether what it would wait on is stuck; the app's own, or a test's.
     var watchdog = StallWatchdog.shared
     private var waitingForFirst: [String: [@Sendable () -> Void]] = [:]
@@ -160,7 +162,11 @@ final class RemoteServer: @unchecked Sendable {
     private func startListener(_ address: String) {
         if inner == nil { startInner() }
         do {
-            listeners[address] = try SocketFront(address: address, port: port, queue: queue) { [weak self] in self?.innerPort }
+            let front = try SocketFront(address: address, port: port, queue: queue) { [weak self] in self?.innerPort }
+            listeners[address] = front
+            // Port 0 takes the kernel's pick (tests do, so no other process can take it first): the Host check and any
+            // other address use the port it gave.
+            if port == 0 { port = front.port }
         } catch {
             return fail(address, Self.failure(error))
         }
@@ -457,7 +463,7 @@ final class RemoteServer: @unchecked Sendable {
     /// idempotency, the route.
     func handle(_ request: HTTPRequest, on connection: HTTPConnection, reply: @escaping @Sendable (HTTPResponse) -> Void) {
         if let match = preview(request) { return servePreview(request, match, reply: reply) }
-        let now = Date().timeIntervalSince1970
+        let now = clock()
         switch RemotePolicy.check(request.headers, hosts: hosts, port: port) {
         case .host?: return reply(Self.error(421, .badHost, "This address isn't one of the Mac's own."))
         case .browser?: return reply(Self.error(403, .forbiddenOrigin, "Browsers can't use Side A Remote."))
@@ -872,7 +878,8 @@ final class WebSocketPeer: @unchecked Sendable {
     private var heard = Date()
     private let opened = Date()
     private var bytesIn = 0
-    private var bytesOut = 0
+    /// Read on the server's queue.
+    private(set) var bytesOut = 0
     private lazy var trafficKey = Traffic.key(method: "WS", path: path)
     private var pinger: DispatchSourceTimer?
     /// Set by the owner on the server's queue.

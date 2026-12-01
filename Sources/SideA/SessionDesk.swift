@@ -145,6 +145,9 @@ final class SessionDesk {
     var rewording: [String: String] = [:]
     /// Messages sent from this window that the conversation hasn't shown yet, by conversation.
     var outgoing: [String: [Outgoing]] = [:]
+    /// Settings changes on their way to running sessions: here, not in a header that is rebuilt per session, so leaving
+    /// a session and coming back can't free its chips while a change still runs.
+    let settings = SettingsChanges()
 
     /// Messages set aside with ⌘S, newest first, once read from their file.
     var stash: [Stashed] = []

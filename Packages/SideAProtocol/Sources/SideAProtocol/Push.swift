@@ -202,8 +202,11 @@ public enum PushEnvelope {
 }
 
 /// The Live Activity's content. ActivityKit pushes skip the Service Extension, so this reaches Apple and the relay
-/// in plaintext: counts, times and opaque ids only. The phone looks up the words by `topRequest`.
+/// in plaintext: counts, times and opaque ids only. The phone looks up the words by `topRequest` and `focus`.
 public struct ActivityContentState: Codable, Hashable, Sendable {
+    /// Each update's `staleDate` is this long after the Mac sends it, so a stale card can say when it was last updated.
+    public static let staleAfter: TimeInterval = 3600
+
     public let working: Int
     public let waiting: Int
     /// A random request id, or nil.
@@ -212,10 +215,19 @@ public struct ActivityContentState: Codable, Hashable, Sendable {
     public let soonestReset: Double?
     /// 0–100.
     public let tightestPercent: Int?
+    /// Capability `activity.focus`: the session that matters most, as `ActivityFocusTag` names it to this phone. Only ever
+    /// a tag: the Mac keeps the session id apart and tags it as it builds each phone's state.
+    public var focus: String?
+    public var focusPhase: ActivityPhase?
+    /// When the focused turn started working, or when it finished: whole seconds since 2001, like `soonestReset`.
+    public var focusSince: Double?
 
-    public init(working: Int, waiting: Int, topRequest: RequestID? = nil, soonestResetAt: Timestamp? = nil, tightestPercent: Int? = nil) {
+    public init(working: Int, waiting: Int, topRequest: RequestID? = nil, soonestResetAt: Timestamp? = nil, tightestPercent: Int? = nil,
+                focus: String? = nil, focusPhase: ActivityPhase? = nil, focusSinceAt: Timestamp? = nil) {
         self.working = working; self.waiting = waiting; self.topRequest = topRequest
         soonestReset = soonestResetAt.map { $0 - Date.timeIntervalBetween1970AndReferenceDate }
         self.tightestPercent = tightestPercent
+        self.focus = focus; self.focusPhase = focusPhase
+        focusSince = focusSinceAt.map { ($0 - Date.timeIntervalBetween1970AndReferenceDate).rounded(.down) }
     }
 }

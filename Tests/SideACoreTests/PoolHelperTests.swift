@@ -51,10 +51,12 @@ struct PoolHelperTests {
                                          calls.args.append(args)
                                          return Data(#"{"accessToken":"t\#(calls.args.count)","accountId":"w","expiresAt":\#((clock.now + 3600) * 1000),"hash":"h"}"#.utf8)
                                      }, clock: { clock.now })
-        #expect(try await decisions.poolToken("a", refused: false).token == "t1")
-        #expect(try await decisions.poolToken("a", refused: false).token == "t1")
-        #expect(try await decisions.poolToken("a", refused: true).token == "t2")
-        #expect(try await decisions.poolToken("x", refused: false) == PoolCredential(token: "t3", accountID: "w"))
+        #expect(try await decisions.poolToken("a", refused: nil).token == "t1")
+        #expect(try await decisions.poolToken("a", refused: nil).token == "t1")
+        #expect(try await decisions.poolToken("a", refused: PoolCredential(token: "t1", accountID: "w")).token == "t2")
+        // A 401 on t1 that comes in after t2 took its place is answered with t2: nothing renews the token just renewed.
+        #expect(try await decisions.poolToken("a", refused: PoolCredential(token: "t1", accountID: "w")).token == "t2")
+        #expect(try await decisions.poolToken("x", refused: nil) == PoolCredential(token: "t3", accountID: "w"))
         #expect(calls.args == [["pool-token", "a"], ["pool-token", "a", "--refused", "h"], ["codex-pool-token", "x"]])
     }
 

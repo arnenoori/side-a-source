@@ -116,7 +116,8 @@ public actor TranscriptFeed {
                 stale = nil
                 reloading = false
                 publish()
-                await subscribe(sessionID, cursor)
+                // Closed while the page came: the screen has gone, and so has its subscription.
+                if !closed { await subscribe(sessionID, cursor) }
                 return (true, nil)
             }
         }
@@ -134,7 +135,7 @@ public actor TranscriptFeed {
         stale = nil
         reloading = false
         publish()
-        await subscribe(sessionID, cursor)
+        if !closed { await subscribe(sessionID, cursor) }
     }
 
     public func loadEarlier() async throws {
@@ -298,6 +299,7 @@ public actor TranscriptFeed {
 
     private func repairNow() async {
         defer { if !Task.isCancelled { repair = nil } }
+        var wait = reloadWait
         for _ in 0..<50 {
             do {
                 while let from = cursor {
@@ -312,11 +314,12 @@ public actor TranscriptFeed {
             } catch let failure as RemoteFailure where failure.status == 410 {
                 return await reset()
             } catch {
-                // Try again on the next delta; what is held stays correct, just behind.
-                buffered = []
-                window.repairing = false
-                publish()
-                return
+                // Asked again, as a reload is: the delta that found the gap held the newest rows, and no other may come to
+                // start a repair. Those that do meanwhile wait for the pages, as before.
+                try? await Task.sleep(for: wait)
+                guard !Task.isCancelled, !closed else { return }
+                wait = min(wait * 2, .seconds(8))
+                continue
             }
             let pending = buffered
             buffered = []
