@@ -19,6 +19,8 @@ final class AppModel {
     let deliveryChoices = DeliveryChoices()
     let handoffs = HandoffDrafts()
     @ObservationIgnored var stopResends = StopResends()
+    /// This Mac's call settings as the phone reads them: with the model, so a Mac paired again starts afresh.
+    @ObservationIgnored private(set) lazy var callSetup = CallSetupStore.make(for: self)
     let isDemo: Bool
     var paired: Bool
     var link: LiveLink?

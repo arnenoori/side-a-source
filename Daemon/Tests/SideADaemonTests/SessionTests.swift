@@ -130,6 +130,19 @@ private func call(_ connection: TestConnection, _ method: String, _ path: String
         #expect(appended)
         #expect(await eventually(10) { ((try? await transcript())?.messages.count ?? 0) == 4 })
 
+        // A draft in the prompt: the reply is refused, never typed after it, and the draft stays as it was.
+        let tmux = try #require(Run.which("tmux"))
+        let pane = { await Run.process(tmux, ["-u", "-S", rig.socket, "capture-pane", "-p", "-e", "-J", "-t", "=\(hosted.name):"], timeout: 5).output }
+        _ = await Run.process(tmux, ["-u", "-S", rig.socket, "send-keys", "-t", "=\(hosted.name):", "-l", "half a thought"], timeout: 5)
+        #expect(await eventually(10) { Hosting.composer(.claude, screen: await pane()) == .text("half a thought") })
+        let late = RemoteReply(text: "third one")
+        let lateBody = try JSONEncoder().encode(late)
+        let lateProof = try phone.confirm(purpose: .action, subject: try ConfirmMessage.subject(action: .reply, target: live.id, body: late), biometric: true)
+        let busy = try await call(connection, "POST", "/v1/sessions/\(live.id)/reply", token: token, body: lateBody, key: "reply-3", confirm: lateProof)
+        #expect(busy.status == 409 && busy.errorCode == "cannot_deliver", "\(busy.status) \(busy.errorCode ?? "")")
+        #expect(Hosting.composer(.claude, screen: await pane()) == .text("half a thought"))
+        #expect(try await transcript().messages.count == 4)
+
         let list = try await call(connection, "GET", "/v1/hosted", token: token).json(HostedList.self)
         #expect(list.hosted.map(\.name) == [hosted.name])
         let end = try phone.confirm(purpose: .action, subject: ConfirmMessage.subject(action: .endHosted, target: hosted.name))

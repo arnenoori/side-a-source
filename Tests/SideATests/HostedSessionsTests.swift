@@ -12,11 +12,12 @@ import Testing
 /// answered in (as a PreModelSwitch hook when started with `hooked`), and cycles its mode with Shift+Tab. Started with
 /// `untrusted` it first asks to trust its folder, "No, exit" selected (with `elsewhere`, for another folder). Ctrl+S
 /// stashes a draft and gives it back after the next message, as 2.1.332, and while one is stashed the row above the
-/// composer's box ends with "draft stashed" (a second Ctrl+S over a draft would replace it); `plain` draws the
-/// placeholder undimmed, as with colours off.
+/// composer's box ends with "draft stashed" (a second Ctrl+S over a draft would replace it); `plain` draws everything
+/// without colour, its placeholder too, as with colours off; `nostash` ignores Ctrl+S, as 2.1.333 does while an overlay
+/// or its history search has the keys.
 let fakeClaude = #"""
 #!/usr/bin/env python3
-import os, signal, sys, time, tty
+import os, re, signal, sys, time, tty
 out = sys.argv[1]
 open(out + ".pid", "w").write(str(os.getpid()))
 open(out + ".args", "w").write(repr(sys.argv[1:]))
@@ -34,7 +35,7 @@ if "untrusted" in sys.argv or "elsewhere" in sys.argv: screen = "trust"
 def note(line):
     with open(out, "a") as f: f.write(line + "\n")
 def draw():
-    w = lambda s: os.write(1, s.encode())
+    w = lambda s: os.write(1, (re.sub(r"\x1b\[[0-9;]*m", "", s) if "plain" in sys.argv else s).encode())
     w("\x1b[2J\x1b[H\x1b[?2004h")
     for line in echoed[-5:]:
         w("❯ " + line + "\r\n")
@@ -143,7 +144,8 @@ while True:
             if stash: (buffer, shown), stash = stash, None
         elif data[:1] == b"\x13":
             data = data[1:]
-            if buffer: stash, buffer, shown = (buffer, shown), "", None
+            if "nostash" in sys.argv: pass
+            elif buffer: stash, buffer, shown = (buffer, shown), "", None
             elif stash: (buffer, shown), stash = stash, None
         elif data[:1] == b"\x15":
             data = data[1:]; buffer, shown = "", None
@@ -326,6 +328,15 @@ func aHostedReplyGetsPastWhatsInThePromptWhereNothingIsLost() async throws {
         #expect(await eventually { Hosting.ready(.claude, screen: await hosted.capture(plain)) })
         try await hosted.reply(plain, text: "with colours off")
         #expect(await eventually(5) { fixture.lines().last == "'with colours off'" }, "\(fixture.lines())")
+
+        // A draft Ctrl+S doesn't take stays as it is, and the reply is refused rather than typed after it.
+        let deaf = try await hosted.start(.init(agent: .claude, cwd: fixture.project.path, mode: .new(model: "nostash")))
+        #expect(await eventually { Hosting.ready(.claude, screen: await hosted.capture(deaf)) })
+        _ = await HostedSessions.process(fixture.tmux, ["-S", fixture.socket, "send-keys", "-t", "=\(deaf):", "-l", "half a thought"], timeout: 5)
+        #expect(await eventually { Hosting.composer(.claude, screen: await hosted.capture(deaf)) == .text("half a thought") })
+        await #expect(throws: HostedError.self) { try await hosted.reply(deaf, text: "wait, just make it a script of its own") }
+        #expect(Hosting.composer(.claude, screen: await hosted.capture(deaf)) == .text("half a thought"))
+        #expect(!fixture.lines().contains { $0.contains("script of its own") }, "\(fixture.lines())")
     } catch { Issue.record(error) }
     await fixture.cleanUp()
 }

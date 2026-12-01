@@ -131,6 +131,24 @@ final class NewSessionStartTests: XCTestCase {
         XCTAssertEqual(NewSessionStart.Login(name: "Work", left: 31).said, "Work", "what is left only once it runs low")
     }
 
+    func testAnAccountThatIsOutOffersTheOtherWithTheMostRoom() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func gauge(_ id: String, used: Double, out: Bool = false) -> AccountGauge {
+            let usage = AccountUsage(windows: [UsageWindow(id: "five_hour", label: "5-hour", percent: used, resetsAt: nil)])
+            let account = RemoteAccount(id: id, name: id.capitalized, provider: .claude, ready: true, usage: usage, readAt: now.timeIntervalSince1970 - 60,
+                                        limited: out, backAt: out ? now.timeIntervalSince1970 + 38 * 60 : nil)
+            return AccountGauge(account, now: now)
+        }
+        let work = gauge("work", used: 100, out: true), home = gauge("home", used: 60), side = gauge("side", used: 20)
+        let gone = gauge("gone", used: 0, out: true)
+        XCTAssertNil(NewSessionStart.Out(home, others: [work, home, side]), "one with room starts as it is")
+        let out = try XCTUnwrap(NewSessionStart.Out(work, others: [work, gone, home, side]))
+        XCTAssertEqual(out.account.id, "work")
+        XCTAssertEqual(out.back, now.addingTimeInterval(38 * 60))
+        XCTAssertEqual(out.spare?.id, "side", "the most room, never one that is out")
+        XCTAssertNil(NewSessionStart.Out(work, others: [work, gone])?.spare, "none with room: only Start Anyway")
+    }
+
     // MARK: The title
 
     func testALongFolderLosesItsMiddleSoTheAgentShows() {

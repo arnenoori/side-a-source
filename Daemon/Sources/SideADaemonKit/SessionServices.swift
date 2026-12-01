@@ -387,6 +387,7 @@ actor SessionEngine {
     private static func typing(_ error: Error) -> HTTPResponse {
         switch error as? HostedTmux.Failure {
         case .waiting?: .apiError(409, .sessionWaiting, "It's waiting for an answer on the screen.")
+        case .busy?: .apiError(409, .cannotDeliver, HostedTmux.Failure.draft, details: ["hint": "composerBusy"])
         case .refused(let message)?: .apiError(422, .invalidReply, message)
         case .unavailable?: .apiError(503, .tmuxMissing, "Hosted sessions need tmux 3.4 or newer on this computer.", retryAfter: 60)
         case .failed(let message)?: .apiError(502, .cannotDeliver, message)
@@ -454,6 +455,7 @@ actor SessionEngine {
             case .refused(let message): return .apiError(422, .badRequest, message)
             case .failed(let message): return .apiError(502, .cannotDeliver, message)
             case .waiting: return .apiError(409, .sessionWaiting, "It's waiting for an answer on the screen.")
+            case .busy: return .apiError(409, .cannotDeliver, HostedTmux.Failure.draft)
             }
         } catch { return .apiError(500, .internalError, "Side A couldn't start that session.") }
     }

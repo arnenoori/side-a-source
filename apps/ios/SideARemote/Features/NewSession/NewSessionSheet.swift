@@ -401,15 +401,9 @@ struct NewSessionSheet: View {
         return NewSessionStart.Login(name: account.name, left: gauge.tightest?.left, out: gauge.out)
     }
 
-    /// The login this starts on, when it has no room: when it has room again, and the other login of this agent with the
-    /// most room now.
-    private var accountOut: (account: RemoteAccount, back: Date?, spare: RemoteAccount?)? {
+    private var accountOut: NewSessionStart.Out? {
         guard let account = startingOn else { return nil }
-        let gauge = gauge(account)
-        guard gauge.out else { return nil }
-        let spare = accounts.filter { $0.id != account.id }.map(self.gauge).filter { !$0.out }
-            .max { ($0.tightest?.left ?? 0) < ($1.tightest?.left ?? 0) }?.account
-        return (account, gauge.back, spare)
+        return NewSessionStart.Out(gauge(account), others: accounts.map(gauge))
     }
 
     private var outTitle: String {

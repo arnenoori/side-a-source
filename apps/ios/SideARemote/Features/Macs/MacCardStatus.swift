@@ -86,7 +86,8 @@ struct MacCardStatus: Equatable {
     var button: ConnectionNotice.Action? { tone == .waiting ? nil : fix }
 }
 
-/// What a fix does, apart from the view that runs it, so a test can hold each to the call the capsule makes.
+/// What a connection fix does, wherever it's offered: the list's capsule, New Session's notice, a computer's card and its
+/// page. Apart from the views, so a test can hold each action to its effect.
 enum MacFixEffect: Equatable {
     case reconnect, pairAgain
     case open(URL)
@@ -97,6 +98,15 @@ enum MacFixEffect: Equatable {
         case .pairAgain: self = .pairAgain
         case .openTailscale: self = .open(tailscaleInstalled ? Tailscale.app : Tailscale.appStore)
         case .updateApp: self = .open(SideARemoteApp.appStore)
+        }
+    }
+
+    /// `pairAgain` puts up the view's own pairing sheet.
+    func run(on model: AppModel, open: (URL) -> Void, pairAgain: () -> Void) {
+        switch self {
+        case .reconnect: if let engine = model.link?.engine { Task { await engine.reconnectNow() } }
+        case .pairAgain: pairAgain()
+        case .open(let url): open(url)
         }
     }
 }

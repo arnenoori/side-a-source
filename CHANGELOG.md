@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.5.67 — 2026-11-30
+
+A reply from your iPhone to a session in Side A's terminals or your own tmux is no longer typed after something already sitting in its prompt, where the session got both as one message: if Side A can't set the draft aside, the reply comes back to your iPhone unsent and the draft stays as it was. The same holds on Linux with `sidead`.
+A reply that went in together with a draft already in the prompt, from an earlier version of Side A or into a Ghostty tab, whose prompt Side A can't see, now shows once in Side A Remote, as the session received it, instead of twice.
+Calls from Side A Remote no longer end the moment they start on an iPhone, before anything reaches your Mac. A call that can't start now says why on its screen, with what to do about it, and Side A's Remote log on the Mac records where it stopped.
+Calls can now be set up from your iPhone: a session's Call button shows whenever your Mac can make calls, and when calls aren't set up yet it asks for your OpenAI key, lets you swipe through all 37 voices and hear each one, and then starts the call. A scrubber under the pages holds every voice at once, grouped by language: drag along it and a bubble names the voice under your finger, and the page changes when you let go. Voices only a live call speaks are previewed with a few seconds of a live session, made once each when you land on one, so the first listen to one costs a fraction of a cent; Side A makes at most 12 of those an hour and 36 a day, waits an hour before trying a failed one again unless you tap Retry, and makes none during a call. Settings on the iPhone has a Calls section to turn calls on or off, change the voice, and replace or remove the key.
+An OpenAI key sent from your iPhone is checked with OpenAI first, asks for Face ID on the phone, and then shows in Settings > iPhone > Dictation, where Dictation uses it too. If OpenAI turns it down, the phone says whether the key is wrong, the account has no credit, or the key can't use audio. Turning calls on or removing the key from the iPhone also asks for Face ID, and a computer linked to Side A Remote can't turn calls on.
+
 ## 0.5.66 — 2026-11-30
 
 Side A no longer quits when a call's connection to OpenAI closes while Side A is checking it is still there.

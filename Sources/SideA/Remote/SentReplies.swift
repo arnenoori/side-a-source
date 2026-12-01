@@ -61,7 +61,7 @@ final class SentReplies: @unchecked Sendable {
                 let text = message.shownText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 guard !text.isEmpty, let entry = list.first(where: { entry in
                     !used.contains(entry.id) && (message.at ?? .infinity) >= entry.at - Self.skew
-                        && (entry.text == text || (message.textTruncated && entry.text.hasPrefix(text)))
+                        && (entry.text == text || (message.textTruncated && entry.text.hasPrefix(text)) || Self.ends(text, with: entry.text))
                 }) else { return message }
                 used.insert(entry.id)
                 taken[message.uuid] = entry.id
@@ -71,6 +71,13 @@ final class SentReplies: @unchecked Sendable {
             claimed[conversation] = taken
             return out
         }
+    }
+
+    /// A reply typed after a draft left in a prompt Side A couldn't see went in as one prompt that ends with it. Only a
+    /// reply long enough to tell apart: "yes" ends a great many prompts.
+    static func ends(_ prompt: String, with reply: String) -> Bool {
+        let prompt = prompt.filter { !$0.isWhitespace }, reply = reply.filter { !$0.isWhitespace }
+        return reply.count >= 24 && prompt.count > reply.count && prompt.hasSuffix(reply)
     }
 
     func annotate(_ page: TranscriptPage, conversation: String) -> TranscriptPage {

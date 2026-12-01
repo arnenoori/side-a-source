@@ -677,11 +677,17 @@ differ. Every cell is a `ReplyResult.delivery` or an error.
   type it twice: a draft nothing can set aside, the tab not showing the session, its pane or tab not found, text
   typed in but not sent. Its message says what went wrong. A session that is asking something or isn't ready yet gets
   no hint: a retry is the answer there.
-- **Drafts.** Typing into a Claude session, in Side A's panes and in the user's own tmux, a draft in the prompt is
-  set aside with Claude Code's stash (Ctrl+S) and comes back once the reply is in; a placeholder drawn without
-  colours is no draft, and the same reply left typed but unsent only gets its Enter. Claude's stash holds one draft:
-  while the row above the composer's box ends with "draft stashed" (2.1.332), a draft is never stashed over it, and
-  the reply is refused (hosted: hint `composerBusy`). Codex has no stash, so a Codex draft refuses the reply.
+- **Drafts.** Where the Mac reads the prompt (Side A's panes, the user's own tmux, `sidead`), a reply is never typed
+  after text already in it: pasted there, it would go to the agent as one prompt with that text. Typing into a Claude
+  session, in Side A's panes and in the user's own tmux, a draft in the prompt is set aside with Claude Code's stash
+  (Ctrl+S) and comes back once the reply is in, and the same reply left typed but unsent only gets its Enter. Text
+  Ctrl+S leaves where it was is a draft the stash couldn't take (Claude Code ignores the key while an overlay or its
+  history search has the keys, 2.1.333), unless the screen has no colour at all and the text is Claude's `Try "…"`
+  placeholder. Claude's stash holds one draft: while the row above the composer's box ends with "draft stashed"
+  (2.1.332), a draft is never stashed over it. Codex has no stash. Each of these refuses the reply, with the draft left
+  as it was (hosted, and on `sidead`: hint `composerBusy`), and the phone gets the reply back unsent. `sidead` doesn't
+  stash: any draft refuses. A Ghostty tab's prompt can't be read, so a reply typed there goes in after whatever it
+  holds; the row it becomes is still named for it (`replyID`, below).
 - A Stop hook that stopped waiting between the phone's look and the reply: the reply goes as to a finished session
   nothing waits on.
 
@@ -918,10 +924,14 @@ public struct TranscriptPage: Codable, Hashable, Sendable {
   reader opens the steps. Without the capability a phone pages back by `before` until it holds `n` prompts (three pages at
   most). Over 80 long Claude transcripts that came to one round trip of 20 KiB gzipped (median; 30 KiB at most) where paging
   back took up to four, 33 KiB (median) and 86 KiB at most.
-- **One message, one row (`replies.echo`).** The Mac keeps what phones sent (reply key, words, time; 100 a session, 24 hours, in
-  memory) and names, once and for good, the user row each became with `replyID` (the key without a retry's `:r<n>`), however the
-  words reached the agent: typed, a Stop hook's feedback, the inbox. A phone settles its own bubble by that id in any stage, an
-  offline one and one a refetch crossed included, and never lets a row named for another reply settle it by words. Rows with no
+- **One message, one row (`replies.echo`).** The Mac keeps what phones sent (reply key, words, time; 100 a session, 24
+  hours, in memory) and names, once and for good, the user row each became with `replyID` (the key without a retry's
+  `:r<n>`), however the words reached the agent: typed, a Stop hook's feedback, the inbox. A row whose prompt ends with
+  a reply of at least 24 characters (whitespace aside) is that reply's too: it was typed after a draft left in the
+  prompt (into a Ghostty tab, whose prompt the Mac can't see, or by an older Mac), and the agent got both as one prompt.
+  The phone then shows that row, as the agent got it, in its bubble's place; without `replyID` it settles a bubble on
+  such a row by words and time the same way. A phone settles its own bubble by that id in any stage, an offline one and
+  one a refetch crossed included, and never lets a row named for another reply settle it by words. Rows with no
   `replyID` (an older Mac, a restart) are settled by words and time as before.
 - **Open once, then resume.** A phone fetches the newest page once per session, pages earlier ones on scroll, and keeps what it
   has with the `generation` and the two cursors (`before` of its first row, `after` of its last). Reopening, a reset or a
@@ -1028,7 +1038,7 @@ public struct Capability: OpenEnum { public let rawValue: String }
 //      "terminal", "continueOnPhone", "push", "liveActivity", "search", "options",
 //      "history", "restart", "restart.agent", "restart.agent.images", "ports", "quit", "mac", "cleanup", "autopilot", "worth", "incidents",
 //      "autopilot.toggle", "autopilot.answers", "accounts.use", "rotation", "update.check", "lan", "setup", "reply.terminal",
-//      "reply.inbox", "screen", "screen.on", "transcribe", "moves", "call", "call.handsFree", "transcript.context"
+//      "reply.inbox", "screen", "screen.on", "transcribe", "moves", "call", "call.handsFree", "call.report", "call.setup", "transcript.context"
 // Another computer running Side A pairs like a phone and names itself with "computer".
 // Phone: the same names for what it can render or use.
 // With "reply.terminal", a Codex session that isn't hosted and lacks .replyTerminal was started
@@ -1232,6 +1242,10 @@ field may hold a newline, and request and session ids may not hold `:`.
 | `rotation` | `POST /v1/accounts/{id}/priority`, `POST /v1/accounts/{id}/auto`, `POST /v1/rotation/swap-at`, `POST /v1/rotation/follow-fable`, always, and only by the confirm key | `<accountID>:priority:<level>`, `<accountID>:auto:true` or `:auto:false`, `swapAt:<percent>`, `followFable:true` or `:false`, each from what the Mac decoded |
 | `call` | `POST /v1/sessions/{id}/call`, always, by the unlock key (a call spends the Mac's OpenAI credit) | `<sessionID>:<base64url SHA-256 of the offer SDP's UTF-8>` |
 | `call` (hands-free) | `POST /v1/sessions/{id}/call` with `handsFree: true`, only by the confirm key (the grant lifts Face ID from the call's instructions) | `<sessionID>:<base64url SHA-256 of the offer SDP's UTF-8>:handsFree` |
+| `callSetup` | `POST /v1/call/settings`, always: by the unlock key, and only by the confirm key when it has `on: true` (calls spend the user's OpenAI credit) | `settings:<base64url SHA-256 of the CallSettingsChange as sorted-key JSON>` (`ConfirmMessage.subject(callSettings:)`; the Mac hashes what it decoded) |
+| `callSetup` (key) | `POST /v1/call/key`, always, and only by the confirm key (the key spends the user's OpenAI credit) | `key:<base64url SHA-256 of the key's UTF-8>` (`ConfirmMessage.subject(callKey:)`), so the signature names the key without holding it |
+| `callSetup` (key removed) | `DELETE /v1/call/key`, always, and only by the confirm key | `key:remove` (`ConfirmMessage.removingCallKey`) |
+| `callSetup` (sample) | `GET /v1/call/voices/{voice}/sample` when the Mac would make a live sample, by the unlock key (a sample already made needs none) | `sample:<voice>`, or `sample:<voice>:retry` with `?retry=1` (`ConfirmMessage.subject(sample:retry:)`) |
 | `keys` | a `.keys` reply, always, and only by the confirm key | `<sessionID>:<base64url SHA-256 of the keys' raw values joined by "\n">` |
 | `settings` (start) | `POST /v1/hosted`, always | `start:<base64url SHA-256 of the StartHosted as sorted-key JSON>` |
 | `action` | see below | `<action>:<target>:<base64url SHA-256 of the body as sorted-key JSON, or empty>` |
@@ -1297,15 +1311,15 @@ routes and the hosting endpoints return it too.
 |---|---|
 | 400 | `bad_request`, `bad_json`, `missing_idempotency_key` |
 | 401 | `unauthorized` (missing, unknown or revoked token), `bad_code` (pairing), `confirm_required` and `confirm_invalid` (`details.level`: `unlock`, `biometric`; `details.hint`: `pairAgain` when the device has no confirm keys; `details.reason`: `invalid`, `replayed` or `malformed`. Replay is keyed on the signed message and the signature's `r`, so a fresh signature in the same second is accepted and a copy, even a malleated one, is not) |
-| 403 | `declined` (pairing cancelled on the Mac), `sas_mismatch` (Codes Don't Match), `forbidden_origin`, `call_not_owner` |
-| 404 | `not_found`, `session_not_found`, `request_not_found`, `image_not_found`, `port_not_found`, `no_pairing` (no pairing sheet open), `call_not_found` |
+| 403 | `declined` (pairing cancelled on the Mac), `sas_mismatch` (Codes Don't Match), `forbidden_origin`, `call_not_owner`, `forbidden` (a linked computer asked to set or remove the call key, or to turn calls on: only a phone may) |
+| 404 | `not_found`, `session_not_found`, `request_not_found`, `image_not_found`, `port_not_found`, `no_pairing` (no pairing sheet open), `call_not_found`, `call_no_sample` (no sample of that voice: the voice is unknown, or OpenAI won't speak it), `call_not_made` (a live sample not made yet, asked without the signature that makes one: not a 401, which would drop the client's cached reads) |
 | 408 | `confirm_timeout` (nobody clicked Pair within 60 s) |
-| 409 | `already_resolved` (`details.by`, `details.answer`), `session_waiting`, `cannot_deliver` (`details.hint`), `not_hosted`, `in_progress`, `turn_changed`, `code_busy`, `outcome_unknown` (see Idempotency), `worktree_kept`, `nothing_to_move`, `account_not_ready` (the account is signed out or its login expired), `request_pending` (keys refused while a destructive request is open on the session), `gate_changed` (the gate rose between showing and answering; refetch and review), `call_busy`, `call_proposal_gone` |
+| 409 | `already_resolved` (`details.by`, `details.answer`), `session_waiting`, `cannot_deliver` (`details.hint`), `not_hosted`, `in_progress`, `turn_changed`, `code_busy`, `outcome_unknown` (see Idempotency), `worktree_kept`, `nothing_to_move`, `account_not_ready` (the account is signed out or its login expired), `request_pending` (keys refused while a destructive request is open on the session), `gate_changed` (the gate rose between showing and answering; refetch and review), `call_busy`, `call_proposal_gone`, `call_no_key` (calls turned on, or a sample asked for, with no OpenAI key on the Mac) |
 | 410 | `cursor_expired` (`messages/{seq}` with a stale generation), `code_expired` |
 | 413 | `too_large`, `transcribe_too_long` |
 | 415 | `unsupported_media` |
 | 421 | `bad_host` |
-| 422 | `invalid_answer` (`details.reason`: `not_allowed`, `needs_confirm`, `unknown_suggestion`, `unknown_option`, `incomplete`, `too_long`), `idempotency_mismatch`, `invalid_reply` |
+| 422 | `invalid_answer` (`details.reason`: `not_allowed`, `needs_confirm`, `unknown_suggestion`, `unknown_option`, `incomplete`, `too_long`), `idempotency_mismatch`, `invalid_reply`, `call_key_invalid` (OpenAI refused the key the phone sent; it wasn't saved. `details.reason`: `wrong` (not a key OpenAI knows), `credit` (the account has no credit), `permission` (the key can't use the audio models); a phone reads a missing reason as `wrong`) |
 | 426 | `upgrade_client`, `upgrade_mac` |
 | 429 | `rate_limited` (`Retry-After` header), `transcribe_limited` (dictation's per-phone spend limit, `Retry-After`), `call_limited` (the hour's call minutes, `Retry-After`) |
 | 502 | `transcribe_key_refused` (the provider refused the Mac's key), `transcribe_failed` (the provider's own error, in `message`), `call_key_refused`, `call_failed` |
@@ -2237,8 +2251,10 @@ Types are in `SideAProtocol/Call.swift`.
 | `DELETE /v1/sessions/{id}/call/{callID}` | | 204; the call ends (`hungUp`) |
 | `POST /v1/sessions/{id}/call/{callID}/proposals/{proposalID}` | `CallProposalAck` `{outcome: sent\|discarded\|failed\|withdrawn, item?: {key, delivery?}, reason?}` | 200 `CallUpdate`; 409 `call_proposal_gone` (not the proposal waiting, an answer it doesn't take, or an outcome this Mac doesn't know; look again) |
 | `DELETE /v1/sessions/{id}/call/{callID}/hands-free` | | 200 `CallUpdate` without `handsFree`; the call's hands-free grant ends (capability `call.handsFree`). Again, or with none, the same |
+| `POST /v1/sessions/{id}/call/failed` | `CallStartFailure` `{stage, code?}`: where a call this phone couldn't start stopped (`microphone`, `page`, `offer`, `sign`, `host`, `connect`) and a short code (`NotReadableError`, `call_off`, `URLError -1001`), never words; `Idempotency-Key` | 204; one line in the Mac's Remote log (capability `call.report`). Only the pairing: it changes nothing |
 
-Every route but the start answers 403 `call_not_owner` to a device other than the one that started the call.
+Every route but the start and the report answers 403 `call_not_owner` to a device other than the one that started the
+call.
 
 - **Start.** The signature's subject is `<sessionID>:<base64url SHA-256 of the offer's UTF-8>`
   (`ConfirmMessage.subject(callSession:offer:)`), so a signature for one offer starts nothing else. The Mac attaches to
@@ -2301,6 +2317,52 @@ Every route but the start answers 403 `call_not_owner` to a device other than th
   `failed`. When the reply went through but its acknowledgement didn't arrive, the Mac finds the reply in its own
   record of replies and calls the proposal `sent`; nothing is ever sent twice. The same acknowledgement again gets the
   same answer; a different one gets `call_proposal_gone`.
+
+### Setting calls up from the phone
+
+Capability `call.setup` (Mac): the phone can read and change Calls, pick the voice and send the OpenAI key, so a Mac
+that isn't set up for calls is set up from the phone. The phone shows the session's Call button on a Mac with `call` or
+`call.setup`; with `call.setup` alone, the button opens setup instead of a call. A Mac without either has no button.
+`call` comes and goes with Calls and the key, and only `hello` says so: after turning Calls on or off the phone reads
+`hello` again (`SyncEngine.refreshHello()`). Types are in `SideAProtocol/CallSetup.swift`.
+
+| Route | Body | Answer |
+| --- | --- | --- |
+| `GET /v1/call/settings` | | 200 `CallSettings` `{on, hasKey, voice, voices, pricePerMinute?}` |
+| `POST /v1/call/settings` | `CallSettingsChange` `{on?, voice?}`, signed `callSetup` by the unlock key, by the confirm key with `on: true`; `Idempotency-Key` | 200 `CallSettings`; 400 `bad_request` (a voice the Mac doesn't know), 403 `forbidden` (`on: true` from a linked computer, whose confirm key is software, not Face ID), 409 `call_no_key` (`on: true` with no key) |
+| `POST /v1/call/key` | `CallKey` `{key}`, at most 512 bytes, signed `callSetup` by the confirm key; `Idempotency-Key` | 200 `CallSettings` (`hasKey: true`); 400 `bad_request` (spaces, control or format characters in it, or empty), 401 `unauthorized` (the phone was unpaired while the Mac checked), 403 `forbidden` (a linked computer), 422 `call_key_invalid`, 502 `call_failed`, 504 `call_unreachable` (OpenAI out of reach, or the check ran too long: the key wasn't saved) |
+| `DELETE /v1/call/key` | signed `callSetup` by the confirm key over `key:remove`; `Idempotency-Key` | 200 `CallSettings` (`hasKey: false`: Dictation and calls have no key until one is added); 403 `forbidden` (a linked computer) |
+| `GET /v1/call/voices/{voice}/sample` | `?retry=1` to make again a live sample that failed within the hour; signed `callSetup` by the unlock key to make a live one (below) | 200 `audio/mpeg` (the speech endpoint's voices) or `audio/mp4` (AAC, the rest), `Cache-Control: private, max-age=86400`; 401 `confirm_invalid` (signed, but not over this voice and ask), 404 `call_no_sample` / `call_not_made` (a live one not made yet, asked unsigned), 409 `call_no_key`, 429 `call_limited` (the hour's or day's live samples are made, or this voice's failed within the hour), 502 `call_key_refused` / `call_failed`, 503 `call_busy` (a call is on, `Retry-After`), 504 `call_unreachable` |
+
+- **Settings.** `CallSettings.hasKey` says whether the Mac holds a key, never which. `voices` is every built-in voice in
+  the order the phone shows them; `CallVoice` `{name, accent?, sample?}` has `accent` where OpenAI names one and
+  `sample: true` where the Mac can make one (every voice, from 0.5.67). `voice` is the one calls use; a change takes effect on the next call.
+- **Key.** The phone sends the key once, over the paired connection's pinned TLS, signed by the confirm key after a Face
+  ID that says which Mac it goes to. The Mac refuses a key that isn't exactly what was signed (no trimming), checks it
+  with OpenAI first (the same check as Dictation's Test: transcribing a short sample), and saves it only if OpenAI took
+  it, in the same keychain item Dictation uses, so Dictation and calls share it. The check has its own 25 s timeout and
+  the Mac saves nothing once `CallSetupRoute.keyWaits` less 5 s has passed, so a phone that gave up waiting (45 s) never
+  finds a key saved behind it; it reads the settings again instead. Nor does it save for a phone unpaired while it
+  checked, or for a linked computer, which can neither set nor remove the key. It is never in an answer, a log line or
+  the idempotency record, which keeps only the body's SHA-256 and the answer. remote.log notes that a key from that
+  device was saved or not, and why, and when one was removed.
+- **Samples.** The Mac makes a voice's sample with the key the first time one is asked for: OpenAI's speech endpoint
+  (`POST /v1/audio/speech`, `gpt-4o-mini-tts`, mp3, one sentence naming the voice) for the voices that endpoint has,
+  and for the rest a few seconds of a live session in that voice reading the same sentence, encoded as AAC in MP4
+  (docs/remote/call.md). A speech sample is made on the token alone (ten voices, a fraction of a cent each, kept once
+  made). A live one spends seconds of Live minutes, so the Mac makes it only for a request signed by the unlock key over
+  `sample:<voice>`; unsigned, one already made is served and one that isn't is 404 `call_not_made`. Live samples are
+  made one at a time, at most 12 an hour and 36 a day, counted in `remote/call-samples/live-samples.json` so a relaunch
+  doesn't reset them; a voice whose live sample failed isn't tried again for an hour except by a request signed over
+  `sample:<voice>:retry` with `?retry=1` (the phone's Retry). Past either, 429 `call_limited`. Nothing is made while a
+  call is on (503 `call_busy`, `Retry-After`); one already made is still served. `CallSampleAudio` tells the two apart
+  by the MP4's `ftyp`.
+  It keeps it on disk under its voice, model and sentence, and in memory, so one the disk won't keep is still made once;
+  a second ask while the first is being made waits for it. A voice name is `[a-z0-9_-]`, at most 64 characters; any
+  other is 404. A voice OpenAI won't speak there (its 400 names the voice) answers 404 and isn't asked for again until
+  Side A restarts; any other 400 or 404 from OpenAI is its error (502 `call_failed`) and can be asked again. The phone
+  fetches the page's sample as it lands, signed, and its neighbours' ahead, unsigned, so the look-ahead brings only
+  samples already made; none while a call is on. It keeps them in its caches.
 
 ## Push payloads
 
@@ -2690,6 +2752,21 @@ public enum Fixtures {
   after a server restart `ready` carries the new epoch, and after 120 s `applied` is nil.
 - **Bridge**: `sessions.py show --after` output fixtures under `tests/fixtures/remote/` decode
   into `TranscriptPage` through the builder (Python tests check the bridge side of the same files).
+- **Call setup** (`CallSetupTests`): a key is taken only under the confirm key over that key (the unlock key, another
+  key's, another purpose's or a settings signature refused, an old device without keys told to pair again, a replay
+  refused); a key OpenAI refuses is never saved, and says whether it was wrong, out of credit or not allowed; a key checked
+  after the phone gave up, or sent by a phone unpaired meanwhile, is not saved; a linked computer can't set or remove
+  it; only the confirm key removes it; a key sent through the real server is in no file of the on-disk idempotency
+  store and no log line; settings round-trip, and turning on needs a key and the confirm key; a sample is made once and
+  kept, in memory too; the Mac's own Settings show a key sent from the phone. `LiveVoiceSampleTests`: a live voice's
+  sample over a fake primary WebSocket (the start message's model, voice, format and `store: false`, the word-for-word
+  instruction, silence streamed, the session closed, the key only in the handshake), a refusal naming the voice, a
+  voice that never begins (ended about 6 s after it was asked, not at the cap), a session hung up by its id whenever
+  it ends without `session.closed` (the socket dropped, a late start, the Mac going to sleep), the cap kept by time
+  even when the loop's turns run slow, 12 s of audio at most, AAC encoding, one session at a time, 12 an hour and 36 a
+  day across a relaunch, a failed voice resting for an hour unless retried, and nothing made while a call is on.
+  `CallSetupTests` also: a live sample is made only under the unlock key over its own voice and ask, and served
+  without one once made; a linked computer can't turn calls on.
 
 ### Client (`SideARemoteKitTests`)
 

@@ -80,6 +80,7 @@ final class MacTools {
             // For the Mac panel's screenshots: a Mac that can share its screen, and a phone that has to pair again to approve.
             if ProcessInfo.processInfo.arguments.contains("--demo-screen") { capabilities.insert(.screen) }
             if ProcessInfo.processInfo.arguments.contains("--mac-needs-keys") { capabilities.insert(.confirmSigned); keyless = true }
+            if !DemoCallSetup.setUp { capabilities.subtract([.call, .callHandsFree]) }
             #endif
             options = demo.options; projects = demo.projects; autopilot = demo.autopilot; outlook = demo.outlook
         case .live(let live):
@@ -108,7 +109,7 @@ final class MacTools {
                                               .quit, .mac, .cleanup, .autopilot, .incidents, .interrupt, .interruptNextStep, .replyNote,
                                               .replyTerminal, .replyInbox, .hostedTrust, .hostedShow, .accountsUse,
                                               .autopilotToggle, .autopilotAnswers, .autopilotContinues, .rotation, .repliesQueue, .files, .fileRead,
-                                              .snooze, .pullRequests, .failures, .repliesPromote, .restartAgent, .moves, .movesWhen, .standby, .call]
+                                              .snooze, .pullRequests, .failures, .repliesPromote, .restartAgent, .moves, .movesWhen, .standby, .call, .callSetup]
 
     func can(_ capability: Capability) -> Bool { capabilities.contains(capability) }
 
@@ -158,6 +159,11 @@ final class MacTools {
     }
 
     private var listed: Set<String> = []
+
+    /// What the Mac offers, read again on purpose (calls set up from the phone), taken before the engine's next state.
+    func take(_ offered: Set<Capability>) {
+        if capabilities != offered { capabilities = offered }
+    }
 
     func apply(_ state: RemoteState) {
         let capabilities = state.hello?.capabilities ?? []

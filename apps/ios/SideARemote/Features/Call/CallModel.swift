@@ -133,10 +133,12 @@ final class CallModel: Identifiable {
                 return answer.sdp
             }
         } catch is CancellationError {
+            // Expected while hanging up; otherwise nothing else will ever end it, and it would sit on Connecting.
+            if !state.isOver, !state.isEnding { hungUp(.trouble(CallTrouble(.audioFailed, at: .offer, code: "cancelled"))) }
         } catch let reason as CallEnd {
             hungUp(reason)
         } catch {
-            hungUp(.failed("The call couldn't connect."))
+            hungUp(.trouble(CallTrouble(.audioFailed, at: .offer, code: CallTrouble.code(error))))
         }
     }
 
@@ -451,6 +453,7 @@ final class CallModel: Identifiable {
         askingHandsFree = false
         levels = .silent
         if connectedAt != nil { endedAt = now() }
+        noteEnd()
         onEnd?(self)
         onEnd = nil
     }

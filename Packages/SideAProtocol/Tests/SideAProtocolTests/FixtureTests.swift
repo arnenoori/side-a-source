@@ -59,6 +59,8 @@ private let wireTypes: [String: @Sendable (Data) throws -> Data] = {
         "MoveList": entry(MoveList.self),
         "StandbyOffer": entry(StandbyOffer.self), "StandbyList": entry(StandbyList.self),
         "CallStart": entry(CallStart.self), "CallStarted": entry(CallStarted.self), "CallUpdate": entry(CallUpdate.self),
+        "CallStartFailure": entry(CallStartFailure.self),
+        "CallSettings": entry(CallSettings.self), "CallSettingsChange": entry(CallSettingsChange.self), "CallKey": entry(CallKey.self),
     ]
 }()
 

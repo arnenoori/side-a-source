@@ -311,8 +311,8 @@ extension TranscriptStore {
         var echoes: [String: String] = [:]
         for turn in turns.sorted(by: { $0.at < $1.at }) where ReplyBubble.showable.contains(turn.state) {
             guard let index = users.firstIndex(where: { user in
-                user.shownText?.trimmingCharacters(in: .whitespacesAndNewlines) == turn.text
-                    && (user.at ?? .infinity) >= turn.at.timeIntervalSince1970 - Self.aboutThen
+                let logged = user.shownText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                return (logged == turn.text || Self.ends(logged, with: turn.text)) && (user.at ?? .infinity) >= turn.at.timeIntervalSince1970 - Self.aboutThen
             }) else { continue }
             let user = users.remove(at: index)
             settledBy[session, default: []].insert(user.uuid)
@@ -350,6 +350,13 @@ extension TranscriptStore {
             firstPrompts[name] = nil
             carried[name] = nil
         }
+    }
+
+    /// An older Mac typed a reply after a draft left in the session's prompt, and the agent got both as one prompt that
+    /// ends with the reply: that prompt is the reply's row. Only a reply long enough to tell apart; "yes" ends many.
+    static func ends(_ prompt: String, with text: String) -> Bool {
+        let prompt = prompt.filter { !$0.isWhitespace }, text = text.filter { !$0.isWhitespace }
+        return text.count >= 24 && prompt.count > text.count && prompt.hasSuffix(text)
     }
 
     static func holds(_ prompt: String, _ text: String) -> Bool {

@@ -15,6 +15,8 @@ import UIKit
 struct CallOrb: View {
     let look: CallOrbLook
     let levels: CallLevels
+    /// The accent's hue turned by this share of the colour wheel: in the voice picker each voice has a light of its own.
+    var hueTurn = 0.0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     /// `Color.accentColor` mixed into a gradient resolves to the asset's blue, not the tint the user picked.
@@ -28,9 +30,15 @@ struct CallOrb: View {
 
     private var paused: Bool { reduceMotion || scenePhase != .active || (look.still && settled) }
 
+    static let briskRate: Double = 60
+    static let calmRate: Double = 30
+
+    /// Brisk while a voice or colour moves it (`CallOrbLook.brisk`); calm otherwise, and in Low Power Mode.
+    static func framesPerSecond(_ look: CallOrbLook, lowPower: Bool) -> Double { look.brisk && !lowPower ? briskRate : calmRate }
+
     var body: some View {
-        let palettes = CallOrbPalettes.of(accent)
-        let rate: Double = look.brisk && !ProcessInfo.processInfo.isLowPowerModeEnabled ? 60 : 30
+        let palettes = CallOrbPalettes.of(accent, turn: hueTurn)
+        let rate = Self.framesPerSecond(look, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
         TimelineView(.animation(minimumInterval: 1 / rate, paused: paused)) { context in
             CallOrbDrawing(frame: frame(at: context.date), palettes: palettes)
         }
@@ -89,14 +97,21 @@ struct CallOrbPalettes: Equatable {
         grey = CallOrbPalette(UIColor(red: 0.5, green: 0.52, blue: 0.6, alpha: 1))
     }
 
-    private static var made: [Accent: CallOrbPalettes] = [:]
+    private static var made: [String: CallOrbPalettes] = [:]
 
-    /// Worked out once for each accent, rather than each time a level arrives.
-    static func of(_ accent: Accent) -> CallOrbPalettes {
-        if let palettes = made[accent] { return palettes }
-        let palettes = CallOrbPalettes(accent: accent.uiColor)
-        made[accent] = palettes
+    /// Worked out once for each accent and turn, rather than each time a level arrives.
+    static func of(_ accent: Accent, turn: Double = 0) -> CallOrbPalettes {
+        let key = "\(accent.rawValue) \(Int((turn * 1000).rounded()))"
+        if let palettes = made[key] { return palettes }
+        let palettes = CallOrbPalettes(accent: turn == 0 ? accent.uiColor : turned(accent.uiColor, by: turn))
+        made[key] = palettes
         return palettes
+    }
+
+    private static func turned(_ color: UIColor, by turn: Double) -> UIColor {
+        var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
+        color.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark)).getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
+        return UIColor(hue: (hue + turn + 1).truncatingRemainder(dividingBy: 1), saturation: saturation, brightness: brightness, alpha: alpha)
     }
 
     func blend(_ form: CallOrbForm) -> CallOrbPalette {

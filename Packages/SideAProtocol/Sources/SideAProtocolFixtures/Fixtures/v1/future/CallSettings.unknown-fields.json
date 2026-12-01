@@ -1,0 +1,13 @@
+{
+  "hasKey": true,
+  "language": "auto",
+  "on": true,
+  "voice": "willow",
+  "voices": [
+    {
+      "gender": "feminine",
+      "name": "willow",
+      "preview": "https://example.com/willow.mp3"
+    }
+  ]
+}

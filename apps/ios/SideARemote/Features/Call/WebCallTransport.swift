@@ -5,7 +5,13 @@ import UIKit
 import WebKit
 
 /// The call's audio in a hidden web view running `call.html` from the app's bundle: iOS has no WebRTC of its own, and
-/// WebKit's needs no third-party package. Swift owns the audio session; the page owns the peer connection.
+/// WebKit's needs no third-party package. The page owns the peer connection, and WebKit owns the audio.
+///
+/// On a device WebKit records and plays in a process of its own, with an audio session of its own (`AudioSessionIOS`
+/// takes that process's `AVAudioSession.sharedInstance()` to play-and-record and activates it, not mixable, as the page
+/// takes the microphone). So this app never activates its own session for a call: two sessions that won't mix interrupt
+/// each other, and an interruption of the app's is WebKit starting, not the call ending. A simulator records from a mock
+/// microphone and fakes play-and-record, so it shows none of this.
 final class WebCallTransport: NSObject, CallTransport {
     nonisolated deinit {}
 
@@ -17,8 +23,13 @@ final class WebCallTransport: NSObject, CallTransport {
     private var muted = false
     private var speaker = true
     private var started = false
+    private var connected = false
     private var over = false
-    private var interruption: NSObjectProtocol?
+    /// Where the start is, for a page process that goes away under it.
+    private var stage = CallStartStage.page
+    private var startedAt = ContinuousClock.now
+    private var answeredAt: ContinuousClock.Instant?
+    private var watchdog: Task<Void, Never>?
     /// What the page said about itself, for the debug loopback.
     private(set) var probe: [String: Any] = [:]
     private(set) var microphone: [String: Any] = [:]
@@ -26,7 +37,18 @@ final class WebCallTransport: NSObject, CallTransport {
 
     static let page = Bundle.main.url(forResource: "call", withExtension: "html")
 
-    override init() {
+    /// How long each step may take before the call says it timed out. Loading the bundled page and starting the microphone
+    /// take well under a second; ICE after the answer a few. Tests make them short.
+    struct Limits: Sendable {
+        var page: Double = 10
+        var offer: Double = 20
+        var connect: Double = 20
+    }
+
+    private let limits: Limits
+
+    init(limits: Limits = Limits()) {
+        self.limits = limits
         (events, heard) = AsyncStream.makeStream(of: CallTransportEvent.self)
         super.init()
     }
@@ -34,14 +56,26 @@ final class WebCallTransport: NSObject, CallTransport {
     func start(exchange: @escaping @MainActor (_ offer: String) async throws -> String) async throws {
         guard !started, !over else { return }
         started = true
+        startedAt = .now
         heard.yield(.connecting)
-        try takeAudio()
-        let view = try await load()
-        let offer = try await view.callAsyncJavaScript("return await sideA.offer()", contentWorld: .page) as? String ?? ""
-        guard !offer.isEmpty, !over else { throw CancellationError() }
+        prepareAudio()
+        stage = .page
+        let view = try await within(limits.page, .page) { try await self.load() }
+        RemoteLog.log(.app, "call page ready in \(Self.since(startedAt)): \(Self.describe(probe))")
+        stage = .offer
+        let began = ContinuousClock.now
+        let offer = try await within(limits.offer, .microphone) { try await self.offer(view) }
+        guard !over else { throw CancellationError() }
+        RemoteLog.log(.app, "call offer ready in \(Self.since(began)), \(offer.utf8.count) bytes")
+        stage = .host
         let answer = try await exchange(offer)
         guard !over else { throw CancellationError() }
-        _ = try await view.callAsyncJavaScript("await sideA.answer(sdp)", arguments: ["sdp": answer], contentWorld: .page)
+        stage = .connect
+        do { _ = try await view.callAsyncJavaScript("await sideA.answer(sdp)", arguments: ["sdp": answer], contentWorld: .page) } catch {
+            throw CallEnd.trouble(CallTrouble(.audioFailed, at: .connect, code: CallTrouble.code(error)))
+        }
+        answeredAt = .now
+        watch(within: limits.connect)
         apply(muted: muted)
         setSpeaker(speaker)
     }
@@ -51,8 +85,8 @@ final class WebCallTransport: NSObject, CallTransport {
         apply(muted: muted)
     }
 
-    /// The receiver unless asked for the speaker, as the Phone app does. Whether WebKit's own audio keeps to the route
-    /// set here is a thing a device has to show.
+    /// The receiver unless asked for the speaker, as the Phone app does. This reaches the app's own audio session, which
+    /// isn't the one WebKit plays through on a device, so whether it moves the call's sound is a thing a device has to show.
     func setSpeaker(_ on: Bool) {
         speaker = on
         guard started, !over else { return }
@@ -64,6 +98,8 @@ final class WebCallTransport: NSObject, CallTransport {
     func end() async {
         guard !over else { return }
         over = true
+        watchdog?.cancel()
+        watchdog = nil
         if let view {
             do { _ = try await view.callAsyncJavaScript("sideA.end()", contentWorld: .page) } catch {
                 RemoteLog.log(.app, "The call page didn't close cleanly: \(error)")
@@ -74,28 +110,15 @@ final class WebCallTransport: NSObject, CallTransport {
         view = nil
         loaded?.resume(throwing: CancellationError())
         loaded = nil
-        if let interruption { NotificationCenter.default.removeObserver(interruption) }
-        interruption = nil
-        if started { Self.releaseAudio() }
         heard.finish()
     }
 
     // MARK: Audio session
 
-    /// One owner for the whole call: dictation can't take it meanwhile (`Microphone`).
-    private func takeAudio() throws {
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
-        try session.setActive(true)
-        interruption = NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
-            let began = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) == AVAudioSession.InterruptionType.began.rawValue
-            MainActor.assumeIsolated { if began { self?.heard.yield(.ended(.dropped)) } }
-        }
-    }
-
-    private static func releaseAudio() {
-        do { try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) } catch {
-            RemoteLog.error(.app, "The call's audio session couldn't be released: \(error)")
+    /// Play-and-record for the call's route controls to read, never activated: WebKit's process activates its own.
+    private func prepareAudio() {
+        do { try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP]) } catch {
+            RemoteLog.error(.app, "The call's audio category couldn't be set: \(error)")
         }
     }
 
@@ -110,7 +133,7 @@ final class WebCallTransport: NSObject, CallTransport {
     // MARK: The page
 
     private func load() async throws -> WKWebView {
-        guard let page = Self.page else { throw CallEnd.failed("This build has no call page.") }
+        guard let page = Self.page else { throw CallEnd.trouble(CallTrouble(.audioFailed, at: .page, code: "no_page")) }
         let configuration = WKWebViewConfiguration()
         configuration.allowsInlineMediaPlayback = true
         configuration.mediaTypesRequiringUserActionForPlayback = []
@@ -124,25 +147,82 @@ final class WebCallTransport: NSObject, CallTransport {
                                                                        forMainFrameOnly: true))
         configuration.userContentController.add(WeakMessages(self), contentWorld: .page, name: "call")
         let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: configuration)
+        #if DEBUG
+        // Safari's Develop menu reaches the page on a simulator or a device.
+        view.isInspectable = true
+        #endif
         view.navigationDelegate = self
         view.uiDelegate = self
         view.isUserInteractionEnabled = false
         view.alpha = 0
         view.accessibilityElementsHidden = true
         // WebKit stops capturing for a page it thinks is out of sight, so the view sits, invisible, in the window.
-        Self.window?.addSubview(view)
+        if let window = Self.window { window.addSubview(view) } else { RemoteLog.error(.app, "call page has no window to sit in") }
         self.view = view
-        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
-            loaded = done
-            view.loadFileURL(page, allowingReadAccessTo: page)
+        do {
+            try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+                loaded = done
+                view.loadFileURL(page, allowingReadAccessTo: page)
+            }
+            probe = try await view.callAsyncJavaScript("return sideA.probe()", contentWorld: .page) as? [String: Any] ?? [:]
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw CallEnd.trouble(CallTrouble(.audioFailed, at: .page, code: CallTrouble.code(error)))
         }
-        probe = try await view.callAsyncJavaScript("return sideA.probe()", contentWorld: .page) as? [String: Any] ?? [:]
-        guard probe["secure"] as? Bool == true else { throw CallEnd.failed("The call page isn't a secure context.") }
+        if let missing = Self.missing(probe) { throw CallEnd.trouble(CallTrouble(.audioFailed, at: .page, code: missing)) }
         return view
     }
 
+    /// What the page lacks for a call: a secure context, the microphone, WebRTC. Nil when it has them all.
+    nonisolated static func missing(_ probe: [String: Any]) -> String? {
+        if probe["secure"] as? Bool != true { return "InsecureContext" }
+        if probe["media"] as? Bool != true { return "NoMediaDevices" }
+        if probe["rtc"] as? Bool != true { return "NoRTCPeerConnection" }
+        return nil
+    }
+
+    private func offer(_ view: WKWebView) async throws -> String {
+        let made: [String: Any]
+        do { made = try await view.callAsyncJavaScript("return await sideA.offer()", contentWorld: .page) as? [String: Any] ?? [:] } catch {
+            throw CallEnd.trouble(CallTrouble(.audioFailed, at: .offer, code: CallTrouble.code(error)))
+        }
+        if let sdp = made["sdp"] as? String, !sdp.isEmpty { return sdp }
+        throw CallTrouble.page(step: made["failed"] as? String, name: made["name"] as? String,
+                               microphoneAllowed: AVAudioApplication.shared.recordPermission == .granted)
+    }
+
     private static var window: UIWindow? {
-        UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        return scenes.compactMap(\.keyWindow).first ?? scenes.flatMap(\.windows).first
+    }
+
+    /// `work`, or the call timing out at `stage` if it hasn't finished in `seconds`. A web view's script can't be
+    /// cancelled, so what it would have returned after that is dropped.
+    private func within<T: Sendable>(_ seconds: Double, _ stage: CallStartStage, _ work: @escaping @MainActor () async throws -> T) async throws -> T {
+        let once = Once<T>()
+        return try await withCheckedThrowingContinuation { done in
+            once.done = done
+            let job = Task { @MainActor in
+                do { once.finish(.success(try await work())) } catch { once.finish(.failure(error)) }
+            }
+            let timer = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(seconds))
+                guard !Task.isCancelled else { return }
+                job.cancel()
+                once.finish(.failure(CallEnd.trouble(CallTrouble(.timedOut, at: stage, code: "after \(Int(seconds * 1000)) ms"))))
+            }
+            once.onFinish = { timer.cancel() }
+        }
+    }
+
+    /// The line has `seconds` from the answer to connect.
+    private func watch(within seconds: Double) {
+        watchdog = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard let self, !Task.isCancelled, !over, !connected else { return }
+            heard.yield(.ended(.trouble(CallTrouble(.timedOut, at: .connect, code: "after \(Int(seconds * 1000)) ms"))))
+        }
     }
 
     private func apply(muted: Bool) {
@@ -160,8 +240,14 @@ final class WebCallTransport: NSObject, CallTransport {
         switch kind {
         case "state":
             switch message["state"] as? String {
-            case "connected": heard.yield(.connected)
-            case "failed": heard.yield(.ended(.dropped))
+            case "connected":
+                guard !connected else { return }
+                connected = true
+                watchdog?.cancel()
+                RemoteLog.log(.app, "call audio connected \(answeredAt.map(Self.since) ?? "?") after the answer")
+                heard.yield(.connected)
+            case "failed":
+                heard.yield(.ended(connected ? .dropped : .trouble(CallTrouble(.connectFailed, at: .connect, code: "ice_failed"))))
             default: break
             }
         case "levels":
@@ -170,12 +256,15 @@ final class WebCallTransport: NSObject, CallTransport {
             let speaker: CallSpeaker = message["speaker"] as? String == "you" ? .you : .voice
             if let line = captions.add(speaker, id: message["id"] as? String, delta: message["delta"] as? String ?? "") { heard.yield(.caption(line)) }
         case "closed":
-            // The Mac's `call.update` says why; it gets a moment to say it before the line is called dropped.
+            // OpenAI closed the session. The Mac's `call.update` says why; it gets a moment to say it first.
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(2))
                 guard let self, !self.over else { return }
-                self.heard.yield(.ended(.dropped))
+                self.heard.yield(.ended(.closed(.provider)))
             }
+        case "microphone" where message["state"] as? String == "ended":
+            RemoteLog.error(.app, "call microphone track ended")
+            heard.yield(.ended(.trouble(CallTrouble(.microphoneStopped, at: connected ? .live : .microphone, code: "track_ended"))))
         case "microphone":
             microphone = message
         case "error":
@@ -187,6 +276,16 @@ final class WebCallTransport: NSObject, CallTransport {
 
     private static func level(_ value: Any?) -> Float { Float(min(1, max(0, (value as? Double) ?? 0))) }
 
+    private static func since(_ start: ContinuousClock.Instant) -> String {
+        let elapsed = ContinuousClock.now - start
+        return "\(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000) ms"
+    }
+
+    private static func describe(_ probe: [String: Any]) -> String {
+        func yes(_ key: String) -> String { probe[key] as? Bool == true ? "yes" : "no" }
+        return "secure \(yes("secure")), mediaDevices \(yes("media")), RTCPeerConnection \(yes("rtc")), origin \(probe["origin"] as? String ?? "?")"
+    }
+
     /// Only the bundled page, in the main frame, gets the microphone, and only the microphone.
     nonisolated static func grants(_ type: WKMediaCaptureType, origin: String, mainFrame: Bool, frame: URL?, page: URL?) -> Bool {
         guard type == .microphone, mainFrame, origin == "file", let frame, let page else { return false }
@@ -196,7 +295,10 @@ final class WebCallTransport: NSObject, CallTransport {
 
 extension WebCallTransport: WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
-        guard let url = action.request.url, let page = Self.page, url.standardizedFileURL == page.standardizedFileURL else { return .cancel }
+        guard let url = action.request.url, let page = Self.page, url.standardizedFileURL == page.standardizedFileURL else {
+            RemoteLog.error(.app, "call page navigation refused: \(action.request.url?.scheme ?? "no url")")
+            return .cancel
+        }
         return .allow
     }
 
@@ -216,12 +318,31 @@ extension WebCallTransport: WKNavigationDelegate, WKUIDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        heard.yield(.ended(.dropped))
+        RemoteLog.error(.app, "call page's process ended")
+        heard.yield(.ended(.trouble(CallTrouble(.audioStopped, at: connected ? .live : stage, code: "webcontent_terminated"))))
     }
 
     func webView(_ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin, initiatedBy frame: WKFrameInfo,
                  type: WKMediaCaptureType) async -> WKPermissionDecision {
-        Self.grants(type, origin: origin.protocol, mainFrame: frame.isMainFrame, frame: frame.request.url, page: Self.page) ? .grant : .deny
+        let granted = Self.grants(type, origin: origin.protocol, mainFrame: frame.isMainFrame, frame: frame.request.url, page: Self.page)
+        if !granted { RemoteLog.error(.app, "call page's capture refused: \(origin.protocol), main frame \(frame.isMainFrame)") }
+        return granted ? .grant : .deny
+    }
+}
+
+/// Resumes its continuation once: with the work's result, or with the timeout, whichever comes first.
+private final class Once<T: Sendable> {
+    nonisolated deinit {}
+
+    var done: CheckedContinuation<T, Error>?
+    var onFinish: (() -> Void)?
+
+    func finish(_ result: Result<T, Error>) {
+        guard let done else { return }
+        self.done = nil
+        onFinish?()
+        onFinish = nil
+        done.resume(with: result)
     }
 }
 
@@ -274,6 +395,17 @@ extension WebCallTransport {
         do { return try await view.callAsyncJavaScript("return await sideA.loopbackStats()", contentWorld: .page) as? [String: Any] ?? [:] } catch {
             return ["error": error.localizedDescription]
         }
+    }
+
+    /// Loads the call's page as a call does and reads what it says about itself, recording nothing: the secure context,
+    /// the microphone's API and WebRTC that a call needs.
+    func probePage() async throws -> [String: Any] {
+        started = true
+        defer { Task { await end() } }
+        do { _ = try await within(limits.page, .page) { try await self.load() } } catch CallEnd.trouble(let trouble) where trouble.stage == .page && !probe.isEmpty {
+            // It loaded and said what it lacks: that is the answer.
+        }
+        return probe
     }
 }
 #endif

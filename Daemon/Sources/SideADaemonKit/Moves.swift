@@ -512,6 +512,7 @@ actor DaemonMoves {
             case .refused(let message), .failed(let message): return message
             case .unavailable: return "Hosted sessions need tmux 3.4 or newer there."
             case .waiting: return "It's waiting for an answer on the screen."
+            case .busy: return HostedTmux.Failure.draft
             }
         }
         if let bridge = error as? BridgeFailure { return bridge.message }

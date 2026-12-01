@@ -181,3 +181,19 @@ private func object(_ value: some Encodable) throws -> [String: Any] {
     #expect(try ConfirmMessage.subject(action: .reply, target: "s", body: named) != ConfirmMessage.subject(action: .reply, target: "s", body: other))
     #expect(try ConfirmMessage.subject(action: .reply, target: "s", body: named) != ConfirmMessage.subject(action: .reply, target: "s", body: RemoteReply(text: "t")))
 }
+
+@Test func aCallThePhoneCouldntStartTravelsAsAStepAndAPlainCode() throws {
+    let failure = try JSONDecoder().decode(CallStartFailure.self, from: Fixtures.data("CallStartFailure.microphone"))
+    #expect(failure == CallStartFailure(stage: .microphone, code: "NotReadableError"))
+    #expect(try roundTrips(CallStartFailure(stage: .host, code: "call_off")) == CallStartFailure(stage: .host, code: "call_off"))
+    #expect(try object(CallStartFailure(stage: .offer)).keys.sorted() == ["stage"])
+    // Never words, a line break or markup: letters, digits, space and ._:- only, and short.
+    #expect(CallStartFailure(stage: .offer, code: "Hello \"there\"\n<script>").code == "Hello therescript")
+    #expect(CallStartFailure(stage: .offer, code: "URLError -1001").code == "URLError -1001")
+    #expect(CallStartFailure(stage: .offer, code: "\n\"<>\"").code == nil)
+    #expect(CallStartFailure.plain(String(repeating: "a", count: 200))?.count == CallStartFailure.longestCode)
+    #expect(CallStartFailure.plain("é😀") == nil)
+    #expect(Capability.callReport.rawValue == "call.report")
+    #expect(CallRoute.failed("s1") == "/v1/sessions/s1/call/failed")
+    #expect(CallStartStage(rawValue: "later").rawValue == "later")
+}

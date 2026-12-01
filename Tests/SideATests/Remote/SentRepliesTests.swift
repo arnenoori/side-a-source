@@ -35,3 +35,14 @@ private func row(_ seq: Int, _ text: String, at: Double, role: TranscriptRole = 
     let cut = String(text.prefix(6_000)).trimmingCharacters(in: .whitespaces)
     #expect(sent.annotate([row(0, cut, at: 101, truncated: true)], conversation: "c").first?.replyID == "k1")
 }
+
+@Test func aReplyTypedAfterADraftIsNamedOnTheRowItBecame() {
+    let sent = SentReplies()
+    let reply = "wait, just make it a script of its own and send me the link"
+    sent.record(conversation: "c", key: "k1", text: reply, at: 1_000)
+    sent.record(conversation: "c", key: "k2", text: "yes", at: 1_100)
+    sent.record(conversation: "c", key: "k3", text: "and run the whole suite once more", at: 1_200)
+    let rows = sent.annotate([row(0, "no, " + reply, at: 900), row(1, "half a thought" + reply, at: 1_002), row(2, "oh yes", at: 1_101),
+                              row(3, "and run the whole suite once more, slowly", at: 1_201)], conversation: "c")
+    #expect(rows.map(\.replyID) == [nil, "k1", nil, nil], "the reply is how the row ends, and a short one needs a row of its own")
+}

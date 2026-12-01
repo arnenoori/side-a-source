@@ -132,28 +132,6 @@ final class AppRoot {
                     context.fill(CGRect(x: 0, y: 0, width: 600, height: 400))
                 }
             }
-            if let index = arguments.firstIndex(of: "--mac-state"), index + 1 < arguments.count {
-                let mac = macs[macs.count - 1].mac
-                mac.lastSeen = .now.addingTimeInterval(-4 * 60)
-                switch arguments[index + 1] {
-                case "stale": mac.state = .reconnecting(since: mac.lastSeen)
-                case "tailscale": mac.state = .offline(.tailscaleOff)
-                case "revoked": mac.state = .offline(.revoked)
-                case "key": mac.state = .offline(.keyChanged)
-                case "asleep": mac.state = .offline(.macAsleep)
-                case "not-responding": mac.state = .offline(.notResponding)
-                // The reconnect every return to the app makes: down for a second and a half, then back.
-                case "blip":
-                    mac.lastSeen = .now
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .seconds(1))
-                        mac.state = .reconnecting(since: .now)
-                        try? await Task.sleep(for: .seconds(1.5))
-                        mac.state = .live
-                    }
-                default: mac.state = .offline(.macUnreachable)
-                }
-            }
             DemoMacPanel.apply(to: self)
             #endif
         } else {

@@ -47,7 +47,24 @@ enum NewSessionStart {
         var said: String {
             if out { return "\(name) out" }
             guard let left, left <= Self.low else { return name }
-            return "\(name) \(left)% left"
+            return "\(name) \(Remaining.text(left))"
+        }
+    }
+
+    /// The account a start goes to, when it has no room: when it has room again, and the other one with the most room now,
+    /// which the notice offers and Start asks about.
+    struct Out: Equatable {
+        let account: RemoteAccount
+        let back: Date?
+        let spare: RemoteAccount?
+
+        /// Nil while `starting` has room. `others`: the agent's accounts that can take a start, `starting` among them or not.
+        init?(_ starting: AccountGauge, others: [AccountGauge]) {
+            guard starting.out else { return nil }
+            account = starting.account
+            back = starting.back
+            spare = others.filter { $0.account.id != starting.account.id && !$0.out }
+                .max { ($0.tightest?.left ?? 0) < ($1.tightest?.left ?? 0) }?.account
         }
     }
 

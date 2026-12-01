@@ -954,19 +954,28 @@ pager (section 5.3), since there's no transcript there.
 
 ### 4.8 New session
 
-Reference: Linear's new issue sheet. A large sheet (`.large` detent, no drag-to-dismiss while
-the prompt has text: `interactiveDismissDisabled` with a "Discard?" confirmation).
+New Session is a session's composer before there is a session (`NewSessionSheet`). On a phone it
+grows out of the compose button as a page of its own (a zoom from `NewSessionSheet.zoomID`); on
+iPad it is a form sheet. It can't be swiped away while it starts, while it dictates, or while a
+finger holds the photo strip.
 
-- Top bar: Cancel (leading), title "New Session", **Start** (trailing, `.glassProminent` amber
-  only when a project and prompt exist).
-- Prompt field fills the sheet: `TextEditor` at `.body`, placeholder "What should it do?",
-  autofocused.
-- **Chip bar above the keyboard** (`.toolbar { ToolbarItemGroup(placement: .keyboard) }` or a
-  `safeAreaInset` bar that rides the keyboard), horizontally scrolling glass chips:
-  `Mac` (only with 2+), `Project` (folder glyph + name), `Agent` (Claude / Codex glyph), `Model`,
-  `Worktree` (off / new `sidea/<name>`), `Account` (Auto, or a specific account with its
-  tightest limit in mono). Each chip opens a `Menu`, except Project which opens a searchable list,
-  and Model ("Opus 5.5 · High"), which opens `ModelEffortSheet` at the medium detent: Default and
+- **Title:** the folder and the agent, "side-a · Claude"; a folder too long for the bar loses its
+  middle so the agent always shows. The title opens a menu: Folder (the recent folders, the chosen
+  one first, then **All Folders…**, the searchable `ProjectPicker` with Recent and All Folders and a
+  typed full path) and Agent (Claude, Codex; one not installed reads "Not installed on MacBook Pro"
+  and can't be picked).
+- **Under the title:** what else the start goes to, only what isn't the default: the computer once
+  several can host, the account (with "12% left" once it is at 30% or less, or "out"), "New
+  worktree", "No Mac tab". What doesn't fit is counted ("· +2") rather than cut mid-word.
+- **Cancel** (leading `xmark`): with a draft it asks "Discard this session?", and the discarded draft
+  comes back from the "Draft discarded" pill's Undo. **⋯** (trailing) holds the rest: the computer,
+  **New Worktree** in a repository, **Tab on Mac** (with `hosted.show`), and Account (Automatic, or
+  one account; one that is out reads "Out, back in 40m" and can't be picked). Each computer keeps
+  the agent, model, effort and worktree last started on it.
+- **The composer** is the session's own (section 4.4): the prompt, "What should Claude do?", photos
+  with `+`, the model chip, the microphone, and Start as the round send button (the accent once it
+  can start: a folder, a prompt, no photo still uploading; ⌘Return). For a computer that is away it
+  is Start When Connected. The model chip opens `ModelEffortSheet` at the medium detent: Default and
   the Mac's models for the agent as a focus list, the chosen one on a rounded filled card at full
   strength with its effort trailing, the others at 45% and 0.96 scale; a new choice slides the
   fill across (`matchedGeometryEffect`, cross-fade with Reduce Motion) with one selection haptic.
@@ -981,30 +990,33 @@ the prompt has text: `interactiveDismissDisabled` with a "Discard?" confirmation
   Mac says the other agent is installed and signed in (`AgentOptions.signedIn`), a running session's
   sheet adds a second section for that agent, headed "Codex" (or "Claude") with no caption, its models in the same focus list and, with more than one account
   for it, an Account picker. Picking there is a handoff draft (section 4.14, Hand off).
-- **Project picker:** searchable list (`.searchable`), sections "Recent" (last 5 projects
-  used) and "All projects", each row: folder name `.body`, path mono `.caption` tertiary, branch
-  in a mono capsule. Git roots show `arrow.triangle.branch`.
-- Before the user types, recent projects show as suggestion rows under the prompt (Linear's
-  suggestions), one tap sets the Project chip.
-- Attach photos with the same `+` as the composer.
-- Start: posts `/hosted` with a client-generated id (idempotent), the sheet closes, the app pushes
-  to the new session with a placeholder "Starting…" transcript that fills when the session
-  appears. `.success` haptic.
-- Errors inline above the chips: "Codex isn't installed on MacBook Pro", "That folder isn't a git
-  repository, so a worktree isn't available".
+- **Over the composer**, one notice with what fixes it: "Didn't start" and why; the computer's
+  connection in the list's words (section 4.2), with "Starts when it's back" for one that comes back
+  by itself; or "Work is out", "Back in 38m" and **Use Personal**, the account of that agent with
+  the most room. Start on an account that is out asks first: Start on Personal, or Start on Work
+  Anyway.
+- **No folders:** "No Folders Yet" with **Choose Folder…**; one that couldn't load says "Can't Load
+  Folders" with **Try Again**.
+- **Start** posts `/hosted` under a key made once per draft, so a second tap or a resend is a replay.
+  The prompt and its photos rise out of the composer into the session's first bubble, the composer
+  becomes a running session's, and the title becomes the prompt's first line; when the session is
+  listed, its page takes over without a jump. While a computer is away, "Starts when MacBook Pro is
+  back" and **Stop Waiting**. **Back** leaves the start going. A start that didn't happen settles
+  back into the composer with the prompt, the photos and the reason; one whose page was left opens
+  New Session again to say so. An outcome the Mac can't vouch for says "This may or may not have
+  reached MacBook Pro. Check Sessions before starting again." and takes a new key.
 
 ```
 ┌─────────────────────────────────┐
-│ Cancel     New Session    Start │
+│ ✕      side-a · Claude ⌄     ⋯  │
+│        Work 12% left            │
 │                                 │
-│ What should it do?│             │
 │                                 │
-│ RECENT                          │
-│ ▢ side-a      ~/Coding/side-a   │
-│ ▢ smogcrm     ~/Coding/smogcrm  │
-│                                 │
-│─────────────────────────────────│
-│ (▢ side-a)(* Claude)(opus)(⑂ Off)(Auto) │ chips over keyboard
+│ ┌─────────────────────────────┐ │
+│ │ What should Claude do?      │ │
+│ │                             │ │
+│ │ (+) (Opus 5.5 · High ⌄) mic (↑)│ │
+│ └─────────────────────────────┘ │
 │ ┌─────────────────────────────┐ │
 │ │  q  w  e  r  t  y  u  i  o  │ │
 └─────────────────────────────────┘

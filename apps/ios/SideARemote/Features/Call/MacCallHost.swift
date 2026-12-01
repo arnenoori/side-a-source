@@ -46,11 +46,12 @@ final class MacCallHost: CallHost {
 
     func exchange(_ offer: String, handsFree reason: String?) async throws -> CallAnswer {
         let started: CallStarted
-        do { started = try await tools.startCall(session, offer: offer, key: startKey, handsFree: reason) } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            throw CallEnd.failed(MacTools.message(error))
+        let asked = ContinuousClock.now
+        do { started = try await tools.startCall(session, offer: offer, key: startKey, handsFree: reason) } catch {
+            guard let trouble = CallTrouble.host(error) else { throw CancellationError() }
+            throw CallEnd.trouble(trouble)
         }
+        RemoteLog.log(.sync, "call start answered in \((ContinuousClock.now - asked).formatted(.units(allowed: [.seconds, .milliseconds], width: .narrow)))")
         callID = started.callID
         leaseSeconds = Double(started.leaseSeconds)
         guard !over else {

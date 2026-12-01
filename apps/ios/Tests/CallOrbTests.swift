@@ -103,6 +103,9 @@ final class CallOrbTests: XCTestCase {
         let brisk = Set(CallMood.allCases.filter { CallOrbLook($0).brisk })
         XCTAssertEqual(brisk, [.hearing, .thinking, .speaking])
         XCTAssertFalse(CallOrbLook(.hearing, muted: true).brisk, "muted, nothing you say moves it")
+        XCTAssertEqual(CallOrb.framesPerSecond(CallOrbLook(.speaking), lowPower: false), 60)
+        XCTAssertEqual(CallOrb.framesPerSecond(CallOrbLook(.speaking), lowPower: true), 30, "Low Power Mode keeps to thirty")
+        XCTAssertEqual(CallOrb.framesPerSecond(CallOrbLook(.listening), lowPower: false), 30)
     }
 
     func testListeningFollowsYouAndSpeakingFollowsTheVoice() {

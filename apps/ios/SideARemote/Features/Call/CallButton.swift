@@ -2,23 +2,34 @@ import SideAProtocol
 import SideARemoteShared
 import SwiftUI
 
-/// The session's call: one tap starts it. Its screen is the app's (`CallCover`), so the call can be returned to from any page.
+/// The session's call: one tap starts it, or, on a Mac not set up for calls yet, sets them up first. Its screen is the
+/// app's (`CallCover`), so the call can be returned to from any page.
 struct CallButton: View {
     let session: RemoteSession?
     @Environment(AppModel.self) private var model
     @State private var calls = Calls.shared
     @State private var microphone = Microphone.shared
     @State private var replacing: CallModel?
+    @State private var setup: CallSetupPurpose?
 
     var body: some View {
-        if let session, model.tools.can(.call) {
-            Button("Call", systemImage: "phone") { call(session) }
+        if let session, model.tools.callEntry.shown {
+            Button("Call", systemImage: "phone") { tap(session) }
+                .accessibilityLabel(model.tools.callEntry == .setUp ? "Set Up Calls" : "Call")
                 .disabled(microphone.current == .dictation)
                 .confirmationDialog(replacingTitle, isPresented: Binding { replacing != nil } set: { if !$0 { replacing = nil } },
                                     titleVisibility: .visible) {
                     Button("End and Call") { calls.start(session.id, on: model) }
                     Button("Cancel", role: .cancel) {}
                 }
+                .callSetup($setup, model: model) { _ in call(session) }
+                #if DEBUG
+                .task {
+                    guard model.isDemo, let purpose = DemoCallSetup.opens else { return }
+                    try? await Task.sleep(for: .milliseconds(500))
+                    if case .call = purpose { setup = .call(session.id) }
+                }
+                #endif
                 #if DEBUG
                 .task {
                     guard model.isDemo, calls.current == nil else { return }
@@ -30,6 +41,14 @@ struct CallButton: View {
                     calls.start(session.id, on: model)
                 }
                 #endif
+        }
+    }
+
+    private func tap(_ session: RemoteSession) {
+        switch model.tools.callEntry {
+        case .call: call(session)
+        case .setUp: setup = .call(session.id)
+        case .hidden: break
         }
     }
 

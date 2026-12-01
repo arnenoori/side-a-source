@@ -40,6 +40,12 @@ extension Hosting {
         return rows[rule - 1].trimmingCharacters(in: .whitespaces).hasSuffix("draft stashed")
     }
 
+    /// Text a colours-off Claude draws in its empty composer: its `Try "…"` example (2.1.333), on a screen with no
+    /// attributes at all. With colours on a placeholder is dim, so undimmed text there is someone's draft.
+    public static func undimmedPlaceholder(_ text: String, screen: String) -> Bool {
+        !screen.contains("\u{1B}[") && text.hasPrefix("Try \"") && text.hasSuffix("\"") && text.dropFirst(5).dropLast().allSatisfy { $0 != "\"" }
+    }
+
     /// What was in the composer's way before a message went in, which says what it may show once the message is taken.
     public struct Before: Equatable, Sendable {
         /// A draft Claude Code stashed for the message; Claude puts it back the moment the message is taken.

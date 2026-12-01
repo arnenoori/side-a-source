@@ -31,6 +31,10 @@ final class DemoCall: CallTransport, CallHost {
     static let proposal = CallProposal(id: "demo-proposal", text: "When you're done, run the full check, then open a pull request that says what changed.",
                                        delivery: .afterTurn)
     static let callID = "demo-call"
+    /// The script's lines, which `CallStage` says too, so a staged moment reads as the demo's call at that point.
+    static let question = "What's it doing right now?"
+    static let instruction = "When it's done, have it run the full check and open a pull request."
+    static func taken(by agent: String) -> String { "Got it. I'll tell \(agent) to do that after this turn." }
 
     init(session: SessionKey, model: AppModel, call: CallModel, beat: Duration = .seconds(1)) {
         self.session = session; self.model = model; self.call = call; self.beat = beat
@@ -102,10 +106,10 @@ final class DemoCall: CallTransport, CallHost {
     private func play() async {
         heard.yield(.connected)
         guard await pause(0.6),
-              await say(.you, "What's it doing right now?"),
+              await say(.you, Self.question),
               await say(.voice, opener),
-              await say(.you, "When it's done, have it run the full check and open a pull request."),
-              await say(.voice, "Got it. I'll tell \(agent) to do that after this turn.") else { return }
+              await say(.you, Self.instruction),
+              await say(.voice, Self.taken(by: agent)) else { return }
         tell(Self.proposal, .proposed)
         // Hands-free it has gone already; one that needs Face ID waits for Send.
         for _ in 0..<80 where answer == nil {

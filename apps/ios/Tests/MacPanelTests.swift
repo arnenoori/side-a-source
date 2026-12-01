@@ -136,6 +136,16 @@ final class MacPanelTests: XCTestCase {
         XCTAssertEqual(MacFixEffect(.updateApp), .open(SideARemoteApp.appStore))
     }
 
+    func testEachViewRunsAFixOneWay() {
+        let model = AppModel.demo(now: now)
+        var opened: [URL] = [], pairings = 0
+        for effect in [MacFixEffect.open(SideARemoteApp.appStore), .pairAgain, .reconnect] {
+            effect.run(on: model, open: { opened.append($0) }) { pairings += 1 }
+        }
+        XCTAssertEqual(opened, [SideARemoteApp.appStore])
+        XCTAssertEqual(pairings, 1, "a reconnect with no link does nothing")
+    }
+
     func testPairAgainSitsInTheDetailOnlyBesideAnotherFix() {
         XCTAssertTrue(MacDetailView.offersPairAgain(.offline(.macUnreachable)))
         XCTAssertTrue(MacDetailView.offersPairAgain(.offline(.tailscaleOff)))

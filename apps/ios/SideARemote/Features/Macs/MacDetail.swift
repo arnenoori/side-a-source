@@ -42,6 +42,7 @@ struct MacDetailView: View {
                 }
             }
             MacNotificationSections(macID: model.macID, host: model.mac.kind)
+            if model.tools.setsUpCalls { CallsSettingsSection(model: model) }
             if link != nil || (model.isDemo && !root.reviewing) {
                 Section {
                     Button("Unpair This \(noun)", role: .destructive) { confirmsUnpair = true }

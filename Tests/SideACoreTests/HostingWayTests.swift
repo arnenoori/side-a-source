@@ -49,3 +49,13 @@ private let placeholder = "❯\u{00A0}\u{1B}[2mTry \"refactor <filepath>\"\u{1B}
     #expect(Hosting.verdict(.claude, expected: sent, before: .init(undimmed: true), screen: claude("❯\u{00A0}Try \"refactor <filepath>\"")) == .taken)
     #expect(Hosting.verdict(.claude, expected: sent, before: .init(stashed: true), screen: claude("❯\u{00A0}" + sent)) == .pressEnter)
 }
+
+@Test func onlyAColoursOffPlaceholderPassesForEmpty() {
+    let hint = "Try \"refactor <filepath>\""
+    let plain = (["❯ earlier prompt", rule, "❯\u{00A0}" + hint, rule, "  ⏵⏵ auto mode on (shift+tab to cycle)"]).joined(separator: "\n")
+    #expect(Hosting.undimmedPlaceholder(hint, screen: plain))
+    // With colours on a placeholder is dim, so undimmed text that reads like one is someone's words.
+    #expect(!Hosting.undimmedPlaceholder(hint, screen: claude("❯\u{00A0}" + hint)))
+    #expect(!Hosting.undimmedPlaceholder("half a thought", screen: plain))
+    #expect(!Hosting.undimmedPlaceholder("Try \"this\" first", screen: plain))
+}

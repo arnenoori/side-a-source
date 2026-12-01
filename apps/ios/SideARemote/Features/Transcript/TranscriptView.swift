@@ -497,10 +497,10 @@ struct TranscriptView: View {
     }
 
     /// A phone's bar has room for Call or Terminal beside Screen and More, not both: Call keeps its place.
-    private var terminalInMore: Bool { width == .compact && session != nil && model.tools.can(.call) }
+    private var terminalInMore: Bool { width == .compact && session != nil && model.tools.callEntry.shown }
 
     @ToolbarContentBuilder private var toolbarContent: some ToolbarContent {
-        if model.tools.can(.call) {
+        if model.tools.callEntry.shown {
             ToolbarItem(placement: .topBarTrailing) { CallButton(session: session) }
         }
         if session?.hosted != nil, model.tools.can(.terminal), !terminalInMore {

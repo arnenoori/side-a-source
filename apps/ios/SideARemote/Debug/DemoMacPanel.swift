@@ -5,9 +5,9 @@ import SideAProtocol
 /// Launch flags for the computer panel, beside `--mac-state`, so each state a card can show has a screenshot.
 /// `--mac-panel` opens the panel at launch and `--mac-panel-detail <n>` the n-th computer's page in it. The rest change
 /// the last computer: `--mac-route wifi|tailscale|relay`, `--mac-pressure warning|critical`, `--mac-battery <percent>`
-/// (a laptop off power), and `--mac-state connecting|no-network|incompatible|outdated|relay-refused` on top of the ones
-/// `AppRoot` knows, and `--mac-unseen-days <n>` (last seen that long ago). `--mac-shown <n>` filters the list to the
-/// n-th computer. A Linux host (`--demo-linux`) reports no power, memory or Keep Awake, as `sidead` doesn't.
+/// (a laptop off power), `--mac-state <state>` (`applyState`), and `--mac-unseen-days <n>` (last seen that long ago).
+/// `--mac-shown <n>` filters the list to the n-th computer. A Linux host (`--demo-linux`) reports no power, memory or
+/// Keep Awake, as `sidead` doesn't.
 /// `--demo-screen` and `--mac-needs-keys` live in `MacTools`.
 enum DemoMacPanel {
     private static let arguments = ProcessInfo.processInfo.arguments
@@ -52,14 +52,7 @@ enum DemoMacPanel {
         guard let mac = macs.last?.mac else { return }
         mac.route = value(after: "--mac-route").flatMap(route) ?? mac.route
         applyVitals(to: mac)
-        switch value(after: "--mac-state") {
-        case "connecting": mac.state = .connecting
-        case "no-network": mac.state = .offline(.noNetwork)
-        case "incompatible": mac.state = .offline(.incompatible(installed: "0.5.12"))
-        case "outdated": mac.state = .offline(.appOutdated)
-        case "relay-refused": mac.state = .offline(.relayRefused)
-        default: break
-        }
+        applyState(to: mac)
         if let days = value(after: "--mac-unseen-days").flatMap(Double.init) { mac.lastSeen = .now.addingTimeInterval(-days * 86_400) }
     }
 
@@ -69,6 +62,35 @@ enum DemoMacPanel {
         case "tailscale": .tailscale
         case "relay": .relay
         default: nil
+        }
+    }
+
+    /// `--mac-state`: last seen four minutes ago, in one of these states, or out of reach for any other word.
+    private static func applyState(to mac: MacConnection) {
+        guard let state = value(after: "--mac-state") else { return }
+        mac.lastSeen = .now.addingTimeInterval(-4 * 60)
+        switch state {
+        case "stale": mac.state = .reconnecting(since: mac.lastSeen)
+        case "connecting": mac.state = .connecting
+        case "tailscale": mac.state = .offline(.tailscaleOff)
+        case "no-network": mac.state = .offline(.noNetwork)
+        case "revoked": mac.state = .offline(.revoked)
+        case "relay-refused": mac.state = .offline(.relayRefused)
+        case "key": mac.state = .offline(.keyChanged)
+        case "asleep": mac.state = .offline(.macAsleep)
+        case "not-responding": mac.state = .offline(.notResponding)
+        case "incompatible": mac.state = .offline(.incompatible(installed: "0.5.12"))
+        case "outdated": mac.state = .offline(.appOutdated)
+        // The reconnect every return to the app makes: down for a second and a half, then back.
+        case "blip":
+            mac.lastSeen = .now
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(1))
+                mac.state = .reconnecting(since: .now)
+                try? await Task.sleep(for: .seconds(1.5))
+                mac.state = .live
+            }
+        default: mac.state = .offline(.macUnreachable)
         }
     }
 

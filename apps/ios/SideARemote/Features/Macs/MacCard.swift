@@ -195,14 +195,7 @@ struct MacFixButton: View {
     }
 
     private func perform() {
-        switch MacFixEffect(fix) {
-        case .reconnect:
-            if let engine = model.link?.engine { Task { await engine.reconnectNow() } }
-        case .pairAgain:
-            pairingAgain = true
-        case .open(let url):
-            openURL(url)
-        }
+        MacFixEffect(fix).run(on: model, open: { openURL($0) }) { pairingAgain = true }
     }
 }
 

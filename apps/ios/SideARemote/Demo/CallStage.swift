@@ -88,10 +88,8 @@ final class CallStage: CallTransport, CallHost {
         told.finish()
     }
 
-    private static let question = "What's it doing right now?"
-    private static let instruction = "When it's done, have it run the full check and open a pull request."
-    private static let proposal = CallProposal(id: "stage-proposal", text: "When you're done, run the full check, then open a pull request that says what changed.",
-                                               delivery: .afterTurn)
+    /// The demo's proposal under an id of its own.
+    static let proposal = CallProposal(id: "stage-proposal", text: DemoCall.proposal.text, delivery: DemoCall.proposal.delivery)
 
     private var agent: String { model?.sessions.session(session)?.agent.title ?? AgentProvider.claude.title }
 
@@ -113,37 +111,37 @@ final class CallStage: CallTransport, CallHost {
             line(.you, "What's it doing right", final: false)
             await speak(.you)
         case .voice:
-            line(.you, Self.question)
+            line(.you, DemoCall.question)
             heard.yield(.levels(CallLevels(you: 0, voice: 0.5)))
             line(.voice, "It's editing Island.swift, then it builds the release", final: false)
             await speak(.voice)
         case .thinking:
             conversation()
-            line(.you, Self.instruction)
+            line(.you, DemoCall.instruction)
         case .sending, .queued, .read:
             // Sending lasts a moment: it starts once the screen is up, for a recording to catch it.
             if moment == .sending, await !pause(1.5) { return }
             conversation()
-            line(.you, Self.instruction)
-            line(.voice, "Got it. I'll tell \(agent) to do that after this turn.")
+            line(.you, DemoCall.instruction)
+            line(.voice, DemoCall.taken(by: agent))
             tell(Self.proposal, .proposed)
             guard moment != .sending else { return }
             await settle()
         case .sent, .failed:
             conversation()
-            line(.you, Self.instruction)
+            line(.you, DemoCall.instruction)
             line(.voice, moment == .sent ? "Sent. \(agent) will see it after this turn." : "That didn't go through. Want me to try again?")
             var proposal = Self.proposal
             proposal.state = moment == .sent ? .sent : .failed
             if moment == .failed { proposal.reason = "\(agent)'s session stopped answering." }
             told.yield(CallUpdate(callID: "stage", sessionID: session, state: .live, proposal: proposal, handsFree: handsFree ? true : nil))
         case .faceid:
-            line(.you, Self.instruction)
+            line(.you, DemoCall.instruction)
             line(.voice, "It's on your screen. Confirm it there and I'll send it.")
             tell(Self.proposal, .proposed)
         case .approval:
             waitOn(DemoData.ID.syncRequest, step: "Running swift test")
-            line(.you, Self.question)
+            line(.you, DemoCall.question)
             if case .command(let command)? = call?.request?.action {
                 line(.voice, "It wants to run \(RequestText.visible(command)). Allow or Deny is on your screen.")
             } else {
@@ -183,7 +181,7 @@ final class CallStage: CallTransport, CallHost {
     }
 
     private func conversation() {
-        line(.you, Self.question)
+        line(.you, DemoCall.question)
         line(.voice, "It's editing Island.swift. After that it builds the release.")
     }
 

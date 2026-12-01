@@ -33,6 +33,7 @@ struct SettingsView: View {
                     PrefToggle("Limit warnings", .limits, mac: mac.macID) { mac.link?.reportPush() }
                     NavigationLink("More", value: SettingsPage.mac(mac.macID))
                 }
+                if mac.tools.setsUpCalls { CallsSettingsSection(model: mac) }
             }
             Section("Appearance") {
                 Picker("Theme", selection: $theme) {

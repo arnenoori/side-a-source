@@ -89,3 +89,14 @@ private let session = "8c1d2f3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
     #expect(await sync.state.seq == 42 && mac.sockets.count == 1, "no gap, no reconnect, and one that doesn't decode is passed over")
     await sync.stop()
 }
+
+@Test func aCallThatCouldntStartIsToldToTheMacAndGivenUpOnQuickly() async throws {
+    let mac = FakeMac()
+    mac.respond { _ in FakeMac.Reply(status: 204) }
+    let client = RemoteClient(endpoint: endpoint, credentials: Keys(token: "sa1_token"), transport: mac, cache: ResponseCache())
+    try await client.reportCallFailure(session, CallStartFailure(stage: .microphone, code: "NotReadableError"), idempotencyKey: "report-1")
+    let report = try #require(mac.calls.last)
+    #expect(report.httpMethod == "POST" && report.url?.path == "/v1/sessions/\(session)/call/failed")
+    #expect(report.value(forHTTPHeaderField: "Idempotency-Key") == "report-1" && report.timeoutInterval == 10)
+    #expect(try JSONDecoder().decode(CallStartFailure.self, from: try #require(report.httpBody)) == CallStartFailure(stage: .microphone, code: "NotReadableError"))
+}

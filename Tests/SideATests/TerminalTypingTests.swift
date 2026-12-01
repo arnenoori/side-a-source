@@ -134,6 +134,25 @@ private final class OwnTmux {
     await pane.stop()
 }
 
+@Test func aDraftClaudesStashDoesntTakeIsNeverTypedAfter() async throws {
+    let pane = OwnTmux()
+    guard !pane.tmux.isEmpty else { return }
+    do {
+        let pid = try await pane.start("nostash")
+        await pane.keys("half a thought")
+        await eventually { Hosting.composer(.claude, screen: await pane.screen()) == .text("half a thought") }
+        await #expect(throws: TerminalTyping.Failure.held) {
+            try await TerminalTyping.type("wait, just make it a script of its own", into: pid, agent: .claude)
+        }
+        #expect(Hosting.composer(.claude, screen: await pane.screen()) == .text("half a thought"))
+        #expect(pane.lines().isEmpty)
+    } catch {
+        await pane.stop()
+        throw error
+    }
+    await pane.stop()
+}
+
 @MainActor @Test func settingsChangeInASessionsOwnTmuxPaneThroughClaudesPickers() async throws {
     let own = OwnTmux()
     guard !own.tmux.isEmpty else { return }

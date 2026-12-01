@@ -105,3 +105,23 @@ private func code(_ response: HTTPResponse) -> String? {
     #expect(try JSONDecoder().decode(CallUpdate.self, from: after.body).ended == .hungUp)
     #expect(await eventually { scene.live.commands("session.close").count == 1 })
 }
+
+/// A call the phone couldn't start never reaches the start route: the phone's report is one line in the Mac's log, with the
+/// step and a short code cut to plain characters, and nothing else happens.
+@MainActor @Test func aCallThePhoneCouldntStartIsOneLineInTheLog() async throws {
+    let scene = try await CallRoutesScene()
+    defer { scene.close() }
+    let log = RemoteLog()
+    scene.store.remote.calls.log = log
+    scene.store.remote.calls.set(true)
+    #expect(scene.store.remote.capabilities.contains(.callReport))
+    let body = try JSONEncoder().encode(CallStartFailure(stage: .microphone, code: "NotReadableError"))
+    #expect(await scene.call("POST", "v1/sessions/s1/call/failed", body).status == 204)
+    #expect(await eventually { log.recent.contains { $0.hasSuffix("call couldn't start on the phone at microphone (NotReadableError) for session s1, device d1") } })
+    // A body that says more than a code, as a phone's may, is cut to one line of plain characters.
+    let loud = Data(#"{"stage":"offer\nforged line","code":"Hello \"there\"\n<script>"}"#.utf8)
+    #expect(await scene.call("POST", "v1/sessions/s1/call/failed", loud).status == 204)
+    #expect(await eventually { log.recent.contains { $0.contains("at offerforged line (Hello therescript) for session s1") } })
+    #expect(await scene.call("POST", "v1/sessions/s1/call/failed", Data("{}".utf8)).status == 400)
+    #expect(scene.live.created.isEmpty && scene.store.remote.calls.current == nil)
+}

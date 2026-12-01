@@ -650,7 +650,7 @@ final class RemoteController {
                                                 .uploads, .setup, .options, .push, .transcriptStream, .transcriptContext, .ports, .interruptNextStep,
                                                 .quit, .mac, .history, .search, .cleanup, .incidents, .autopilot, .autopilotToggle, .autopilotAnswers, .autopilotContinues, .repliesQueue, .files, .fileRead,
                                                 .accountsUse, .worth, .rotation, .repliesDropped, .repliesReceipts, .transcribe,
-                                                .repliesSeen, .repliesPromote, .interruptResend, .screen, .pullRequests, .snooze, .failures, .ping]
+                                                .repliesSeen, .repliesPromote, .interruptResend, .screen, .pullRequests, .snooze, .failures, .ping, .callSetup]
 
     func noteCapabilities(_ device: String, _ capabilities: Set<Capability>) {
         let rotation = capabilities.contains(.rotation), groups = capabilities.contains(.readyGroups)
@@ -671,7 +671,7 @@ final class RemoteController {
         if codex.offered { capabilities.formUnion([.replyTerminal, .sessionSettings]) }
         if inbox.installed { capabilities.insert(.replyInbox) }
         if screen.on { capabilities.insert(.screenOn) }
-        return calls.offered ? capabilities.union([.call, .callHandsFree]) : capabilities
+        return calls.offered ? capabilities.union([.call, .callHandsFree, .callReport]) : capabilities
     }
 
     /// Without a token (`paired` nil) or with one the Mac doesn't know (false), only what a phone needs before pairing:

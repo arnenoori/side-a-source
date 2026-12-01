@@ -348,11 +348,68 @@ permission, a plan or a mode by voice; stale turns are refused; and one proposal
 - A proposal not sent within 2 minutes is `failed`; a reply that went anyway is still recorded as sent.
 - Limits are best effort, not a spending ceiling: 60 minutes an hour, 20 minutes a call, 60 delegations or tool calls a
   call.
+- **A call that doesn't start says why** on its end screen, with the fix where there is one: the microphone off (Open
+  Settings), in use by another app or a phone call, the page or the microphone failing on the phone, Calls off or no key
+  on the Mac, the Mac on another call, OpenAI refusing the key or out of reach, the hour's minutes used up, the Mac's own
+  refusal in its words, the Mac or the audio not answering in time (the page 10 s, the microphone and offer 20 s, the
+  audio 20 s after the answer, the start 45 s), or the line not connecting. Declining the hands-free Face ID is not one:
+  the call starts the plain way. Each leaves a line in the phone's log (Share Logs) with the step and a short code, and
+  one that never connected is reported to a Mac with `call.report` (`POST …/call/failed`), which writes one line to its
+  Remote log. Neither carries words, the offer, a title or a device's name.
 
 ## Phone
 
-- **Button:** a phone glyph in the session's top bar, left of Terminal and Screen, when the Mac has the `call`
-  capability. One tap, straight into the call, no setup sheet.
+- **Button:** a phone glyph in the session's top bar, left of Terminal and Screen, whenever the Mac can make calls at
+  all (`call` or `call.setup`); a Mac too old for either has none. Set up, one tap goes straight into the call. Not set
+  up, the same tap (VoiceOver: Set Up Calls) opens setup on the phone, and its last step starts the call. A Mac with
+  `call` but not `call.setup` (0.5.66) calls as before and has no setup or Calls section on the phone.
+- **Setting up from the phone** (`call.setup`, `Features/Call/Setup`): one flow, full screen on an iPhone and a form
+  sheet on an iPad, each step skipped when the Mac already has what it asks. Headers have no bar background.
+  - *Key*, in the system's appearance: a small call orb, "Add Your OpenAI Key", one line that calls are billed to the
+    user's OpenAI account and the key stays on the Mac, a secure field with the system's Paste button (shown only when
+    the pasteboard holds text), Create a Key (OpenAI's API keys page) and Continue, above which everything scrolls. The
+    Mac checks the key with OpenAI before saving it; the phone sends it signed by the confirm key after a Face ID that
+    names the Mac. The key lives only in `CallKeyEntry`, in memory: it stays after a refusal so it can be corrected, and
+    goes when the Mac takes it, when setup closes and when the app goes to the background (not for Face ID's own
+    prompt). A refusal says which: not a key OpenAI knows, no credit (with Open Billing), or not allowed to use audio.
+    A Mac out of reach shows "Waiting for <Mac>…" and the key goes by itself once it is back. A Mac that took longer
+    than the phone waits had stopped checking by then; the phone reads the settings again and says the key is unchanged.
+  - *Voice*, dark like the call: one full-screen pager of every voice, one a page, those the speech endpoint speaks
+    first; it opens on the Mac's voice. Each page is the call's orb turned to the voice's own hue (`hueTurn` from the
+    accent, `CallVoiceLook.lights`: spread round the wheel, each page a clear step from the next, and matched to the
+    names that suggest one: coral warm, cedar amber, shimmer gold, sage green, marin sea blue, cinder ember; the warm
+    ones lean to amber and stay saturated, as a dimmed yellow reads as olive, and their orbs aim about 6° short because
+    the orb's deep shades sit further toward green), its
+    name, and below it two lines always kept so the name never moves: the accent OpenAI gives the voice where it
+    isn't the user's own locale's, and what stops its sample, if anything ("No preview" for a voice the Mac has no
+    sample of, its orb dimmed by opacity so its colour stays its own; "Couldn't load this sample." with Retry). OpenAI
+    describes no voice, so there is no character line. The colour glows into the whole screen and changes with the
+    page, crossfading over a third of a second, never frame by frame; around the orb it brightens with the sample's
+    loudness, eased over about 0.1 s (not under Reduce Motion), and under Reduce Motion pages don't scale. A page that
+    lands plays its sample at once (signed by the unlock key, which a live one needs to be made) and looks ahead for its
+    neighbours' only if the Mac has made them; a sample that takes more than 0.3 s dims the orb in a slow pulse (1.6 s)
+    until it plays, or dims it and holds under Reduce Motion; the orb moves with the sample's loudness and is the
+    control (tap to play again or stop); a swipe stops it; each page passed ticks and a landing taps. Under the pages
+    a scrubber holds all 37 at once across its width (`CallVoiceScrubber`), a tick of each voice's colour, grouped by
+    language with a gap between groups, so it shows where the page is among them: the page shown wears a ringed thumb
+    and the Mac's voice has a white caret under it. The whole 44 pt strip is one target: a touch picks the voice under
+    the finger, and a drag moves the thumb with the finger, a bubble above naming the voice (with its accent where it
+    isn't the user's own, which names its group, and a checkmark on the Mac's voice) and a selection tick for each
+    voice passed. Nothing else changes until the finger lifts: then the pages fade to that voice (0.08 s out, 0.18 s
+    in) rather than scroll past every one between, the glow crossfades once, and its sample plays. VoiceOver adjusts
+    the pager as one control (swipe up or down) with a Play Sample action and no autoplay; a keyboard's arrow keys
+    page.
+  - *Done*: Start Call turns calls on with that voice (a Face ID: turning calls on spends the user's credit), reads the
+    Mac's hello again and starts the call; from Settings the same picker ends with Done. A voice change applies to the
+    next call.
+- **Samples** play as media, so the silent switch doesn't mute them. The app's audio session is the picker's from its
+  first sample until it closes, never while a call is on, and goes back as it was found before a call starts: WebKit's call takes its own,
+  which won't mix. The phone keeps samples in its caches; the Mac keeps its own (see Mac).
+- **Settings › Calls**, per Mac that has `call.setup` (the root of Settings with one Mac, the Mac's page with several):
+  a Calls switch (on asks Face ID, off doesn't), and while on, Voice (opens the picker) and OpenAI Key, Saved, with
+  Replace Key and Remove Key behind it. Removing asks for confirmation and Face ID, and stops Dictation too. With no key
+  on the Mac, one Set Up button. Turning calls off from any phone ends a call in progress, as the Mac's own switch
+  does. The demo shows every state with `--demo-call-setup <state>` (`DemoCallSetup.swift`).
 - **Call screen** (full-screen cover, like Screen, always dark): the session's title and live status line; an orb of
   light in the accent, lit from inside with its edge melting into its glow, its colour always flowing and its light
   breathing, with a look of its own for each state (connecting, listening, you speaking and the voice speaking, each
@@ -377,7 +434,19 @@ permission, a plan or a mode by voice; stale turns are refused; and one proposal
 - **One audio owner.** Dictation and a call never hold the audio session at once.
 - **Transport:** a hidden `WKWebView` running a small bundled page (`getUserMedia`, `RTCPeerConnection`), behind one
   protocol (`CallTransport`). Background and lock-screen calls (WebKit's background audio, or the WebRTC framework
-  with CallKit) are still open.
+  with CallKit) are still open. The page loads from the app's bundle (`file:`), which WebKit treats as a secure context,
+  so `navigator.mediaDevices` is there (`CallPageTests` loads it and checks).
+- **WebKit owns the call's audio.** On a device WebKit records and plays in a process of its own, with an audio session
+  of its own: `AudioSessionIOS` sets that process's `AVAudioSession.sharedInstance()` to play-and-record, with no
+  mix-with-others, and `AudioSessionCocoa` activates it as the page takes the microphone. The app's own session is a
+  different one. Build 39 activated the app's session as play-and-record, voice chat, before the page started, and ended
+  the call as dropped on any interruption of it. Two sessions that don't mix interrupt each other, so WebKit starting
+  its own ends such a call before its offer is made: the likeliest reason every call on the owner's iPhone died at once,
+  with no start reaching the Mac and no start signature in the phone's log (to be confirmed on a device). The app now
+  only sets the category (for the route controls to read) and never activates it for a call; what ends a call is what
+  the page reports. A simulator can't
+  show this: WebKit records from a mock microphone there and fakes play-and-record as playback. Whether Speaker and the
+  route menu, which act on the app's session, move WebKit's sound is still for a device to show.
 
 ## Wire (additive)
 
@@ -385,7 +454,8 @@ In `docs/remote/protocol.md` (Calls) and `SideAProtocol/Call.swift`: capability 
 `DELETE` on `/v1/sessions/{id}/call`; the `call.update` event; `POST …/call/{callID}/proposals/{id}` with
 `CallProposalAck` `{outcome: sent|discarded|failed|withdrawn, item?, reason?}`. Capability `call.handsFree`:
 `CallStart.handsFree`, `CallStarted.handsFree`, `CallUpdate.handsFree`, `CallProposal.handsFree`, `RemoteReply.call`
-`{callID, proposalID}` and `DELETE …/call/{callID}/hands-free`.
+`{callID, proposalID}` and `DELETE …/call/{callID}/hands-free`. Capability `call.setup` (`SideAProtocol/CallSetup.swift`):
+`GET`/`POST /v1/call/settings`, `POST`/`DELETE /v1/call/key` and `GET /v1/call/voices/{voice}/sample`.
 
 ## Mac
 
@@ -400,7 +470,40 @@ In `docs/remote/protocol.md` (Calls) and `SideAProtocol/Call.swift`: capability 
 - `bridge/sidea_bridge.py` `call-delegate`: the account, binary and environment for the Claude delegate.
 - Settings › iPhone › Calls, under Dictation: "Call sessions from iPhone", off by default. Without the OpenAI key the
   row is an Add OpenAI Key button that goes to Dictation's key field; with it, a switch, and when on, the voice and the
-  price a minute.
+  price a minute. A switch, voice or key changed from the phone shows here at once: they are the same settings and the
+  same keychain item.
+- `Sources/SideA/Remote/CallSetup.swift` and `RemoteRoutes+CallSetup.swift`: the phone's setup routes. A key from the
+  phone is checked as Dictation's Test checks one (a short transcription, in a session of its own that gives up after
+  25 s) and saved through Dictation's own store, unless the check outlasted the phone's wait or the phone was unpaired
+  meanwhile. OpenAI's answer is read as a wrong key (401), no credit (429 `insufficient_quota`) or not allowed (403, or
+  a 401 about scopes); another 429 is "busy". Linked computers can't set or remove the key.
+  Voice samples come from OpenAI's speech endpoint (`gpt-4o-mini-tts`, mp3, "Hi, I'm Marin, an AI voice. I'll keep an
+  eye on your session for you."), made on first ask with the user's key, at most one at a time per voice, and kept in
+  `remote/call-samples` (0700, files 0600) under the voice, model and sentence. That endpoint has 10 of the 37 voices
+  (marin, cedar, coral, ash, sage, verse, shimmer, ballad, alloy, echo), which `LiveCallVoices.swift` puts first.
+- `Sources/SideA/Remote/CallLiveSample.swift`: the other 27 are sampled by the Live model itself (doc, 2026-11-30;
+  not yet tried with a real key). The Mac opens the primary WebSocket, `wss://api.openai.com/v1/live/sessions`, with
+  the key, sends `session.start` (`gpt-live-1.1`, `store: false`, `audio: {format: {type: "audio/pcm", rate: 24000},
+  output: {voice}}`), and once `session.started` arrives streams silence as input (100 ms of PCM every 100 ms, as the
+  docs ask) and sends `session.instructions.append` with `delegation_id: null` and "Read the following exactly,
+  without an introduction or explanation: <say>…</say>" (commentary would be paraphrased). There is no done event, so
+  it gathers `session.output_audio.delta` until 1.2 s pass with none, or 12 s of audio, then sends `session.close`,
+  waits a moment for `session.closed` and cancels the socket; the whole session is capped at 20 s. The PCM is encoded
+  as AAC in MP4 (32 kbit/s, about 40 KB a sentence) and served as `audio/mp4`. Billing is per second at the Live
+  rate, so a sample costs well under a cent. The session's limits run on `ContinuousClock`, which counts time the Mac
+  sleeps and isn't stretched by App Nap: a voice that hasn't begun 6 s after it was asked ends then; quiet for 1.2 s,
+  or 12 s of audio, ends it; and 20 s caps the whole. `session.close` is sent on every way out while the socket is up,
+  started or not; whenever `session.closed` hasn't come back (the socket dropped, the close couldn't be sent, it
+  started only after the Mac stopped waiting, or the Mac goes to sleep or Side A quits, which end every sample in
+  flight), the Mac also hangs the session up by the id from `session.started`, `POST /v1/live/sessions/{id}/hangup`
+  as a call's broker does. That closing the socket alone ends a session, and that the hang-up ends one that never
+  closed, still need one confirmation with a real key. A live sample is made only for a request signed by the unlock
+  key, never on the token alone, and never while a call is on. Each is made once and kept, one session at a time, at
+  most 12 an hour and 36 a day, kept in `remote/call-samples/live-samples.json` across relaunches; a voice whose
+  sample failed rests for an hour unless the user taps Retry (signed for a retry). Past those the route answers 429
+  `call_limited`. An `error` naming the voice marks it as having no sample until Side A restarts. No audio is in the repository. OpenAI shuts the speech models down on 2027-01-06: samples already kept
+  still play, and new ones of the first 10 answer `call_failed`. The Live guide also lists `willow`, which the
+  catalogue doesn't have yet.
 
 ## Privacy and cost
 

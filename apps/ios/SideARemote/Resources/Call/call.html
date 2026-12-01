@@ -18,6 +18,20 @@
   const post = (message) => window.webkit.messageHandlers.call.postMessage(message);
   let pc = null, channel = null, stream = null, context = null, levelTimer = null, lostTimer = null;
   let muted = false;
+  // The app's log hears what goes wrong here: a device can't be inspected after the fact.
+  window.addEventListener("error", (event) => post({ kind: "error", message: "page: " + String(event.message || "error").slice(0, 200) }));
+  window.addEventListener("unhandledrejection", (event) => post({ kind: "error", message: "page: " + String((event.reason && event.reason.name) || "rejection").slice(0, 80) }));
+
+  // The levels are only for the orb: a context that won't start costs the meters, never the call.
+  function startContext() {
+    try {
+      context = new AudioContext();
+      context.resume().catch((error) => post({ kind: "error", message: "levels: " + error.name }));
+    } catch (error) {
+      context = null;
+      post({ kind: "error", message: "levels: " + error.name });
+    }
+  }
 
   function meter(source) {
     const analyser = context.createAnalyser();
@@ -36,6 +50,7 @@
     const voice = document.getElementById("voice");
     voice.srcObject = remote;
     voice.play().catch((error) => post({ kind: "error", message: "playback: " + error.message }));
+    if (!context) return;
     const you = meter(context.createMediaStreamSource(stream));
     const them = meter(context.createMediaStreamSource(remote));
     clearInterval(levelTimer);
@@ -79,23 +94,35 @@
     },
 
     // The offer, with the data channel already in it and every ICE candidate gathered: the Mac posts it to OpenAI once.
+    // Never throws: `{sdp}`, or `{failed, name}` with the step it stopped at and the error's name, for the app to say why.
     async offer() {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-      context = new AudioContext();
-      await context.resume();
-      pc = new RTCPeerConnection();
-      watch(pc);
-      for (const track of stream.getAudioTracks()) pc.addTrack(track, stream);
-      pc.addEventListener("track", (event) => listen(event.streams[0] || new MediaStream([event.track])));
-      channel = pc.createDataChannel(names.label);
-      channel.addEventListener("message", read);
-      channel.addEventListener("open", () => post({ kind: "channel", state: "open" }));
-      channel.addEventListener("close", () => post({ kind: "channel", state: "closed" }));
-      await pc.setLocalDescription(await pc.createOffer());
-      await gathered(pc, 3000);
-      const track = stream.getAudioTracks()[0];
-      post({ kind: "microphone", label: track ? track.label : "", settings: track ? track.getSettings() : {} });
-      return pc.localDescription.sdp;
+      let step = "page";
+      try {
+        if (!window.isSecureContext) return { failed: step, name: "InsecureContext" };
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return { failed: step, name: "NoMediaDevices" };
+        if (typeof RTCPeerConnection !== "function") return { failed: step, name: "NoRTCPeerConnection" };
+        step = "microphone";
+        stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+        // Stopping it ourselves fires nothing; the system or the hardware taking it away does.
+        for (const track of stream.getAudioTracks()) track.addEventListener("ended", () => post({ kind: "microphone", state: "ended" }));
+        step = "offer";
+        startContext();
+        pc = new RTCPeerConnection();
+        watch(pc);
+        for (const track of stream.getAudioTracks()) pc.addTrack(track, stream);
+        pc.addEventListener("track", (event) => listen(event.streams[0] || new MediaStream([event.track])));
+        channel = pc.createDataChannel(names.label);
+        channel.addEventListener("message", read);
+        channel.addEventListener("open", () => post({ kind: "channel", state: "open" }));
+        channel.addEventListener("close", () => post({ kind: "channel", state: "closed" }));
+        await pc.setLocalDescription(await pc.createOffer());
+        await gathered(pc, 3000);
+        const track = stream.getAudioTracks()[0];
+        post({ kind: "microphone", label: track ? track.label : "", settings: track ? track.getSettings() : {} });
+        return { sdp: pc.localDescription.sdp };
+      } catch (error) {
+        return { failed: step, name: String((error && error.name) || "Error").slice(0, 40) };
+      }
     },
 
     async answer(sdp) {

@@ -96,13 +96,7 @@ struct ConnectionCapsule: View {
     }
 
     private func perform(_ action: ConnectionNotice.Action) {
-        switch action {
-        case .tryAgain, .checkAgain:
-            if let engine = model.link?.engine { Task { await engine.reconnectNow() } }
-        case .pairAgain: pairingAgain = true
-        case .openTailscale: openURL(Tailscale.installed ? Tailscale.app : Tailscale.appStore)
-        case .updateApp: openURL(SideARemoteApp.appStore)
-        }
+        MacFixEffect(action).run(on: model, open: { openURL($0) }) { pairingAgain = true }
     }
 
 }

@@ -41,6 +41,10 @@ public actor HostedTmux {
         case refused(String)
         case failed(String)
         case waiting
+        /// Someone's draft is in the prompt.
+        case busy
+
+        static let draft = "Something is already typed in that session's prompt."
     }
 
     public static let minimum = (3, 4)
@@ -188,16 +192,23 @@ public actor HostedTmux {
 
     // MARK: Typing
 
-    /// docs/remote/hosting.md, Reply text: a dialog on screen refuses (Enter would confirm the highlighted option); one
-    /// character is sent as a key; longer text is pasted with brackets when the pane asked for them, then Enter 60 ms later.
+    /// docs/remote/hosting.md, Reply text: a dialog on screen refuses (Enter would confirm the highlighted option), and so
+    /// does a draft in the prompt (the text would land after it and go with it); the same text left unsent gets only its
+    /// Enter. One character is sent as a key; longer text is pasted with brackets when the pane asked for them, then Enter
+    /// 60 ms later.
     public func type(_ name: String, agent: Hosting.Agent, text raw: String) async throws {
         guard tmux != nil else { throw Failure.unavailable }
         let text = Hosting.clean(raw)
         guard !text.isEmpty else { throw Failure.refused("There's nothing to send.") }
-        if Hosting.dialog(agent, screen: await screen(name, colors: true)) { throw Failure.waiting }
-        if text.count == 1 {
+        let way = Hosting.way(agent, sending: text, screen: await screen(name, colors: true))
+        switch way {
+        case .asking: throw Failure.waiting
+        case .draft, .held: throw Failure.busy
+        case .clear, .leftover, .notReady: break
+        }
+        if text.count == 1, way != .leftover {
             guard await run(["send-keys", "-t", Self.target(name), "-l", text == ";" ? "\\;" : text]).status == 0 else { throw Failure.failed("It couldn't be typed.") }
-        } else {
+        } else if way != .leftover {
             counter += 1
             let buffer = "sidea-in-\(getpid())-\(counter)"
             let pasted = await run(["load-buffer", "-b", buffer, "-", ";", "paste-buffer", "-p", "-d", "-b", buffer, "-t", Self.target(name)], input: Data(text.utf8))

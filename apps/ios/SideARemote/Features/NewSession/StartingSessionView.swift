@@ -132,7 +132,7 @@ struct SessionPageToolbar: ToolbarContent {
     private var terminalInMore: Bool { SessionMoreMenu.terminalInMore(compact: compact, tools: tools) }
 
     var body: some ToolbarContent {
-        if tools.can(.call) {
+        if tools.callEntry.shown {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Call", systemImage: "phone") {}
                     .disabled(true)
@@ -159,7 +159,7 @@ struct SessionMoreMenu: View {
     let tools: MacTools
 
     /// As the session's page: a phone's bar has room for Call or Terminal, not both.
-    static func terminalInMore(compact: Bool, tools: MacTools) -> Bool { compact && tools.can(.call) }
+    static func terminalInMore(compact: Bool, tools: MacTools) -> Bool { compact && tools.callEntry.shown }
 
     var body: some View {
         Menu("More", systemImage: "ellipsis") {

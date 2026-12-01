@@ -191,7 +191,9 @@ quiet for five minutes, because the move costs them their prompt cache.
   `status.claude.com/api/v2/summary.json`, to tell you when an incident affects Claude Code or
   the API, and once a day LiteLLM's public price list on GitHub
   (`raw.githubusercontent.com/BerriAI/litellm/…/model_prices_and_context_window.json`) for
-  "Worth at API prices". Neither request carries account data.
+  "Worth at API prices". Neither request carries account data. With Remote's Dictation or calls set up, it also calls
+  OpenAI with your key, at the endpoints listed under Side A Remote (Dictation, calls, and setting calls up from the
+  phone), among them `api.openai.com/v1/audio/speech` and `wss://api.openai.com/v1/live/sessions` for voice samples.
 - **Sync with your other Macs** also writes `preferences/<machine id>.json` to the Side A folder in your iCloud Drive: island,
   keep-awake, sound, banner, player and resume-terminal settings, with when each was set and the hashed id of the Mac that set
   it. Logins, Remote settings, pairing, lid-closed keep-awake and session names never go there. Files from other Macs are
@@ -341,8 +343,8 @@ connection that presents another key, so nothing else on the network can stand i
   set in Settings > iPhone > Dictation (OpenAI), with words to listen for: the session's project name, the session's
   title as the phone shows it, and the names of files git lists for the session's folder. No file names go when the
   folder isn't a git repository or is the home folder or above it, and the folder is never walked for them. The
-  provider's API key is entered on the Mac, kept in Remote's Keychain service (`AfterFirstUnlockThisDeviceOnly`), shown
-  masked and never sent to the phone. Nothing is stored: the Mac holds the audio and the words in memory for the one
+  provider's API key is entered on the Mac, or sent once from a paired phone (Calls, below), kept in Remote's Keychain
+  service (`AfterFirstUnlockThisDeviceOnly`), shown masked and never sent to the phone. Nothing is stored: the Mac holds the audio and the words in memory for the one
   request, through an ephemeral URL session, keeps no idempotency record of it, and logs only the length, size, model,
   time taken and outcome. Each phone may have one recording in flight and 120 an hour; past that the Mac answers 429
   `transcribe_limited` and the phone transcribes on its own. On the phone the recording sits in the app's temporary
@@ -354,8 +356,8 @@ connection that presents another key, so nothing else on the network can stand i
   leaves the phone. The words are never sent by themselves: they land in the message field to edit. Test, on the Mac,
   sends a phrase the Mac speaks itself, encoded through a temporary file deleted at once, only when pressed. What the
   provider keeps is its own policy.
-- **Calls.** Off until you turn on Call sessions from iPhone in Settings > iPhone > Calls, which needs the same OpenAI
-  key as dictation; the key never leaves the Mac. Starting a call needs the phone's unlock key, signed over the session
+- **Calls.** Off until you turn on Call sessions from iPhone in Settings > iPhone > Calls, or from the phone (its
+  Settings, or a session's Call button), which needs the same OpenAI key as dictation; the key never leaves the Mac. Starting a call needs the phone's unlock key, signed over the session
   and the exact WebRTC offer. During a call the phone's microphone audio goes straight to OpenAI's Live API over WebRTC,
   and the voice's audio comes straight back; neither passes through the Mac or the relay. The Mac creates the call with
   its key and holds OpenAI's control connection for it, which also receives a copy of the call's audio both ways: the
@@ -376,7 +378,42 @@ connection that presents another key, so nothing else on the network can stand i
   recorded (Claude's transcript and hooks, Codex's app server or rollout); one it can't read is never taken for a safe
   one. Nothing is approved by voice: not permissions, plans, mode changes or stop. Because the session's own
   output reaches the models, text in it could steer them into an ordinary-looking instruction that the phone sends
-  without a tap; the voice says what it sends, and it lands in the transcript like any message.
+  without a tap; the voice says what it sends, and it lands in the transcript like any message. A call that can't start
+  is told to the Mac in one line for its Remote log: the step it stopped at and a short error code, never what was
+  said, the offer, a title or a device's name.
+- **Setting calls up from the phone.** Only from a Mac with `call.setup`. Reading Calls (on or off, the voice, and
+  whether the Mac has a key, never the key) needs only the pairing; turning them off or picking the voice needs the
+  unlock key, and turning them on the confirm key after Face ID, as calls spend the user's OpenAI credit (never from a
+  linked computer, whose confirm key is software). Turning them
+  off from any phone ends a call in progress, as the Mac's own switch does. The phone can send the OpenAI key: it is
+  signed by the confirm key after a Face ID that names the Mac, over the key's SHA-256, and goes once over the paired
+  connection's pinned TLS (inside the relay's tunnel when that is the link). The Mac refuses one that isn't exactly
+  what was signed, and any from a linked computer; checks it with OpenAI by transcribing a short phrase it speaks
+  itself (as Dictation's Test does), in an ephemeral session that gives up after 25 s; and saves it only if OpenAI took
+  it, the check ended within 40 s (before the phone stops waiting, so a key is never saved behind a phone that gave
+  up), and the phone is still paired, in Dictation's keychain item, through Dictation's own store. Removing it needs
+  the same: the confirm key after a Face ID over `key:remove`, never a computer; it deletes Dictation's key too. The key
+  is never in an answer, a log line or the idempotency record (which keeps the body's SHA-256 and the answer; a test
+  sends one through the server with the record on disk and finds it in none of its files). remote.log says a key from
+  a six-character device id was saved, wasn't and why, or was removed. On the phone the key exists only in memory, in
+  the field: it is pasted with the system's Paste button (the app never reads the pasteboard otherwise and never writes
+  to it), is never written to disk, and is shown only masked. The app never asks iOS to save it: the field is a secure
+  field with no username beside it and no password content type (iOS may still show its Passwords button over the
+  keyboard, as on any secure field). After a refusal it
+  stays in the field so it can be corrected, and while the Mac is out of reach it waits there and goes once the Mac is
+  back; it is gone once the Mac takes it, when setup closes and when the app goes to the background. Voice samples:
+  the first time the phone asks for one, the Mac sends OpenAI's speech endpoint (`api.openai.com/v1/audio/speech`)
+  the voice's name and one fixed sentence with the key; for a voice that endpoint lacks, it opens a live session on
+  `wss://api.openai.com/v1/live/sessions` with the key (`store: false`), sends silence and the same fixed sentence to
+  be read (the catalogue's own voice name, never the phone's string), and ends it: closed once it has spoken or
+  within 20 s, 6 s if it never begins, and hung up by its id (`POST api.openai.com/v1/live/sessions/{id}/hangup`)
+  whenever it ended without OpenAI saying it closed, including when the Mac sleeps or Side A quits. Nothing from the
+  phone goes into either. It keeps the audio (at most 1 MiB) in memory and in `remote/call-samples` in the Side A
+  folder (0700, files 0600), with when live samples started and which failed (`live-samples.json`). Making a live one
+  needs the phone's unlock key, signed over the voice; one already made needs only the pairing, and nothing is made
+  while a call is on. The phone fetches the page's sample, and its neighbours' only if already made, and keeps them in
+  its caches. Live samples are made at most 12 an hour and 36 a day, across relaunches, and a voice whose sample failed
+  is not tried again for an hour unless the user taps Retry (signed for a retry).
 - **Hands-free in a session that runs without asking.** Calling a session Side A reads as running without asking
   (bypass permissions, auto, don't ask; for Codex full access, never asking, Approve for me) asks Face ID once, with a
   prompt that says what it grants: sending that call's spoken instructions to that session without confirming each
@@ -489,6 +526,11 @@ means the confirm key only.
 | Reply starting with `!` (its first character past spaces and invisible ones, a mark joined to it or not) | Face ID |
 | Keystrokes (`keys`) | Face ID, always |
 | Start a session | Unlock; Face ID for a permissive mode or a prompt starting with `!` |
+| Turn calls off, pick their voice | Unlock |
+| Turn calls on | Face ID; never from a linked computer |
+| Make a voice's sample with a live session (one already made, or a speech-endpoint one, needs none) | Unlock, over the voice |
+| Send the Mac an OpenAI key | Face ID, over that key; never from a linked computer |
+| Remove the Mac's OpenAI key | Face ID; never from a linked computer |
 | Start a voice call | Unlock, over the session and the exact offer |
 | Start a voice call that sends its instructions without confirming each one | Face ID, over the session, the exact offer and the grant |
 | Reply with an instruction a call's hands-free grant covers | Unlock, only from the phone holding that call, once, for the instruction waiting on it with the same characters, never a `!` or `/` command |
@@ -501,6 +543,11 @@ These need only the token, and why:
   phone with `Remove Device`.
 - **Uploads:** a photo runs nothing until a signed reply or start refers to it. Each phone holds at
   most 500 MB until its photos expire after 7 days, then gets a clear refusal.
+- **Calls' settings and voice samples:** the settings say only whether there is a key. A stolen token alone could make
+  the 10 speech-endpoint samples, each once and kept (a fraction of a cent each), and fetch any sample already made; it
+  can't make a live one, which needs the unlock key. With the unlock key as well, live samples are capped at 12
+  sessions an hour and 36 a day of at most about 22 s each (most last a few seconds): at worst 13 minutes a day, about 65
+  cents at the Live rate.
 - **Transcribe:** it changes nothing on the Mac and answers only the words of the recording sent with it. A stolen
   token could spend the Mac's speech-to-text credit until you revoke the phone, at most 120 recordings of up to 5
   minutes an hour, one at a time.

@@ -176,8 +176,16 @@ final class URLSessionSocket: SocketConnection, @unchecked Sendable {
     }
 
     func sendPing() async throws {
+        let task = task
+        try await Self.answered { task.sendPing(pongReceiveHandler: $0) }
+    }
+
+    /// URLSession can call a ping's handler a second time when the socket closes under it, and a second resume traps: the
+    /// first answer is the ping's.
+    static func answered(_ start: (@escaping @Sendable (Error?) -> Void) -> Void) async throws {
         try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
-            task.sendPing { error in if let error { done.resume(throwing: error) } else { done.resume() } }
+            let once = Once(done)
+            start { error in if let error { once.resume(throwing: error) } else { once.resume() } }
         }
     }
 

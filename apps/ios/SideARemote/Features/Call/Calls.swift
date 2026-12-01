@@ -98,8 +98,10 @@ final class Calls {
         }
         return { [weak model] in
             guard await CallMicrophone.allowed() else { return .failure(.microphone) }
-            guard let model, let line = CallLine.live(for: call, on: model) else {
-                return .failure(.failed("This version of Side A Remote can't make calls yet."))
+            guard let model else { return .failure(.hungUp) }
+            guard let line = CallLine.live(for: call, on: model) else {
+                // The Mac took calls away between the button showing and the tap, or this phone has no link to it.
+                return .failure(.trouble(CallTrouble(model.tools.can(.call) ? .unreachable : .callsOff, at: .host, code: "no_line")))
             }
             return .success(line)
         }

@@ -1,0 +1,16 @@
+{
+  "hasKey": false,
+  "on": false,
+  "pricePerMinute": 0.05,
+  "voice": "marin",
+  "voices": [
+    {
+      "name": "marin",
+      "sample": true
+    },
+    {
+      "accent": "Korean",
+      "name": "noeul"
+    }
+  ]
+}

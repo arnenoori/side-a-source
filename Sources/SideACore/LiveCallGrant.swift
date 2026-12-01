@@ -31,6 +31,10 @@ public struct LiveCallGrant: Sendable, Equatable {
     public static let fresh: Double = 15
     /// Milliseconds the voice may go on speaking after the caller starts over it for that still to be the caller cutting in.
     public static let cutIn = 1_000
+    /// At most this many pieces held of the caller's turn still going, and of the voice's latest: bounds on what a long
+    /// call keeps in memory.
+    static let callerKept = 2_000
+    static let voiceKept = 400
 
     struct Piece: Sendable, Equatable {
         let start: Int, end: Int
@@ -71,7 +75,7 @@ public struct LiveCallGrant: Sendable, Equatable {
         let heard = Piece(start: start, end: max(start, end ?? start), arrived: now)
         guard let closedThrough, start <= closedThrough else {
             caller.append(heard)
-            if caller.count > 2_000 { caller.removeFirst(caller.count - 2_000) }
+            if caller.count > Self.callerKept { caller.removeFirst(caller.count - Self.callerKept) }
             return
         }
         // Transcribed after its turn ended: it counts for the last turn if it lies in it and nothing went on it yet.
@@ -84,7 +88,7 @@ public struct LiveCallGrant: Sendable, Equatable {
     public mutating func said(_ piece: String, start: Int?, end: Int?) {
         guard !piece.isEmpty, let start else { return }
         voice.append(Piece(start: start, end: max(start, end ?? start), arrived: 0))
-        if voice.count > 400 { voice.removeFirst(voice.count - 400) }
+        if voice.count > Self.voiceKept { voice.removeFirst(voice.count - Self.voiceKept) }
     }
 
     /// The caller's turn ended at `offset` on the audio clock (`session.delegation.created`), at `now` on the monotonic clock.

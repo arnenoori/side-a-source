@@ -600,6 +600,18 @@ final class CallModelTests: XCTestCase {
         try await until("ended") { call.state.isOver }
     }
 
+    func testAStagedMomentSaysAndProposesWhatTheDemosCallDoes() async throws {
+        let model = AppModel.demo()
+        let call = CallModel(sessionID: DemoData.ID.postgres, macID: model.macID, model: model)
+        call.dial(CallStage.connect(.faceid)(call, model))
+        try await until("on the card") { call.handoffState == .proposed }
+        XCTAssertEqual(call.handoff?.proposal.text, "When you're done, run the full check, then open a pull request that says what changed.")
+        XCTAssertEqual(call.handoff?.proposal.text, DemoCall.proposal.text)
+        XCTAssertEqual(call.captions.first?.text, "When it's done, have it run the full check and open a pull request.")
+        call.end()
+        try await until("ended") { call.state.isOver }
+    }
+
     func testDemoCallReadsTheOpenRequestAndOffersItsAnswers() async throws {
         let model = AppModel.demo()
         let session = DemoData.ID.syncTest

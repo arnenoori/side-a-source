@@ -1016,8 +1016,9 @@ These override anything above that says otherwise.
 - **Reply guard:** a reply needs an empty composer (the dim placeholder counts as empty) and no
   open dialog, otherwise 409 `composer_busy` ("Something is already typed in this session"). Claude's
   draft is the exception: it goes into Claude Code's stash (Ctrl+S) and comes back once the reply is in,
-  unless the row above the composer's box says "draft stashed" (the stash holds one). A placeholder
-  Ctrl+S doesn't change is no draft (colours off), and the same reply left unsent only gets its Enter.
+  unless the row above the composer's box says "draft stashed" (the stash holds one). Text Ctrl+S
+  leaves in place is a draft it couldn't take, and refuses the reply, unless the screen has no colour
+  at all and it is Claude's `Try "…"` placeholder; the same reply left unsent only gets its Enter.
   After pasting, Side A records exactly what the composer shows; re-presses fire only while it
   still shows that, and stop at the first Mac client activity.
 - **Fork while live:** a fork writes a new transcript, so it's allowed while the source session is

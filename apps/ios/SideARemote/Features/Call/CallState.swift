@@ -42,6 +42,8 @@ enum CallEnd: Error, Hashable, Sendable {
     case failed(String)
     /// The host ended it, for its own reason.
     case closed(CallEndReason)
+    /// It broke on this phone's side, or the host refused to start it: where, and why (`CallTrouble`).
+    case trouble(CallTrouble)
 }
 
 @MainActor extension CallEndReason {

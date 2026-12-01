@@ -1,0 +1,20 @@
+{
+  "hasKey": true,
+  "on": true,
+  "pricePerMinute": 0.05,
+  "voice": "cedar",
+  "voices": [
+    {
+      "name": "marin",
+      "sample": true
+    },
+    {
+      "name": "cedar",
+      "sample": true
+    },
+    {
+      "accent": "Australian English",
+      "name": "pearl"
+    }
+  ]
+}

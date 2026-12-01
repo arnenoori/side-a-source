@@ -385,12 +385,19 @@ struct CallScreen: View {
     static func describe(_ end: CallEnd, host: HostOS = .macos) -> (title: String, symbol: String, detail: String?, again: Bool) {
         switch end {
         case .microphone: ("Microphone Is Off", "mic.slash.fill", "Turn on Microphone for Side A Remote in Settings.", false)
-        case .dropped: ("Call Dropped", "phone.down.fill", nil, true)
+        case .dropped: ("Call Dropped", "phone.down.fill", "The call's audio connection was lost.", true)
         case .failed(let why): ("Call Failed", "phone.down.fill", why, true)
+        case .trouble(let trouble): Self.describe(trouble, host: host)
         case .hungUp, .left: ("Call Ended", "phone.down.fill", nil, false)
         // Only a lost line is worth calling again at once; the rest end for a reason calling again meets too.
         case .closed(let reason): ("Call Ended", "phone.down.fill", reason.words(host), [.leaseLapsed, .lostMac, .provider].contains(reason))
         }
+    }
+
+    private static func describe(_ trouble: CallTrouble, host: HostOS) -> (title: String, symbol: String, detail: String?, again: Bool) {
+        let shown = trouble.shown(host)
+        let symbol = [.microphoneBusy, .microphoneFailed, .microphoneStopped].contains(trouble.kind) ? "mic.slash.fill" : "phone.down.fill"
+        return (shown.title, symbol, shown.detail, shown.again)
     }
 
     // MARK: Around
