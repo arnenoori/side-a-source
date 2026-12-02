@@ -2831,8 +2831,9 @@ def codex_facts(path):
 
 
 def codex_tail(path):
-    """The parsed entries at the end of a rollout: the last 256 KB, or the last 4 MB when that has no turn event."""
-    entries = []
+    """The parsed entries at the end of a rollout: the last 256 KB, or the last 4 MB when that has no turn event.
+    A turn that wrote more than 256 KB pushes out the message that started it, and once its task_complete is in the
+    tail the read stops there; so when the entries hold no typed message, the last one in the 4 MB leads them."""
     try:
         with open(path, "rb") as stream:
             for size in (TAIL, 16 * TAIL):
@@ -2842,13 +2843,34 @@ def codex_tail(path):
                 data = stream.read()
                 if any(marker in data for marker in TURN_EVENTS) or end <= size or size > TAIL:
                     break
+            entries = codex_entries(data, end)
+            if size == TAIL and end > TAIL and not any(codex_typed(entry) for entry in entries):
+                # Only the lines naming one are parsed, newest first, so this costs a 4 MB read and a scan.
+                stream.seek(max(0, end - 16 * TAIL))
+                lines = reversed(codex_lines(stream.read(), end))
+                typed = next((entry for entry in (parse(line) for line in lines if CODEX_TYPED in line) if entry and codex_typed(entry)), None)
+                if typed:
+                    entries.insert(0, typed)
     except OSError:
         return [], False
-    lines = data.split(b"\n")
-    if len(data) < end:
-        lines = lines[1:]  # the first line was cut by the seek
-    entries = [entry for entry in (parse(line) for line in lines if line) if entry]
     return entries, len(data) >= end
+
+
+CODEX_TYPED = b'"user_message"'
+
+
+def codex_typed(entry):
+    """A message typed to the session, which is what wakes a snoozed one (promptAt)."""
+    return entry.get("type") == "event_msg" and (entry.get("payload") or {}).get("type") == "user_message"
+
+
+def codex_lines(data, end):
+    lines = data.split(b"\n")
+    return lines[1:] if len(data) < end else lines  # the first line was cut by the seek
+
+
+def codex_entries(data, end):
+    return [entry for entry in (parse(line) for line in codex_lines(data, end) if line) if entry]
 
 
 def codex_context(context, entry):

@@ -83,6 +83,9 @@ struct SessionRow: View {
         } preview: {
             SessionPreview(session: session, text: extras?.lastReply)
         }
+        .modifier(QuitConfirmation(actions: actions, model: model, row: session.id))
+        // A row that goes while its Quit asks takes the question with it, so it doesn't come back with the row.
+        .onDisappear { if QuitConfirmation.shows(actions.quitting, row: session.id) { actions.quitting = nil } }
     }
 
     private var titleLine: some View {
@@ -236,7 +239,7 @@ struct SessionRow: View {
     }
 
     @ViewBuilder private var trailingActions: some View {
-        QuitButton(session: session, title: "Quit", undoable: true, swipe: true)
+        QuitButton(session: session, title: "Quit", swipe: true, inRow: true)
         if phase == .working {
             if session.mail != nil {
                 Button("Take Back", systemImage: "arrow.uturn.backward") { model.takeBack(session.id) }.tint(.gray).needsMac()
@@ -274,7 +277,6 @@ struct SessionRow: View {
                 ForkButton(session: session)
                 MoveButton(session: session)
                 RestartButton(session: session)
-                QuitButton(session: session)
             }
         case .ready:
             ReplyButton(session: session)
@@ -282,7 +284,6 @@ struct SessionRow: View {
             Section {
                 MoveButton(session: session)
                 RestartButton(session: session)
-                QuitButton(session: session)
             }
         case .idle:
             ContinueButton(session: session)
@@ -290,7 +291,6 @@ struct SessionRow: View {
             ForkButton(session: session)
             RestartButton(session: session)
             RenameButton(session: session)
-            QuitButton(session: session)
         }
         if let failure = session.failure {
             Section(failure.message) { FailureFixButton(session: session, failure: failure) }
@@ -306,6 +306,10 @@ struct SessionRow: View {
             }
             if phase != .needsYou { TerminalButton(session: session, title: "Open Terminal") }
             Button("Copy Session ID", systemImage: "doc.on.doc") { UIPasteboard.general.string = session.conversationID ?? session.id }
+        }
+        // Last and apart, as in the title's menu.
+        if phase != .needsYou {
+            Section { QuitButton(session: session, inRow: true) }
         }
     }
 }
@@ -348,8 +352,12 @@ private struct SessionPreview: View {
             Text(session.title).font(.headline)
             Text([session.project, session.accountName, session.model.map(ModelName.brief)].compactMap { $0 }.joined(separator: " · "))
                 .font(.footnote).foregroundStyle(.secondary)
+            // The preview is sized to its views' ideal height, a single line for a Text: without asking for its wrapped height
+            // the reply was cut after a few words, often mid-path.
             Text(text ?? session.step ?? "No replies yet")
                 .font(.body)
+                .lineLimit(5)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, Space.xxs)
         }
         .padding(Space.m)

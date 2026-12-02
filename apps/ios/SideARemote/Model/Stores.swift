@@ -103,7 +103,6 @@ final class SessionsStore {
         }
         for (id, done) in finished { extras[id]?.lastReply = done.summary }
         if self.sessions != sessions {
-            if !leaving.isEmpty { leaving.formIntersection(sessions.map(\.id)) }
             self.sessions = sessions
             rebucket()
         } else if started {
@@ -113,21 +112,10 @@ final class SessionsStore {
 
     /// Rows per phase. Within a phase the order is fixed (newest started first), so rows only move
     /// when their phase changes.
-    func rows(_ phase: SessionPhase) -> [RemoteSession] {
-        leaving.isEmpty ? buckets[phase] ?? [] : (buckets[phase] ?? []).filter { !leaving.contains($0.id) }
-    }
+    func rows(_ phase: SessionPhase) -> [RemoteSession] { buckets[phase] ?? [] }
 
     /// `rows`, with the held rows where the list keeps them.
-    func listed(_ phase: SessionPhase) -> [RemoteSession] {
-        leaving.isEmpty ? listedBuckets[phase] ?? [] : (listedBuckets[phase] ?? []).filter { !leaving.contains($0.id) }
-    }
-
-    /// Sessions swiped away whose quit still waits out its Undo.
-    private(set) var leaving: Set<SessionKey> = []
-
-    func setLeaving(_ id: SessionKey, _ leaving: Bool) {
-        if leaving { self.leaving.insert(id) } else { self.leaving.remove(id) }
-    }
+    func listed(_ phase: SessionPhase) -> [RemoteSession] { listedBuckets[phase] ?? [] }
 
     /// Sessions this phone quit. A page open on one pops back to the list; the row leaves the Mac's list a moment later.
     private(set) var ended: Set<SessionKey> = []

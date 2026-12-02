@@ -65,11 +65,14 @@ private struct MeasuresWindow: ViewModifier {
 
 struct SidebarLink<Label: View>: View {
     let route: Route
+    /// Filled as a pressed row is, for a dialog that asks about it.
+    var held = false
     @ViewBuilder var label: Label
     @Environment(\.sidebarSelection) private var selection
 
-    init(_ route: Route, @ViewBuilder label: () -> Label) {
+    init(_ route: Route, held: Bool = false, @ViewBuilder label: () -> Label) {
         self.route = route
+        self.held = held
         self.label = label()
     }
 
@@ -88,19 +91,26 @@ struct SidebarLink<Label: View>: View {
                 .hoverEffect(.highlight)
             }
             .buttonStyle(.plain)
-            .listRowBackground(selection.wrappedValue == route ? SelectedRow() : nil)
+            .listRowBackground(selection.wrappedValue == route ? SelectedRow() : held ? SelectedRow(held: true) : nil)
             .accessibilityAddTraits(selection.wrappedValue == route ? .isSelected : [])
         } else {
             NavigationLink(value: route) { label }
+                .listRowBackground(held ? Color(.systemFill) : nil)
         }
     }
 }
 
 private struct SelectedRow: View {
+    var held = false
+
     var body: some View {
-        ZStack {
-            Color(.secondarySystemGroupedBackground)
-            Color.accentColor.opacity(0.14)
+        if held {
+            Color(.systemFill)
+        } else {
+            ZStack {
+                Color(.secondarySystemGroupedBackground)
+                Color.accentColor.opacity(0.14)
+            }
         }
     }
 }

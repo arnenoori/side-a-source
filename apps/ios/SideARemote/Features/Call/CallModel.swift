@@ -315,13 +315,13 @@ final class CallModel: Identifiable {
         let source = ReplySource.call(seen: handoff.proposal.seen, tapped: tapped, grant: grant)
         // The same words back unsent for Face ID go now as this reply, not again from the composer.
         if model.transcripts.unsent[sessionID]?.text == text { model.letGoUnsent(sessionID) }
-        let before = Set((model.transcripts.outgoing[sessionID] ?? []).map(\.id))
+        let before = Bubbles(model.transcripts, sessionID)
         if let delivery = sends {
             model.send(text, to: sessionID, as: delivery, from: source)
         } else {
             model.reply(text, to: sessionID, from: source)
         }
-        sent(&handoff, as: newTurn(after: before))
+        sent(&handoff, as: before.turn(after: model.transcripts, sessionID))
     }
 
     private func sent(_ handoff: inout CallHandoff, as turn: String?) {
@@ -353,9 +353,9 @@ final class CallModel: Identifiable {
     /// Not sent: the composer's Retry, followed here as the reply it sends again, which the host follows instead.
     func retry() {
         guard let model, var handoff, canRetry else { return }
-        let before = Set((model.transcripts.outgoing[sessionID] ?? []).map(\.id))
+        let before = Bubbles(model.transcripts, sessionID)
         model.retryUnsent(sessionID, from: .call(seen: handoff.proposal.seen, tapped: true))
-        sent(&handoff, as: newTurn(after: before))
+        sent(&handoff, as: before.turn(after: model.transcripts, sessionID))
     }
 
     private enum TakeBack {
@@ -413,12 +413,6 @@ final class CallModel: Identifiable {
         self.handoff = handoff
     }
 
-    /// A reply merged into a note still waiting to be read goes out as that note.
-    private func newTurn(after before: Set<String>) -> String? {
-        guard let transcripts = model?.transcripts else { return nil }
-        return transcripts.outgoing[sessionID]?.last { !before.contains($0.id) }?.id ?? transcripts.pendingNote(sessionID)?.id
-    }
-
     /// The host said it takes these words without Face ID under the grant this phone still holds, and the reply rule
     /// agrees for the session as this phone sees it: never a `!` command, keys or a mode it can't read.
     private func goesUnderGrant(_ proposal: CallProposal) -> Bool {
@@ -450,5 +444,21 @@ final class CallModel: Identifiable {
         noteEnd()
         onEnd?(self)
         onEnd = nil
+    }
+}
+
+/// A session's bubbles as a reply is about to go, to find the one it goes as: a new bubble, or the note still waiting to
+/// be read that it joins. Joined, that note is sending again and no longer reads as waiting, so it is noted beforehand.
+private struct Bubbles {
+    let ids: Set<String>
+    let note: String?
+
+    init(_ transcripts: TranscriptStore, _ session: SessionKey) {
+        ids = Set((transcripts.outgoing[session] ?? []).map(\.id))
+        note = transcripts.pendingNote(session)?.id
+    }
+
+    func turn(after transcripts: TranscriptStore, _ session: SessionKey) -> String? {
+        transcripts.outgoing[session]?.last { !ids.contains($0.id) }?.id ?? note
     }
 }

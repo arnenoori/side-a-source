@@ -90,7 +90,7 @@ connection in place instead of publishing `connecting`, so the phone keeps sayin
 | S1 | `refresh()`, same epoch, `seq` behind the stream | ignored | `refreshTakesAnOlderEpochsNewerStateOnlyWhenItIsAhead` |
 | S1 | `refresh()`, same epoch and `seq >= stored`, or another epoch | taken wholesale | same |
 | S2 | REST list with `seq` newer than `stored.seq` and that slice's `sliceSeq` | replaces that slice, records `sliceSeq`, never moves `seq` | `eachSliceTakesOnlyAListNewerThanSeqAndItsOwnLastRefresh`, `aSliceRefreshNeverMovesSeq` |
-| S2 | the next events of that slice with `seq <= sliceSeq` | `seq` advances, state unchanged | same |
+| S2 | the next events of that slice with `seq <= sliceSeq` | `seq` advances, state unchanged; a `request.resolve` still applies (S4), since the list can't say who answered | same, `aResolutionTheRequestsListAlreadyReflectsStillSaysWhoAnswered` |
 | S2 | events of sessions, finished and hosted | always apply: only `requests` and `accounts` are refreshed over REST, so only they have a `sliceSeq` | same |
 | S3 | REST list asked under one epoch, answered after another epoch's snapshot | left out (it was **wrong**: it replaced the slice whenever its `seq` was larger than the new epoch's) | `aSliceAnsweredAfterANewEpochsSnapshotIsLeftOut`, `aSliceAnsweredInTheSameEpochStillRefreshes` |
 | S4 | `request.resolve` | request moves to `resolved` (last 50); a pending answer for it that isn't from this device settles as `answeredElsewhere` | `aResolutionFromTheMacDropsAPendingAnswer` |

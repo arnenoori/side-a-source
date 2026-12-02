@@ -3,7 +3,7 @@ import Foundation
 import Testing
 
 @MainActor private func sessions() -> SessionStore {
-    SessionStore(store: AccountStore(demo: true, root: FileManager.default.temporaryDirectory.appendingPathComponent("sa-\(UUID().uuidString.prefix(8))")))
+    SessionStore(store: AccountStore.forTest())
 }
 
 @MainActor @Test func anActionErrorIsNotACantOpenThisConversation() {

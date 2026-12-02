@@ -60,7 +60,7 @@ enum ActivityFocusPublisher {
             }
             if kept?.title != entry.title { titled.insert(tag) }
             if kept?.title != entry.title || kept?.step != entry.step { changed.insert(tag) }
-            ActivityFocusCache.write(entry, tag: tag, in: root)
+            ActivityFocusCache.write(entry, tag: tag, now: now, in: root)
         }
         return (changed, titled)
     }

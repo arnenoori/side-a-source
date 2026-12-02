@@ -780,6 +780,24 @@ class RemoteTests(unittest.TestCase):
                                   response({'type': 'function_call_output', 'call_id': 'c', 'output': 'x'})], 'a')
         self.assertEqual(live()['promptAt'], typed)
 
+    def test_live_codex_still_names_a_typed_message_after_a_turn_longer_than_the_tail(self):
+        def event(at, **payload):
+            return {'type': 'event_msg', 'timestamp': at, 'payload': payload}
+        typed = sessions.epoch('2026-10-09T10:00:05Z')
+        output = [response({'type': 'function_call_output', 'call_id': f'c{n}', 'output': 'x' * 4096}) for n in range(80)]
+        main = self.rollout('thread-1', [event('2026-10-09T10:00:05Z', type='user_message', message='more'),
+                                         event('2026-10-09T10:00:05Z', type='task_started', turn_id='t1')] + output)
+        self.assertGreater(main.stat().st_size, sessions.TAIL)
+        tree = ({100: 1.0}, {}, {100: 1791559000}, {100: 'codex'})
+        def live():
+            with patch.object(sessions, 'process_tree', return_value=tree), patch.object(sessions, 'listening', return_value={}), \
+                    patch.object(sessions, 'tmux_panes', return_value={}), \
+                    patch.object(sessions, 'codex_open', return_value={100: {'rollouts': [str(main)], 'cwd': '/code/api'}}):
+                return sessions.live(self.root)['sessions'][0]
+        self.assertEqual(live()['promptAt'], typed, 'mid-turn the tail has no turn event, so the wider read reaches the message')
+        self.rollout('thread-1', [event('2026-10-09T10:09:00Z', type='task_complete', turn_id='t1')], 'a')
+        self.assertEqual(live()['promptAt'], typed, 'once the turn ends, the message is still the last one typed')
+
     def test_live_codex_reads_a_rollout_again_only_when_it_changes(self):
         main = self.rollout('thread-1', [{'type': 'event_msg', 'timestamp': '2026-10-09T10:00:01Z', 'payload': {'type': 'task_started', 'turn_id': 't1'}}])
         state = self.home / '.codex/state_5.sqlite'

@@ -461,9 +461,9 @@ struct Composer: View {
         Task {
             do { try await model.reword(reply, to: reworded, in: session) } catch ToolError.cancelled {} catch {
                 model.transcripts.notice(MacTools.message(error), in: session)
-                guard editing == nil, text == held else { return }
-                edit(reply)
-                text = reworded
+                guard editing == nil, text == held, model.rewordRefused(reply, to: reworded, in: session) else { return }
+                selection = NSRange(location: text.utf16.count, length: 0)
+                focused = true
             }
         }
     }

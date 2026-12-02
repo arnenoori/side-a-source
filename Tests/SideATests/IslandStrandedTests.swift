@@ -26,7 +26,7 @@ private func session(_ id: String, status: String = "idle", running tasks: Int =
 
 @MainActor struct IslandStrandedTests {
     private func fresh() -> (AccountStore, Island, Heard) {
-        let store = AccountStore(demo: true, root: FileManager.default.temporaryDirectory.appendingPathComponent("sa-\(UUID().uuidString.prefix(8))"))
+        let store = AccountStore.forTest()
         let heard = Heard()
         store.island.watcher = heard
         return (store, store.island, heard)

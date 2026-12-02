@@ -118,7 +118,24 @@ final class ApprovalPresenter {
 struct NoteTarget: Identifiable, Hashable {
     let session: SessionKey
     var delivery: Delivery? = .nextStep
+    /// The Mac a link named: one that hasn't listed the session yet still owns it.
+    var mac: String?
     var id: SessionKey { session }
+}
+
+extension AppRoot {
+    func model(for note: NoteTarget) -> AppModel? {
+        note.mac.flatMap(model(for:)) ?? model(owning: note.session)
+    }
+}
+
+extension DeepLink {
+    /// What a link leaves the tabs waiting for: its request, when that hasn't arrived yet. A link opened after it takes
+    /// its place, so a request arriving late never pulls the screen from where the person went since.
+    func awaiting(_ arrived: (RequestID, _ mac: String) -> Bool) -> DeepLink? {
+        guard case .request(let id, let mac) = self, !arrived(id, mac) else { return nil }
+        return self
+    }
 }
 
 struct MainTabs: View {
@@ -238,7 +255,7 @@ struct MainTabs: View {
         }
         .sheet(item: Bindable(approvals).note) { target in
             ComposerSheet(sessionID: target.session, delivery: target.delivery)
-                .environment(root.model(owning: target.session) ?? model)
+                .environment(root.model(for: target) ?? model)
         }
         // A phone's New Session is a page of its own, grown from the compose button, that becomes the session's page;
         // a wider window keeps it a sheet over the split view.
@@ -341,14 +358,15 @@ struct MainTabs: View {
         if let path = landing.sessions { sessionsPath = path }
         if let path = landing.accounts { accountsPath = path }
         if landing.searching { keys.search = true }
+        awaited = link.awaiting { id, mac in (root.model(for: mac) ?? model).requests.request(id) != nil }
         switch link {
         case .request(let id, let mac):
-            if let request = (root.model(for: mac) ?? model).requests.request(id) { show(request, mac: mac) } else { awaited = link }
+            if let request = (root.model(for: mac) ?? model).requests.request(id) { show(request, mac: mac) }
         case .mac(let id):
             if root.macs.count > 1, root.model(for: id) != nil { root.shown = id }
         case .compose(let session, let mac):
             root.takeNotificationDrafts()
-            if root.model(for: mac) != nil { approvals.note = NoteTarget(session: session, delivery: nil) }
+            if root.model(for: mac) != nil { approvals.note = NoteTarget(session: session, delivery: nil, mac: mac) }
         default: break
         }
     }

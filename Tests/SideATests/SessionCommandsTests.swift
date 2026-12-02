@@ -10,7 +10,7 @@ import SideASessionKit
 import Testing
 
 @MainActor private func store(_ sessions: [[String: Any]]) throws -> AccountStore {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     store.island.installed[.claude] = true
     for object in sessions {
         var object = object
@@ -57,7 +57,7 @@ import Testing
 }
 
 @MainActor @Test func theIslandTakesAModeOnlyWhereTheRequestOffersOne() throws {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     let island = store.island
     func pending(_ tool: String, _ input: [String: Any]) throws -> Island.Pending {
         let data = try JSONSerialization.data(withJSONObject: ["v": 1, "agent": "claude", "pid": 941, "slot": "mac", "request": [

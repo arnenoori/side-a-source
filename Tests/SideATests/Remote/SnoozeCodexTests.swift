@@ -12,7 +12,7 @@ private func codex(prompt: Double?) throws -> LiveSession {
 
 @MainActor
 @Test func aMessageTypedAtACodexTerminalWakesItsSnoozeOnce() throws {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     let before = Date().timeIntervalSince1970 - 600
     var live = try codex(prompt: before)
     store.sessions.live = [live]

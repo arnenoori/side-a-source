@@ -39,7 +39,7 @@ private func bridgeRefusals(_ commands: [[String]]) throws -> [[String]: String]
 @MainActor private func recorded(_ run: (AccountStore) async -> Void) async -> [[String]] {
     final class Calls { var argv: [[String]] = [] }
     let calls = Calls()
-    let store = AccountStore(demo: true, root: FileManager.default.temporaryDirectory.appendingPathComponent("sa-\(UUID().uuidString.prefix(8))"))
+    let store = AccountStore.forTest()
     store.testBridge = { args in calls.argv.append(args); throw BridgeFailure(message: "recorded") }
     await run(store)
     return calls.argv

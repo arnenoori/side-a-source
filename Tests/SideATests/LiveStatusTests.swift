@@ -75,7 +75,7 @@ private func answers<T>(_ table: [String: T], _ question: (String) throws -> T) 
 }
 
 @MainActor @Test func theSessionsWindowSortsEachStatusIntoItsSection() throws {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     store.sessions.live = try statuses.enumerated().map { try live($1, pid: 990_100 + $0) }
     func named(_ rows: [LiveSession]) -> Set<String> { Set(rows.map { statuses.indices.contains($0.pid - 990_100) ? statuses[$0.pid - 990_100] : "?" }) }
     #expect(named(store.sessions.waiting) == ["waiting"])

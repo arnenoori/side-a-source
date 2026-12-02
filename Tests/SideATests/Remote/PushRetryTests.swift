@@ -21,7 +21,7 @@ private final class Relay: @unchecked Sendable {
 }
 
 @MainActor private func pairedRemote(relay: Relay) throws -> RemoteController {
-    let remote = RemoteController(store: AccountStore(demo: true), keychain: .inMemory(), addresses: ["127.0.0.1"], port: 1_025)
+    let remote = RemoteController(store: AccountStore.forTest(), keychain: .inMemory(), addresses: ["127.0.0.1"], port: 1_025)
     try remote.devices.add(RemoteDevice(id: "d1", name: "iPhone", model: "", system: "", app: "1", build: 1, hash: Data(), secretHash: "", created: 0), replacing: nil)
     remote.push.retryAfter = .milliseconds(20)
     remote.push.putDevice = { _, _ in try relay.put() }

@@ -44,7 +44,8 @@ private let outcomes: [OutboxOutcome] = [.delivered(Data()), .answeredElsewhere(
     let table: [(H, [(H, [H.Effect])])] = [
         (.idle, [(.catchingUp, [.restartTimer]), (.delivering, [.cancelTimer, .deliver]), (.idle, [])]),
         (.catchingUp, [(.catchingUp, [.restartTimer]), (.delivering, [.cancelTimer, .deliver]), (.catchingUp, [])]),
-        (.delivering, [(.delivering, []), (.delivering, []), (.idle, [])]),
+        (.delivering, [(.deliveringAgain, []), (.deliveringAgain, []), (.idle, [])]),
+        (.deliveringAgain, [(.deliveringAgain, []), (.deliveringAgain, []), (.idle, [.askAgain])]),
     ]
     #expect(table.map(\.0) == H.allCases)
     for (state, row) in table {

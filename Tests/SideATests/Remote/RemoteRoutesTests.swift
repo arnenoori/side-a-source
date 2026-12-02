@@ -178,7 +178,7 @@ func hostedSessionsAreRecordedAndInTheSnapshot() async throws {
     let worth = try #require(WireBuilders.worth(rows))
     #expect(worth.days7 > 0 && abs(worth.days30 - 2 * worth.days7) < 0.0001 && worth.currency == "USD")
     #expect(WireBuilders.worth([]) == nil)
-    #expect(MacStats.state(AccountStore(demo: true)).worth != nil)
+    #expect(MacStats.state(AccountStore.forTest()).worth != nil)
 }
 
 @MainActor @Test func helloWithoutATokenNamesNothingAboutTheMac() async throws {
@@ -338,7 +338,7 @@ func hostedSessionsAreRecordedAndInTheSnapshot() async throws {
 }
 
 @MainActor @Test func aDemoStoreKeepsRemoteOutOfTheLoginKeychain() throws {
-    #expect(AccountStore(demo: true).remote.devices.devices.isEmpty)
+    #expect(AccountStore.forTest().remote.devices.devices.isEmpty)
     let memory = RemoteKeychain.inMemory()
     #expect(try memory.readDevices() == nil && memory.keychain == nil)
     try memory.writeDevices(Data("[]".utf8))

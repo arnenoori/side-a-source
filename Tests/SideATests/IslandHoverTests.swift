@@ -4,7 +4,7 @@ import SideACore
 import Testing
 
 @MainActor private func finishedIsland() throws -> Island {
-    let island = AccountStore(demo: true).island
+    let island = AccountStore.forTest().island
     island.keepsFinished = { true }
     let message = try JSONSerialization.data(withJSONObject: ["v": 1, "agent": "claude", "slot": "mac", "wait": false, "request": [
         "hook_event_name": "Stop", "session_id": "s-hover", "cwd": "/tmp/app", "last_assistant_message": "done",

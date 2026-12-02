@@ -7,7 +7,7 @@ import Testing
 
 @MainActor
 private final class CallRoutesScene {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     let unlocked = P256.Signing.PrivateKey(), faceID = P256.Signing.PrivateKey()
     let live: FakeLive
     let desk = CallDesk()

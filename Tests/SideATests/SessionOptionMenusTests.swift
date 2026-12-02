@@ -7,7 +7,7 @@ import SwiftUI
 import Testing
 
 @MainActor private func store(_ sessions: [[String: Any]]) throws -> AccountStore {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     store.island.installed[.claude] = true
     for object in sessions {
         var object = object

@@ -728,3 +728,28 @@ final class CallModelTests: XCTestCase {
         XCTAssertNil(calls.current)
     }
 }
+
+// Beside the class, whose body is at the length the lint allows.
+extension CallModelTests {
+    /// A second instruction for the next step, while the first still waits as a note, joins that note: the call follows
+    /// the note it went as, so the card doesn't say Sent before it has gone and the next one waits for its answer.
+    func testAProposalJoinedToAWaitingNoteFollowsThatNote() async throws {
+        let (call, fake, model) = try await handsFree()
+        let session = DemoData.ID.ship
+        let first = CallProposal(id: "p1", text: "Run the full check.", delivery: .now)
+        fake.told.yield(update(first))
+        try await until("sent") { fake.decisions == [true] }
+        let note = try XCTUnwrap(fake.sentTurns.compactMap { $0 }.first)
+        try await until("waiting as a note") { model.transcripts.pendingNote(session)?.id == note }
+        let next = CallProposal(id: "p2", text: "Then open a pull request.", delivery: .now)
+        fake.told.yield(update(next))
+        try await until("sent too") { fake.decisions == [true, true] }
+        XCTAssertEqual(fake.sentTurns, [note, note], "the host follows the note both went as")
+        XCTAssertEqual(call.handoff?.decision, .sent(turn: note))
+        XCTAssertEqual(call.handoffState, .sending)
+        XCTAssertEqual(model.transcripts.outgoing[session]?.first { $0.id == note }?.text, "Run the full check.\n\nThen open a pull request.")
+        try await until("waiting as a note again") { call.handoffState == .queued }
+        call.end()
+        try await until("ended") { call.state.isOver }
+    }
+}

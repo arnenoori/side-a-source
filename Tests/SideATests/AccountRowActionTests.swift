@@ -4,7 +4,7 @@ import SideACore
 import Testing
 
 @MainActor @Test func eachAccountRowOffersOneAction() {
-    let store = AccountStore(demo: true, root: FileManager.default.temporaryDirectory.appendingPathComponent("sa-\(UUID().uuidString.prefix(8))"))
+    let store = AccountStore.forTest()
     let accounts = store.config.accounts
     let (active, other, activeCodex, otherCodex) = (accounts[0], accounts[1], accounts[3], accounts[4])
     #expect(store.rowAction(for: active) == .inUse)

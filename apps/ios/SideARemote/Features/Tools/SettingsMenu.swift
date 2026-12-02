@@ -117,6 +117,16 @@ extension View {
 }
 
 extension PermissionMode {
+    /// The one name the phone gives a mode wherever it shows or offers one: the model chip's long press, the model sheet,
+    /// a session page's subtitle. The Mac's mode chip says the same words.
+    var name: String {
+        switch self {
+        case .default: "Ask"
+        case .bypassPermissions: "Bypass"
+        default: title
+        }
+    }
+
     static func offered(_ agent: AgentProvider, current: PermissionMode?) -> [PermissionMode] {
         // An agent this build doesn't know is offered no mode: what each would let it do is unknown.
         let modes: [PermissionMode] = switch agent {

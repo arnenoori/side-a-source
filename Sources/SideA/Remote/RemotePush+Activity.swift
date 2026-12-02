@@ -85,15 +85,16 @@ extension RemotePush {
         failure.status == 400 && (failure.message.contains("focus") || failure.message.contains("alert"))
     }
 
-    /// Who `state` goes to now. Until this run has heard what the relay takes, a phone that draws the focus waits for the
-    /// answer (one request, asked at most once a minute), so its first card can already carry the focus. A phone that
-    /// doesn't draw it, and any card with a request waiting, goes at once, and the focus follows with the answer. An
+    /// Who `state` goes to now, after `before`. Until this run has heard what the relay takes, a phone that draws the focus
+    /// waits for the answer (one request, asked at most once a minute), so its first card can already carry the focus. A
+    /// phone that doesn't draw it, and any card with a request waiting or fewer waiting than `before`, goes at once, with
+    /// the counts, and the focus follows with the answer: a card must never go on asking for what was just answered. An
     /// answer that doesn't come lets them all go without it.
-    func activityDevicesNow(for state: ActivityContentState) -> [LiveActivities.Device] {
+    func activityDevicesNow(for state: ActivityContentState, after before: ActivityContentState) -> [LiveActivities.Device] {
         let devices = activityDevices()
         guard askFeatures() else { return devices }
         awaitingFeatures = true
-        guard state.waiting == 0 else { return devices }
+        guard state.waiting == 0, before.waiting == 0 else { return devices }
         let drawing = Set(targets { $0.activityFocus == true }.map(\.id))
         return devices.filter { !drawing.contains($0.id) }
     }

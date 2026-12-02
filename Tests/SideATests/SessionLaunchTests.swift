@@ -43,7 +43,7 @@ private func live(_ pid: Int, hosted: String?, id: String?) -> LiveSession {
 }
 
 @MainActor @Test func startShowsTheSessionBeforeAnythingHasStarted() async {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     let sessions = store.sessions
     sessions.selectedID = "earlier"
     sessions.launch(StartHosted(cwd: "/r/app", agent: .claude, prompt: "Fix the login bug"), terminal: false)
@@ -59,7 +59,7 @@ private func live(_ pid: Int, hosted: String?, id: String?) -> LiveSession {
 }
 
 @MainActor @Test func theWindowFollowsAStartingSessionIntoItsConversation() async throws {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     let sessions = store.sessions
     sessions.launch(StartHosted(cwd: "/r/app", agent: .claude), terminal: false)
     let id = try #require(sessions.desk.launches.first?.id)
@@ -79,7 +79,7 @@ private func live(_ pid: Int, hosted: String?, id: String?) -> LiveSession {
 }
 
 @MainActor @Test func aSessionThatStartsWhileAnotherIsOpenDoesNotTakeTheWindow() async throws {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     let sessions = store.sessions
     sessions.launch(StartHosted(cwd: "/r/app", agent: .claude), terminal: false)
     #expect(await eventually { sessions.desk.launches.first?.hosted != nil })
@@ -93,7 +93,7 @@ private func live(_ pid: Int, hosted: String?, id: String?) -> LiveSession {
 }
 
 @MainActor @Test func aFailedStartKeepsItsRowAndGoesBackToTheSheetToBeEdited() {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     let sessions = store.sessions
     let request = StartHosted(cwd: "/r/app", agent: .codex, model: "gpt-5", prompt: "Try this")
     sessions.desk.launches = [Launch(id: UUID(), request: request, key: "k", terminal: false, state: .failed("That folder no longer exists."), at: .now)]
@@ -104,7 +104,7 @@ private func live(_ pid: Int, hosted: String?, id: String?) -> LiveSession {
 }
 
 @MainActor @Test func aTrustQuestionReachesTheStartingRowWithRemoteOff() async throws {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     let sessions = store.sessions
     sessions.launch(StartHosted(cwd: "/r/app", agent: .claude), terminal: false)
     let id = try #require(sessions.desk.launches.first?.id)

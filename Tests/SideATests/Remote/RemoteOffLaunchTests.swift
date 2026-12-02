@@ -14,7 +14,7 @@ private final class Calls: @unchecked Sendable {
 }
 
 @MainActor @Test func aRemoteOffHostingOffLaunchTouchesNothing() async throws {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     let calls = Calls()
     store.hosted = HostedSessions(root: store.root, bridge: { args in
         calls.add(args)
@@ -48,7 +48,7 @@ private final class Calls: @unchecked Sendable {
 
     remote.start()
     #expect(remote.opened && keychain.memoryReads > 0)
-    let probing = RemoteController(store: AccountStore(demo: true), keychain: .inMemory())
+    let probing = RemoteController(store: AccountStore.forTest(), keychain: .inMemory())
     probing.probe = { calls.probe(); return TailscaleStatus(state: .notInstalled) }
     probing.on = true
     probing.refresh()
@@ -58,7 +58,7 @@ private final class Calls: @unchecked Sendable {
 
 @MainActor @Test func aTailscaleThatWasntUpIsAskedAgain() async throws {
     let calls = Calls()
-    let remote = RemoteController(store: AccountStore(demo: true), keychain: .inMemory())
+    let remote = RemoteController(store: AccountStore.forTest(), keychain: .inMemory())
     remote.reprobeAfter = .milliseconds(30)
     remote.probe = {
         calls.probe()
@@ -75,7 +75,7 @@ private final class Calls: @unchecked Sendable {
 }
 
 @MainActor @Test func theSessionsWindowsNewControlsTouchNothingWithRemoteOff() async throws {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     let calls = Calls()
     store.hosted = HostedSessions(root: store.root, bridge: { args in
         calls.add(args)
@@ -113,7 +113,7 @@ private func phone(_ id: String) -> RemoteDevice {
 
 @MainActor @Test func eachControllerIsActiveOnItsOwnSwitchAndItsOwnPhones() async throws {
     func controller(on: Bool, phones: [String]) throws -> (AccountStore, RemoteController) {
-        let store = AccountStore(demo: true)
+        let store = AccountStore.forTest()
         store.testBridge = { _ in Data("{}".utf8) }
         let remote = RemoteController(store: store, keychain: .inMemory(), addresses: ["127.0.0.1"])
         store.remote = remote
@@ -136,7 +136,7 @@ private func phone(_ id: String) -> RemoteDevice {
 }
 
 @MainActor @Test func removingTheLastPhoneWhileRemoteStaysOnMakesItInactive() async throws {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     store.testBridge = { _ in Data("{}".utf8) }
     let remote = RemoteController(store: store, keychain: .inMemory(), addresses: ["127.0.0.1"])
     store.remote = remote

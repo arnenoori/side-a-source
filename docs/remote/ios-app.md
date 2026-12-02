@@ -669,12 +669,14 @@ it buds off the composer and melts back into it.
 
 **Model chip.** On a session page, beside the `+`, a capsule shows the model's short name and a
 gauge for its effort (`Effort.gauge`); a tap opens `LiveModelSheet`: the models and effort, then
-the mode as a segmented control, with Bypass Permissions apart under it as a red switch (Auto and
+the mode as a segmented control, with Bypass apart under it as a red switch (Auto and
 Bypass ask for Face ID when Done sends them), and Fast Mode where the Mac offers it, all sent as
 one change on Done. Done stays dimmed until something changed, and while it has, a swipe down
-doesn't close the sheet: × does, and drops the change. A setting the Mac can't change now shows
-its value dimmed. A long press on the chip lists the modes, each sent at once as the same single
-change. The chip shows whenever the composer takes a reply. It fades in from 0.96 scale with
+asks "Discard Changes?" from × instead of closing the sheet; × itself drops the change. A setting
+the Mac can't change now shows its value dimmed. A long press on the chip lists the modes, each
+sent at once as the same single change. The menu, the sheet and the page's subtitle name a mode
+in the Mac chip's words (`PermissionMode.name`): Ask, Accept edits, Plan, Auto, Bypass. The chip
+shows whenever the composer takes a reply. It fades in from 0.96 scale with
 `Motion.snappy` while the field narrows in the same animation (`ComposerRow`). While the + menu's
 photo grid takes the keyboard's place, the composer stacks: the field takes the whole width with
 mic, delivery and Send inside it, and the `+` and the chip sit under it. The one layout moves
@@ -1285,7 +1287,7 @@ card, in the toolbar's Session section, in the row's context menu, and on bloate
 - Toolbar: Cancel (leading), **Restart** (`.confirmationAction`, `.glassProminent` amber).
   Restart ends the old session, starts a hosted one in the same folder with the edited handoff as
   its first prompt, and replaces the route with the new session. Once anything is edited, swiping
-  down asks "Discard changes?" first.
+  down asks "Discard Changes?" first, the same ask as Cancel's.
 - If the old session is working, Restart first asks in a `confirmationDialog`: "It's still
   working. Stop it and restart?".
 
@@ -1462,10 +1464,13 @@ which fades. Its title is the Mac's name, or "Macs" ("Computers" with a Linux ho
 | Row state | Leading swipe | Trailing swipe | Context menu (in groups) |
 |---|---|---|---|
 | Needs you | Allow (non-destructive only, full swipe off) | Open Terminal (hosted) | Open, Answer…, Open Terminal |
-| Working | Message | Stop (Take Back while a message waits) | Send a Message…, Stop Before Next Step, Interrupt Now, Take Back · Preview :port, Stop Server…, Quit Session… · Restart Fresh… · Open Terminal, Copy Session ID |
-| Ready | Reply | Quit | Reply, Fork · Move to…, Restart Fresh… · Quit Session… |
-| Idle | Continue on iPhone | Quit | Continue on iPhone, Move to…, Restart Fresh…, Quit Session…, Pin, Rename… |
+| Working | Message | Stop (Take Back while a message waits) | Send a Message…, Stop Before Next Step, Interrupt Now, Take Back · Preview :port, Stop Server… · Restart Fresh… · Open Terminal, Copy Session ID · Quit Session… |
+| Ready | Reply | Quit | Reply, Fork · Move to…, Restart Fresh… · Pin, Copy Session ID · Quit Session… |
+| Idle | Continue on iPhone | Quit | Continue on iPhone, Move to…, Restart Fresh…, Rename… · Pin · Quit Session… |
 | Idle fold row | none | Quit Idle | Quit Idle… |
+
+Quit Session… comes last and apart in a row's menu. From there or the swipe, its dialog opens from the row, which
+stays filled while it asks: Quit “Title”?, the same dialog (`QuitConfirmation`) as the title menu's.
 
 Every context menu has the last assistant message as its preview.
 
@@ -1729,7 +1734,7 @@ target, the relay also sends widget pushes; otherwise the Service Extension's re
 | Widget | Families | Content |
 |---|---|---|
 | **Limit** | systemSmall, accessoryCircular, accessoryInline | Small: the LCD plate (section 7.1) filling the widget: account name, the tightest window, percent large in mono, "resets 2:14". Circular: `Gauge` `.accessoryCircularCapacity` with the percent. Inline: "Work 5h 82% · 2:14". Configurable account (AppIntent configuration: In use, or a specific account). |
-| **Sessions** | systemMedium, systemLarge, accessoryRectangular | Medium: "1 needs you · 3 working" header, "needs you" in amber, then up to 3 rows (status glyph, title, step in mono); a row that needs you has the list's amber disc with what it waits for (`hand.raised`, `questionmark`, `exclamationmark`). Large: up to 7 rows grouped Needs you / Working. Rectangular: three lines, one thing each: "2 needs you" (or "3 working", or "Nothing running"), the first session in line, and what it asks or is doing, as its row says it. Rows deep-link to the session. No Allow buttons on Home Screen widgets (too easy to tap by accident); answering stays in notifications, the Live Activity and the app. |
+| **Sessions** | systemMedium, systemLarge, accessoryRectangular | Medium: "1 needs you · 3 working" header, "needs you" in amber, then up to 3 rows (status glyph, title, step in mono); a row that needs you has the list's amber disc with what it waits for (`hand.raised`, `questionmark`, `exclamationmark`). Large: up to 7 rows grouped Needs you / Working. A count of none is left out; with nothing running or waiting, medium and large show `checkmark.circle` over "Nothing running" in secondary, centred, with the Mac's name in the header's corner. Rectangular: three lines, one thing each: "2 needs you" (or "3 working", or "Nothing running" beside the same check), the first session in line, and what it asks or is doing, as its row says it. Rows deep-link to the session. No Allow buttons on Home Screen widgets (too easy to tap by accident); answering stays in notifications, the Live Activity and the app. |
 | **Accounts** | systemMedium | Up to 4 accounts as small ring pairs with mono percents (Jomo-style). |
 
 Widgets support the tinted and clear Home Screen modes: rings and glyphs use `widgetAccentable()`

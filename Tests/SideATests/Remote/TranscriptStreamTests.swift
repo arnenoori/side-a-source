@@ -40,7 +40,7 @@ private func say(_ text: String, uuid: String, session: String, to home: URL) th
     try TranscriptFixture.write(TranscriptFixture.lines(session: "t1", cwd: "/tmp/app", day: TranscriptFixture.today), session: "t1", home: home)
     let index = home.appendingPathComponent("Side A")
     TranscriptFixture.index(home: home, root: index)
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     store.sessions.transcriptSource = (home: home, bridge: TranscriptFixture.bridge, python: "/usr/bin/python3", root: index)
 
     let identity = try #require(try keychain.store.identity())

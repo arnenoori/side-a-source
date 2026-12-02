@@ -48,7 +48,6 @@ extension ReplyFlights {
         guard effects.contains(.deliver) else { return }
         let waiting = flights.filter { $0.value.phase == .waiting }.sorted { $0.value.at < $1.value.at }
         Task { [engine] in
-            defer { heldDelivery = heldDelivery.next(.done).state }
             // One that must wait longer keeps the later ones of its session behind it, so they arrive in order.
             var blocked: Set<SessionKey> = []
             for (item, flight) in waiting where state.connection.isLive && flights[item]?.phase == .waiting {
@@ -103,7 +102,12 @@ extension ReplyFlights {
                 await flightWrites?.value
                 await engine.reply(flight.session, body, confirm: confirm, id: key, key: flight.key)
             }
+            // Read before settling what went, which asks too: only an ask from elsewhere while this ran (a reply held
+            // since, the app coming to the front, the link back) runs it again.
+            let done = heldDelivery.next(.done)
             track(state)
+            heldDelivery = done.state
+            if done.effects.contains(.askAgain) { deliverWaiting() }
         }
     }
 

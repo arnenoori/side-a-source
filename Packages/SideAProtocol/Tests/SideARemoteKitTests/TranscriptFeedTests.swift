@@ -159,6 +159,51 @@ private func opening(_ seqs: ClosedRange<Int>, prompts: [Int]) -> TranscriptPage
     #expect(await pages.asked.last == .before(cursor("g1", 5, 0)))
 }
 
+/// Pages that come when the test answers them, by the order they were asked in.
+private actor HeldPages {
+    private(set) var asked: [RemoteClient.Page] = []
+    private var answers: [Int: TranscriptPage] = [:]
+    private var waiting: [Int: CheckedContinuation<TranscriptPage, Never>] = [:]
+
+    func next(_ query: RemoteClient.Page) async -> TranscriptPage {
+        let index = asked.count
+        asked.append(query)
+        if let page = answers.removeValue(forKey: index) { return page }
+        return await withCheckedContinuation { waiting[index] = $0 }
+    }
+
+    func answer(_ index: Int, _ page: TranscriptPage) {
+        if let waiter = waiting.removeValue(forKey: index) { waiter.resume(returning: page) } else { answers[index] = page }
+    }
+}
+
+/// A search reaching back for its match asks for earlier rows again before the last ask has come back, so two can go out
+/// from the same rows. The one that comes back last answers a place the window has already paged past, and must not
+/// take it back there: the window would say it has earlier rows when it holds the first.
+@Test func anEarlierPageForRowsAlreadyPagedPastIsDropped() async throws {
+    let pages = HeldPages()
+    await pages.answer(0, page(50...99))
+    let feed = TranscriptFeed(sessionID: "s", reloadWait: .milliseconds(5), opening: 0, fetch: { await pages.next($0) },
+                              subscribe: { _, _ in }, unsubscribe: { _ in })
+    try await feed.loadLatest()
+    let first = Task { try await feed.loadEarlier() }
+    try await until("the first ask") { await pages.asked.count == 2 }
+    let again = Task { try await feed.loadEarlier() }
+    try await until("the same ask again") { await pages.asked.count == 3 }
+    await pages.answer(1, page(20...49))
+    try await first.value
+    let next = Task { try await feed.loadEarlier() }
+    try await until("the page before that") { await pages.asked.count == 4 }
+    await pages.answer(3, page(0...19))
+    try await next.value
+    await pages.answer(2, page(20...49))
+    try await again.value
+    let window = await feed.window
+    #expect(window.messages.map(\.seq) == Array(0...99))
+    #expect(!window.hasEarlier, "the first row is held: nothing earlier to offer")
+    #expect(await pages.asked == [.latest, .before(cursor("g1", 50, 0)), .before(cursor("g1", 50, 0)), .before(cursor("g1", 20, 0))])
+}
+
 /// The delta that found the gap held the newest rows: a repair whose pages fail is asked for again until they come, since
 /// no other delta may arrive to start one.
 @Test func aRepairWhosePagesFailIsAskedAgainUntilTheNewestRowsArrive() async throws {

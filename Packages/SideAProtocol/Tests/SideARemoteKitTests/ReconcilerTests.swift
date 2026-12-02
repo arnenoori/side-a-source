@@ -103,6 +103,19 @@ private let resolution = RequestResolution(requestID: rid, by: .terminal, at: 5)
     #expect(value.open[bash.id] != nil)
 }
 
+/// The requests list a reconnect asks for can come back ahead of the replay. It shows the request gone, but not who
+/// answered it, nor that an answer still queued here lost: the replayed resolution says both.
+@Test func aResolutionTheRequestsListAlreadyReflectsStillSaysWhoAnswered() throws {
+    var value = try reconciler()
+    let queued = Outbox.Item.answer(rid, .deny(message: nil), macID: "mac1", now: 1)
+    value.state.pending = [queued]
+    let refreshed = value.replace(RequestList(requests: [], seq: 44), asked: "e1")
+    #expect(refreshed && value.open[rid] == nil)
+    let receipt = value.receive(seq: 42, .requestResolve(resolution))
+    #expect(receipt == .applied([.settle(queued, resolution)]))
+    #expect(value.state.resolved[rid] == resolution && value.state.pending.isEmpty && value.state.seq == 42)
+}
+
 @Test func anUndecodableFrameTakesItsPlaceOnlyWhenItIsTheNextOne() throws {
     var value = try reconciler()
     let r14 = value.undecodable(seq: 41)

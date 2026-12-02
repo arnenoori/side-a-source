@@ -13,7 +13,7 @@ import Testing
 }
 
 @MainActor @Test func aRequestSettledElsewhereDoesNotMoveTheCardOnScreen() throws {
-    let island = AccountStore(demo: true).island
+    let island = AccountStore.forTest().island
     let ids = try requests(3, in: island)
     island.step(1)
     #expect(island.current?.id == ids[1])
@@ -24,7 +24,7 @@ import Testing
 }
 
 @MainActor @Test func aCardThatSlidInIgnoresTheMacsAnswersForAMoment() throws {
-    let island = AccountStore(demo: true).island
+    let island = AccountStore.forTest().island
     let ids = try requests(2, in: island)
     #expect(island.current?.id == ids[0])
     island.withdraw(ids[0], by: .remote(device: "d1", name: "Pocket"))
@@ -36,7 +36,7 @@ import Testing
 }
 
 @MainActor @Test func afterTheMacsOwnAnswerTheNextCardTakesClicks() throws {
-    let island = AccountStore(demo: true).island
+    let island = AccountStore.forTest().island
     let ids = try requests(2, in: island)
     #expect(island.respond(.deny(nil), ids[0], quietly: true))
     #expect(island.respond(.deny(nil), nil, quietly: true))
@@ -44,7 +44,7 @@ import Testing
 }
 
 @MainActor @Test func controlOptionNOnAPlanKeepsPlanning() throws {
-    let island = AccountStore(demo: true).island
+    let island = AccountStore.forTest().island
     let data = try JSONSerialization.data(withJSONObject: ["v": 1, "agent": "claude", "pid": 970, "slot": "mac", "request": [
         "session_id": "s-plan", "tool_name": "ExitPlanMode", "cwd": "/tmp/app", "tool_input": ["plan": "# Plan\n1. Do it"],
     ]])

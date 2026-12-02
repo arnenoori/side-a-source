@@ -38,7 +38,7 @@ struct AccountsWidgetView: View {
                 .frame(maxHeight: .infinity)
             }
         } else {
-            PairFirst()
+            PairFirst(centred: true)
         }
     }
 

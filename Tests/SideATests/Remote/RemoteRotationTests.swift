@@ -7,7 +7,7 @@ import Testing
 
 @MainActor
 private final class Rotation {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     let confirm = P256.Signing.PrivateKey(), unlock = P256.Signing.PrivateKey()
     let keychain: TestKeychain
     let server: RemoteServer
@@ -173,7 +173,7 @@ private func details(_ object: [String: Any]) -> [String: String]? { (object["er
 }
 
 @MainActor @Test func accountsCarryWhatThePlannerAndSignInSay() throws {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     let now = Date().timeIntervalSince1970
     let ids = store.config.accounts.map(\.id)
     func window(_ id: String, _ percent: Double) -> UsageWindow { UsageWindow(id: id, label: id, percent: percent, resetsAt: now + 3600) }
@@ -198,7 +198,7 @@ private func details(_ object: [String: Any]) -> [String: String]? { (object["er
 }
 
 @MainActor @Test func sessionsStoppedOnALimitSayWhenTheyCanGoOn() throws {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     let now = Date().timeIntervalSince1970
     let work = store.config.accounts[0], studio = store.config.accounts[1]
     let live = try JSONDecoder().decode(LiveSession.self, from: JSONSerialization.data(withJSONObject: ["pid": 1, "id": "s1", "status": "idle", "started": 1, "agent": "claude"]))
@@ -227,7 +227,7 @@ private func details(_ object: [String: Any]) -> [String: String]? { (object["er
 }
 
 @MainActor @Test func theStateSaysWhatComesNextPerLoginAndEveryHeldMove() async throws {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     let accounts = store.config.accounts.filter { $0.provider == .claude }
     let now = Date().timeIntervalSince1970
     let work = accounts[0], studio = accounts[1], weekend = accounts[2]
@@ -257,7 +257,7 @@ private func details(_ object: [String: Any]) -> [String: String]? { (object["er
 }
 
 @MainActor @Test func recordsGiveAMoveItsReasonAndOldLinesStayReasonless() throws {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     let at = try Date("2026-10-18T09:02:00", strategy: AutopilotLog.stamp).timeIntervalSince1970
     let log = """
     2026-10-18T08:00:00 Old → Line: moved.
@@ -292,7 +292,7 @@ private func details(_ object: [String: Any]) -> [String: String]? { (object["er
 }
 
 @MainActor @Test func aChangeReachesThePhoneAsAnEventAndInTheSnapshot() async throws {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     let queue = DispatchQueue(label: "test.hub")
     let hub = EventHub(queue: queue, epoch: "e1", snapshot: { { seq, epoch in StateSnapshot(seq: seq, epoch: epoch) } }, hello: {
         Hello(app: "", build: 0, mac: MacInfo(id: "", name: ""), capabilities: [], epoch: "e1", serverTime: 0, endpoints: Endpoints(tailnet: ""), keyID: "")
@@ -316,7 +316,7 @@ private func details(_ object: [String: Any]) -> [String: String]? { (object["er
 }
 
 @MainActor @Test func rotationPushesGoOnlyToPhonesThatAdvertiseThem() async throws {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     let remote = store.remote
     func device(_ id: String) -> RemoteDevice {
         RemoteDevice(id: id, name: id, model: "iPhone", system: "iOS", app: "1.0", build: 1, hash: Data(count: 32), secretHash: "s", created: 0)
@@ -342,7 +342,7 @@ private func details(_ object: [String: Any]) -> [String: String]? { (object["er
 
 /// Live Limits doesn't document `prompt_cache`, so anything but its usual shape says nothing and Move Now keeps its words.
 @MainActor @Test func aMovesCacheCostIsReadOrLeftOutSilently() throws {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     let live = store.root.appendingPathComponent("runtime/live")
     try FileManager.default.createDirectory(at: live, withIntermediateDirectories: true)
     let name = "slot-\(UUID().uuidString)"
@@ -360,7 +360,7 @@ private func details(_ object: [String: Any]) -> [String: String]? { (object["er
 }
 
 @MainActor @Test func theOutlookHidesItsDateWhenTheDataIsThin() throws {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     let now = Date().timeIntervalSince1970
     var outlook = RotationOutlook.build(store, now: now)
     let claude = try #require(outlook.rooms.first { $0.provider == .claude })

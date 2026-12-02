@@ -7,7 +7,7 @@ import Testing
 
 @MainActor
 private final class Signed {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     let faceID = P256.Signing.PrivateKey(), unlocked = P256.Signing.PrivateKey()
 
     init() {

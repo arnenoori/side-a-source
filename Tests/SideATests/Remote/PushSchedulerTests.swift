@@ -140,7 +140,7 @@ struct PushSchedulerTests {
     }
 
     @MainActor @Test func remotePushHoldsWithTheGivenPresence() throws {
-        let remote = RemoteController(store: AccountStore(demo: true), keychain: .inMemory(), addresses: ["127.0.0.1"], port: 1_025)
+        let remote = RemoteController(store: AccountStore.forTest(), keychain: .inMemory(), addresses: ["127.0.0.1"], port: 1_025)
         var presence = atMac
         var now = start
         remote.push.presence = { presence }
@@ -162,7 +162,7 @@ struct PushSchedulerTests {
     }
 
     @MainActor private func remote(phones: [String: Set<Capability>]) throws -> (RemoteController, () -> [Sealed]) {
-        let remote = RemoteController(store: AccountStore(demo: true), keychain: .inMemory(), addresses: ["127.0.0.1"], port: 1_025)
+        let remote = RemoteController(store: AccountStore.forTest(), keychain: .inMemory(), addresses: ["127.0.0.1"], port: 1_025)
         #expect(remote.relayURL == nil)
         for (id, capabilities) in phones.sorted(by: { $0.key < $1.key }) {
             try remote.devices.add(RemoteDevice(id: id, name: id, model: "iPhone", system: "iOS", app: "1.0", build: 1, hash: Data(count: 32),

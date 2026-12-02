@@ -205,6 +205,7 @@ private struct MacSessions: View {
     let header: Bool
     let status: () -> Void
     @Environment(AppModel.self) private var model
+    @Environment(SessionActions.self) private var actions
     @State private var snoozedExpanded = false
     @State private var faded = false
 
@@ -318,15 +319,21 @@ private struct MacSessions: View {
                         if let title = group.title { ProjectSubheader(title: title, grouping: model.sessions.groupBy) }
                         ForEach(group.rows) { SessionLink(session: $0, under: group.title == nil ? .none : model.sessions.groupBy) }
                     }
+                    // The group's fill below is its own row's alone.
+                    .listRowBackground(Color?.none)
                 } label: {
                     Text("^[\(idle.count) idle session](inflect: true)")
                         .font(.body)
                         .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .modifier(QuitIdleConfirmation(actions: actions, model: model, row: model.macID))
                 }
+                // Held as a session's row is while its Quit asks, so the question stays tied to the row.
+                .listRowBackground(QuitIdleConfirmation.shows(actions.quittingIdle, row: model.macID) ? Color(.systemFill) : nil)
                 .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                    if !searching { QuitIdleButton(title: "Quit Idle", swipe: true) }
+                    if !searching { QuitIdleButton(title: "Quit Idle", swipe: true, listed: idle, inRow: true) }
                 }
-                .contextMenu { if !searching { QuitIdleButton(title: "Quit Idle…") } }
+                .contextMenu { if !searching { QuitIdleButton(title: "Quit Idle…", listed: idle, inRow: true) } }
             }
         }
     }
@@ -367,6 +374,7 @@ private struct SessionLink: View {
     /// Its answer held in place, as the list had it when it last drew the row: a row leaving keeps it to the end.
     var hold: AnswerHold?
     @Environment(AppModel.self) private var model
+    @Environment(SessionActions.self) private var actions
 
     var body: some View {
         if model.sessions.session(session.id) == nil, let name = session.hosted, let hosted = model.tools.hosted[name] {
@@ -377,7 +385,8 @@ private struct SessionLink: View {
             .navigationLinkIndicatorVisibility(.hidden)
             .id(session.rowID)
         } else {
-            SidebarLink(Route.session(session.id, mac: model.macID)) {
+            // Held as a tapped row is while its Quit dialog asks, so the question stays tied to it.
+            SidebarLink(Route.session(session.id, mac: model.macID), held: QuitConfirmation.shows(actions.quitting, row: session.id)) {
                 SessionRow(session: session, under: under, frozen: hold)
                     .rowTypeSize()
             }

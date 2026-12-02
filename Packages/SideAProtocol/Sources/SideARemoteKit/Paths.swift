@@ -64,7 +64,7 @@ public actor Paths {
     private var race: Task<Path?, Never>?
     private var sockets: [ObjectIdentifier: Weak] = [:]
     private var monitor: NWPathMonitor?
-    private var lastNetwork: String?
+    private(set) var lastNetwork: String?
     private var rechecking: Task<Void, Never>?
     private var streak: [URL: Int] = [:]
     private var listeners: [UUID: @Sendable (Path?) -> Void] = [:]
@@ -76,7 +76,7 @@ public actor Paths {
     private var quietUntil: Date?
     private var relayMisses = 0
     private var relayQuietUntil: Date?
-    private var networkChangedAt: Date?
+    private(set) var networkChangedAt: Date?
     private var directMissed = false
     /// Debug builds launched with SIDEA_RELAY_ONLY=1: no direct address is raced or rechecked, so a test on the same
     /// Wi-Fi as the Mac still goes through the relay.
@@ -507,10 +507,13 @@ public actor Paths {
         self.monitor = monitor
     }
 
-    private func networkUpdate(_ summary: String) async {
-        defer { lastNetwork = summary }
-        guard let lastNetwork, lastNetwork != summary else { return }
-        KitLog.log(.transport, "network \(lastNetwork) → \(summary), racing again")
+    func networkUpdate(_ summary: String) async {
+        // Held before the wait below, not after it: a network that comes back meanwhile is a change from this one, and
+        // one that goes again after that is a change too.
+        let previous = lastNetwork
+        lastNetwork = summary
+        guard let previous, previous != summary else { return }
+        KitLog.log(.transport, "network \(previous) → \(summary), racing again")
         networkChangedAt = .now
         // Kept connections may be on an interface that's gone, and so may the relay socket: it has to answer a ping.
         direct.reset()

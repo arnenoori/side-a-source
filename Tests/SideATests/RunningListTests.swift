@@ -12,7 +12,7 @@ import Testing
 }
 
 @MainActor @Test func runningRowsTakeWhatThePhoneTakes() throws {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     let commands = SessionCommands(store: store)
     func abilities(_ agent: String?, _ status: String, hosted: String? = nil) -> Set<SessionAbility> {
         var session = LiveSession(pid: 7, sessionID: "s", name: nil, title: nil, cost: nil, cwd: "/r/app", status: LiveStatus(rawValue: status), waitingFor: nil, since: nil)

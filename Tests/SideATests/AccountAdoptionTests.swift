@@ -5,7 +5,7 @@ import SideAProtocol
 import Testing
 
 @MainActor private final class MacLogins {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     var claude = "", codex = ""
     var adopted: [String] = []
     var adoptFails = false
@@ -97,7 +97,7 @@ import Testing
 }
 
 @MainActor @Test func anAccountAddedWithoutANameTakesItsEmails() async throws {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     store.config.accounts = []
     let blank = try #require(store.addAccount(name: " ", email: ""))
     #expect(store.config.accounts.first { $0.id == blank }?.name == "Claude")
@@ -115,7 +115,7 @@ import Testing
 }
 
 @MainActor @Test func aRemovedAccountLeavesThePhone() async throws {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     let queue = DispatchQueue(label: "test.hub")
     let hub = EventHub(queue: queue, epoch: "e1", snapshot: { { seq, epoch in StateSnapshot(seq: seq, epoch: epoch) } }, hello: {
         Hello(app: "", build: 0, mac: MacInfo(id: "", name: ""), capabilities: [], epoch: "e1", serverTime: 0, endpoints: Endpoints(tailnet: ""), keyID: "")

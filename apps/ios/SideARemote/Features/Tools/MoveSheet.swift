@@ -125,7 +125,7 @@ struct MoveSheet: View {
                             .textSelection(.enabled)
                     }
                 }
-                if let mode = preview.permissionMode { LabeledContent("Mode", value: mode.title) }
+                if let mode = preview.permissionMode { LabeledContent("Mode", value: mode.name) }
                 if let account { Text(account) }
             }
         }

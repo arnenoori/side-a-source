@@ -150,6 +150,8 @@ public actor TranscriptFeed {
         guard let before, loaded else { return }
         let page: TranscriptPage
         do { page = try await fetch(.before(before)) } catch let failure as RemoteFailure where failure.status == 410 { return await reset() }
+        // Asked twice from the same rows, the window may have paged past them meanwhile: this answers a place it has left.
+        guard self.before == before else { return }
         guard page.generation == window.generation, !page.reset else { return await reset() }
         let first = window.messages.first?.seq ?? Int.max
         window.messages.insert(contentsOf: page.messages.filter { $0.seq < first }, at: 0)

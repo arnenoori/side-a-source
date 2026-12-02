@@ -32,4 +32,26 @@ final class QueuedEditTests: XCTestCase {
         XCTAssertEqual(model.transcripts.drafts[session], "and then the docs")
         XCTAssertNil(model.transcripts.editing[session])
     }
+
+    /// A change the Mac refused opens the edit again on the new words while the message is still queued. If the turn took
+    /// the message first, the new words come back as a new message: an edit of one that has gone could only fail again.
+    func testAChangeTheMacRefusedOpensAgainOnlyWhileTheMessageIsQueued() {
+        let model = AppModel.demo()
+        let session = DemoData.ID.ship
+        let queued = QueuedReply(id: "q1", text: "Run the full check")
+        model.sessions.setQueued([queued], for: session)
+        model.transcripts.drafts[session] = "and then the docs"
+        // Saved: the edit closes and the draft comes back while the change goes to the Mac.
+        model.transcripts.edit(queued, in: session)
+        model.transcripts.stopEditing(session)
+        XCTAssertTrue(model.rewordRefused(queued, to: "Run the full check twice", in: session))
+        XCTAssertEqual(model.transcripts.editing[session], TranscriptStore.Editing(reply: queued, draft: "and then the docs"))
+        XCTAssertEqual(model.transcripts.drafts[session], "Run the full check twice")
+
+        model.transcripts.stopEditing(session)
+        model.sessions.setQueued([], for: session)
+        XCTAssertFalse(model.rewordRefused(queued, to: "Run the full check twice", in: session))
+        XCTAssertNil(model.transcripts.editing[session], "no edit of a message that has left the queue")
+        XCTAssertEqual(model.transcripts.drafts[session], "Run the full check twice\n\nand then the docs")
+    }
 }

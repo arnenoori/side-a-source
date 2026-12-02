@@ -222,11 +222,46 @@ final class MacActivityFocusTests: XCTestCase {
         let file = root.appendingPathComponent("m1/t1.json")
         let marked = Date(timeIntervalSince1970: 1_000_000_000)
         try FileManager.default.setAttributes([.modificationDate: marked], ofItemAtPath: file.path)
-        ActivityFocusCache.write(entry, tag: "t1", in: root)
-        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date, marked)
+        ActivityFocusCache.write(entry, tag: "t1", now: marked.addingTimeInterval(60), in: root)
+        XCTAssertEqual(try modified(file), marked)
         ActivityFocusCache.prune(now: marked.addingTimeInterval(ActivityFocusCache.keep + 1), in: root)
         XCTAssertNil(ActivityFocusCache.words("t1", in: root))
         XCTAssertNotNil(ActivityFocusCache.words("t2", in: root), "written since, so kept")
+    }
+
+    private func modified(_ file: URL) throws -> Date? {
+        try FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date
+    }
+
+    func testAnEntrySeenUnchangedIsWrittenAgainOnlyOnceItIsHalfAKeepOld() throws {
+        ActivityFocusCache.keep(macs: ["m1"], in: root)
+        let entry = Entry(mac: "m1", session: "s1", title: "t")
+        ActivityFocusCache.write(entry, tag: "t1", now: now, in: root)
+        let file = root.appendingPathComponent("m1/t1.json")
+        let recent = now.addingTimeInterval(-ActivityFocusCache.refresh + 60)
+        try FileManager.default.setAttributes([.modificationDate: recent], ofItemAtPath: file.path)
+        ActivityFocusCache.write(entry, tag: "t1", now: now, in: root)
+        XCTAssertEqual(try modified(file), recent, "not rewritten for every state the app hears")
+        let aging = now.addingTimeInterval(-ActivityFocusCache.refresh - 60)
+        try FileManager.default.setAttributes([.modificationDate: aging], ofItemAtPath: file.path)
+        ActivityFocusCache.write(entry, tag: "t1", now: now, in: root)
+        XCTAssertNotEqual(try modified(file), aging)
+        XCTAssertEqual(ActivityFocusCache.entry("t1", mac: "m1", in: root), entry)
+    }
+
+    /// A session left idle since the day before is still listed: once the app has published, its title outlasts half a day
+    /// of the app being closed, through the prune the Service Extension runs on any FINISHED, so the card has it when that
+    /// session goes working again.
+    func testAListedSessionIdleForADayKeepsItsTitleThroughTheExtensionsPrune() throws {
+        // The file system stamps what it writes with the real time, so this clock starts there.
+        let opened = Date.now
+        let tag = ActivityFocusTag.make(session: "s1", key: key)
+        _ = ActivityFocusPublisher.store(fresh(), on: ["m1"], now: opened, root: root)
+        let file = root.appendingPathComponent("m1/\(tag).json")
+        try FileManager.default.setAttributes([.modificationDate: opened.addingTimeInterval(-20 * 3600)], ofItemAtPath: file.path)
+        _ = ActivityFocusPublisher.store(fresh(), on: ["m1"], now: opened, root: root)
+        ActivityFocusCache.prune(now: opened.addingTimeInterval(ActivityFocusCache.keep - ActivityFocusCache.refresh - 60), in: root)
+        XCTAssertEqual(ActivityFocusCache.words(tag, in: root)?.title, "Fix the flaky sync test")
     }
 
     func testTheDemoNeverWritesTheRealStore() {

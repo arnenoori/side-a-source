@@ -419,7 +419,7 @@ final class RemotePush {
     #endif
 
     func activity(_ state: ActivityContentState, focus: ActivityFocusPicker.Focus? = nil) {
-        perform(activities.changed(state, focus: focus, devices: activityDevicesNow(for: state), now: Date().timeIntervalSince1970))
+        perform(activities.changed(state, focus: focus, devices: activityDevicesNow(for: state, after: activities.state), now: Date().timeIntervalSince1970))
         if !activities.active { ticker?.cancel(); ticker = nil } else if ticker == nil {
             ticker = Task { [weak self] in
                 while !Task.isCancelled {

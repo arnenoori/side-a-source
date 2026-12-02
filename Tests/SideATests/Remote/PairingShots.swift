@@ -17,7 +17,7 @@ private let shots = ProcessInfo.processInfo.environment["SIDEA_PAIR_SHOTS"].map 
 
     init(signs: @escaping @Sendable (RemoteKeychain.Identity) -> Bool = { _ in true }) throws {
         keychain = try TestKeychain()
-        store = AccountStore(demo: true, root: FileManager.default.temporaryDirectory.appendingPathComponent("sa-\(UUID().uuidString.prefix(8))"))
+        store = AccountStore.forTest()
         remote = RemoteController(store: store, keychain: keychain.store, addresses: ["127.0.0.1"], port: freePort())
         store.remote = remote
         remote.signs = signs

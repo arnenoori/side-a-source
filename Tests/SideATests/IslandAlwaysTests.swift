@@ -17,7 +17,7 @@ import Testing
 /// An "Always…" menu left open while its request is answered on the phone: choosing from it later approves nothing,
 /// least of all the next request with the old request's rule.
 @MainActor @Test func anAlwaysLeftOpenOnARequestAnsweredElsewhereDoesNotApproveTheNext() async throws {
-    let island = AccountStore(demo: true).island
+    let island = AccountStore.forTest().island
     let heard = Heard()
     let first = try request("first", rule: "npm test", in: island, heard: heard)
     let next = try request("next", rule: "npm run", in: island, heard: heard)

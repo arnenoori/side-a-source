@@ -33,17 +33,45 @@ final class FewerStepsTests: XCTestCase {
         XCTAssertFalse(request(.plan("# Plan")).allowsOnCard(whole: true))
     }
 
-    func testQuitAsksOnlyWhenSomethingWouldBeLost() {
-        XCTAssertFalse(SessionActions.quitAsks(session(.idle)))
-        XCTAssertFalse(SessionActions.quitAsks(session(.finished)))
-        XCTAssertFalse(SessionActions.quitAsks(session(.idle, background: 0)))
-        XCTAssertTrue(SessionActions.quitAsks(session(.working)))
-        XCTAssertTrue(SessionActions.quitAsks(session(.waiting)))
-        XCTAssertTrue(SessionActions.quitAsks(session(.idle, background: 2)))
-        XCTAssertTrue(SessionActions.quitAsks(session(.idle, ports: [ListeningPort(port: 3000, process: "node")])))
-        var asking = session(.idle)
-        asking.openRequests = ["r"]
-        XCTAssertTrue(SessionActions.quitAsks(asking))
+    /// A row's swipe and menu quit through the same ask as the session's title menu, idle sessions too: nothing is sent
+    /// until the dialog's Quit Session.
+    func testEveryQuitAsksFirst() {
+        for quitting in [session(.idle), session(.finished), session(.working), session(.waiting), session(.idle, background: 2),
+                         session(.idle, ports: [ListeningPort(port: 3000, process: "node")])] {
+            let actions = SessionActions()
+            actions.requestQuit(quitting)
+            XCTAssertEqual(actions.quitting?.id, quitting.id, "\(quitting.status) asks")
+            XCTAssertFalse(actions.isBusy(quitting.id), "\(quitting.status) sends nothing before the answer")
+        }
+    }
+
+    /// A row's Quit opens from that row and nowhere else; the title menu's opens from the page. Its title quotes the name,
+    /// as Apple's do, so an imperative title doesn't read as one sentence.
+    func testAQuitOpensWhereItWasAsked() {
+        let row = SessionActions(), page = SessionActions()
+        row.requestQuit(session(.idle), fromRow: true)
+        XCTAssertTrue(QuitConfirmation.shows(row.quitting, row: "s"))
+        XCTAssertFalse(QuitConfirmation.shows(row.quitting, row: "t"), "not from another row")
+        XCTAssertFalse(QuitConfirmation.shows(row.quitting, row: nil), "not from the page as well")
+        page.requestQuit(session(.idle))
+        XCTAssertTrue(QuitConfirmation.shows(page.quitting, row: nil))
+        XCTAssertFalse(QuitConfirmation.shows(page.quitting, row: "s"))
+        XCTAssertEqual(QuitConfirmation.title("Write the iOS spec"), "Quit \u{201C}Write the iOS spec\u{201D}?")
+    }
+
+    /// Quit Idle opens from the row that asked it (the idle row's swipe and menu, the Mac page's row), never from another
+    /// Mac's idle row, with every Mac listed; any other ask opens from the page.
+    func testAQuitIdleOpensFromTheRowThatAskedIt() {
+        let first = AppModel.demo(), second = AppModel.demoSecond()
+        let actions = SessionActions()
+        actions.on(first).requestQuitIdle(.listed(["a", "b", "c"], of: 3), fromRow: true)
+        XCTAssertTrue(QuitIdleConfirmation.shows(actions.quittingIdle, row: first.macID))
+        XCTAssertFalse(QuitIdleConfirmation.shows(actions.quittingIdle, row: second.macID), "not from another Mac's row")
+        XCTAssertFalse(QuitIdleConfirmation.shows(actions.quittingIdle, row: nil), "not from the page as well")
+        XCTAssertFalse(actions.isBusy(SessionActions.quitIdleKey), "nothing is sent before the answer")
+        actions.on(second).requestQuitIdle(.mac(count: 2, pinned: 0, snoozed: 0))
+        XCTAssertTrue(QuitIdleConfirmation.shows(actions.quittingIdle, row: nil))
+        XCTAssertFalse(QuitIdleConfirmation.shows(actions.quittingIdle, row: second.macID))
     }
 
     func testStoppingAServerAsksOnlyOfASessionAtWork() {

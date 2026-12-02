@@ -46,9 +46,7 @@ struct RestartSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", systemImage: "xmark") { edited ? (discarding = true) : dismiss() }.keyboardShortcut(.cancelAction)
-                        .confirmationDialog("Discard your changes?", isPresented: $discarding) {
-                            Button("Discard Changes", role: .destructive) { dismiss() }
-                        }
+                        .discardChangesDialog(isPresented: $discarding) { dismiss() }
                 }
                 if draft != nil {
                     ToolbarItem(placement: .principal) {
@@ -77,7 +75,7 @@ struct RestartSheet: View {
                 }
             }
         }
-        .interactiveDismissDisabled(edited || restarting)
+        .holdsChanges(edited, busy: restarting, asking: $discarding)
         .sensoryFeedback(.success, trigger: restarted)
         .sensoryFeedback(.error, trigger: error) { _, new in new != nil }
         .task { await load() }

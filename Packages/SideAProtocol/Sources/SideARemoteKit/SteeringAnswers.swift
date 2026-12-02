@@ -71,6 +71,8 @@ public enum HeldDelivery: Sendable, Equatable, CaseIterable {
     case idle
     case catchingUp
     case delivering
+    /// Asked again while delivering: a reply held since, or one that couldn't go then and may now, isn't in the run.
+    case deliveringAgain
 
     public enum Event: Sendable, Equatable {
         /// Held replies could go now: the link is live and has a snapshot.
@@ -82,15 +84,18 @@ public enum HeldDelivery: Sendable, Equatable, CaseIterable {
         case restartTimer
         case cancelTimer
         case deliver
+        /// The run is over and was asked again meanwhile: ask once more.
+        case askAgain
     }
 
     public func next(_ event: Event) -> (state: Self, effects: [Effect]) {
         switch (self, event) {
-        // One run at a time: a second would send the same replies again.
-        case (.delivering, .asked): (self, [])
+        // One run at a time: a second would send the same replies again. The ask waits for the run to end.
+        case (.delivering, .asked), (.deliveringAgain, .asked): (.deliveringAgain, [])
         case (_, .asked(caughtUp: false)): (.catchingUp, [.restartTimer])
         case (_, .asked(caughtUp: true)): (.delivering, [.cancelTimer, .deliver])
         case (.delivering, .done): (.idle, [])
+        case (.deliveringAgain, .done): (.idle, [.askAgain])
         case (_, .done): (self, [])
         }
     }

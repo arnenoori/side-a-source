@@ -25,25 +25,22 @@ struct SessionsWidgetView: View {
         if let snapshot = entry.snapshot {
             switch family {
             case .accessoryRectangular: rectangular(snapshot)
+            case _ where Self.isResting(snapshot): resting(snapshot)
             case .systemLarge: large(snapshot)
             default: medium(snapshot)
             }
         } else if family == .accessoryRectangular {
             PairFirst(compact: true)
         } else {
-            PairFirst()
+            PairFirst(centred: true)
         }
     }
 
     private func medium(_ snapshot: WidgetSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             header(snapshot)
-            if snapshot.sessions.isEmpty {
-                empty
-            } else {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(snapshot.sessions.prefix(3)) { row($0, in: snapshot) }
-                }
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(snapshot.sessions.prefix(3)) { row($0, in: snapshot) }
             }
             Spacer(minLength: 0)
         }
@@ -53,23 +50,19 @@ struct SessionsWidgetView: View {
     private func large(_ snapshot: WidgetSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             header(snapshot)
-            if snapshot.sessions.isEmpty {
-                empty
-            } else {
-                ForEach([WidgetSnapshot.Session.Phase.needsYou, .working], id: \.self) { phase in
-                    let rows = snapshot.sessions.filter { $0.phase == phase }
-                    if !rows.isEmpty {
-                        VStack(alignment: .leading, spacing: 7) {
-                            Group {
-                                if phase == .needsYou {
-                                    Text("Needs you").foregroundStyle(NeedsYou.text).widgetAccentable()
-                                } else {
-                                    Text("Working").foregroundStyle(.secondary)
-                                }
+            ForEach([WidgetSnapshot.Session.Phase.needsYou, .working], id: \.self) { phase in
+                let rows = snapshot.sessions.filter { $0.phase == phase }
+                if !rows.isEmpty {
+                    VStack(alignment: .leading, spacing: 7) {
+                        Group {
+                            if phase == .needsYou {
+                                Text("Needs you").foregroundStyle(NeedsYou.text).widgetAccentable()
+                            } else {
+                                Text("Working").foregroundStyle(.secondary)
                             }
-                            .font(.caption.weight(.semibold))
-                            ForEach(rows) { row($0, in: snapshot) }
                         }
+                        .font(.caption.weight(.semibold))
+                        ForEach(rows) { row($0, in: snapshot) }
                     }
                 }
             }
@@ -83,10 +76,13 @@ struct SessionsWidgetView: View {
             if snapshot.waiting > 0 {
                 Text("\(snapshot.waiting) needs you").foregroundStyle(NeedsYou.text).widgetAccentable()
                     .contentTransition(.numericText(value: Double(snapshot.waiting)))
-                Text(" · ").foregroundStyle(.secondary)
+                if snapshot.working > 0 { Text(" · ").foregroundStyle(.secondary) }
             }
-            Text("\(snapshot.working) working")
-                .contentTransition(.numericText(value: Double(snapshot.working)))
+            // A count of none is left out.
+            if snapshot.working > 0 {
+                Text("\(snapshot.working) working")
+                    .contentTransition(.numericText(value: Double(snapshot.working)))
+            }
             Spacer(minLength: 6)
             Text(entry.asOf ?? snapshot.macName)
                 .font(.caption)
@@ -128,8 +124,21 @@ struct SessionsWidgetView: View {
         .frame(width: 18)
     }
 
-    private var empty: some View {
-        Text("Nothing running").font(.subheadline.weight(.medium)).padding(.top, 4)
+    /// The app's mark for a session at rest, where nothing runs: not the working spinner.
+    static let restingSymbol = "checkmark.circle"
+
+    static func isResting(_ snapshot: WidgetSnapshot) -> Bool { snapshot.sessions.isEmpty && snapshot.waiting == 0 && snapshot.working == 0 }
+
+    /// Nothing to list. A heading over an empty widget read as one that failed to load, so the medium and large sizes say
+    /// it in their middle, with the Mac's name (or how old this is) where the header puts it.
+    private func resting(_ snapshot: WidgetSnapshot) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: Self.restingSymbol).font(.title3).accessibilityHidden(true)
+            Text("Nothing running").font(.subheadline)
+        }
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .top) { header(snapshot) }
     }
 
     /// What the first session waiting asks for, as its row's disc.
@@ -143,7 +152,7 @@ struct SessionsWidgetView: View {
         let first = snapshot.sessions.first { $0.phase == .needsYou } ?? snapshot.sessions.first
         VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 4) {
-                Image(systemName: snapshot.waiting > 0 ? waitingSymbol(snapshot) : "progress.indicator")
+                Image(systemName: snapshot.waiting > 0 ? waitingSymbol(snapshot) : snapshot.working > 0 ? "progress.indicator" : Self.restingSymbol)
                 Group {
                     if snapshot.waiting > 0 {
                         Text("\(snapshot.waiting) needs you").contentTransition(.numericText(value: Double(snapshot.waiting)))

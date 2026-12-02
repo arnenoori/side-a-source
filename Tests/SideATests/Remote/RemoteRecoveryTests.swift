@@ -26,7 +26,7 @@ private func hex(_ text: String) -> String { SHA256.hash(data: Data(text.utf8)).
 
 @MainActor
 private func helloAnswer(_ caller: RemoteServer.Caller) async throws -> [String: Any] {
-    let remote = RemoteController(store: AccountStore(demo: true), keychain: .inMemory(), addresses: ["127.0.0.1"], port: 1_025)
+    let remote = RemoteController(store: AccountStore.forTest(), keychain: .inMemory(), addresses: ["127.0.0.1"], port: 1_025)
     let request = HTTPRequest(method: "GET", target: "/v1/hello", path: ["v1", "hello"], query: [:], headers: HTTPHeaders([]), body: Data())
     let response = await RemoteRoutes.route(request, caller, remote)
     #expect(response.status == 200)
@@ -148,7 +148,7 @@ private func device(_ id: String, hash: Data = Data(count: 32)) -> RemoteDevice 
     let keychain = RemoteKeychain.inMemory()
     let garbage = Data("not json".utf8)
     try keychain.writeDevices(garbage)
-    let remote = RemoteController(store: AccountStore(demo: true), keychain: keychain, addresses: ["127.0.0.1"], port: 1_025)
+    let remote = RemoteController(store: AccountStore.forTest(), keychain: keychain, addresses: ["127.0.0.1"], port: 1_025)
     remote.on = true
     remote.start()
     #expect(remote.devices.unreadable != nil && remote.devices.hashes == nil && remote.error == remote.devices.unreadable)
@@ -174,7 +174,7 @@ private func device(_ id: String, hash: Data = Data(count: 32)) -> RemoteDevice 
 
 @MainActor @Test func theMacSaysGoodbyeBeforeItSleeps() async throws {
     let keychain = try TestKeychain()
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     let remote = RemoteController(store: store, keychain: keychain.store, addresses: ["127.0.0.1"], port: freePort())
     store.remote = remote
     let token = DeviceToken.make()

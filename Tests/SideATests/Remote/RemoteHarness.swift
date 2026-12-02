@@ -70,7 +70,7 @@ func remoteHarness() async throws {
         return source
     }
     defer { stops.forEach { $0.cancel() } }
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     if let hosting {
         let bin = hosting.base.appendingPathComponent("bin")
         try FileManager.default.createSymbolicLink(at: bin.appendingPathComponent("codex"), withDestinationURL: bin.appendingPathComponent("claude"))

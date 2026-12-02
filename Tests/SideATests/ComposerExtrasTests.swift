@@ -58,7 +58,7 @@ import Testing
 }
 
 @MainActor @Test func waitingRepliesCanBeRewordedOrDropped() {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     let sessions = store.sessions
     #expect(store.island.queue("c9", "first thought", from: nil) && store.island.queue("c9", "second", from: nil))
     let queued = sessions.queued("c9")

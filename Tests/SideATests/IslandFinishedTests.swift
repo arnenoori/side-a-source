@@ -10,7 +10,7 @@ import Testing
     private var fds: [String: Int32] = [:]
 
     init() {
-        store = AccountStore(demo: true, root: FileManager.default.temporaryDirectory.appendingPathComponent("sa-\(UUID().uuidString.prefix(8))"))
+        store = AccountStore.forTest()
         store.island.keepsFinished = { true }
         store.island.start()
     }
@@ -123,7 +123,7 @@ import Testing
     }
 
     @Test func aSessionThatStaysGoneDropsWhatWasQueued() {
-        let island = AccountStore(demo: true).island
+        let island = AccountStore.forTest().island
         let heard = Heard()
         island.watcher = heard
         #expect(island.queue("s1", "one") && island.queue("s1", "two") && island.queue("s2", "kept"))
@@ -160,7 +160,7 @@ import Testing
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let file = folder.appendingPathComponent("queued-followups.json")
         try JSONEncoder().encode(["s1": ["after this"]]).write(to: file)
-        let island = AccountStore(demo: true).island
+        let island = AccountStore.forTest().island
         island.queuedFile = file
         island.loadQueued()
         #expect(island.queued.isEmpty && !FileManager.default.fileExists(atPath: file.path))
@@ -179,7 +179,7 @@ import Testing
         defer { try? FileManager.default.removeItem(at: folder) }
         let file = folder.appendingPathComponent("queued-followups.json")
         let phone = Island.QueuedFollowUp.Origin(device: "d1", proven: .unlock), gone = Island.QueuedFollowUp.Origin(device: "d2", proven: .unlock)
-        let before = AccountStore(demo: true).island
+        let before = AccountStore.forTest().island
         before.queuedFile = file
         #expect(before.queue("s1", "from the phone", from: phone))
         #expect(before.queue("s1", "from the Mac"))
@@ -190,7 +190,7 @@ import Testing
         #expect(before.droppedForPhones().map(\.text) == ["from the phone"])
         #expect(before.droppedForPhones().first?.device == "d1" && before.droppedForPhones().first?.reason == .sessionEnded)
 
-        let after = AccountStore(demo: true).island
+        let after = AccountStore.forTest().island
         after.queuedFile = file
         after.loadQueued()
         #expect(after.droppedForPhones() == before.droppedForPhones())
@@ -198,7 +198,7 @@ import Testing
         #expect(try FileManager.default.attributesOfItem(atPath: onDisk.path)[.posixPermissions] as? Int == 0o600)
         after.dropQueued(device: "nobody")
         #expect(FileManager.default.fileExists(atPath: onDisk.path))
-        let later = AccountStore(demo: true).island
+        let later = AccountStore.forTest().island
         later.queuedFile = file
         later.loadQueued()
         #expect(later.droppedForPhones(now: start + Island.droppedKept + 60).isEmpty)
@@ -212,14 +212,14 @@ import Testing
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("sidea-queue-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         let file = folder.appendingPathComponent("queued-followups.json")
-        let before = AccountStore(demo: true).island
+        let before = AccountStore.forTest().island
         before.queuedFile = file
         #expect(before.queue("s1", "after this"))
         let phone = Island.QueuedFollowUp.Origin(device: "d1", proven: .unlock)
         #expect(before.queue("s9", "from the phone", from: phone))
         #expect(try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int == 0o600)
 
-        let after = AccountStore(demo: true).island
+        let after = AccountStore.forTest().island
         after.queuedFile = file
         after.loadQueued()
         #expect(after.queued["s1"] == [.waiting("after this")] && after.queued["s9"] == [.waiting("from the phone", from: phone)])

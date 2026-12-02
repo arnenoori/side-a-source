@@ -34,7 +34,7 @@ import Testing
     }
 
     @Test func aSessionCanBeHeldBackFromContinuing() {
-        let store = AccountStore(demo: true)
+        let store = AccountStore.forTest()
         #expect(store.continues("s"))
         store.sessions.setContinues("s", false)
         #expect(!store.sessions.continues("s"))

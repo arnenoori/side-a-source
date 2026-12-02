@@ -3,7 +3,7 @@ import Foundation
 import Testing
 
 @MainActor private func controller(_ keychain: RemoteKeychain = .inMemory()) -> RemoteController {
-    RemoteController(store: AccountStore(demo: true), keychain: keychain, addresses: ["127.0.0.1"], port: 1_025)
+    RemoteController(store: AccountStore.forTest(), keychain: keychain, addresses: ["127.0.0.1"], port: 1_025)
 }
 
 @MainActor @Test func aKeyErrorGoesWhenALaterReadOfTheKeySucceeds() {

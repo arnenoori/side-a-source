@@ -6,7 +6,7 @@ import Testing
 /// snapshot, not a replay from a seq that means something else now.
 @MainActor @Test func remoteTurnedOffAndOnAgainStartsANewEpoch() async throws {
     let keychain = try TestKeychain()
-    let remote = RemoteController(store: AccountStore(demo: true), keychain: keychain.store, addresses: ["127.0.0.1"], port: freePort())
+    let remote = RemoteController(store: AccountStore.forTest(), keychain: keychain.store, addresses: ["127.0.0.1"], port: freePort())
     remote.on = true
     remote.start()
     defer { remote.tearDown() }

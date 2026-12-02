@@ -9,7 +9,7 @@ import Testing
 /// a phone that draws it behind a relay that takes it; the card that shows a turn done after that turn's FINISHED
 /// notification, and an alert only where no notification went.
 @MainActor private final class FocusRig {
-    let remote = RemoteController(store: AccountStore(demo: true), keychain: .inMemory(), addresses: ["127.0.0.1"], port: 1_025)
+    let remote = RemoteController(store: AccountStore.forTest(), keychain: .inMemory(), addresses: ["127.0.0.1"], port: 1_025)
     var log: [String] = []
     var activities: [RelayClient.Activity] = []
     var refuseFocus = false
@@ -252,6 +252,24 @@ import Testing
     #expect(rig.last?.contentState.waiting == 1)
 }
 
+@MainActor @Test func theCardThatClearsAnAnsweredRequestNeverWaitsForTheRelay() async throws {
+    let rig = try await FocusRig()
+    let gate = FeatureGate()
+    gate.attach(to: rig.remote.push)
+    rig.show(.working, working: 1, waiting: 1)
+    #expect(await eventually { rig.last?.contentState.waiting == 1 })
+    // Answered before the relay has: the card stops asking at once, with the counts.
+    rig.show(.working, working: 1)
+    #expect(await eventually { rig.last?.contentState.waiting == 0 })
+    #expect(rig.last?.contentState.focus == nil && gate.pending)
+    // A calm change after it still waits, and goes with the focus once the answer comes: the cards sent are the request's,
+    // the one that cleared it and that one, never a calm one without the focus between.
+    rig.show(.working, working: 2)
+    gate.answer(RelayClient.focusFeature)
+    #expect(await eventually { rig.last?.contentState.focus == FocusRig.tag })
+    #expect(rig.activities.map(\.contentState.working) == [1, 1, 2] && rig.last?.contentState.waiting == 0, "\(rig.activities.map(\.contentState))")
+}
+
 /// Stands in for the relay at the HTTP layer, so `RelayClient` reads its header as it would the real one's.
 private final class FeatureProtocol: URLProtocol {
     /// What the next requests are answered: status and `sidea-features`, in turn.
@@ -289,7 +307,7 @@ private final class FeatureProtocol: URLProtocol {
 }
 
 @MainActor @Test func theMacFocusesTheNewestFinishedTurnUnlessItsSessionIsSnoozedOrGone() {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     let queue = DispatchQueue(label: "test.focus")
     let hub = EventHub(queue: queue, epoch: "e1", snapshot: { { seq, epoch in StateSnapshot(seq: seq, epoch: epoch) } }, hello: {
         Hello(app: "", build: 0, mac: MacInfo(id: "", name: ""), capabilities: [], epoch: "e1", serverTime: 0, endpoints: Endpoints(tailnet: ""), keyID: "")
@@ -310,7 +328,7 @@ private final class FeatureProtocol: URLProtocol {
 }
 
 @MainActor @Test func aFinishedTurnsSummaryLeavesTheMacWithoutTheKeysItQuotes() throws {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     // Spliced in, so the sample is whole at run time and the public-source scan sees no key in this file.
     let cut = ""
     let row = Island.Ready(finish: IslandFinish(agent: .claude, sessionID: "s1", cwd: nil, pid: nil,

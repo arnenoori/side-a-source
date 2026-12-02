@@ -252,7 +252,7 @@ private let now = Date().timeIntervalSince1970
 }
 
 @MainActor @Test func theDemoHasNoMirrorAndWritesNoFile() {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     #expect(store.preferences == nil)
     #expect(!FileManager.default.fileExists(atPath: store.root.appendingPathComponent("preferences.json").path))
 }

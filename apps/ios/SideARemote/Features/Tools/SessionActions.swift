@@ -23,8 +23,8 @@ final class SessionActions {
     var restarting: RemoteSession?
     var continuing: RemoteSession?
     var moving: RemoteSession?
-    var quitting: RemoteSession?
-    var quittingIdle: Int?
+    var quitting: QuitAsk?
+    var quittingIdle: QuitIdleAsk?
     var replying: RemoteSession?
     var renaming: RemoteSession?
     var newTitle = ""
@@ -90,60 +90,59 @@ final class SessionActions {
         }
     }
 
-    static let quitIdleKey = "quit-idle"
-    static let idleMinutes = 30
-
-    static func idleCount(_ sessions: [RemoteSession], now: Date = .now) -> Int {
-        sessions.filter { session in
-            guard SessionPhase(session) == .idle, !session.headless, let at = session.statusAt else { return false }
-            return now.timeIntervalSince1970 - at >= Double(idleMinutes * 60)
-        }.count
-    }
-
-    static func quitAsks(_ session: RemoteSession) -> Bool {
-        stopAsks(session) || !(session.ports ?? []).isEmpty
-    }
-
     static func stopAsks(_ session: RemoteSession) -> Bool {
         [.working, .needsYou].contains(SessionPhase(session)) || (session.backgroundTasks ?? 0) > 0
     }
 
-    func requestQuit(_ session: RemoteSession, undoable: Bool = false) {
-        if Self.quitAsks(session) { quitting = session } else if undoable { quitAfterUndo(session) } else { quit(session) }
+    /// A Quit waiting on its answer. One a row asked opens from that row; any other, from the page.
+    struct QuitAsk: Identifiable {
+        let session: RemoteSession
+        let title: String
+        let fromRow: Bool
+        var id: SessionKey { session.id }
     }
 
-    /// A quit can't be taken back, so the row leaves at once and the session quits only when its Undo runs out.
-    private func quitAfterUndo(_ session: RemoteSession) {
-        guard let model else { return }
-        model.sessions.setLeaving(session.id, true)
-        Pill.undoable("Quit \u{201C}\(model.tools.title(for: session))\u{201D}", expired: { self.on(model).quit(session, quiet: true) }) {
-            model.sessions.setLeaving(session.id, false)
-        }
+    /// Every Quit asks first, idle or not, from a row's swipe and menu as from the session's title: one path and one
+    /// dialog (`QuitConfirmation`), so they can't come to differ.
+    func requestQuit(_ session: RemoteSession, fromRow: Bool = false) {
+        quitting = QuitAsk(session: session, title: model?.tools.title(for: session) ?? session.title, fromRow: fromRow)
     }
 
     func requestStop(_ port: Port) {
         if model?.sessions.session(port.session).map(Self.stopAsks) ?? true { stopping = port } else { stopServer(port) }
     }
 
-    func quit(_ session: RemoteSession, quiet: Bool = false) {
+    func quit(_ session: RemoteSession) {
         let model = model
         run(session.id) { tools in
-            do { try await tools.quit(session.id) } catch {
-                model?.sessions.setLeaving(session.id, false)
-                throw error
-            }
+            try await tools.quit(session.id)
             self.successes += 1
             model?.sessions.markEnded([session.id])
-            if !quiet { Pill.show("Session quit") }
+            Pill.show("Session quit")
         }
     }
 
-    func quitIdle() {
-        run(Self.quitIdleKey) { tools in
-            let quit = try await tools.quitIdle(olderThanMinutes: Self.idleMinutes)
-            self.successes += 1
-            self.model?.sessions.markEnded(quit)
-            Pill.show(String(localized: "Quit ^[\(quit.count) idle session](inflect: true)"))
+    /// A row's ask quits exactly its own sessions, each as its own Quit does; the Mac page's asks the Mac to quit by its rule.
+    func quitIdle(_ ask: QuitIdleAsk) {
+        let model = model
+        switch ask.scope {
+        case .listed(let sessions, _):
+            run(Self.quitIdleKey, working: sessions.count > 1 ? "Quitting" : nil) { tools in
+                let done = await Self.quitEach(sessions, current: { model?.sessions.session($0) }, quit: { try await tools.quit($0) })
+                if !done.quit.isEmpty {
+                    self.successes += 1
+                    model?.sessions.markEnded(done.quit)
+                    Pill.show(Self.quitIdleDone(done.quit.count))
+                }
+                if let failure = done.failure { throw failure }
+            }
+        case .mac:
+            run(Self.quitIdleKey) { tools in
+                let quit = try await tools.quitIdle(olderThanMinutes: Self.idleMinutes)
+                self.successes += 1
+                model?.sessions.markEnded(quit)
+                Pill.show(Self.quitIdleDone(quit.count))
+            }
         }
     }
 
@@ -299,14 +298,8 @@ private struct SessionActionsHost: ViewModifier {
             } message: { _ in
                 Text("It closes on \(model.mac.name) and picks up here, in a terminal Side A keeps.")
             }
-            .confirmationDialog("Quit \(actions.quitting?.title ?? "Session")?", isPresented: present($actions.quitting),
-                                titleVisibility: .visible, presenting: actions.quitting) { session in
-                Button("Quit Session", role: .destructive) { actions.quit(session) }
-            }
-            .confirmationDialog("Quit ^[\(actions.quittingIdle ?? 0) idle session](inflect: true)?", isPresented: present($actions.quittingIdle),
-                                titleVisibility: .visible) {
-                Button("Quit Idle Sessions", role: .destructive) { actions.quitIdle() }
-            }
+            .modifier(QuitConfirmation(actions: actions, model: model))
+            .modifier(QuitIdleConfirmation(actions: actions, model: model))
             .confirmationDialog("Stop the server on :\(String(actions.stopping?.port ?? 0))?", isPresented: present($actions.stopping),
                                 titleVisibility: .visible, presenting: actions.stopping) { port in
                 Button("Stop Server", role: .destructive) { actions.stopServer(port) }

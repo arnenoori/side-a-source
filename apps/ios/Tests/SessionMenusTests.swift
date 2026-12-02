@@ -66,6 +66,14 @@ final class SessionMenusTests: XCTestCase {
         XCTAssertEqual(LiveModelSheet.title(SettingsChange(mode: .plan), model: nil), "Plan")
     }
 
+    /// The long press and the sheet name each mode from one place, in the Mac chip's words; one this build doesn't know
+    /// shows as sent.
+    func testEveryModeHasOneNameTheMacsChipUses() {
+        let names = PermissionMode.offered(.claude, current: PermissionMode(rawValue: "yolo")).map(\.name)
+        XCTAssertEqual(names, ["Ask", "Accept edits", "Plan", "Auto", "Bypass", "yolo"])
+        XCTAssertEqual(PermissionMode.offered(.codex, current: nil).map(\.name), ["Ask", "Plan"])
+    }
+
     func testTheLongPressNeedsTheHostToChangeTheMode() {
         XCTAssertFalse(ModeQuickMenu.offers(session(abilities: [.transcript])))
         XCTAssertTrue(ModeQuickMenu.offers(session(abilities: [.transcript, .settingsMode])))

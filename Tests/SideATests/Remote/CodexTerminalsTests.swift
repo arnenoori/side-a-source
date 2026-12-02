@@ -5,7 +5,7 @@ import SideAProtocol
 import Testing
 
 @MainActor @Test func theHarnessTwoWayRowsAnswerLikeTheirDaemons() async throws {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     HarnessScene.twoWay(store)
     store.remote.confirmCheck = { _, _, _, _, _ in nil }
     func call(_ method: String, _ path: String, _ body: Any? = nil) async throws -> (Int, [String: Any]) {
@@ -43,7 +43,7 @@ import Testing
 }
 
 @MainActor @Test func claudeSessionsDiffTheirTurnsAndSayWhyTheyCantCompactOrReview() async throws {
-    let store = AccountStore(demo: true), id = "c1a00000-0000-4000-8000-000000000000"
+    let store = AccountStore.forTest(), id = "c1a00000-0000-4000-8000-000000000000"
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("claude-turns-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: folder) }
     let home = folder.appendingPathComponent("home")

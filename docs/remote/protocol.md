@@ -2677,7 +2677,8 @@ Every transition the engine and the outbox make today, and the test that pins it
   than both `seq` and that slice's `sliceSeq` (same epoch), it replaces the slice and records
   `sliceSeq[slice]`; it never changes `seq`. Events with `seq ≤ sliceSeq[slice]` for that slice
   are then skipped as already reflected. So refreshing accounts while disconnected can't make the
-  next connect skip a request event that came before it.
+  next connect skip a request event that came before it. A `request.resolve` is never skipped: the
+  list says which requests are open, not who answered one or that an answer still queued lost.
 - On `request.resolve` the request moves to `resolved`; if an outbox answer for it is pending and
   the resolution isn't from this device, the item is dropped and the UI shows "Answered on Mac" or
   "Answered in the terminal".

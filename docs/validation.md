@@ -119,6 +119,10 @@ send analytics, or install the shell line, statusline or hooks. Use it to inspec
 VoiceOver and Reduce Motion, and for screenshots. **Show a sample request** in Settings > General
 tries the island without a session.
 
+Every demo store a process makes shares that one root, so tests make theirs with `AccountStore.forTest()`,
+which gives each store its own folder and removes them all when the run ends. The `shared_demo_root_in_tests`
+lint rule refuses `AccountStore(demo: true)` without a `root:` in `Tests/`.
+
 ## Live checks
 
 Some behavior depends on real accounts and real Claude Code sessions. It is checked by hand on a

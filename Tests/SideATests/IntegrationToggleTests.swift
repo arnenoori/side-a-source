@@ -3,7 +3,7 @@ import Foundation
 import Testing
 
 @MainActor private func store(installed: Bool, calls: @escaping @MainActor ([String]) -> Void = { _ in }) -> AccountStore {
-    let store = AccountStore(demo: true, root: FileManager.default.temporaryDirectory.appendingPathComponent("sa-\(UUID().uuidString.prefix(8))"))
+    let store = AccountStore.forTest()
     store.testBridge = { args in
         calls(args)
         return Data(#"{"installed":\#(installed)}"#.utf8)
@@ -31,7 +31,7 @@ import Testing
 }
 
 @MainActor @Test func aSwitchTheBridgeCouldntSetKeepsItsStateAndSaysWhy() async {
-    let store = AccountStore(demo: true, root: FileManager.default.temporaryDirectory.appendingPathComponent("sa-\(UUID().uuidString.prefix(8))"))
+    let store = AccountStore.forTest()
     store.testBridge = { _ in throw BridgeFailure(message: "Side A: ~/.zshrc isn't writable.") }
     store.shellSwitching = true
     await store.setShellSwitching(false)

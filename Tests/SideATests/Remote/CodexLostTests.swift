@@ -7,7 +7,7 @@ import Testing
 /// Codex's app server went away: the replies its threads still followed (sent and unread, in Codex's queue, or held by
 /// Interrupt and Send) go back to the phone at once, instead of staying open with nothing left to settle them.
 @MainActor @Test func aLostConnectionToCodexGivesBackWhatItHadNotRead() throws {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     let live = try JSONDecoder().decode(LiveSession.self, from: JSONSerialization.data(withJSONObject: [
         "pid": 7171, "id": "t1", "status": "busy", "cwd": "/tmp/app", "started": 1_700_000_000, "agent": "codex"]))
     let receipts = store.remote.receipts

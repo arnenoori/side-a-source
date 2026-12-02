@@ -468,4 +468,16 @@ extension AppModel {
         sessions.setQueued(queued.map { $0.id == reply.id ? QueuedReply(id: reply.id, text: text) : $0 }, for: session)
         transcripts.rewordQueued(reply.text, to: text, in: session)
     }
+
+    /// A change the Mac didn't take. While the message is still in its queue the edit opens again on the new words; once
+    /// it has left (the turn took it), they come back to the field as a new message. True when the edit opened again.
+    @discardableResult func rewordRefused(_ reply: QueuedReply, to text: String, in session: SessionKey) -> Bool {
+        guard sessions.session(session)?.queued?.contains(where: { $0.id == reply.id }) == true else {
+            transcripts.restoreJoining(text, in: session)
+            return false
+        }
+        transcripts.edit(reply, in: session)
+        transcripts.drafts[session] = text
+        return true
+    }
 }

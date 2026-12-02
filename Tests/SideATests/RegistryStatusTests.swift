@@ -5,7 +5,7 @@ import Testing
 
 /// What the phone is told of each status the bridge reports for a Claude session: only a turn that runs is working.
 @MainActor @Test func onlyARunningTurnReadsWorkingOnThePhone() throws {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     store.island.installed[.claude] = true
     for (pid, status) in [(1, "busy"), (2, "shell"), (3, "stopped"), (4, "idle"), (5, "waiting")] {
         let object: [String: Any] = ["pid": pid, "id": "s\(pid)", "status": status, "agent": "claude", "cwd": "/tmp/app", "started": 1_700_000_000]

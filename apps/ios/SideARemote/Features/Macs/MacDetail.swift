@@ -127,7 +127,7 @@ private struct MacActionsSection: View {
                 if model.tools.can(.cleanup) {
                     NavigationLink { CleanupView().environment(model) } label: { Label("Clean Up", systemImage: "archivebox") }
                 }
-                QuitIdleButton()
+                QuitIdleButton(isRow: true)
             }
             .needsMac()
         }

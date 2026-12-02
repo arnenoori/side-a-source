@@ -5,7 +5,7 @@ import SideAProtocol
 import Testing
 
 @MainActor @Test func aClaudeInboxNobodyReadsIsTakenBackAndFlagged() async throws {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     let folder = store.root.appendingPathComponent("runtime/inbox")
     let live = try JSONDecoder().decode(LiveSession.self, from: JSONSerialization.data(withJSONObject: [
         "pid": Int(getpid()), "id": "s", "status": "idle", "cwd": "/tmp/app", "started": 1_700_000_000, "agent": "claude"]))
@@ -24,7 +24,7 @@ import Testing
 /// One message waits for the hook at a time: a second left before the first was taken would replace it, and the first
 /// would still count as delivered. And only a hook's word that it woke the session counts as delivered.
 @MainActor @Test func aSecondInboxMessageWaitsForTheFirstAndOnlyAHooksWordCountsAsDelivered() async throws {
-    let store = AccountStore(demo: true, root: FileManager.default.temporaryDirectory.appendingPathComponent("sa-\(UUID().uuidString.prefix(8))"))
+    let store = AccountStore.forTest()
     let folder = store.root.appendingPathComponent("runtime/inbox")
     let live = try JSONDecoder().decode(LiveSession.self, from: JSONSerialization.data(withJSONObject: [
         "pid": Int(getpid()), "id": "s", "status": "idle", "cwd": "/tmp/app", "started": 1_700_000_000, "agent": "claude"]))

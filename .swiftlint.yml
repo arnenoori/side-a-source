@@ -171,6 +171,17 @@ custom_rules:
     message: "This outlives the run. Use a UserDefaults(suiteName:) made for the test and removed after it."
     severity: error
 
+  # A demo store without a root uses one folder for the whole run, so what one test leaves there another reads as its
+  # own: a snooze left by the Live Activity test failed the Codex snooze test whenever it ran first.
+  shared_demo_root_in_tests:
+    name: "Demo store on the run's shared folder"
+    regex: 'AccountStore\(\s*(?:demo:\s*true\s*)?\)'
+    included: ["Tests/.*\\.swift"]
+    excluded: ["Packages/.*", "apps/.*"]
+    excluded_match_kinds: [comment, comment.mark, comment.url, doccomment, doccomment.field, string]
+    message: "Every demo store without a root shares one folder with the rest of the run. Use AccountStore.forTest(), or pass root: when two stores must share one."
+    severity: error
+
   print_in_app:
     name: "print in app sources"
     regex: '(?<![\w.])print\('
@@ -220,4 +231,13 @@ custom_rules:
     regex: 'DispatchQueue\.main\.async'
     included: ["Sources/.*\\.swift", "Packages/SideAProtocol/Sources/.*\\.swift", "apps/ios/(?!Tests/).*\\.swift"]
     message: "Use a @MainActor Task or MainActor.run; DispatchQueue.main.async escapes actor isolation."
+    severity: error
+
+  # Only Text inflects `^[3 conversation](inflect: true)`. A dialog's or an alert's title and String(localized:) are
+  # plain text and showed the markup as written: "Archive ^[96 conversation](inflect: true) older than 30 days?".
+  inflection_in_plain_text:
+    name: "Inflection markup in plain text"
+    regex: '(?:confirmationDialog|\.alert|String)\((?:localized:\s*)?"[^"\n]*\^\['
+    included: ["apps/ios/(?!Tests/).*\\.swift"]
+    message: "This is drawn as plain text and shows the markup. Pass Formatting.inflected(\"…\") instead."
     severity: error

@@ -32,7 +32,7 @@ struct TranscriptTitleMenu: View {
             }
         }
         Section {
-            QuitButton(session: session, asks: true)
+            QuitButton(session: session)
         }
     }
 }

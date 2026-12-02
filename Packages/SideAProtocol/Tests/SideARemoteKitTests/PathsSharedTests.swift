@@ -39,6 +39,18 @@ struct PathsSharedTests {
         try await until("released") { watch.paths == nil }
     }
 
+    /// Wi-Fi drops and is back while the drop is still settling. The network held is then the one the phone is on, so the
+    /// next drop is heard as a change rather than taken for the one before.
+    @Test func aNetworkBackWhileADropSettlesIsTheOneHeld() async throws {
+        let paths = Paths(endpoint: endpoint("mac-n"), monitorNetwork: false)
+        await paths.networkUpdate("satisfied wifien0")
+        let dropped = Task { await paths.networkUpdate("unsatisfied ") }
+        try await until("the drop settling") { await paths.networkChangedAt != nil }
+        await paths.networkUpdate("satisfied wifien0")
+        await dropped.value
+        #expect(await paths.lastNetwork == "satisfied wifien0")
+    }
+
     @Test func aClientHeldOverAnUnpairFindsNoPathAndStartsNothing() async {
         let paths = Paths.shared(for: endpoint("mac-c"), credentials: NoCredentials())
         let client = RemoteClient(endpoint: endpoint("mac-c"), credentials: NoCredentials(), transport: RoutedTransport(paths: paths))

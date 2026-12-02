@@ -36,11 +36,20 @@ struct NeedsYouGlyph: View {
 /// No snapshot yet. A paired computer goes by its own name; with none paired, the words are the welcome screen's.
 struct PairFirst: View {
     var compact = false
+    /// A medium or large widget: the mark and the words in its middle, as its Nothing running is, rather than in two
+    /// corners of a blank widget. A small one keeps them in its corners.
+    var centred = false
 
     var body: some View {
         let title = Self.title(PairedMac.all())
         if compact {
             Text(title).font(.headline).widgetAccentable()
+        } else if centred {
+            VStack(spacing: 4) {
+                Image(systemName: "laptopcomputer.and.iphone").font(.title3).foregroundStyle(.secondary).accessibilityHidden(true)
+                Text(title).font(.subheadline.weight(.semibold)).lineLimit(2).multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             VStack(alignment: .leading, spacing: 4) {
                 Image(systemName: "laptopcomputer.and.iphone").font(.title3).foregroundStyle(.secondary)

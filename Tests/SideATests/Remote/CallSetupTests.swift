@@ -10,7 +10,7 @@ import Testing
 /// and its speech endpoint are fakes, so nothing here reaches OpenAI or spends anything.
 @MainActor
 private final class SetupScene {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     let unlocked = P256.Signing.PrivateKey(), faceID = P256.Signing.PrivateKey()
     let suite = "callsetup-\(UUID().uuidString)"
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("callsetup-\(UUID().uuidString)", isDirectory: true)
@@ -348,7 +348,7 @@ private func settings(_ response: HTTPResponse) throws -> CallSettings { try JSO
 }
 
 @MainActor @Test func theMacsOwnSettingsShowAKeySentFromThePhone() async throws {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     let faceID = P256.Signing.PrivateKey()
     let keys = ConfirmGate.Keys(confirm: faceID.publicKey.x963Representation.base64URL, unlock: nil)
     let replay = ConfirmGate.ReplayCache()

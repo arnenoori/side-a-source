@@ -1,4 +1,5 @@
 import SideAProtocol
+import SideARemoteShared
 import SwiftUI
 
 struct CleanupView: View {
@@ -71,14 +72,12 @@ struct CleanupView: View {
                     Text("Frees \(Self.bytes(archivable.bytes))")
                 }
             }
-            .confirmationDialog("Archive ^[\(archivable?.count ?? 0) conversation](inflect: true) older than \(days) days?",
-                                isPresented: $confirmingArchive, titleVisibility: .visible) {
+            .confirmationDialog(Self.archiveTitle(archivable?.count ?? 0, days: days), isPresented: $confirmingArchive, titleVisibility: .visible) {
                 Button("Archive") { run { "Archived \(try await model.tools.archive(olderThanDays: days))." } }
             } message: {
                 Text("Restore Archived brings them back.")
             }
-            .confirmationDialog("Restore ^[\(report.archived) archived conversation](inflect: true)?",
-                                isPresented: $confirmingRestore, titleVisibility: .visible) {
+            .confirmationDialog(Self.restoreTitle(report.archived), isPresented: $confirmingRestore, titleVisibility: .visible) {
                 Button("Restore") { run { "Restored \(try await model.tools.restoreArchived())." } }
             }
             Section("Left-Behind Worktrees") {
@@ -153,6 +152,13 @@ struct CleanupView: View {
     }
 
     static func bytes(_ count: Int) -> String { count.formatted(.byteCount(style: .file)) }
+
+    /// A dialog's title is plain text: inflected here, or it shows its markup.
+    static func archiveTitle(_ count: Int, days: Int) -> String {
+        Formatting.inflected("Archive ^[\(count) conversation](inflect: true) older than \(days) days?")
+    }
+
+    static func restoreTitle(_ count: Int) -> String { Formatting.inflected("Restore ^[\(count) archived conversation](inflect: true)?") }
 }
 
 private struct WorktreeRow: View {

@@ -14,7 +14,7 @@ import Testing
 }
 
 @MainActor @Test func aRegisteredPhonesNewTokenIsNotedOnceAndStillRegistered() async throws {
-    let remote = RemoteController(store: AccountStore(demo: true), keychain: .inMemory(), addresses: ["127.0.0.1"], port: 1_025)
+    let remote = RemoteController(store: AccountStore.forTest(), keychain: .inMemory(), addresses: ["127.0.0.1"], port: 1_025)
     try remote.devices.add(RemoteDevice(id: "d1", name: "iPhone", model: "", system: "", app: "1", build: 1, hash: Data(), secretHash: "", created: 0), replacing: nil)
     func report(_ token: String) async {
         _ = await remote.push.register("d1", PushRegistration(apnsToken: token, bundleID: "b", apnsEnvironment: .sandbox))

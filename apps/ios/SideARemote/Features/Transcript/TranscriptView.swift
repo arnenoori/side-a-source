@@ -535,7 +535,7 @@ struct TranscriptView: View {
         if let past { return [past.project, past.branch].compactMap { $0 }.joined(separator: " · ") }
         guard let session else { return "" }
         if let parent = session.hosted.flatMap({ model.tools.forkedFrom[$0] }) { return "Forked from \(parent)" }
-        let mode = model.tools.settings(of: session).mode.flatMap { $0 == .default ? nil : $0.title }
+        let mode = model.tools.settings(of: session).mode.flatMap { $0 == .default ? nil : $0.name }
         let project = Optional(session.project).flatMap { $0 == model.tools.title(for: session) ? nil : $0 }
         return [project, mode].compactMap { $0 }.joined(separator: " · ")
     }

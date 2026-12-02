@@ -18,7 +18,7 @@ struct ModeQuickMenu: View {
         // One change at a time: a second sent while the first runs would be dropped, so none can be picked until it lands.
         let busy = actions.isBusy("settings-\(session.id)")
         Picker("Mode", selection: Binding(get: { current }, set: { send($0, from: current) })) {
-            ForEach(offered.filter { $0 != .bypassPermissions }, id: \.self) { Text($0.title).tag($0) }
+            ForEach(offered.filter { $0 != .bypassPermissions }, id: \.self) { Text($0.name).tag($0) }
         }
         .pickerStyle(.inline)
         .disabled(busy)
@@ -27,7 +27,7 @@ struct ModeQuickMenu: View {
                 let bypassing = current == .bypassPermissions
                 // Red and apart, with no symbol unless it's the one set: one pushed the title onto two lines.
                 Button(role: .destructive) { send(.bypassPermissions, from: current) } label: {
-                    if bypassing { Label(PermissionMode.bypassPermissions.title, systemImage: "checkmark") } else { Text(PermissionMode.bypassPermissions.title) }
+                    if bypassing { Label(PermissionMode.bypassPermissions.name, systemImage: "checkmark") } else { Text(PermissionMode.bypassPermissions.name) }
                 }
                 .disabled(busy || bypassing)
             }

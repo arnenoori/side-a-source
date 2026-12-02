@@ -23,7 +23,7 @@ func aRestartWhoseNewSessionStopsAsItStartsLeavesTheOldOneRunning() async throws
     let fixture = try HostedFixture()
     try pickyAgent.replacingOccurrences(of: "__OUT__", with: fixture.submitted.path)
         .write(to: fixture.base.appendingPathComponent("bin/claude"), atomically: true, encoding: .utf8)
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     store.hosted = HostedSessions(root: fixture.root, environment: fixture.environment, bridge: fixture.bridge)
     await store.hosted.install()
     do {

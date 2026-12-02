@@ -96,6 +96,12 @@ public enum Formatting {
         count >= 1000 ? "\(count / 1000)k" : "\(count)"
     }
 
+    /// "Quit ^[3 idle session](inflect: true)?" as "Quit 3 idle sessions?", for what is drawn as plain text: a dialog's
+    /// title, a pill. Only `Text` inflects its own markup; a dialog's title and `String(localized:)` show it as written.
+    public static func inflected(_ value: String.LocalizationValue) -> String {
+        String(AttributedString(localized: value).characters)
+    }
+
     /// "Yesterday at 3:06 PM", "Today at 9:12 AM", "Oct 12 at 4:40 PM".
     public static func separator(_ date: Date, now: Date = .now, calendar: Calendar = .current) -> String {
         let time = date.formatted(date: .omitted, time: .shortened)

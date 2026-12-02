@@ -1,5 +1,7 @@
 import AVFoundation
 import SideAProtocol
+import UIKit
+import WebKit
 import XCTest
 @testable import SideARemote
 
@@ -58,6 +60,26 @@ final class CallPageTests: XCTestCase {
         XCTAssertEqual(probe["media"] as? Bool, true)
         XCTAssertEqual(probe["rtc"] as? Bool, true)
         XCTAssertNil(WebCallTransport.missing(probe))
+    }
+
+    private var callPages: Int {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).flatMap(\.subviews)
+            .filter { $0 is WKWebView }.count
+    }
+
+    /// Ended before its page has begun to load: no page is made after the end, so none is left in the window holding the
+    /// microphone with nothing to close it, and the start ends as a hang-up.
+    func testAnEndBeforeThePageLoadsLeavesNothingBehind() async throws {
+        let before = callPages
+        let transport = WebCallTransport(limits: WebCallTransport.Limits(page: 10, offer: 2, connect: 1))
+        let starting = Task { try await transport.start { _ in "" } }
+        // The start goes as far as handing the page's load to a task of its own; the end comes before that task runs.
+        await Task.yield()
+        await transport.end()
+        let result = await starting.result
+        XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError, "\($0)") }
+        XCTAssertTrue(transport.probe.isEmpty, "the page never loaded")
+        XCTAssertEqual(callPages, before, "no page left in the window")
     }
 
     /// An answer the line never connects with ends the call saying so, instead of leaving it on Connecting.

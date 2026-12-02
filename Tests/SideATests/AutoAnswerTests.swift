@@ -6,7 +6,7 @@ import Testing
 
 @MainActor
 private final class Overnight {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     var answers: [IslandAnswer] = []
     var island: Island { store.island }
 

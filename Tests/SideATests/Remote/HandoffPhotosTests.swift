@@ -6,7 +6,7 @@ import Testing
 
 @MainActor
 private final class HandoffScene {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
 
     init() throws {
         store.remote.confirmCheck = { _, _, _, _, _ in nil }

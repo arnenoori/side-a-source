@@ -46,6 +46,9 @@ public enum ActivityFocusCache {
 
     /// Files not written for this long go: a session not seen in a day is no Live Activity's focus.
     public static let keep: TimeInterval = 24 * 3600
+    /// An entry the app sees unchanged is written again once it is this old. Its date is what `prune` reads, here and in the
+    /// Service Extension while the app is closed: a session idle for days is still listed, and its words must outlast that.
+    public static let refresh: TimeInterval = keep / 2
 
     /// The real store, or with `demo`, the one `--demo` and the debug gallery write, so they never touch the real one.
     public static func root(demo: Bool = false) -> URL? {
@@ -87,13 +90,13 @@ public enum ActivityFocusCache {
         }
     }
 
-    /// Writes the app's entry unless it is already there as it is.
-    public static func write(_ entry: Entry, tag: String, in root: URL? = root()) {
+    /// Writes the app's entry unless it is already there as it is and was written within `refresh`.
+    public static func write(_ entry: Entry, tag: String, now: Date = .now, in root: URL? = root()) {
         guard let root else { return }
         let folder = folder(entry.mac, in: root)
         guard FileManager.default.fileExists(atPath: folder.path) else { return }
         let url = folder.appending(path: "\(tag).json")
-        guard read(Entry.self, url) != entry else { return }
+        if read(Entry.self, url) == entry, now.timeIntervalSince(written(url)) < refresh { return }
         save(entry, to: url)
     }
 
@@ -119,10 +122,7 @@ public enum ActivityFocusCache {
         guard let root, let macs = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return }
         for mac in macs {
             let files = (try? FileManager.default.contentsOfDirectory(at: mac, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-            for file in files {
-                let written = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
-                if now.timeIntervalSince(written) > keep { remove(file) }
-            }
+            for file in files where now.timeIntervalSince(written(file)) > keep { remove(file) }
         }
     }
 
@@ -149,6 +149,10 @@ public enum ActivityFocusCache {
             RemoteLog.error(.push, "the Live Activity's words were unreadable: \(error.localizedDescription)")
             return nil
         }
+    }
+
+    private static func written(_ url: URL) -> Date {
+        (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
     }
 
     private static func save(_ value: some Encodable, to url: URL) {

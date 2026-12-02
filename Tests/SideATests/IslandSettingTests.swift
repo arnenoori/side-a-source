@@ -14,7 +14,7 @@ import Testing
 /// it: off frees the keys a waiting request holds and hides the panel, on takes them back. Without `settingChanged`
 /// the keys stayed taken and the panel stayed up, ignoring clicks.
 @MainActor @Test func theIslandSwitchTakesThePanelAndItsKeysWithIt() {
-    let store = AccountStore(demo: true, root: FileManager.default.temporaryDirectory.appendingPathComponent("sa-\(UUID().uuidString.prefix(8))"))
+    let store = AccountStore.forTest()
     defer { try? FileManager.default.removeItem(at: store.root) }
     let island = store.island
     var on = true

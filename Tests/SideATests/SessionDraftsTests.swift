@@ -39,7 +39,7 @@ private func folder() throws -> URL {
 }
 
 @MainActor @Test func typingToAnEndedConversationResumesItAsAStartingSession() throws {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     let sessions = store.sessions
     let json = #"{"id":"past-1","agent":"claude","title":"Old work","cwd":"/r/app"}"#
     let decoder = JSONDecoder()
@@ -63,7 +63,7 @@ private func folder() throws -> URL {
 }
 
 @MainActor @Test func aBackgroundStartLeavesTheWindowWhereItWas() async {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     let sessions = store.sessions
     sessions.selectedID = "reading-this"
     sessions.launch(StartHosted(cwd: "/r/app", agent: .claude, prompt: "one"), terminal: false, select: false)

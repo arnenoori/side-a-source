@@ -6,7 +6,7 @@ import SideAProtocol
 import Testing
 
 @MainActor private func working() throws -> (AccountStore, LiveSession) {
-    let store = AccountStore(demo: true, root: FileManager.default.temporaryDirectory.appendingPathComponent("sa-\(UUID().uuidString.prefix(8))"))
+    let store = AccountStore.forTest()
     store.island.installed[.claude] = true
     let object: [String: Any] = ["pid": 4343, "id": "s-mail", "status": "busy", "agent": "claude", "cwd": "/tmp/app", "started": 1_700_000_000]
     let live = try JSONDecoder().decode(LiveSession.self, from: JSONSerialization.data(withJSONObject: object))

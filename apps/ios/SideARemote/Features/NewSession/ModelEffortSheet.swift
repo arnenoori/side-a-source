@@ -52,6 +52,7 @@ struct ModelEffortSheet: View {
     @State private var pickedFast: Bool?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showsStops = false
+    @State private var discarding = false
     @Namespace private var focus
 
     private var chosen: ModelOption? { models.first { $0.id == modelID } }
@@ -101,7 +102,9 @@ struct ModelEffortSheet: View {
             .toolbar {
                 if let apply {
                     ToolbarItem(placement: .cancellationAction) {
+                        // × itself drops the picks unasked; only a swipe down, which can be a slip, asks.
                         Button("Cancel", systemImage: "xmark") { dismiss() }
+                            .discardChangesDialog(isPresented: $discarding) { dismiss() }
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Done", systemImage: "checkmark") {
@@ -121,7 +124,7 @@ struct ModelEffortSheet: View {
         }
         .presentationDetents(other == nil && mode == nil && fast == nil ? [.medium] : [.medium, .large])
         // A swipe would otherwise drop what Done hasn't sent yet: Cancel says so, a swipe doesn't.
-        .interactiveDismissDisabled(apply != nil && changed)
+        .holdsChanges(apply != nil && changed, asking: $discarding)
         .presentationContentInteraction(.scrolls)
         .sensoryFeedback(.selection, trigger: modelID)
         .sensoryFeedback(.selection, trigger: other?.modelID)
@@ -187,8 +190,7 @@ struct ModelEffortSheet: View {
                 // While bypassing, the segment dimmed is the mode turning it off goes back to.
                 Picker("Mode", selection: Binding(get: { bypassing ? safe(mode) : shown }, set: { pickedMode = $0 })) {
                     ForEach(mode.offered.filter { $0 != .bypassPermissions }, id: \.self) { mode in
-                        Text(mode.brief)
-                            .accessibilityLabel(mode.title)
+                        Text(mode.name)
                             .accessibilityHint(mode.raises ? "Asks for \(Biometry.current.phrase)" : "")
                             .tag(mode)
                     }
@@ -201,7 +203,7 @@ struct ModelEffortSheet: View {
                     // Apart from the other modes and red: it lets the agent run anything without asking.
                     Toggle(isOn: Binding(get: { bypassing }, set: { bypass(mode, $0) })) {
                         Label {
-                            Text("Bypass Permissions").foregroundStyle(enabled ? .primary : .secondary)
+                            Text(PermissionMode.bypassPermissions.name).foregroundStyle(enabled ? .primary : .secondary)
                         } icon: {
                             Image(systemName: "exclamationmark.shield.fill").foregroundStyle(.red).opacity(enabled ? 1 : 0.45)
                         }
@@ -464,18 +466,6 @@ private struct EffortTrack: View {
                     choose(target)
                 }
             }
-    }
-}
-
-extension PermissionMode {
-    /// One word, to fit a segment.
-    var brief: String {
-        switch self {
-        case .default: "Ask"
-        case .acceptEdits: "Edits"
-        case .bypassPermissions: "Bypass"
-        default: title
-        }
     }
 }
 

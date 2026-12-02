@@ -4,6 +4,16 @@ import XCTest
 
 @MainActor
 final class WidgetSnapshotTests: XCTestCase {
+    /// Only a Mac with nothing running or waiting gets the centred resting state; a count with no rows keeps the header.
+    func testOnlyAMacWithNothingGoingRests() {
+        var snapshot = WidgetSnapshot.placeholder
+        XCTAssertFalse(SessionsWidgetView.isResting(snapshot))
+        (snapshot.sessions, snapshot.working, snapshot.waiting) = ([], 0, 0)
+        XCTAssertTrue(SessionsWidgetView.isResting(snapshot))
+        snapshot.waiting = 1
+        XCTAssertFalse(SessionsWidgetView.isResting(snapshot))
+    }
+
     func testDemoSnapshotPutsNeedsYouFirstAndKeepsTheLimits() throws {
         let model = AppModel.demo()
         let snapshot = WidgetSnapshot(model, macID: "demo")

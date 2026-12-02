@@ -116,9 +116,11 @@ struct Reconciler {
         Dictionary(values.map { ($0[keyPath: key], $0) }, uniquingKeysWith: { $1 })
     }
 
+    /// A resolution is never reflected: a list says which requests are open, not who answered one or that an answer
+    /// still queued here lost to it.
     static func slice(of event: ServerEvent) -> Slice? {
         switch event {
-        case .requestAdd, .requestResolve: .requests
+        case .requestAdd: .requests
         case .usageUpdate, .accountRemove: .accounts
         default: nil
         }

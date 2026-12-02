@@ -50,7 +50,7 @@ import Testing
 }
 
 @MainActor @Test func fanningOutMakesALaunchPerAgentAndABaseOnlyForAWorktree() async {
-    let sessions = AccountStore(demo: true).sessions
+    let sessions = AccountStore.forTest().sessions
     let plan = NewSessionPlan(cwd: "/r/app", agents: [.claude, .codex])
     for (index, start) in plan.starts(prompt: "both", hosting: true).enumerated() {
         sessions.launch(start, terminal: false, select: index == 0, base: "main")
@@ -63,7 +63,7 @@ import Testing
 }
 
 @MainActor @Test func aBranchNameThatCouldBeAnOptionIsRefused() async {
-    let commands = SessionCommands(store: AccountStore(demo: true))
+    let commands = SessionCommands(store: AccountStore.forTest())
     do {
         _ = try await commands.start(StartHosted(cwd: "/r/app", agent: .claude, worktree: true), origin: "mac", base: "--upload-pack=x")
         Issue.record("it started")

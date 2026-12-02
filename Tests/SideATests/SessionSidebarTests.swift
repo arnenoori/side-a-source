@@ -78,7 +78,7 @@ private func idle(_ pid: Int, id: String, status: String = "idle") -> LiveSessio
 }
 
 @MainActor @Test func anIdleSessionsQuitWaitsOutItsUndoAndChecksAgain() async {
-    let sessions = AccountStore(demo: true).sessions
+    let sessions = AccountStore.forTest().sessions
     var quit: [Int] = []
     sessions.desk.quitNow = { session, _ in quit.append(session.pid) }
     // Undone: nothing is quit.
@@ -102,7 +102,7 @@ private func idle(_ pid: Int, id: String, status: String = "idle") -> LiveSessio
 }
 
 @MainActor @Test func archiveAndUnpinCanBeTakenBack() {
-    let sessions = AccountStore(demo: true).sessions
+    let sessions = AccountStore.forTest().sessions
     let was = sessions.isArchived("x1")
     sessions.archive("x1")
     #expect(sessions.isArchived("x1") != was && sessions.desk.undo?.undo != nil)
@@ -117,7 +117,7 @@ private func idle(_ pid: Int, id: String, status: String = "idle") -> LiveSessio
 }
 
 @MainActor @Test func aSnoozedSessionLeavesWorkingUntilItIsWoken() {
-    let store = AccountStore(demo: true)
+    let store = AccountStore.forTest()
     let sessions = store.sessions
     sessions.listenForSnoozes()
     sessions.live = [idle(41, id: "s1", status: "busy"), idle(42, id: "s2")]

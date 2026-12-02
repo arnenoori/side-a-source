@@ -15,6 +15,8 @@ final class NWSocket: SocketConnection, @unchecked Sendable {
     private var pongs: [Data: CheckedContinuation<Void, Error>] = [:]
     private var parser = ClientFrames()
     private var ended: Error?
+    /// Closed by this side, perhaps before the upgrade finished.
+    private var closing: SocketClosed?
     private var pingCount: UInt32 = 0
     private let line: String
     private let category: KitLog.Category
@@ -108,7 +110,7 @@ final class NWSocket: SocketConnection, @unchecked Sendable {
     }
 
     func send(_ message: SocketMessage) async throws {
-        let stream = try await opened.value
+        let stream = try await upgraded()
         if let ended = lock.withLock({ ended }) { throw ended }
         let frame: Data
         switch message {
@@ -123,7 +125,7 @@ final class NWSocket: SocketConnection, @unchecked Sendable {
     }
 
     func receive() async throws -> SocketMessage {
-        _ = try await opened.value
+        _ = try await upgraded()
         return try await withCheckedThrowingContinuation { (done: CheckedContinuation<SocketMessage, Error>) in
             let ready: Result<SocketMessage, Error>? = lock.withLock {
                 if !inbox.isEmpty { return inbox.removeFirst() }
@@ -137,7 +139,7 @@ final class NWSocket: SocketConnection, @unchecked Sendable {
 
     /// Returns once the Mac's pong comes back; throws after 10 s without one.
     func sendPing() async throws {
-        let stream = try await opened.value
+        let stream = try await upgraded()
         let payload: Data = lock.withLock {
             pingCount &+= 1
             return withUnsafeBytes(of: pingCount.bigEndian) { Data($0) }
@@ -157,14 +159,24 @@ final class NWSocket: SocketConnection, @unchecked Sendable {
         }
     }
 
+    /// An upgrade still under way stops now rather than at its timeout, and what waits on it hears this close: a path
+    /// change or a halt must not wait out a handshake on a network that's gone.
     func close(code: Int, reason: String?) {
         let opened = opened!
+        let closed = SocketClosed(code: code, reason: reason)
+        lock.withLock { if closing == nil { closing = closed } }
+        opened.cancel()
         Task {
-            guard let stream = try? await opened.value else { return opened.cancel() }
+            guard let stream = try? await opened.value else { return }
             stream.connection.send(content: ClientFrames.frame(.close, ClientFrames.closePayload(code, reason ?? "")),
                                    completion: .contentProcessed { _ in stream.cancel() })
-            end(SocketClosed(code: code, reason: reason), stream)
+            end(closed, stream)
         }
+    }
+
+    /// The upgraded stream; a close before it was up is what a send or receive waiting on it throws.
+    private func upgraded() async throws -> HTTPStream {
+        do { return try await opened.value } catch { throw lock.withLock { closing } ?? error }
     }
 }
 

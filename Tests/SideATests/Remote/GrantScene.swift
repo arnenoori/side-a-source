@@ -27,8 +27,7 @@ final class GrantScene {
 
     /// One session, as both the reply route and the broker read it. `hosted`: the Side A pane it runs in.
     init(mode: PermissionMode? = .bypassPermissions, status: String = "idle", island: Bool = false, hosted: String? = nil) async throws {
-        store = island ? AccountStore(demo: true, root: FileManager.default.temporaryDirectory.appendingPathComponent("sa-\(UUID().uuidString.prefix(8))"))
-            : AccountStore(demo: true)
+        store = AccountStore.forTest()
         if island {
             store.island.keepsFinished = { true }
             store.island.start()

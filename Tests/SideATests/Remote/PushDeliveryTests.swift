@@ -33,7 +33,7 @@ private let atMac = UserPresence(idle: 5, locked: false)
 }
 
 @MainActor private final class Rig {
-    let remote = RemoteController(store: AccountStore(demo: true), keychain: .inMemory(), addresses: ["127.0.0.1"], port: 1_025)
+    let remote = RemoteController(store: AccountStore.forTest(), keychain: .inMemory(), addresses: ["127.0.0.1"], port: 1_025)
     let relay = FakeRelay()
     var lines: [String] = []
     var now = start

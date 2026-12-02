@@ -60,6 +60,8 @@ final class WebCallTransport: NSObject, CallTransport {
         prepareAudio()
         stage = .page
         let view = try await within(limits.page, .page) { try await self.load() }
+        // Hung up while the page loaded: `end` has closed it, and the microphone is never asked for.
+        guard !over else { throw CancellationError() }
         RemoteLog.log(.app, "call page ready in \(Self.since(startedAt)): \(Self.describe(probe))")
         stage = .offer
         let began = ContinuousClock.now
@@ -122,6 +124,8 @@ final class WebCallTransport: NSObject, CallTransport {
     // MARK: The page
 
     private func load() async throws -> WKWebView {
+        // Ended before this ran: a view made now would sit in the window with nothing left to close it.
+        guard !over else { throw CancellationError() }
         guard let page = Self.page else { throw CallEnd.trouble(CallTrouble(.audioFailed, at: .page, code: "no_page")) }
         let configuration = WKWebViewConfiguration()
         configuration.allowsInlineMediaPlayback = true

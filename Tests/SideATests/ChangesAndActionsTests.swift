@@ -152,7 +152,7 @@ Binary files a/logo.png and b/logo.png differ
 }
 
 @MainActor @Test func stashingEmptiesTheComposerAndUnstashingFillsIt() {
-    let sessions = AccountStore(demo: true).sessions
+    let sessions = AccountStore.forTest().sessions
     sessions.desk.stashRead = true
     sessions.drafts["a"] = "Try the other index"
     sessions.stash("a")

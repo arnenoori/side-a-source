@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+## 0.5.70 — 2026-12-01
+
+On Side A Remote, Quit on a session's row, from a swipe or its menu, now asks first, as Quit in the session's own menu does, also for a session that is ready or idle. The question opens from that row, which stays highlighted while it asks, and names the session in quotes; Quit Session… is now last in the row's menu.
+Side A Remote names permission modes the same way in the model chip's long-press menu, the Model sheet and a session's subtitle, and as the Mac's mode chip does: Ask, Accept edits, Plan, Auto and Bypass.
+On Side A Remote, a swipe down on Restart Fresh or the Model sheet while it holds changes now asks whether to discard them, instead of bouncing back.
+A session row's long-press preview shows its last reply over several lines instead of cutting it off after a few words.
+With nothing running, the Sessions widget says so in its middle under a check mark, beside your Mac's name, instead of "0 working" over a blank widget, and the Lock Screen widget no longer shows a spinner then; before pairing, the medium and large widgets put Pair with Your Mac in their middle the same way.
+A session left idle for a day or more keeps its name on the Live Activity when it starts working again, even if Side A Remote hasn't been opened since that morning.
+Right after Side A starts, a request you answer leaves the Live Activity at once, instead of staying on it until Side A has heard back from the relay.
+On Side A Remote, Quit Idle asks from the idle sessions row it was chosen on, which stays highlighted while it asks, and from its row on your Mac's page; the question and the notice after it now read "Quit 6 idle sessions" instead of showing their formatting.
+On Side A Remote, Quit Idle on the idle sessions row quits only sessions that row lists, however long they have been idle, and its question counts those: a pinned or snoozed session it doesn't list is no longer quit from it. Quit Idle Sessions… on your Mac's page still quits every session idle for 30 minutes or more, and its question now says so, with how many of those are pinned or snoozed.
+Clean Up's questions read "Archive 96 conversations older than 30 days?" and "Restore 4 archived conversations?" instead of showing their formatting.
+On Side A Remote, a request answered on your Mac while your iPhone was reconnecting now says where it was answered, and an answer from your iPhone that was in doubt for it no longer keeps offering Retry.
+Scrolling back through a long conversation on Side A Remote, or opening a search match far back, no longer leaves an earlier-messages button at the top of a conversation that is already shown from its start.
+When Wi-Fi drops and comes back within a moment, Side A Remote still notices the next time the network changes, instead of holding on to a way to your Mac until it stops answering.
+When the network changes while Side A Remote is still connecting to your Mac, it tries another way at once instead of waiting up to half a minute for the first to give up.
+A reply that waited for your Mac, such as one typed on a notification, no longer stays on Sending when another waiting reply was going out as the app opened: it goes right after it.
+On a call, an instruction that joins a note the session hasn't read yet is followed as that note: the card no longer says Sent before it has gone, offers Retry if it fails, and the next instruction waits for it.
+Hanging up a call while it is still starting no longer turns the microphone on after the hang-up.
+With more than one computer paired, replying to a finished session from a notification opens the reply on the computer the notification came from, with your words in it.
+Opening another notification or widget while Side A Remote waits for a request you tapped no longer jumps back to that request when it arrives.
+When a queued message you changed had already gone to the session, your new words come back in the message field as a new message, instead of an edit that can't be saved.
+A snoozed Codex session you type to in its terminal now wakes even when its reply runs long and Side A wasn't watching while it worked, such as with Remote off and the Sessions window closed; before, it could stay snoozed until its time was up.
+
 ## 0.5.69 — 2026-12-01
 
 In Settings > iPhone, Dictation and Calls are one block. The OpenAI key's row shows whether the key is saved, being tested or refused, and its menu holds Test, Replace Key and Remove Key, which now asks before it removes the key.
