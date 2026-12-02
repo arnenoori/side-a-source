@@ -26,7 +26,7 @@ Side A lives in the menu bar. Settings has six tabs: **Accounts**, **Sessions**,
 - **Always-current readings.** Accounts your sessions use are read every three minutes (every
   90 seconds near a limit), other accounts every ten, and an account at its limit hourly. An
   expired login is renewed the way Claude Code renews it.
-- **Live limits from Claude Code** (Settings > Autopilot, on by default). Side A wraps your
+- **Live limits from Claude Code** (Settings > Terminal, on by default). Side A wraps your
   Claude Code statusline, so every reply records that account's limits; your own statusline
   still runs with the same input. While replies report, the usage endpoint is read only every
   15 minutes.
@@ -89,14 +89,14 @@ the account in use would start billing credits).
 
 ### Sessions
 
-Settings > Sessions searches every Claude Code and Codex conversation on this Mac: what you
+The Sessions window searches every Claude Code and Codex conversation on this Mac: what you
 asked, the replies, and the commands that ran. The list shows sessions waiting on you first,
 then running sessions, your pins, then each project, with branches under the conversation they
 came from. New conversations appear within a second. Open a running session's terminal tab, or
 resume an old one in Ghostty, iTerm, Warp or Terminal. ⌘F finds within a conversation. Pin,
 rename or archive conversations; this stays in Side A and never touches Claude's or Codex's
 files. The index is a local SQLite file; `claude -p` and `codex exec` runs are hidden unless you
-include them. Settings > General > Session search shows its size and can rebuild it.
+include them. Settings > Sessions > Session search shows its size and can rebuild it.
 
 **Running** lists each Claude Code session that is working, with the step it is on ("Editing
 IslandView.swift", "Running pytest"), under the project it works in; a worktree counts as the
@@ -127,8 +127,8 @@ starts to freeze.
 
 ### Setup
 
-Settings > Setup is a read-only overview of what your agents run with: the Claude Code and
-Codex CLIs and their versions, MCP servers from every scope (**Check Connections** runs
+Settings > Terminal is a read-only overview of what your agents run with: the Claude Code and
+Codex CLIs and their versions, then, under Claude Code setup, MCP servers from every scope (**Check Connections** runs
 `claude mcp list`), hooks, skills and agents. Values of env and headers are never shown, URLs
 show only their host, and commands only the program's name.
 
@@ -141,7 +141,7 @@ ignored files like `.env` (folders a build brings back, like `node_modules`, don
 
 ### Dynamic Island
 
-Turn on **Settings > General > Dynamic Island**. Claude Code then asks for permission at the
+Turn on **Notch** in **Settings > Notch**. Claude Code then asks for permission at the
 notch; on a display without a notch the island is a pill under the menu bar (**Show on** picks
 the display). Each request shows the command, or the file and a diff of the edit, plus the
 project and the account.

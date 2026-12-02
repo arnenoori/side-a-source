@@ -51,13 +51,13 @@ struct MovedRow: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: Space.s) {
-            glyph.frame(width: 20)
+            glyph.swaps(on: record.state).frame(width: 20)
             VStack(alignment: .leading, spacing: 3) {
                 Text(MoveText.title(record))
                     .font(.body.weight(.semibold))
                     .lineLimit(1)
                 HStack(spacing: Space.xxs) {
-                    Image(systemName: record.agent.symbol).imageScale(.small)
+                    AgentMark(record.agent).imageScale(.small)
                     Text(MoveText.status(record)).lineLimit(1)
                 }
                 .font(.subheadline)

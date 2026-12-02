@@ -317,7 +317,7 @@ struct PairingFailure: Equatable {
             }
             // macOS's firewall drops LAN connections to an app it doesn't know, silently: a timeout, not a refusal.
             if error.code == .timedOut, !Tailscale.isTailnet(host) {
-                return Self(.unreachable, title: "Couldn't reach \(mac). Check that your Mac's firewall allows Side A, or open Settings › Remote on your Mac.",
+                return Self(.unreachable, title: "Couldn't reach \(mac). Check that your Mac's firewall allows Side A, or open Settings › iPhone on your Mac.",
                             primary: .tryAgain)
             }
             return Self(.unreachable, title: "Couldn't reach \(mac).", detail: error.localizedDescription, primary: .tryAgain)

@@ -36,7 +36,7 @@ struct DictationCallsSection: View {
 
     var body: some View {
         Section("Dictation and Calls") {
-            keyRow
+            keyRow.settingsRow(.openAIKey)
             Picker("Transcribe with", selection: modelChoice) {
                 ForEach(RemoteTranscription.presets, id: \.self) { Text($0).tag(ModelChoice.preset($0)) }
                 Divider()
@@ -54,6 +54,7 @@ struct DictationCallsSection: View {
             }
             .disabled(!transcription.hasKey)
             .accessibilityLabel("Call sessions from iPhone, \(Self.price)")
+            .settingsRow(.calls)
             if calling {
                 Picker("Voice", selection: Binding(get: { calls.voice }, set: { calls.setVoice($0) })) {
                     ForEach(Self.voices, id: \.self) { Text($0.capitalized).tag($0) }
@@ -136,7 +137,9 @@ struct DictationCallsSection: View {
             HStack(spacing: 6) {
                 Text(transcription.masked ?? "").monospaced().foregroundStyle(.secondary)
                 // Its place is kept while a test runs and after, so the key doesn't move as the spinner turns to a check.
-                if row.fix == nil { mark(row.mark).frame(width: 16, height: 16) }
+                if row.fix == nil {
+                    mark(row.mark).frame(width: 16, height: 16).animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: row.mark)
+                }
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(spoken(row))

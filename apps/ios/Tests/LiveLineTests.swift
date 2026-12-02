@@ -64,7 +64,7 @@ final class LiveLineTests: XCTestCase {
         XCTAssertEqual(line.plan, LiveLine.Plan(step: 2, total: 4, title: "Listen"), "the step in progress, by its place, not the count done")
         XCTAssertEqual(line.headline, "Listen", "the plan step leads the line without a tap")
         XCTAssertEqual(line.verb, "Running", "the step it is on follows under it")
-        XCTAssertEqual(line.symbol, "checklist")
+        XCTAssertEqual(line.icon, .symbol("checklist"))
         XCTAssertNil(LiveLine(fold: fold, hold: nil, plan: TurnPlan(steps: []), step: nil, agent: .codex).plan, "an empty plan shows nothing")
         let done = TurnPlan(steps: [TranscriptTodo(text: "Advertise", status: .completed), TranscriptTodo(text: "Listen", status: .completed)])
         let finished = LiveLine(fold: fold, hold: nil, plan: done, step: nil, agent: .codex)
@@ -80,9 +80,9 @@ final class LiveLineTests: XCTestCase {
         XCTAssertEqual(line.tone, .failed)
         XCTAssertEqual(line.verb, "Failed", "said in words as well as in red")
         XCTAssertEqual(line.target, "swift test")
-        XCTAssertEqual(line.symbol, "xmark.circle.fill")
+        XCTAssertEqual(line.icon, .symbol("xmark.circle.fill"))
         let plan = TurnPlan(steps: [TranscriptTodo(text: "Test", status: .inProgress)])
-        XCTAssertEqual(LiveLine(fold: fold, hold: nil, plan: plan, step: nil, agent: .claude).symbol, "xmark.circle.fill",
+        XCTAssertEqual(LiveLine(fold: fold, hold: nil, plan: plan, step: nil, agent: .claude).icon, .symbol("xmark.circle.fill"),
                        "under a plan step, the failure keeps its mark")
     }
 
@@ -129,12 +129,47 @@ final class LiveLineTests: XCTestCase {
         XCTAssertNil(LiveTurn.liveID(finished))
         XCTAssertTrue(LiveTurn.finished(was: id, in: finished))
         guard case .turn(let fold) = finished.first(where: { if case .turn = $0 { true } else { false } }) else { return XCTFail("the turn folds") }
-        XCTAssertEqual(fold.summary, "Worked for 1m 10s · 2 steps")
+        XCTAssertEqual(fold.summary(), "Worked for 1m 10s · 2 steps")
         XCTAssertTrue(finished.contains { if case .assistant(let message) = $0 { message.text == "The listener is up." } else { false } },
                       "the answer stands outside the finished turn")
 
         XCTAssertFalse(LiveTurn.finished(was: id, in: []), "a page that emptied isn't a turn that finished")
         XCTAssertFalse(LiveTurn.finished(was: nil, in: finished))
+    }
+
+    /// The live line's clock runs on this phone until it hears the turn has ended, which is after the agent's last words: a
+    /// turn that wrote its answer 2 s before it stopped showed 1m 12s on its line, then "Worked for 1m 10s".
+    func testATurnThatRanHereNeverSaysItWorkedLessThanItsLineLastShowed() throws {
+        var done = working
+        done.append(TranscriptMessage(seq: 3, uuid: "a2", role: .assistant, at: 70, text: "The listener is up."))
+        guard case .turn(let fold) = layout(done, working: false).first(where: { if case .turn = $0 { true } else { false } }) else {
+            return XCTFail("the turn folds")
+        }
+        let started = try XCTUnwrap(fold.started)
+        XCTAssertEqual(fold.worked(), 70, "to its last message, for a turn that didn't run here")
+
+        // Its line counted to the moment this phone saw it end, and the turn says at least that.
+        for seen in stride(from: 70.0, through: 75.0, by: 0.25) {
+            let ranUntil = started.addingTimeInterval(seen)
+            let lastShown = LiveLine.clock(seen)
+            let summary = fold.summary(ranUntil: ranUntil)
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(fold.worked(ranUntil: ranUntil)), seen)
+            XCTAssertGreaterThanOrEqual(seconds(summary), seconds(lastShown), "\(summary) after the line showed \(lastShown)")
+        }
+        XCTAssertEqual(fold.summary(ranUntil: started.addingTimeInterval(72)), "Worked for 1m 12s · 2 steps")
+        XCTAssertEqual(fold.summary(ranUntil: started.addingTimeInterval(60)), "Worked for 1m 10s · 2 steps",
+                       "seen ending before its last message (clocks apart): its last message still counts")
+    }
+
+    /// "1m 12s" as 72: what a clock or a summary says, to compare.
+    private func seconds(_ text: String) -> Int {
+        let words = text.replacingOccurrences(of: "Worked for ", with: "").split(separator: " ").prefix(2)
+        return words.reduce(0) { total, word in
+            if word.hasSuffix("h"), let n = Int(word.dropLast()) { return total + n * 3600 }
+            if word.hasSuffix("m"), let n = Int(word.dropLast()) { return total + n * 60 }
+            if word.hasSuffix("s"), let n = Int(word.dropLast()) { return total + n }
+            return total
+        }
     }
 
     func testTheAnswerSoFarStaysWithTheRunningTurnUnderItsSteps() throws {
@@ -204,7 +239,7 @@ final class LiveLineTests: XCTestCase {
         let said = LiveLine(fold: started, hold: nil, plan: nil, step: "Running pnpm db:migrate", agent: .claude)
         XCTAssertEqual([said.verb, said.target], ["Running", "pnpm db:migrate"], "read as the step rows read it")
         XCTAssertTrue(said.mono)
-        XCTAssertEqual(said.symbol, ToolGlyph.symbol(for: "Bash"))
+        XCTAssertEqual(said.icon, .symbol(ToolGlyph.symbol(for: "Bash")))
         let plain = LiveLine(fold: started, hold: nil, plan: nil, step: "Thinking it over", agent: .claude)
         XCTAssertEqual(plain.verb, "Thinking it over", "words it can't read as a step stay whole")
         XCTAssertNil(plain.target)

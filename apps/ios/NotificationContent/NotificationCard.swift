@@ -123,7 +123,12 @@ struct NotificationCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(card.title).font(.headline)
+                // Who asks, as the app's card says it with the agent's mark beside the question.
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    if let agent = card.payload?.agent { AgentMark(agent).accessibilityHidden(true) }
+                    Text(card.title)
+                }
+                .font(.headline)
                 if !card.subtitle.isEmpty {
                     Text(card.subtitle).font(.subheadline).foregroundStyle(.secondary)
                 }

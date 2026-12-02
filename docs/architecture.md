@@ -76,7 +76,7 @@ Claude profile Keychain slots follow the CLI's naming: `Claude Code-credentials-
 trade two (see [security](../SECURITY.md)). A trade is journaled in the Keychain first and always
 completed forward, even after a crash.
 
-`bridge/setup.py` backs the Setup tab, read-only: CLI paths and versions, MCP servers (user,
+`bridge/setup.py` backs Claude Code setup in Settings > Terminal, read-only: CLI paths and versions, MCP servers (user,
 project and Codex scopes, key names only), hooks with Side A's own marked, skills and agents.
 `setup mcp-health` runs `claude mcp list` only when asked.
 
@@ -168,7 +168,7 @@ its own isn't running and the host answers within a second (`nc -z -G 1`), else 
 
 ## Dynamic Island
 
-Turning on Settings > Notifications > Dynamic Island runs `island on`, which:
+Turning on the Notch switch in Settings > Notch runs `island on`, which:
 
 1. copies `island_hook.py` to `runtime/island_hook.py` and writes two launchers,
    `runtime/island-hook.sh` and `runtime/island-mail.sh`, that run it with the Python Side A

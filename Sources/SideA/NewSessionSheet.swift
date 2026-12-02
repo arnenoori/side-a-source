@@ -163,7 +163,7 @@ struct NewSessionSheet: View {
                     Divider()
                     Button(installed.map(Self.name).joined(separator: " + ")) { choose(installed) }
                 }
-            } label: { OptionChip(symbol: nil, text: plan.agents.map(Self.name).joined(separator: " + ")) }
+            } label: { OptionChip(symbol: nil, text: plan.agents.map(Self.name).joined(separator: " + "), agents: plan.agents) }
                 .help(several ? "One session each, in its own worktree, from the one prompt" : "Agent (⇧⌘A)")
             if several {
                 OptionChip(symbol: nil, text: "Each agent's last model", menu: false, quiet: true)

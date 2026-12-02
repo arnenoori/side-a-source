@@ -70,7 +70,7 @@ struct RestartSheet: View {
                                 modelID = ""
                                 effort = nil
                             }
-                        } label: { OptionChip(symbol: nil, text: NewSessionSheet.name(chosen)) }
+                        } label: { OptionChip(symbol: nil, text: NewSessionSheet.name(chosen), agents: [chosen]) }
                             .chipMenu("Continue with", value: NewSessionSheet.name(chosen), help: "Hand the work to the other agent")
                     }
                     ModelMenu(models: models, selection: modelID,

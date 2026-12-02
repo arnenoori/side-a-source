@@ -35,6 +35,7 @@ mkdir -p "$app_path/Contents/Resources/bridge"
 cp bridge/*.py "$app_path/Contents/Resources/bridge/"
 cp Sources/SideA/Resources/discman.json "$app_path/Contents/Resources/discman.json"
 ditto Sources/SideA/Resources/AppIcons "$app_path/Contents/Resources/AppIcons"
+ditto Sources/SideA/Resources/AgentMarks "$app_path/Contents/Resources/AgentMarks"
 cp scripts/Info.plist "$app_path/Contents/Info.plist"
 if [[ "${SIDEA_RELEASE_BUILD:-}" != 1 ]]; then
   plist="$app_path/Contents/Info.plist"

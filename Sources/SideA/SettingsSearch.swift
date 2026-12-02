@@ -1,35 +1,11 @@
 import SwiftUI
 
-extension SettingsTab {
-    var title: String {
-        switch self {
-        case .accounts: "Accounts"
-        case .autopilot: "Autopilot"
-        case .usage: "Usage"
-        case .notifications: "Notifications"
-        case .remote: "iPhone"
-        case .setup: "Setup"
-        case .general: "General"
-        }
-    }
-
-    var symbol: String {
-        switch self {
-        case .accounts: "person.2"
-        case .autopilot: "arrow.triangle.2.circlepath"
-        case .usage: "chart.bar"
-        case .notifications: "bell.badge"
-        case .remote: "iphone"
-        case .setup: "wrench.and.screwdriver"
-        case .general: "gearshape"
-        }
-    }
-}
-
 struct SettingsEntry: Hashable {
     let title: String
-    let tab: SettingsTab
+    /// Where the setting lives, which search selects, scrolls to and marks.
+    let row: SettingsRow
     var words = ""
+    var tab: SettingsTab { row.tab }
 
     /// The entries for a query, best first. Forgiving the way a search field should be: a term matches the start of a
     /// word as it's typed, the middle of one, two words run together ("menubar"), or a word a letter or two off
@@ -93,9 +69,12 @@ struct SettingsEntry: Hashable {
         return last[b.count] <= limit
     }
 
-    func highlighted(_ query: String) -> AttributedString {
+    func highlighted(_ query: String) -> AttributedString { Self.highlighted(title, query) }
+
+    /// The title with each term of the query in it in bold.
+    static func highlighted(_ title: String, _ query: String) -> AttributedString {
         var text = AttributedString(title)
-        for term in Self.words(query) {
+        for term in words(query) {
             var from = title.startIndex
             while let found = title.range(of: term, options: [.caseInsensitive, .diacriticInsensitive], range: from..<title.endIndex) {
                 if let range = Range(found, in: text) { text[range].inlinePresentationIntent = .stronglyEmphasized }
@@ -106,79 +85,59 @@ struct SettingsEntry: Hashable {
     }
 
     static let all: [SettingsEntry] = [
-        .init(title: "Add Account", tab: .accounts, words: "sign in login new claude codex"),
-        .init(title: "Sign in again", tab: .accounts, words: "login expired renew remove rename"),
-        .init(title: "Accounts on your other Macs", tab: .accounts, words: "sync sign in here"),
-        .init(title: "Autopilot", tab: .autopilot, words: "smart switch move rotate automatic"),
-        .init(title: "Move at", tab: .autopilot, words: "threshold percent limit switch 5-hour weekly"),
-        .init(title: "Follow Fable", tab: .autopilot, words: "model fable"),
-        .init(title: "Pool mode", tab: .autopilot, words: "proxy route conversation accounts base url codex"),
-        .init(title: "Test Pool", tab: .autopilot, words: "pool health check logins reachable combined limits room"),
-        .init(title: "Share with my other Macs", tab: .autopilot, words: "pool tailscale hub join remote mac"),
-        .init(title: "Answer with recommended after 1 minute", tab: .autopilot, words: "auto answer question"),
-        .init(title: "Continue sessions once a limit lifts", tab: .autopilot, words: "resume please continue stopped rate limit 429"),
-        .init(title: "Up next", tab: .autopilot, words: "schedule order queue"),
-        .init(title: "Your day", tab: .autopilot, words: "timeline hours warm up"),
-        .init(title: "This week", tab: .usage, words: "limits percent tokens"),
-        .init(title: "Paid usage", tab: .usage, words: "extra credits billing cost money spend"),
-        .init(title: "Tokens per day", tab: .usage, words: "chart history"),
-        .init(title: "When you work", tab: .usage, words: "hours activity"),
-        .init(title: "Dynamic Island", tab: .notifications, words: "notch island"),
-        .init(title: "Claude Code requests", tab: .notifications, words: "notch permission allow deny hook"),
-        .init(title: "Codex requests", tab: .notifications, words: "notch permission hook"),
-        .init(title: "Sessions that finish", tab: .notifications, words: "notch done chime ready clear"),
-        .init(title: "Include automated runs", tab: .notifications, words: "notch done claude -p script sdk pipeline headless"),
-        .init(title: "Show on display", tab: .notifications, words: "notch screen monitor pointer"),
-        .init(title: "Island shortcuts", tab: .notifications, words: "keyboard hotkey notch"),
-        .init(title: "A session needs you", tab: .notifications, words: "banner alert waiting input"),
-        .init(title: "An account's week passes", tab: .notifications, words: "banner alert weekly limit"),
-        .init(title: "Sound effects", tab: .notifications, words: "volume audio click chime"),
-        .init(title: "Pair an iPhone", tab: .remote, words: "remote phone mobile qr scan"),
-        .init(title: "Reach this Mac from anywhere", tab: .remote, words: "relay remote tailscale connection wifi"),
-        .init(title: "Call sessions from iPhone", tab: .remote, words: "call voice phone talk openai live agent"),
-        .init(title: "Switch in Terminal", tab: .setup, words: "shell zshrc sidea use cli"),
-        .init(title: "Host terminal sessions", tab: .setup, words: "tmux shell"),
-        .init(title: "Live limits from Claude Code", tab: .setup, words: "statusline"),
-        .init(title: "React the moment a limit hits", tab: .setup, words: "hook rate limit"),
-        .init(title: "Old conversations and worktrees", tab: .setup, words: "storage disk cleanup archive space"),
-        .init(title: "Claude Code setup", tab: .setup, words: "mcp servers hooks skills agents"),
-        .init(title: "Open at login", tab: .general, words: "startup launch"),
-        .init(title: "Show only in the menu bar", tab: .general, words: "dock icon"),
-        .init(title: "3D player", tab: .general, words: "disc"),
-        .init(title: "App Icon", tab: .general, words: "dock appearance midnight cobalt gold glass chrome pixel"),
-        .init(title: "Keep awake while agents work", tab: .general, words: "sleep caffeinate lid battery"),
-        .init(title: "Sync with your other Macs", tab: .general, words: "icloud drive"),
-        .init(title: "Updates", tab: .general, words: "version upgrade automatic install"),
-        .init(title: "Search index", tab: .general, words: "session rebuild"),
-        .init(title: "Privacy", tab: .general, words: "analytics diagnostics"),
+        .init(title: "Add Account", row: .addAccount, words: "sign in login new claude codex"),
+        .init(title: "Sign in again", row: .accountList, words: "login expired renew remove rename details"),
+        .init(title: "Accounts on your other Macs", row: .otherMacs, words: "sync sign in here"),
+        .init(title: "Autopilot", row: .autopilot, words: "smart switch move rotate automatic"),
+        .init(title: "Move at", row: .moveAt, words: "threshold percent limit switch 5-hour weekly"),
+        .init(title: "Follow Fable", row: .followFable, words: "model fable"),
+        .init(title: "Answer with recommended after 1 minute", row: .answerRecommended, words: "auto answer question"),
+        .init(title: "Continue sessions once a limit lifts", row: .continueStopped, words: "resume please continue stopped rate limit 429"),
+        .init(title: "Up Next", row: .upNext, words: "schedule order queue"),
+        .init(title: "Your Day", row: .yourDay, words: "timeline hours warm up"),
+        .init(title: "Pool mode", row: .poolMode, words: "proxy route conversation accounts base url codex"),
+        .init(title: "Test Pool", row: .testPool, words: "pool health check logins reachable combined limits room"),
+        .init(title: "Share with my other Macs", row: .poolShare, words: "pool tailscale hub join remote mac"),
+        .init(title: "This Week", row: .thisWeek, words: "limits percent tokens"),
+        .init(title: "Paid Usage", row: .paidUsage, words: "extra credits billing cost money spend"),
+        .init(title: "Tokens per Day", row: .tokensPerDay, words: "chart history"),
+        .init(title: "When You Work", row: .whenYouWork, words: "hours activity"),
+        .init(title: "Host terminal sessions", row: .hostTerminal, words: "tmux shell"),
+        .init(title: "Search index", row: .searchIndex, words: "session rebuild"),
+        .init(title: "Old conversations and worktrees", row: .storage, words: "storage disk cleanup archive space"),
+        .init(title: "Switch in Terminal", row: .switchInTerminal, words: "shell zshrc sidea use cli"),
+        .init(title: "Live limits from Claude Code", row: .liveLimits, words: "statusline"),
+        .init(title: "React the moment a limit hits", row: .limitHook, words: "hook rate limit"),
+        .init(title: "Messages to Claude in a terminal", row: .terminalMessages, words: "inbox type phone continue"),
+        .init(title: "Tools", row: .tools, words: "install python claude code codex cli version"),
+        .init(title: "Claude Code setup", row: .claudeSetup, words: "mcp servers hooks skills agents"),
+        .init(title: "Notch", row: .island, words: "dynamic island"),
+        .init(title: "Claude Code requests", row: .claudeRequests, words: "notch permission allow deny hook"),
+        .init(title: "Codex requests", row: .codexRequests, words: "notch permission hook"),
+        .init(title: "Sessions that finish", row: .sessionsFinish, words: "notch done chime ready clear"),
+        .init(title: "Include automated runs", row: .automatedRuns, words: "notch done claude -p script sdk pipeline headless"),
+        .init(title: "Account changes and limits", row: .islandEvents, words: "notch switch moved"),
+        .init(title: "Sessions waiting for you", row: .islandWaiting, words: "notch input"),
+        .init(title: "Show on", row: .showOn, words: "notch screen monitor pointer"),
+        .init(title: "Keyboard shortcuts", row: .islandShortcuts, words: "notch island hotkey keys"),
+        .init(title: "Sample request", row: .islandSample, words: "notch island try test demo"),
+        .init(title: "A session needs you", row: .sessionNeedsYou, words: "banner alert waiting input"),
+        .init(title: "An account's week passes", row: .weeklyAlert, words: "banner alert weekly limit"),
+        .init(title: "Sound effects", row: .soundEffects, words: "volume audio click chime"),
+        .init(title: "Side A Remote", row: .remote, words: "iphone phone mobile"),
+        .init(title: "Pair an iPhone", row: .pairIPhone, words: "remote phone mobile qr scan"),
+        .init(title: "Show this Mac's screen on iPhone", row: .screenShare, words: "remote screen share watch control"),
+        .init(title: "Call sessions from iPhone", row: .calls, words: "call voice phone talk openai live agent dictation key"),
+        .init(title: "Reach this Mac from anywhere", row: .reachAnywhere, words: "relay remote tailscale connection wifi"),
+        .init(title: "Link a Computer", row: .linkComputer, words: "computers mac linux sidead move sessions"),
+        .init(title: "Accept sessions", row: .acceptSessions, words: "computers move receive"),
+        .init(title: "Open at login", row: .openAtLogin, words: "startup launch"),
+        .init(title: "Show only in the menu bar", row: .menuBarOnly, words: "dock icon"),
+        .init(title: "3D player", row: .player, words: "disc"),
+        .init(title: "App Icon", row: .appIcon, words: "dock appearance midnight cobalt gold glass chrome pixel"),
+        .init(title: "Keep awake while agents work", row: .keepAwake, words: "sleep caffeinate lid battery"),
+        .init(title: "Sync with your other Macs", row: .sync, words: "icloud drive"),
+        .init(title: "Updates", row: .updates, words: "version upgrade automatic install"),
+        .init(title: "Privacy", row: .privacy, words: "analytics diagnostics"),
     ]
-}
-
-struct SettingsResults: View {
-    let query: String
-    let selected: Int
-    let pick: (SettingsTab) -> Void
-
-    var body: some View {
-        let results = SettingsEntry.matching(query)
-        ScrollViewReader { scroll in
-            List {
-                if results.isEmpty { Text("No Results").foregroundStyle(.secondary) }
-                ForEach(Array(results.enumerated()), id: \.element) { index, entry in
-                    Button { pick(entry.tab) } label: {
-                        HStack {
-                            Text(entry.highlighted(query))
-                            Spacer()
-                            Label(entry.tab.title, systemImage: entry.tab.symbol).foregroundStyle(.secondary)
-                        }
-                        .contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                    .listRowBackground(index == selected ? RoundedRectangle(cornerRadius: 6).fill(.selection).padding(.horizontal, 6) : nil)
-                    .id(index)
-                }
-            }
-            .onChange(of: selected) { scroll.scrollTo(selected) }
-        }
-    }
 }

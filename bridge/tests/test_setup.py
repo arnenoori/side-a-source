@@ -145,7 +145,7 @@ class SetupTests(unittest.TestCase):
         self.assertIsNone(by_event['PreToolUse']['sideA'])
         self.assertEqual(by_event['StopFailure']['sideA'], 'Limit switch')
         self.assertEqual(by_event['statusLine']['sideA'], 'Live limits')
-        self.assertEqual((by_event['PermissionRequest']['agent'], by_event['PermissionRequest']['sideA']), ('codex', 'Dynamic Island'))
+        self.assertEqual((by_event['PermissionRequest']['agent'], by_event['PermissionRequest']['sideA']), ('codex', 'Notch'))
         self.assertEqual(by_event['Stop']['file'], '~/.claude/settings.local.json')
 
     def test_skills_follow_symlinks_and_agents_use_frontmatter(self):

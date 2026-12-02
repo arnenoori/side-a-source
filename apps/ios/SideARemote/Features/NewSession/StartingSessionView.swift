@@ -7,6 +7,9 @@ struct StartingSessionView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.horizontalSizeClass) private var width
     @State private var stuck = false
+    /// This page showed the session starting, and the transcript's line has taken over from that line since.
+    @State private var showedStarting = false
+    @State private var handedOver = false
 
     static let stuckAfter = Duration.seconds(30)
 
@@ -21,7 +24,12 @@ struct StartingSessionView: View {
             // Only once the prompt is in that transcript: a first frame without it drew the turn's line where the bubble
             // goes, then moved it down as the bubble came in.
             if let session, carried(session) {
+                // The two pages are the same but for the turn's line: the transcript's takes over from this one's and gives
+                // way to the first step as its steps give way to each other, rather than cut to it.
                 TranscriptView(sessionID: session.id)
+                    .environment(\.liveLineHandOver, !showedStarting || handedOver ? nil : LiveLineHandOver(line: LiveLine(startingWith: started.agent)) {
+                        handedOver = true
+                    })
             } else {
                 starting
             }
@@ -102,6 +110,7 @@ struct StartingSessionView: View {
                 try? await Task.sleep(for: Self.stuckAfter)
                 stuck = true
             }
+            .onAppear { showedStarting = true }
             .navigationTitle(title)
             .navigationSubtitle(started.project)
             .navigationBarTitleDisplayMode(.inline)
@@ -329,13 +338,26 @@ struct OpenTerminalButton: View {
     }
 }
 
+/// The line a session's page showed before the computer listed the session, which the transcript's line starts from once
+/// it is listed. `taken` says it has, so a later turn's line starts from its own.
+struct LiveLineHandOver: Equatable {
+    let line: LiveLine
+    let taken: () -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.line == rhs.line }
+}
+
+extension EnvironmentValues {
+    @Entry var liveLineHandOver: LiveLineHandOver?
+}
+
 extension LiveLine {
     /// The key of the line of a session asked to start that the computer hasn't listed yet.
     static let starting = "starting"
 
     init(startingWith agent: AgentProvider) {
         verb = "Starting…"
-        symbol = agent.symbol
+        icon = .agent(agent)
         tone = .working
         key = Self.starting
         steps = 0

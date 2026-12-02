@@ -207,7 +207,7 @@ func aSessionStartsOnALinkedComputerOnlyWithThisMacsSignature() async throws {
         // A link the other computer has no keys for is a plain no, said in words for this Mac.
         let stranger = try mini.peer(keys: false)
         await #expect(throws: RemoteFailure.self) { _ = try await stranger.startHosted(start) }
-        do { _ = try await stranger.startHosted(start) } catch { #expect(stranger.sentence(error) == "Mac mini didn’t let this Mac in. Link it again in Remote settings.") }
+        do { _ = try await stranger.startHosted(start) } catch { #expect(stranger.sentence(error) == "Mac mini didn’t let this Mac in. Link it again in Settings > Computers.") }
 
         try await peer.endHosted(session.name)
         try await peer.endHosted(second.name)
@@ -292,7 +292,7 @@ func aTabTheOtherComputerRefusesSaysWhyAndAnUnusedFolderGoes() async throws {
         let tab = try TerminalTab(LinkedTerminals.wrapper(here).path, [refused.folder.path], cols: 60, rows: 20)
         tabs.append(tab)
         #expect(await eventually(15) { tab.exited() }, "\(tab.screen())")
-        #expect(tab.screen().contains("[Mac mini didn’t open its terminal for this Mac. Link it again in Remote settings.]"), "\(tab.screen())")
+        #expect(tab.screen().contains("[Mac mini didn’t open its terminal for this Mac. Link it again in Settings > Computers.]"), "\(tab.screen())")
         await mini.hosted.refresh()
         #expect(mini.hosted.sessions.contains { $0.name == name })
 

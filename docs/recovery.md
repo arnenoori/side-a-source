@@ -3,7 +3,7 @@
 ## Requirements
 
 Side A needs Python 3.9+ (standard library only) for its bridge, and the official command-line
-app for each provider you add: Claude Code, Codex, or both. Settings > General > Tools shows
+app for each provider you add: Claude Code, Codex, or both. Settings > Terminal > Tools shows
 each one with its version, or an Install or Update link when it is missing or too old. Side A
 finds Python in Homebrew, `~/.local/bin` and Apple's developer tools, including versioned names
 such as `python3.14`, and uses the first 3.11 or later it finds before falling back to 3.9 or 3.10
@@ -37,8 +37,8 @@ in your sessions then are likely Anthropic's, not your accounts'.
 
 ## Dynamic Island
 
-- **Nothing appears:** check Settings > General > Dynamic Island and its **Claude Code permission
-  requests** or **Codex permission requests** toggle. **Show a sample request** tests the panel.
+- **Nothing appears:** check that Settings > Notch is on, and its **Claude Code
+  requests** or **Codex requests** toggle. **Show a sample request** tests the panel.
 - **Codex requests don't arrive:** approve the hook once with `/hooks` in Codex.
 - **Go or Show terminal can't find the tab:** the session may have closed, or runs in tmux or over
   SSH. If Warp comes forward on the wrong tab, update Warp; builds without its focus link need Side A allowed in System Settings > Privacy & Security > Accessibility. For

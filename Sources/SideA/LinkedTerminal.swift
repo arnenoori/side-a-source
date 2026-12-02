@@ -368,7 +368,7 @@ actor LinkedTerminal {
     private func lost() async -> String {
         do {
             let running = try await peer.hosted().contains { $0.name == name && $0.alive }
-            return running ? "\(peer.name) didn’t open its terminal for this Mac. Link it again in Remote settings."
+            return running ? "\(peer.name) didn’t open its terminal for this Mac. Link it again in Settings > Computers."
                 : "That session isn’t running on \(peer.name) any more."
         } catch {
             return peer.sentence(error)
@@ -391,7 +391,7 @@ actor LinkedTerminal {
 
     static func farewell(_ code: Int, computer: String) -> String {
         switch code {
-        case 4401, 4403: "\(computer) didn’t open its terminal for this Mac. Link it again in Remote settings."
+        case 4401, 4403: "\(computer) didn’t open its terminal for this Mac. Link it again in Settings > Computers."
         case 4404: "That session isn’t running on \(computer) any more."
         case 4409: "Too many terminals are open on that session."
         default: "Lost the connection to \(computer)."

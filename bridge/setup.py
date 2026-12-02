@@ -13,7 +13,7 @@ import sqlite3
 import subprocess
 import urllib.parse
 
-MARKS = {"side-a-island": "Dynamic Island", "side-a-limit": "Limit switch", "side-a-live": "Live limits"}
+MARKS = {"side-a-island": "Notch", "side-a-limit": "Limit switch", "side-a-live": "Live limits"}
 COMMAND_LIMIT = 120
 PROJECT_LIMIT = 50
 

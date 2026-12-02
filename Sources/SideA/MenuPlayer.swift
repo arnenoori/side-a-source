@@ -110,7 +110,7 @@ struct MenuPlayer: View {
             // Calendar days: an idle day counts as zero, not as the last active day.
             let today = report.days.first { $0.date == Self.day(0) }?.total ?? 0
             let week = report.days.filter { ($0.date ?? "") >= Self.day(-6) }.map(\.total).reduce(0, +)
-            Button { store.settingsTab = .usage; store.openSettings() } label: {
+            Button { store.openSettings(at: .totals) } label: {
                 HStack(spacing: 4) {
                     Text("Today \(TokenCount.short(today))")
                     Text("· 7 days \(TokenCount.short(week))").foregroundStyle(.secondary)
@@ -137,11 +137,11 @@ struct MenuPlayer: View {
             status("checkmark.circle.fill", .green, "\(finished) finished", help: "Reply in Sessions", action: openSessions)
         } else if let awake = store.keepAwake.line {
             status("cup.and.saucer.fill", .secondary, awake, help: "Keep awake while agents work, in Settings > General",
-                   label: store.keepAwake.accessibilityLine) { store.settingsTab = .general; store.openSettings() }
+                   label: store.keepAwake.accessibilityLine) { store.openSettings(at: .keepAwake) }
                 .foregroundStyle(.secondary)
         } else if !store.config.smartMode {
             status("pause.circle", .secondary, "Autopilot is off", help: "Turn it on in Settings > Autopilot") {
-                store.settingsTab = .autopilot; store.openSettings()
+                store.openSettings(at: .autopilot)
             }.foregroundStyle(.secondary)
         }
     }
@@ -179,7 +179,11 @@ struct ProviderSection: View {
         }
         if !accounts.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                Text(provider.title).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    AgentMark(provider).accessibilityHidden(true)
+                    Text(provider.title)
+                }
+                .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                 ForEach(accounts.filter { account in !limited.contains { $0.id == account.id } }) { account in
                     AccountUsageRow(store: store, account: account)
                         .modifier(TourAnchorIf(step: .limits, active: account.id == firstID))
@@ -257,7 +261,7 @@ struct AccountUsageRow: View {
             if !isActive && account.ready && account.provider == .claude { Button("Use") { Task { await store.activate(account.id) } } }
             if account.ready && account.provider == .claude { Button("Open Terminal on \(account.name)") { Task { await store.openTerminal(account.id) } } }
             if !isActive { Button("Sign In Again") { Task { await store.signIn(account.id) } } }
-            Button("Settings…") { store.settingsTab = .accounts; store.openSettings() }
+            Button("Settings…") { store.openSettings(at: .account(account.id)) }
         }
     }
 
@@ -293,7 +297,7 @@ struct MiniBar: View {
                 }
             if showsReset {
                 Text(window?.resetsAt.flatMap { $0 > Date().timeIntervalSince1970 ? UsageBar.format($0).replacingOccurrences(of: "in ", with: "") : nil } ?? " ")
-                    .font(.system(size: 9).monospacedDigit()).foregroundStyle(.tertiary).lineLimit(1)
+                    .font(.system(size: 9).monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
             }
         }
         .help(window?.resetsAt.flatMap { $0 > now ? "\(window?.label ?? label) resets \(UsageBar.format($0))" : nil } ?? "")

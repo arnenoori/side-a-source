@@ -210,7 +210,7 @@ final class AccountStore {
             func window(_ id: String, _ percent: Double, _ reset: Double) -> UsageWindow {
                 UsageWindow(id: id, label: UsageWindow.label(of: id), percent: percent, resetsAt: now + reset)
             }
-            let ids = config.accounts.map(\.id)
+            let ids = config.accounts.map(\.id); readAt = Dictionary(uniqueKeysWithValues: ids.map { ($0, Date()) })
             usage = [ids[0]: AccountUsage(windows: [window("five_hour", 62, 7_400), window("seven_day", 41, 260_000)], capacity: 20),
                      ids[1]: AccountUsage(windows: [window("five_hour", 8, 15_800), window("seven_day", 18, 520_000)], capacity: 5),
                      ids[2]: AccountUsage(windows: [window("five_hour", 100, 2_900), window("seven_day", 100, 90_000)], capacity: 1),

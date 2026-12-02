@@ -64,7 +64,7 @@ enum LensStage: Equatable {
 }
 
 enum LensCopy {
-    static let hint = "Scan the code in Side A › Settings › Remote."
+    static let hint = "Scan the code in Side A › Settings › iPhone."
 
     static func question(_ host: HostOS, _ mac: String) -> String { "Does \(host.your(mac)) show this code?" }
 

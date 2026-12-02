@@ -7,7 +7,7 @@ extension DaemonCLI {
         client.send(["cmd": "computers"])
         guard let answer = client.receive(), let list = answer["computers"] as? [[String: Any]] else { return fail("No answer from sidead.") }
         if list.isEmpty {
-            return out("No computer is linked. On a Mac, choose Link a Computer in Side A's Remote settings and paste the link `sidead pair` shows.")
+            return out("No computer is linked. On a Mac, choose Link a Computer in Side A's Settings > Computers and paste the link `sidead pair` shows.")
         }
         for computer in list {
             let id = (computer["id"] as? String ?? "").prefix(8)

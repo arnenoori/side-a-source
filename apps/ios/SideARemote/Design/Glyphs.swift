@@ -25,6 +25,7 @@ struct StatusGlyph: View {
     var body: some View {
         state
             .frame(width: size, height: size)
+            .swaps(on: glyph)
             .accessibilityHidden(true)
     }
 

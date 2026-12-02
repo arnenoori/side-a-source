@@ -33,7 +33,12 @@ struct SessionRow: View {
     private var request: RemoteRequest? { hold?.request ?? session.openRequests.first.flatMap(model.requests.request) }
     private var attention: HostedAttention? { model.tools.attention(for: session) }
     private var title: String { model.tools.title(for: session) }
-    private var glyph: RowGlyph { RowGlyph(session, request: request, attention: attention != nil) }
+    /// Once the Mac has the answer, the glyph says what the session does with it, as the words in the buttons' room do: the
+    /// agent goes on either way, told yes or told no. Kept as the request, it changed only as the row left, a moment later.
+    private var glyph: RowGlyph {
+        if showsAnswer, let hold, [.allowed, .denied].contains(model.shown(hold)) { return .working }
+        return RowGlyph(session, request: request, attention: attention != nil)
+    }
     private var live: Bool { model.mac.shown == .live }
     private var handoff: AgentProvider? { model.handoffs.link(for: session)?.agent }
 
@@ -148,23 +153,23 @@ struct SessionRow: View {
 
     private func accessories(_ marks: Marks, wordy: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
-            if let text = marksText(marks) { text.lineLimit(1) }
+            HStack(alignment: .firstTextBaseline, spacing: Space.xxs) {
+                // The publisher's mark in its own colour, sized to the words and on their baseline, as the symbol was.
+                if marks.agent { AgentMark(session.agent).font(.footnote).imageScale(.small) }
+                if let text = marksText(marks) { text.lineLimit(1) }
+            }
             badges(marks, wordy: wordy)
         }
     }
 
-    /// The marks that are words, as one text so it truncates rather than wrapping in pieces: the agent's symbol where agents
-    /// differ, "side-a · Work", a handoff, a port.
+    /// The marks that are words, as one text so it truncates rather than wrapping in pieces: "side-a · Work", a handoff, a
+    /// port. The agent's mark, where agents differ, goes before it.
     private func marksText(_ marks: Marks) -> Text? {
         var parts: [Text] = []
         if !marks.metadata.isEmpty { parts.append(Text(marks.metadata)) }
         if let handoff = marks.handoff { parts.append(Text("\(Image(systemName: "arrow.turn.up.right")) \(handoff)")) }
         if let ports = marks.ports { parts.append(Text(ports).monospacedDigit()) }
-        var text: Text? = parts.first.map { first in parts.dropFirst().reduce(first) { Text("\($0) · \($1)") } }
-        if marks.agent {
-            let symbol = Text(Image(systemName: session.agent.symbol)).font(.caption2)
-            text = text.map { Text("\(symbol) \($0)") } ?? symbol
-        }
+        let text: Text? = parts.first.map { first in parts.dropFirst().reduce(first) { Text("\($0) · \($1)") } }
         return text?.font(.footnote).foregroundStyle(.secondary)
     }
 

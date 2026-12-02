@@ -303,10 +303,10 @@ struct AgentHeader: View {
     let codex: Bool
     var body: some View {
         HStack(spacing: 7) {
-            Image(systemName: codex ? "chevron.left.forwardslash.chevron.right" : "asterisk")
-                .font(.system(size: codex ? 8 : 10, weight: .bold)).foregroundStyle(.white)
+            // The mark on the window's own background: the publishers allow neither a tint nor a coloured disc behind it.
+            AgentMark(codex ? .codex : .claude).font(.system(size: 14, weight: .semibold))
                 .frame(width: 18, height: 18)
-                .background(codex ? Color.teal : Color(red: 0.85, green: 0.47, blue: 0.34), in: Circle())
+                .accessibilityHidden(true)
             Text(codex ? "Codex" : "Claude").font(.callout.weight(.semibold))
         }
     }

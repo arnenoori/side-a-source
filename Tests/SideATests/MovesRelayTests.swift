@@ -34,7 +34,7 @@ func aWholeMoveGoesThroughTheRelayWhenNoAddressOfTheOtherComputerAnswers() async
     server.serve(addresses: ["127.0.0.1"], port: freePort(), names: [RemoteController.relayHost])
     server.setTunnel(true)
 
-    // The mini's end of the tunnel, as its Remote settings start it, listing the laptop as a device that may come in.
+    // The mini's end of the tunnel, as its Settings > iPhone starts it, listing the laptop as a device that may come in.
     let relay = try LocalRelay()
     let configuration = URLSessionConfiguration.ephemeral
     configuration.connectionProxyDictionary = [:]

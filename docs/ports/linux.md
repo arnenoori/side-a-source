@@ -181,7 +181,7 @@ untracked files. The daemon advertises `moves` and offers the `move` ability on 
 linked, so the phone's Move to… works as with a Mac (Face ID).
 
 A computer links to this one by pairing with it as a computer, as a phone pairs (`sidead pair` here, Link a Computer in
-the Mac's Remote settings there, the digits confirmed here), and then sending the way back. Then:
+the Mac's Settings > Computers there, the digits confirmed here), and then sending the way back. Then:
 
 ```
 sidead computers                    # the linked computers
@@ -210,7 +210,7 @@ Receiving:
   phone). An offer must name the computer its token is linked as, ids must be `mv-` and lowercase hex, and a device may link
   only as the computer it first named.
 - With Accept Sessions off an offer is refused with the Mac's sentence, "spare-box isn't accepting sessions.", followed by
-  "Turn that on there with sidead config accept-sessions on." where the Mac says "in its Remote settings".
+  "Turn that on there with sidead config accept-sessions on." where the Mac says "in its Settings > Computers".
 - The work lands beside a repository this computer has (one a session here ran in, or a `--project` folder) as a worktree in
   `<repository>/.sidea-worktrees/<name>` on a `sidea/<name>` branch, else as a new clone under `~/Side A` (`--landing`). The
   transcript goes where the CLI reads it: the account's `projects` folder (`$CLAUDE_CONFIG_DIR/projects`, else

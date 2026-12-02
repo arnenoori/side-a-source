@@ -56,7 +56,7 @@ struct StandbyRow: View {
                         .foregroundStyle(.secondary)
                 }
                 HStack(spacing: Space.xxs) {
-                    Image(systemName: copy.agent.symbol).imageScale(.small)
+                    AgentMark(copy.agent).imageScale(.small)
                     Text(StandbyText.from(copy)).lineLimit(1)
                 }
                 .font(.subheadline)

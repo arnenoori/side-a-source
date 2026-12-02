@@ -13,6 +13,9 @@ struct LiveLineView: View {
     let toggle: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
+    /// Opened from the page the session started on, the line that page showed: shown first, so the first step comes in
+    /// over it as a step does.
+    @Environment(\.liveLineHandOver) private var handOver
     /// The step on screen, which a newer one replaces only once it has been readable for a moment.
     @State private var shown: LiveLine?
     @State private var shownAt = Date.distantPast
@@ -25,7 +28,7 @@ struct LiveLineView: View {
     /// Opened or closed and not yet shown: the line reads what the tap made of it straight away, so the step it named isn't
     /// on screen twice, as a row and as the line, while the steps open.
     private var tapped: Bool { shown != nil && shownOpen != expanded }
-    private var current: LiveLine { tapped ? line : shown ?? line }
+    private var current: LiveLine { tapped ? line : shown ?? handOver?.line ?? line }
     private var lastSlid: LiveLine { slid ?? current }
     private var moving: Bool { current.tone == .working && frozenAt == nil }
     /// Large text gives the step a second line rather than cutting it to its verb.
@@ -60,13 +63,13 @@ struct LiveLineView: View {
                     // The label's grey, as the line's other symbols: the accent spinner was faint on white.
                     ProgressView().controlSize(.small).tint(Color(.secondaryLabel))
                 } else {
-                    Image(systemName: current.symbol)
+                    glyph(current.icon)
                         .font(.subheadline)
                         .foregroundStyle(tint ?? AnyShapeStyle(.secondary))
-                        // A tap's change shows at once, as the words beside it do.
-                        .contentTransition(current.key == lastSlid.key ? .symbolEffect(.replace) : .identity)
                 }
             }
+            // A step's glyph gives way to the next in place; a tap's change shows at once, as the words beside it do.
+            .swaps(on: current.key == LiveLine.starting && moving ? nil : current.icon, animated: current.key == lastSlid.key)
             .frame(width: 22)
             .transaction(value: expanded) { $0.animation = nil }
             VStack(alignment: .leading, spacing: 1) {
@@ -101,9 +104,10 @@ struct LiveLineView: View {
         .contentShape(.rect)
     }
 
-    /// A new step slides in from below as the last one leaves; with Reduce Motion they cross-fade. The words pass over the
-    /// line's place, which the two of them take while they pass, rather than in it: laid out, sliding words moved the line's
-    /// baseline and stood it a row taller while they passed, and the page under it jumped.
+    /// A new step rises a few points into place as the last one rises out, both fading; with Reduce Motion they cross-fade.
+    /// The words pass over the line's place, which the two of them take while they pass, rather than in it: laid out, sliding
+    /// words moved the line's baseline and stood it a row taller while they passed, and the page under it jumped. Nothing
+    /// clips them: a full-height push needed a clip, which cut the descenders of the words coming in.
     private func swapping(_ key: String, @ViewBuilder _ content: () -> some View) -> some View {
         let words = content().contentTransition(.identity)
         return ZStack(alignment: .leading) { words.id(key).transition(.opacity) }
@@ -112,10 +116,19 @@ struct LiveLineView: View {
                 ZStack(alignment: .leading) {
                     words
                         .id(key)
-                        .transition(reduceMotion ? .opacity : .push(from: .bottom))
+                        .transition(reduceMotion ? .opacity : Self.rise)
                 }
             }
-            .clipped()
+    }
+
+    private static let rise = AnyTransition.asymmetric(insertion: .opacity.combined(with: .offset(y: 6)),
+                                                      removal: .opacity.combined(with: .offset(y: -6)))
+
+    @ViewBuilder private func glyph(_ icon: LiveLine.Icon) -> some View {
+        switch icon {
+        case .symbol(let name): Image(systemName: name)
+        case .agent(let agent): AgentMark(agent)
+        }
     }
 
     @ViewBuilder private var headline: some View {
@@ -213,7 +226,8 @@ struct LiveLineView: View {
 
     private func show(_ next: LiveLine) async {
         let tapped = self.tapped
-        let changed = shown?.key != next.key || shown?.headline != next.headline
+        let was = shown ?? handOver?.line
+        let changed = was?.key != next.key || was?.headline != next.headline
         // A step's own words wait until the last ones have been readable a moment; what a tap opened or closed reads at once.
         if shown != nil, changed, !tapped {
             let wait = Self.dwell - Date.now.timeIntervalSince(shownAt)
@@ -226,6 +240,7 @@ struct LiveLineView: View {
         }
         shown = next
         shownOpen = expanded
+        handOver?.taken()
     }
 }
 

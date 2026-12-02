@@ -24,7 +24,7 @@ struct LinkedComputer: Codable, Identifiable, Equatable, Sendable {
     var me: String?
 }
 
-/// The two switches under Settings > Remote > Computers.
+/// The two switches under Settings > Computers.
 enum MoveSettings {
     static let acceptsKey = "moves.accepts", envKey = "moves.includesEnv", standbyKey = "moves.standby"
     // swiftlint:disable:next user_defaults_standard -- this type owns the two settings
@@ -51,7 +51,7 @@ final class LinkedComputers {
         case badLink, oneWay(String), off
         var errorDescription: String? {
             switch self {
-            case .badLink: "That isn't a Side A pairing link. Copy it from Remote settings on the other computer."
+            case .badLink: "That isn't a Side A pairing link. Copy it from Settings > iPhone on the other computer."
             case .oneWay(let name): "\(name) didn't finish the link. Update Side A there and link again."
             case .off: "Turn on Remote on this Mac first, so the other computer can reach it."
             }

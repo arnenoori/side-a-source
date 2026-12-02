@@ -18,10 +18,18 @@ struct OptionChip: View {
     var tint: Color?
     /// Shows rather than chooses: secondary, as the facts beside the choices are.
     var quiet = false
+    /// The agents it picks, each by its own mark, where the symbol would be. A pick changes the mark with its words, at
+    /// once: a mark that eased in after them stood a moment beside the other agent's name.
+    var agents: [AgentProvider] = []
 
     var body: some View {
         HStack(spacing: 4) {
             if let symbol { Image(systemName: symbol).font(.system(size: 10.5)) }
+            if let only = agents.first, agents.count == 1 {
+                AgentMark(only, swaps: false).font(.system(size: 10.5))
+            } else {
+                ForEach(agents, id: \.self) { AgentMark($0, swaps: false).font(.system(size: 10.5)) }
+            }
             Text(text).font(.system(size: 12)).lineLimit(1)
             if menu {
                 Image(systemName: "chevron.down").font(.system(size: 7.5, weight: .bold)).foregroundStyle(.tertiary)
@@ -171,7 +179,11 @@ struct ChoiceItems<Value: Hashable>: View {
         ForEach(choices, id: \.self) { choice in
             Toggle(isOn: Binding(get: { choice == selected }, set: { if $0 { pick(choice) } })) {
                 // Only a tint is set: a plain item keeps the menu's own colour, which turns white when highlighted.
-                if let tint { Text(title(choice)).foregroundStyle(tint) } else { Text(title(choice)) }
+                if let tint {
+                    Text(title(choice)).foregroundStyle(tint)
+                } else {
+                    Text(title(choice))
+                }
             }
         }
     }

@@ -12,6 +12,7 @@ struct NewSessionContext: View {
     let tools: MacTools
     let computer: String
     let chooseFolder: () -> Void
+    @Environment(\.colorScheme) private var scheme
 
     static func title(_ form: NewSessionForm, loading: Bool, fits: (String) -> Bool) -> String {
         NewSessionStart.context(folder: form.project?.name ?? (loading ? "New Session" : "Choose a Folder"), agent: form.agent.title, fits: fits)
@@ -34,11 +35,13 @@ struct NewSessionContext: View {
         Section("Agent") {
             ForEach([AgentProvider.claude, .codex], id: \.self) { agent in
                 if tools.agent(agent)?.installed ?? (tools.options == nil) {
-                    Toggle(agent.title, systemImage: agent.symbol, isOn: Binding { form.agent == agent } set: { if $0 { form.agent = agent } })
+                    Toggle(isOn: Binding { form.agent == agent } set: { if $0 { form.agent = agent } }) {
+                        Label { Text(agent.title) } icon: { Image(uiImage: AgentMark.image(agent, scheme: scheme)) }
+                    }
                 } else {
                     // A menu's toggle shows one line; a button shows the reason under its name.
                     Button {} label: {
-                        Label(agent.title, systemImage: agent.symbol)
+                        Label { Text(agent.title) } icon: { Image(uiImage: AgentMark.image(agent, scheme: scheme)) }
                         Text("Not installed on \(computer)")
                     }
                     .disabled(true)

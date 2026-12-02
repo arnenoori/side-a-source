@@ -8,8 +8,14 @@ struct TurnFoldRow<Step: View>: View {
     /// Its answer, which it shows under its line once it has ended: given for a turn that ran on screen, whose answer may
     /// have been its newest words over the line and goes under it as one view.
     var answer: TranscriptItem?
+    /// Its close, the answer's buttons, for a turn whose answer it holds: drawn inside the answer's own row, under its words,
+    /// so it comes down with them as the answer moves under the line. On the page under the turn, it came in where the words
+    /// would end up and they came down onto it.
+    var end: TranscriptItem?
     let expanded: Bool
     var live: LiveTurnContext?
+    /// When this phone saw it end, having run here: how long it worked counts to then if that is later than its last word.
+    var ranUntil: Date?
     /// Whether the steps open or close above the line, which then stays under the finger.
     let toggle: (_ above: Bool) -> Void
     @ViewBuilder var step: (TranscriptItem) -> Step
@@ -23,6 +29,13 @@ struct TurnFoldRow<Step: View>: View {
     @State private var lastWords: String?
     /// The line is back over the answer that moved under it.
     @State private var lineBack = false
+    /// The live line as it last showed, and where on the page.
+    @State private var lastLive: LiveLine?
+    @State private var lastFrame: CGRect?
+    @State private var lastOpens = false
+    /// The top of its newest words on the page as the turn last ran, and now: once it has ended they settle as its answer,
+    /// and what fades where the line was goes with them.
+    @State private var wordsTop: (live: CGFloat, now: CGFloat)?
     /// The newest words that have come in. With the turn closed, words that newer ones replace stay until those begin to
     /// come in, and fold as they do: folded with the change, they went a frame or two before the new ones were built.
     @State private var wordsIn: String?
@@ -33,6 +46,24 @@ struct TurnFoldRow<Step: View>: View {
 
     /// It ended with its newest words as its answer, which go under the line.
     private var answerMoves: Bool { !fold.live && answer != nil && answer?.id == lastWords }
+
+    /// Ended as it wrote its answer: the line goes from over the answer at once, as ever, and the page fades a copy of it
+    /// where it was, under the answer's last words, while the answer settles and its buttons come in there. Gone in a frame,
+    /// it left that place empty for a moment before anything else moved.
+    private var fading: [FadingLine] {
+        guard answerMoves, !reduceMotion, let lastLive, let lastFrame, let lastWords else { return [] }
+        let settled = wordsTop.map { $0.now - $0.live } ?? 0
+        // Each end once: a turn that runs on and ends again with newer words fades its line again.
+        return [FadingLine(id: "\(fold.id) \(lastWords)", line: lastLive, frame: lastFrame.offsetBy(dx: 0, dy: settled),
+                           started: fold.started, opens: lastOpens)]
+    }
+
+    private func liveLine(_ context: LiveTurnContext?) -> LiveLine? {
+        guard fold.live else { return nil }
+        let context = context ?? LiveTurnContext(agent: .claude)
+        return LiveLine(fold: fold, hold: context.hold, asked: context.asked, plan: context.plan, step: context.step, agent: context.agent,
+                        expanded: expanded)
+    }
 
     /// Out of reach, the host can't say the turn still runs, so its clock stops at the last word from it.
     private var frozenAt: Date? { model.mac.shown == .live ? nil : model.mac.lastSeen }
@@ -52,6 +83,7 @@ struct TurnFoldRow<Step: View>: View {
         let newest = fold.live ? fold.latestWords.map { "m-\($0.seq)" } : nil
         let leaving = !expanded && newest != nil && newest != wordsIn ? wordsIn : nil
         let room = leaving.flatMap { heights.of[$0] } ?? 0
+        let now = liveLine(live)
         VStack(alignment: .leading, spacing: 0) {
             ForEach(entries) { entry in
                 switch entry {
@@ -82,9 +114,7 @@ struct TurnFoldRow<Step: View>: View {
                 case .line:
                     // Ended with its newest words as its answer, the line goes from under them at once and comes back over them
                     // once they have moved down: moved up past them, the two were drawn through each other.
-                    line(canExpand: !fold.live || plan != nil || rows.contains { !$0.keeps })
-                        .opacity(answerMoves && !lineBack ? 0 : 1)
-                        .transaction(value: answerMoves) { $0.animation = nil }
+                    line(now, canExpand: !fold.live || plan != nil || rows.contains { !$0.keeps }, hidden: answerMoves && !lineBack)
                 case .finished:
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(FoldRow.of(fold.items, live: false)) { row($0, gap: true) }
@@ -97,6 +127,8 @@ struct TurnFoldRow<Step: View>: View {
         // and drew over the card under it.
         .animation(Motion.smooth(reduceMotion), value: rows.count)
         .onChange(of: fold.live, initial: true) { _, live in if live { ranHere = true } }
+        .onChange(of: now, initial: true) { _, now in if let now { lastLive = now } }
+        .preference(key: FadingLines.self, value: fading)
         .onChange(of: fold.latestWords?.seq, initial: true) { _, seq in if fold.live { lastWords = seq.map { "m-\($0)" } } }
         .onChange(of: entries.map(\.id), initial: true) { _, ids in joined.saw(ids) }
         .onChange(of: answerMoves) { _, moves in
@@ -125,16 +157,20 @@ struct TurnFoldRow<Step: View>: View {
         toggle(above)
     }
 
-    @ViewBuilder private func line(canExpand: Bool) -> some View {
-        if fold.live {
-            let context = live ?? LiveTurnContext(agent: .claude)
-            LiveLineView(line: LiveLine(fold: fold, hold: context.hold, asked: context.asked, plan: context.plan, step: context.step,
-                                        agent: context.agent, expanded: expanded),
-                         started: fold.started, frozenAt: frozenAt, expanded: expanded, canExpand: canExpand, toggle: tap)
-            // The turn ending changes the line in place: cross-faded, its words and what the turn took sat on each other.
-            .transition(.identity)
+    /// `hidden`: what the turn took, while the answer that was its newest words moves under it.
+    @ViewBuilder private func line(_ now: LiveLine?, canExpand: Bool, hidden: Bool) -> some View {
+        if let now {
+            LiveLineView(line: now, started: fold.started, frozenAt: frozenAt, expanded: expanded, canExpand: canExpand, toggle: tap)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(TranscriptHold.page)) } action: { lastFrame = $0 }
+                .onChange(of: canExpand, initial: true) { _, opens in lastOpens = opens }
+                // The turn ending changes the line in place: cross-faded, its words and what the turn took sat on each other.
+                // Last, or the branch takes the default fade instead.
+                .transition(.identity)
         } else if fold.items.isEmpty {
-            title.frame(minHeight: 44).transition(.identity)
+            title.frame(minHeight: 44)
+                .opacity(hidden ? 0 : 1)
+                .transaction(value: hidden) { $0.animation = hidden ? nil : $0.animation }
+                .transition(.identity)
         } else {
             Button(action: tap) {
                 HStack(spacing: Space.xxs) {
@@ -150,6 +186,8 @@ struct TurnFoldRow<Step: View>: View {
             .buttonStyle(.plain)
             .accessibilityValue(expanded ? "expanded" : "collapsed")
             .accessibilityHint(expanded ? "Hides steps" : "Shows steps")
+            .opacity(hidden ? 0 : 1)
+            .transaction(value: hidden) { $0.animation = hidden ? nil : $0.animation }
             .transition(.identity)
         }
     }
@@ -161,6 +199,12 @@ struct TurnFoldRow<Step: View>: View {
             VStack(alignment: .leading, spacing: 0) {
                 Color.clear.frame(height: item.gapInFold).unfolded(gap, from: .top)
                 step(item)
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(TranscriptHold.page)).minY } action: { top in
+                        guard item.id == lastWords else { return }
+                        wordsTop = (fold.live ? top : wordsTop?.live ?? top, top)
+                    }
+                // The page's own gap before a turn's close.
+                if !fold.live, item.id == answer?.id, let end { step(end).padding(.top, Space.xxs) }
             }
         case .more(let count):
             Text("\(count) more")
@@ -172,7 +216,7 @@ struct TurnFoldRow<Step: View>: View {
     }
 
     private var title: some View {
-        Text(fold.summary)
+        Text(fold.summary(ranUntil: ranUntil))
             .font(.subheadline.monospacedDigit())
             .foregroundStyle(.secondary)
     }
@@ -334,5 +378,56 @@ extension [TranscriptItem] {
             answers[fold.id] = self[index + 1]
         }
         return answers
+    }
+
+    /// Each ended turn's close, right under its answer, by the fold's id.
+    var ends: [String: TranscriptItem] {
+        var ends: [String: TranscriptItem] = [:]
+        for (index, item) in enumerated() {
+            guard case .turn(let fold) = item, !fold.live, index + 2 < count, case .assistant = self[index + 1], case .turnEnd = self[index + 2] else {
+                continue
+            }
+            ends[fold.id] = self[index + 2]
+        }
+        return ends
+    }
+}
+
+/// A turn's live line as it last showed, faded by the page where it was once the turn has ended (`TurnFoldRow.fading`).
+/// Drawn over the page, not in the turn's row: the place it fades in is under the answer's last words, which the row
+/// doesn't reach until the answer's buttons have come in, and a row clips what it draws to itself.
+struct FadingLine: Equatable, Identifiable {
+    let id: String
+    let line: LiveLine
+    let frame: CGRect
+    let started: Date?
+    /// It had its chevron: the copy keeps it, rather than dropping it a frame before the rest.
+    let opens: Bool
+}
+
+struct FadingLines: PreferenceKey {
+    static let defaultValue: [FadingLine] = []
+    static func reduce(value: inout [FadingLine], nextValue: () -> [FadingLine]) { value += nextValue() }
+}
+
+/// The fading line: at full strength for its first frame, then out in one short ease, and `done` said.
+struct FadingOut: View {
+    let fading: FadingLine
+    let done: () -> Void
+    @State private var gone = false
+    @State private var ended = Date.now
+
+    var body: some View {
+        LiveLineView(line: fading.line, started: fading.started, frozenAt: ended, expanded: false, canExpand: fading.opens) {}
+            .environment(\.liveLineHandOver, nil)
+            .frame(width: fading.frame.width, height: fading.frame.height, alignment: .leading)
+            .opacity(gone ? 0 : 1)
+            .offset(x: fading.frame.minX, y: fading.frame.minY)
+            // With the answer's words as they settle, in their motion, so they never pass through it.
+            .animation(Motion.smooth(false), value: fading.frame)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            // After its first frame: changed as it came in, it was drawn faded from the start.
+            .task { withAnimation(AgentMark.swapAnimation(false)) { gone = true } completion: { done() } }
     }
 }

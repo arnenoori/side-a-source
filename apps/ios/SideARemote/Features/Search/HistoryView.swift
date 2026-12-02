@@ -385,11 +385,9 @@ struct HistoryRow: View {
                     .padding(.leading, CGFloat(depth - 1) * Space.m)
                     .accessibilityLabel("Fork")
             }
-            Image(systemName: past.agent.symbol)
+            AgentMark(past.agent)
                 .font(.footnote.weight(.semibold))
-                .foregroundStyle(.secondary)
                 .frame(width: 22, height: 22)
-                .accessibilityLabel(past.agent.title)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
                     Text(past.title).font(.body.weight(.semibold)).lineLimit(large ? 5 : 2)

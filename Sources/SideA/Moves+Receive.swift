@@ -62,7 +62,7 @@ extension Moves {
 
     func offered(_ offer: MoveOffer, from device: String) async throws -> MoveAnswer {
         guard Self.wellFormed(move: offer.id), Self.wellFormed(conversation: offer.conversationID) else { throw MoveFailure.refused("That move can't be received here.") }
-        guard accepts() else { throw MoveFailure.refused("\(me().name) isn't accepting sessions. Turn that on in its Remote settings.") }
+        guard accepts() else { throw MoveFailure.refused("\(me().name) isn't accepting sessions. Turn that on in its Settings > Computers.") }
         guard hosted.available else { throw MoveFailure.refused("\(me().name) can't host sessions yet. Turn on hosting there first.") }
         // One that is away comes back from wherever it runs now: the computer it went to, or one it went on to.
         guard journal.mayReceive(offer.conversationID), await live()?.contains(where: { $0.sessionID == offer.conversationID }) != true else {

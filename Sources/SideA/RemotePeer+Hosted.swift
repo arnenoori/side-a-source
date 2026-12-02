@@ -46,7 +46,7 @@ extension RemotePeer {
         if case MoveFailure.refused(let message) = error { return message }
         guard let failure = error as? RemoteFailure else { return "\(name) can’t be reached." }
         if [.unauthorized, .confirmRequired, .confirmInvalid].contains(failure.error.code) || failure.status == 401 {
-            return "\(name) didn’t let this Mac in. Link it again in Remote settings."
+            return "\(name) didn’t let this Mac in. Link it again in Settings > Computers."
         }
         return failure.error.message
     }

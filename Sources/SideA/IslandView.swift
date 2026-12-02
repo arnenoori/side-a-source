@@ -291,6 +291,7 @@ private struct CompactStrip: View {
             Group {
                 if let item { AgentGlyph(agent: item.request.agent, size: 14) } else { Disc(size: 16) }
             }
+            .frame(width: 20, height: 20).swaps(on: item?.request.agent)
             .padding(.leading, 12)
             if let notch = island.layout.notch {
                 Spacer(minLength: notch.width)
@@ -301,11 +302,11 @@ private struct CompactStrip: View {
                 Spacer(minLength: 0)
             }
             HStack(spacing: 6) {
-                if let item {
+                Group { if let item {
                     Beacon(tint: item.request.risk == .destructive ? .red : Ink.amber)
                 } else {
                     Image(systemName: "checkmark").font(.system(size: 10, weight: .heavy)).foregroundStyle(.green)
-                }
+                } }.frame(width: 12, height: 12).swaps(on: item == nil)
                 if count > 1 {
                     Text("\(count)").font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit()).foregroundStyle(.white)
                         .contentTransition(.numericText())
@@ -377,9 +378,8 @@ private struct AgentGlyph: View {
     let agent: IslandAgent
     var size: CGFloat = 18
     var body: some View {
-        Image(systemName: agent == .claude ? "asterisk" : "chevron.left.forwardslash.chevron.right")
+        AgentMark(agent.provider)
             .font(.system(size: size, weight: .bold))
-            .foregroundStyle(agent == .claude ? Color(red: 0.85, green: 0.47, blue: 0.34) : Color(white: 0.92))
             .frame(width: size + 6, height: size + 6)
             .accessibilityHidden(true)
     }

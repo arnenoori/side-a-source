@@ -157,9 +157,8 @@ struct RecentSessions: View {
         return layout {
             Button { openSession?(.past(past, match: nil, mac: pick.mac.macID)) } label: {
                 HStack(spacing: Space.s) {
-                    Image(systemName: past.agent.symbol)
+                    AgentMark(past.agent)
                         .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.secondary)
                         .frame(width: 22)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(past.title).font(.body.weight(.semibold)).lineLimit(2)

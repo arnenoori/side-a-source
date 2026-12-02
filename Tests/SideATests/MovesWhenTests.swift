@@ -154,7 +154,7 @@ func aWaitingMoveThatIsRefusedWhenItsTurnEndsLeavesTheSessionRunningAndSaysWhy()
         laptop.status = { "idle" }
         #expect(await eventually { laptop.moves.waiting.isEmpty })
         let failed = try #require(laptop.moves.record(record.id))
-        let reason = "Mac mini isn't accepting sessions. Turn that on in its Remote settings."
+        let reason = "Mac mini isn't accepting sessions. Turn that on in its Settings > Computers."
         #expect(failed.state == .failed && failed.message == reason && failed.title == "Fix the login redirect" && failed.computerName == "Mac mini")
         #expect(told == ["Fix the login redirect stayed here: \(reason)"])
         #expect(laptop.agentAlive && laptop.live().first?.pid == session.pid)
@@ -275,7 +275,7 @@ func moveAndSleepAsksFirstWhenASessionThatStayedIsStillWorking() async throws {
         mini.moves.accepts = { false }
         let idle = await laptop.moves.leaveAndSleep(laptop.live(), to: peer, working: .now)
         #expect(idle.count == 1 && slept == 2 && laptop.moves.leftWorking == nil)
-        #expect(told == ["Fix the login redirect stayed here: Mac mini isn't accepting sessions. Turn that on in its Remote settings."])
+        #expect(told == ["Fix the login redirect stayed here: Mac mini isn't accepting sessions. Turn that on in its Settings > Computers."])
 
         // Don't Sleep, chosen while they leave: they still go, and the Mac stays awake.
         laptop.status = { "busy" }

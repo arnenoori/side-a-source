@@ -65,7 +65,7 @@ final class Moves {
     @ObservationIgnored var seat: @MainActor (LiveSession) -> Seat = { _ in Seat() }
     @ObservationIgnored var peer: @MainActor (String) -> (any MovePeer)? = { _ in nil }
     @ObservationIgnored var logins: any MoveLogins = NoLogins()
-    /// Whether ignored `.env` files go with a session (Settings > Remote > Computers).
+    /// Whether ignored `.env` files go with a session (Settings > Computers).
     @ObservationIgnored var includesEnv: @MainActor () -> Bool = { false }
     /// Whether this computer takes sessions from the computers linked to it.
     @ObservationIgnored var accepts: @MainActor () -> Bool = { true }

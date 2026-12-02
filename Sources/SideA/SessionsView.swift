@@ -361,21 +361,23 @@ struct WorkingMark: View {
 
 struct LiveMark: View {
     let status: LiveStatus
-    var body: some View {
+    var body: some View { Group {
         switch status {
         case .waiting: Beacon(tint: Ink.amber).help("Waiting on you")
         // Codex's rollout showed no turn yet, so it may be working or not.
         case .unknown: Circle().strokeBorder(Color.secondary.opacity(0.6), lineWidth: 1).frame(width: 6, height: 6).help("Status unknown")
         default: WorkingMark().help("Working")
-        }
+        } }.frame(width: 14, height: 14).swaps(on: status)
     }
 }
 
-struct CodexMark: View {
+/// Where every Mac row marks its agent, Claude's as well as Codex's: right after the title, on its baseline and at its size,
+/// so the session list, History and search put it in one place and the titles keep one left edge.
+struct TitleMark: View {
+    let agent: AgentProvider
+    init(_ agent: AgentProvider) { self.agent = agent }
     var body: some View {
-        Image(systemName: "chevron.left.forwardslash.chevron.right")
-            .font(.system(size: 8.5, weight: .bold)).foregroundStyle(.secondary)
-            .help("Codex").accessibilityLabel("Codex")
+        AgentMark(agent).font(.body).imageScale(.medium).help(agent.title)
     }
 }
 
@@ -391,14 +393,14 @@ struct SessionRow: View {
                 Group {
                     if depth > 0 {
                         Image(systemName: "arrow.turn.down.right").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(Ink.branch.opacity(0.7))
-                    } else if session.isCodex {
-                        Circle().fill(Color.teal).frame(width: 5, height: 5).help("Codex")
                     }
                 }
                 .frame(width: 12)
                 .padding(.leading, CGFloat(max(depth - 1, 0)) * 12)
-                Text(session.name).font(.body).lineLimit(1)
-                    .foregroundStyle(Color.primary.opacity(selected ? 1 : 0.85))
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(session.name).font(.body).lineLimit(1).foregroundStyle(Color.primary.opacity(selected ? 1 : 0.85))
+                    TitleMark(session.isCodex ? .codex : .claude)
+                }
                 Spacer(minLength: 8)
                 if let live = model.liveByID[session.id] {
                     LiveMark(status: live.status)
@@ -424,9 +426,9 @@ struct WaitingRow: View {
             HStack(spacing: 7) {
                 Beacon(tint: Ink.amber).frame(width: 12)
                 VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
                         Text(model.names[id] ?? session.title ?? session.name ?? "Session").font(.body).lineLimit(1)
-                        if session.provider == .codex { CodexMark() }
+                        TitleMark(session.provider)
                     }
                     Text(session.waitingFor.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? "Waiting for you")
                         .font(.subheadline).foregroundStyle(Ink.amber).lineLimit(1)
@@ -557,10 +559,10 @@ struct RunningRow: View {
                 Group {
                     if busy { WorkingMark() } else { Circle().fill(Color.secondary.opacity(0.5)).frame(width: 5, height: 5) }
                 }
-                .frame(width: 12)
-                let title = HStack(spacing: 4) {
+                .frame(width: 12).swaps(on: busy)
+                let title = HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Text(model.names[id] ?? session.title ?? session.name ?? "Session").font(.body).lineLimit(1)
-                    if session.provider == .codex { CodexMark() }
+                    TitleMark(session.provider)
                 }
                 VStack(alignment: .leading, spacing: 1) {
                     ViewThatFits(in: .horizontal) {
@@ -762,7 +764,10 @@ struct SearchResultRow: View {
         Button { model.open(session.id, at: session.snippets?.first?.uuid) } label: {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(session.name).font(.body.weight(.medium)).lineLimit(1)
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(session.name).font(.body.weight(.medium)).lineLimit(1)
+                        TitleMark(session.isCodex ? .codex : .claude)
+                    }
                     Spacer(minLength: 8)
                     if let live = model.liveByID[session.id] {
                         LiveMark(status: live.status)
@@ -775,11 +780,8 @@ struct SearchResultRow: View {
                         .font(.system(size: 12, design: snippet.role == "tool" ? .monospaced : .default))
                         .foregroundStyle(.secondary).lineLimit(2).lineSpacing(1.5)
                 }
-                HStack(spacing: 5) {
-                    if session.isCodex { Circle().fill(Color.teal).frame(width: 5, height: 5) }
-                    Text(session.project.isEmpty ? (session.isCodex ? "Codex" : "Claude Code") : session.project)
-                }
-                .font(.subheadline).foregroundStyle(.tertiary)
+                Text(session.project.isEmpty ? (session.isCodex ? "Codex" : "Claude Code") : session.project)
+                    .font(.subheadline).foregroundStyle(.tertiary)
             }
             .padding(.horizontal, 10).padding(.vertical, 9)
             .modifier(RowPlate(selected: selected, hovering: $hovering, radius: 10) { model.prefetch(session.id, at: session.snippets?.first?.uuid) })

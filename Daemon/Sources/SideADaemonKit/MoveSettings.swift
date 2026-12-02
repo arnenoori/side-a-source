@@ -1,7 +1,7 @@
 import Foundation
 import SideAProtocol
 
-/// What a Mac has under Settings > Remote > Computers (Accept Sessions, Include Ignored .env Files, Standby), for
+/// What a Mac has under Settings > Computers (Accept Sessions, Include Ignored .env Files, Standby), for
 /// `sidead config`. One 0600 file in the state folder (`moves-settings.json`), read whenever one of them is needed, so a
 /// change made while the daemon runs applies to the next move without telling it.
 public struct MoveSettings: Codable, Sendable, Equatable {

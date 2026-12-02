@@ -91,17 +91,6 @@ enum Motion {
     }
 }
 
-extension AgentProvider {
-    /// Claude and Codex differ by glyph, never by colour; an agent this build doesn't know takes neither.
-    var symbol: String {
-        switch self {
-        case .claude: "asterisk"
-        case .codex: "chevron.left.forwardslash.chevron.right"
-        case .unknown: "terminal"
-        }
-    }
-}
-
 enum ToolGlyph {
     static func symbol(for name: String) -> String {
         switch name {

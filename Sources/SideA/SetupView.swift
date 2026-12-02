@@ -29,7 +29,7 @@ struct SetupOverview: Decodable, Sendable {
             Server(name: "simulator", scope: "project", type: "stdio", target: "npx sim-mcp", env: ["SIM_TOKEN"], headers: [], project: "~/code/app", disabled: nil),
             Server(name: "tracker", scope: "codex", type: "http", target: "https://tracker.example.com", env: [], headers: [], project: nil, disabled: true)],
         hooks: [
-            Hook(agent: "claude", file: "~/.claude/settings.json", event: "PermissionRequest", matcher: "*", command: "sh island-hook.sh", sideA: "Dynamic Island"),
+            Hook(agent: "claude", file: "~/.claude/settings.json", event: "PermissionRequest", matcher: "*", command: "sh island-hook.sh", sideA: "Notch"),
             Hook(agent: "claude", file: "~/.claude/settings.json", event: "PostToolUse", matcher: "Edit|Write", command: "npx prettier", sideA: nil),
             Hook(agent: "codex", file: "~/.codex/hooks.json", event: "Stop", matcher: nil, command: "say", sideA: nil)],
         skills: ["code-review", "release-notes", "simplify"].map { Skill(name: $0, source: "claude") },
@@ -37,86 +37,45 @@ struct SetupOverview: Decodable, Sendable {
     static let demoHealth = ["docs": "connected", "simulator": "failed"]
 }
 
-struct SetupSettings: View {
+/// Terminal's Tools and Claude Code setup sections. Terminal stays alive once shown, so the overview is read once
+/// a window, not on every visit.
+struct ClaudeSetupSections: View {
     @Bindable var store: AccountStore
     @State private var overview: SetupOverview?
     @State private var failure: String?
     @State private var health: [String: String] = [:]
     @State private var checking = false
-    @State private var cleaning = false
     @AppStorage(Self.inventoryKey) private var inventory = false
     private static let inventoryKey = "setupInventoryShown"
 
     var body: some View {
-        Form {
-            Section("Tools") {
-                DependencyStatusView(store: store, provider: .claude)
-                DependencyStatusView(store: store, provider: .codex, compact: true)
-                ForEach(overview?.tools ?? [], id: \.name) { tool in
-                    LabeledContent(tool.name == "claude" ? "Claude Code" : "Codex CLI") {
-                        Text(tool.path.map { "\(tool.version ?? "unknown version") at \($0)" } ?? "Not installed")
-                            .foregroundStyle(.secondary).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
-                    }.font(.system(size: 12))
-                }
-            }
-            Section {
-                Toggle(isOn: Binding(get: { store.shellSwitching }, set: { value in Task { await store.setShellSwitching(value) } })) {
-                    Text("Switch in Terminal")
-                    Text("New claude commands use the account Autopilot picks; sidea use <name> keeps a tab on one. Adds a line to ~/.zshrc.")
-                }
-                Toggle(isOn: Binding(get: { store.hostTerminal }, set: { value in Task { await store.setHostTerminal(value) } })) {
-                    Text("Host terminal sessions")
-                    Text(store.hosted.available || store.hostTerminal || !store.hostingWanted
-                         ? "claude and codex typed in a terminal run in Side A's tmux, so your phone can join and closing the tab leaves them running; sidea attach brings one back. The tab's scrollback no longer holds the conversation. Adds a second line to ~/.zshrc."
-                         : "Needs tmux 3.4 or later: brew install tmux, then reopen Side A.")
-                }
-                .disabled(!store.hosted.available && !store.hostTerminal && store.hostingWanted)
-                Toggle(isOn: Binding(get: { store.liveLimits }, set: { value in Task { await store.setLiveLimits(value) } })) {
-                    Text("Live limits from Claude Code")
-                    Text("Each reply updates the numbers; your statusline keeps working.")
-                }
-                Toggle(isOn: Binding(get: { store.limitHook }, set: { value in Task { await store.setLimitHook(value) } })) {
-                    Text("React the moment a limit hits")
-                    Text("A silent Claude Code hook that rechecks right away.")
-                }
-            } header: {
-                Text("Terminal")
-            }
-            Section {
-                LabeledContent("Old conversations and worktrees") {
-                    Button("Clean Up…") { cleaning = true }
-                }
-            } header: {
-                Text("Storage")
-            } footer: {
-                Text("See what your conversations take on disk, archive old ones and remove worktrees your sessions left behind.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            if let failure { Section { Text(failure).foregroundStyle(.secondary) } }
-            if let overview {
-                Section {
-                    LabeledContent {
-                        Button(inventory ? "Hide" : "Show") { inventory.toggle() }
-                    } label: {
-                        Text("Claude Code setup")
-                        Text("\(overview.mcpServers.count) MCP servers, \(overview.hooks.count) hooks, \(overview.skills.count) skills, \(overview.agents.count) agents")
-                    }
-                }
-                if inventory {
-                    servers(overview.mcpServers)
-                    hooks(overview.hooks)
-                    Section("Skills and agents") {
-                        names("Skills", overview.skills.map { $0.source == "claude" || $0.source == "agents" ? $0.name : "\($0.name) (\($0.source))" })
-                        names("Agents", overview.agents.map(\.name))
-                    }
-                }
-            } else if failure == nil {
-                Section { ProgressView().controlSize(.small) }
-            }
+        Section("Tools") {
+            ToolRows(store: store, overview: overview)
         }
-        .formStyle(.grouped)
+        .settingsRow(.tools)
         .task { await load() }
-        .sheet(isPresented: $cleaning, onDismiss: { Task { await store.sessions.refresh() } }) { CleanupView(sessions: store.sessions) }
+        if let failure { Section { Text(failure).foregroundStyle(.secondary) } }
+        if let overview {
+            Section {
+                LabeledContent {
+                    Button(inventory ? "Hide" : "Show") { inventory.toggle() }
+                } label: {
+                    Text("Claude Code setup")
+                    Text("\(overview.mcpServers.count) MCP servers, \(overview.hooks.count) hooks, \(overview.skills.count) skills, \(overview.agents.count) agents")
+                }
+                .settingsRow(.claudeSetup)
+            }
+            if inventory {
+                servers(overview.mcpServers)
+                hooks(overview.hooks)
+                Section("Skills and Agents") {
+                    names("Skills", overview.skills.map { $0.source == "claude" || $0.source == "agents" ? $0.name : "\($0.name) (\($0.source))" })
+                    names("Agents", overview.agents.map(\.name))
+                }
+            }
+        } else if failure == nil {
+            Section { ProgressView().controlSize(.small) }
+        }
     }
 
     private func servers(_ servers: [SetupOverview.Server]) -> some View {
@@ -137,9 +96,9 @@ struct SetupSettings: View {
             }
         } header: {
             HStack {
-                Text("MCP servers")
+                Text("MCP Servers")
                 Spacer()
-                Button(checking ? "Checking…" : "Check connections") { Task { await checkHealth() } }
+                Button(checking ? "Checking…" : "Check Connections") { Task { await checkHealth() } }
                     .disabled(checking).controlSize(.small)
                     .help("Runs claude mcp list, which starts each server once.")
             }

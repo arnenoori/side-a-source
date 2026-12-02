@@ -82,7 +82,7 @@ struct StartThereSheet: View {
             if !installed.isEmpty {
                 Menu {
                     ChoiceItems(choices: installed, selected: agent, title: NewSessionSheet.name) { agent = $0 }
-                } label: { OptionChip(symbol: nil, text: NewSessionSheet.name(agent)) }
+                } label: { OptionChip(symbol: nil, text: NewSessionSheet.name(agent), agents: [agent]) }
                     .chipMenu("Agent", value: NewSessionSheet.name(agent), help: "Agent", disabled: installed.count < 2)
                 ModelMenu(models: mine?.models ?? [], selection: modelID) { modelID = $0 }
                 if !efforts.isEmpty {

@@ -118,7 +118,7 @@ private struct CallRequestHeader: View {
     }
 }
 
-/// Who asks, and what: the agent's glyph on amber, "Allow Bash?", and where.
+/// Who asks, and what: the agent's mark, "Allow Bash?", and where.
 struct RequestHeader<Trailing: View>: View {
     let request: RemoteRequest
     @ViewBuilder var trailing: Trailing
@@ -148,11 +148,11 @@ struct DecisionHeader<Trailing: View>: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: Space.s) {
-            Image(systemName: agent.symbol)
-                .font(.body.weight(.semibold))
-                .foregroundStyle(Color.amberText)
+            // On a plain tile, not the amber one the symbol had: the publishers allow their marks on no colour but their own.
+            AgentMark(agent)
+                .font(.title3)
                 .frame(width: tile, height: tile)
-                .background(Color.amber.opacity(0.18), in: .rect(cornerRadius: tile * 0.3, style: .continuous))
+                .background(Color(.systemBackground), in: .rect(cornerRadius: tile * 0.3, style: .continuous))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)

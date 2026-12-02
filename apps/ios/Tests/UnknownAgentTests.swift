@@ -1,4 +1,5 @@
 import SideAProtocol
+import SwiftUI
 import XCTest
 @testable import SideARemote
 
@@ -14,7 +15,11 @@ final class UnknownAgentTests: XCTestCase {
     func testAnAgentThisBuildDoesNotKnowGetsNothingClaudesOrCodexs() async throws {
         XCTAssertEqual(PermissionMode.offered(.unknown, current: nil), [])
         XCTAssertEqual(PermissionMode.offered(.unknown, current: .default), [.default], "its own mode shows, and nothing to switch to")
-        XCTAssertFalse([AgentProvider.claude.symbol, AgentProvider.codex.symbol].contains(AgentProvider.unknown.symbol))
+        for scheme in [ColorScheme.light, .dark] {
+            XCTAssertNil(AgentMark.art(.unknown, scheme: scheme), "no mark of Claude's or Codex's")
+            XCTAssertNotNil(AgentMark.art(.claude, scheme: scheme))
+            XCTAssertNotNil(AgentMark.art(.codex, scheme: scheme))
+        }
 
         let tools = AppModel.demo().tools
         XCTAssertNotNil(tools.otherAgent(for: session(.claude)), "Claude's session can go to Codex")

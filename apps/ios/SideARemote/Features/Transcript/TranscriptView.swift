@@ -42,6 +42,10 @@ struct TranscriptView: View {
     @State private var finishes = 0
     /// Turns that ran on screen: their answer shows inside their row, under their line, where their newest words go as they end.
     @State private var ranHere: Set<String> = []
+    /// Turns whose live line has faded where it was as they ended.
+    @State private var linesFaded: Set<String> = []
+    /// When this phone saw each turn that ran here end: its live line's clock ran until then (`TurnFold.worked`).
+    @State private var ranUntil: [String: Date] = [:]
     /// Replies that streamed in on screen.
     @State private var streamed: Set<Int> = []
     @State private var joined = JoinedRows(atEnd: true)
@@ -84,7 +88,8 @@ struct TranscriptView: View {
         let items = layout()
         let ended = items.endedTurns
         let answers = items.answers.filter { ranHere.contains($0.key) }
-        let carried = Set(answers.values.map { echoes.id(of: $0) })
+        let ends = items.ends.filter { answers[$0.key] != nil }
+        let carried = Set((Array(answers.values) + Array(ends.values)).map { echoes.id(of: $0) })
         let rows = TranscriptLayout.rows(items, echoes: echoes)
         let joining = joined.joining(rows.map(\.id))
         ScrollView {
@@ -97,7 +102,7 @@ struct TranscriptView: View {
                 ForEach(rows) { lazyRow in
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(lazyRow.items.map { Shown(id: echoes.id(of: $0), item: $0) }.filter { !carried.contains($0.id) }) { shown in
-                            row(shown.item, ended: ended, answers: answers)
+                            row(shown.item, ended: ended, answers: answers, ends: ends)
                                 // A sent message's bubble becomes the session's copy of it under the same id. The two look
                                 // alike, so an animation going on at the time would only cross-fade them.
                                 .transaction(value: shown.item.isSessionCopy) { $0.animation = nil }
@@ -141,6 +146,14 @@ struct TranscriptView: View {
             .animation(Motion.smooth(reduceMotion), value: items.last.map { echoes.id(of: $0) })
             .allowsHitTesting(!following)
             .coordinateSpace(.named(TranscriptHold.page))
+            .overlayPreferenceValue(FadingLines.self, alignment: .topLeading) { lines in
+                // One per turn: a row the stack is building again reports it twice.
+                let fading = Dictionary(lines.map { ($0.id, $0) }) { first, _ in first }.values.filter { !linesFaded.contains($0.id) }
+                ForEach(fading) { line in
+                    // In whole with the end, which is animated: faded in by it, it never showed while it faded out.
+                    FadingOut(fading: line) { linesFaded.insert(line.id) }.transition(.identity)
+                }
+            }
             .onChange(of: rows.map(\.id), initial: true) { _, ids in joined.saw(ids) }
         }
         .overlay {
@@ -197,6 +210,7 @@ struct TranscriptView: View {
         .onChange(of: streamingSeq, initial: true) { _, seq in if let seq { streamed.insert(seq) } }
         .onChange(of: LiveTurn.liveID(items), initial: true) { was, live in
             if let live { ranHere.insert(live) }
+            if let was, was != live { ranUntil[was] = .now }
             guard watching, scenePhase == .active, LiveTurn.finished(was: was, in: layout()) else { return }
             finishes += 1
         }
@@ -391,12 +405,13 @@ struct TranscriptView: View {
         model.transcripts.messages[sessionID]?.last(where: { $0.role == .assistant })
     }
 
-    @ViewBuilder private func row(_ item: TranscriptItem, ended: Set<Int>, answers: [String: TranscriptItem]) -> some View {
+    @ViewBuilder private func row(_ item: TranscriptItem, ended: Set<Int>, answers: [String: TranscriptItem], ends: [String: TranscriptItem]) -> some View {
         if case .turn(let fold) = item {
             let asked = dock?.asks == true
             let live = fold.live ? LiveTurnContext(hold: LiveLine.Hold.of(session, requests: openRequests, docked: asked), asked: asked,
                                                    plan: session?.plan, step: session?.step, agent: session?.agent ?? .claude) : nil
-            TurnFoldRow(fold: fold, answer: answers[fold.id], expanded: unfolded.contains(fold.id), live: live) { above in
+            TurnFoldRow(fold: fold, answer: answers[fold.id], end: ends[fold.id], expanded: unfolded.contains(fold.id), live: live,
+                        ranUntil: ranUntil[fold.id]) { above in
                 withAnimation(Motion.smooth(reduceMotion)) { hold.toggle(fold.id, in: &unfolded, above: above, endInView: endInView) }
             } step: { step in
                 // Its words so far are no reply yet: copying and forking wait for the turn's end.

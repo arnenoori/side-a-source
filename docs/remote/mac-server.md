@@ -5,7 +5,7 @@ and its decisions are in [remote](../remote.md); this is how the Mac half is bui
 refer to `main` at b6748e1 (0.5.36).
 
 Scope: the server and its TLS, the island changes, accounts per session, pairing and auth,
-Tailscale status, the LAN fallback, Settings > Remote, event fan-out, tests and live checks. Wire
+Tailscale status, the LAN fallback, Settings > iPhone, event fan-out, tests and live checks. Wire
 types live in `Packages/SideAProtocol` and are defined in [protocol](protocol.md); this document
 names them but doesn't define them. The setup journey and its copy are [setup](setup.md)'s.
 
@@ -47,7 +47,7 @@ New files:
 | `Sources/SideA/Remote/Pairing.swift` | Codes, the QR payload, attempts, the comparison code, the Mac-side confirmation |
 | `Sources/SideA/Remote/TailscaleStatus+CLI.swift` | CLI discovery, `status --json`, the tailnet address, diagnostics |
 | `Sources/SideA/Remote/Island+Remote.swift` | Answering, replying and queueing from the phone |
-| `Sources/SideA/Remote/RemoteSettings.swift` | Settings > Remote |
+| `Sources/SideA/Remote/RemoteSettings.swift` | Settings > iPhone |
 | `Sources/SideACore/Remote/HTTP.swift` | Pure request parser and response encoder |
 | `Sources/SideACore/Remote/WebSocketFrame.swift` | Pure RFC 6455 frame parser and encoder, the `Sec-WebSocket-Accept` key |
 | `Sources/SideACore/Remote/RemotePolicy.swift` | Host and Origin checks, token buckets |
@@ -86,7 +86,7 @@ params.allowLocalEndpointReuse = true          // rebinding right after a relaun
   identity into Side A's Keychain with the same protection as the device item (data protection
   keychain when available, else an ACL trusting only Side A's designated requirement), the files
   deleted. Valid 10 years. Its SPKI SHA-256 is the `fp` in the QR code and `Hello.keyID`'s source.
-  **Make New Key** (Settings > Remote) replaces it and revokes every device, since their pins no
+  **Make New Key** (Settings > iPhone) replaces it and revokes every device, since their pins no
   longer match. A process that binds the port after Side A quits can't present this key, so a
   paired phone never sends it a token.
 - **One connection type.** `HTTPConnection` parses HTTP/1.1 itself. A request for
@@ -234,7 +234,7 @@ Edit points:
 | `Island.swift:256-259` in `finished` | `guard Self.on, Self.setting(Self.finishedKey) else { release; return }` | `guard Self.keepsWaiters else { release; return }`. Then always insert into `ready` (260-264). The chime, the `.finished` event and the announcement (265-276) run only when `Self.on && Self.setting(Self.finishedKey)` |
 | `Island.swift:223` in `show` | `guard Self.on, …` | unchanged: `show` is only the notch's transient events. `RemoteEvents` doesn't depend on it; limits and trades reach the phone as `usage.update` |
 | `SettingsView.swift:829-833` the Dynamic Island toggle | off runs `setIsland(nil, "off")` | off runs `setIsland(nil, "off")` only when `!RemoteController.active`; otherwise hooks stay and only the notch goes |
-| `SettingsView.swift:838-845` hook toggles | shown only when `on` | also shown in Settings > Remote (same bindings), so Codex requests can be turned on without the notch |
+| `SettingsView.swift:838-845` hook toggles | shown only when `on` | in Settings > Notch while the notch or Remote is on, so Codex requests can be turned on without the notch; Settings > iPhone links to them |
 | `WaitingNotifier.swift:21` | `guard Self.enabled \|\| Island.on, …` | `guard Self.enabled \|\| Island.on \|\| RemoteController.active, …`. Without it, nothing calls `island.sync`, and requests answered in the terminal would stay open on the phone |
 | `SessionStore.swift:522-523` `send` | "Turn on the Dynamic Island in Settings…" | "Turn on the Dynamic Island or Remote in Settings to send notes to working sessions." |
 | `RemoteController` on switch-off / last revoke | — | `setIsland(nil, "off")` only when `!Island.on` |
@@ -445,7 +445,7 @@ Protocol's Pairing section is the schema and flow (`PairRequest`, `PairPending`,
 the comparison code, QR format v2, the error codes); [setup](setup.md#pairing-sheet) has the
 sheet's copy. The Mac side:
 
-1. Settings > Remote > **Pair iPhone** opens a sheet and makes a code: 8 Crockford base32
+1. Settings > iPhone > **Pair iPhone** opens a sheet and makes a code: 8 Crockford base32
    characters (40 bits), such as `K7Q2-9XMD`, valid five minutes, five tries, single use, renewed
    automatically up to six times while the sheet stays open. Only one code exists at a time;
    closing the sheet voids it. While no sheet is open, the `/v1/pair` routes are 404 `no_pairing`.
@@ -570,7 +570,7 @@ For phones without Tailscale. Off by default, under an "Also on this network" sw
   both paths and a phone paired over Tailscale also trusts the LAN address.
 - Pairing over LAN needs the same comparison code and Mac click.
 
-## Settings > Remote
+## Settings > iPhone
 
 `SettingsView.swift:6` gains `case remote`; a tab between Setup and General
 (`SettingsView.swift:22-25`):
@@ -747,7 +747,7 @@ Added to [validation](../validation.md#live-checks), on a local build ("Side A D
 with real sessions. Setup's own live checks (the checklist, the pairing journey, Test Connection)
 are in [setup](setup.md#live-checks).
 
-- Settings > Remote with Tailscale absent, stopped and signed out: each shows its one line and its
+- Settings > iPhone with Tailscale absent, stopped and signed out: each shows its one line and its
   fix; the switch is disabled. MagicDNS and HTTPS certificates off on the tailnet: Remote works.
 - Turning Remote on binds only the Tailscale address (`lsof -nP -iTCP:47900 -sTCP:LISTEN` shows
   `100.x.y.z`, not `*`); `tailscale serve status` is untouched.

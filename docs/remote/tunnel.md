@@ -207,7 +207,7 @@ restarting, 1009 frame too big.
 - It sends the device list (id, `secretHash` from `DeviceStore`) on connect and after every pair or
   revoke, so revoking closes the device's relay sockets at the relay and its TLS sockets on the
   Mac.
-- Settings > Remote: **Reach this Mac from anywhere**, with "Your iPhone can reach this Mac through
+- Settings > iPhone: **Reach this Mac from anywhere**, with "Your iPhone can reach this Mac through
   Side A's relay when it isn't on the same network. Everything stays end-to-end encrypted: the
   relay only passes on bytes it can't read." Its status reads "Connected to the relay" / "Can't
   reach the relay" in Copy Diagnostics only.

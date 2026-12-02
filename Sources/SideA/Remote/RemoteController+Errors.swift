@@ -6,7 +6,7 @@ import Foundation
 enum RemoteErrorSource { case key, pairing, devices }
 
 extension RemoteController {
-    /// For what acts on the key (pairing, the relay, the tunnel): a failed read says so in Remote settings until a later one works.
+    /// For what acts on the key (pairing, the relay, the tunnel): a failed read says so in Settings > iPhone until a later one works.
     func readInstallKey() -> Curve25519.Signing.PrivateKey? {
         do {
             let key = try keychain.installKey()

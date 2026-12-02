@@ -84,7 +84,7 @@ All JSON, all under `/v1`, bodies capped at 8 KB.
 | `POST /installs/rotate` | `{newPublicKey}`, signed with the old key. The id stays the same; the old key stops working at once. |
 | `DELETE /installs` | Remove Side A / Remote turned off: deletes the install and all its devices. |
 | `PUT /devices/{deviceId}` | `{apnsToken, environment: "sandbox"\|"production", secretHash, pushToStartToken?, appVersion, notifyQuiet?}`. `notifyQuiet`: whether this device wants the word that its Mac went quiet (below); absent leaves it as it was. Creates or replaces a device (`development` is accepted as an alias for `sandbox`). Sent when the phone first reports its tokens (`POST /v1/devices/push`) and whenever they change. A new or changed APNs token starts **unverified** (below). |
-| `DELETE /devices/{deviceId}` | Revoke from Settings > Remote. |
+| `DELETE /devices/{deviceId}` | Revoke from Settings > iPhone. |
 | `POST /send` | One push to one or more of this install's devices (below). Returns a result per device. |
 
 **From the phone (Bearer `d1.<installId>.<deviceId>.<deviceSecret>`):**
@@ -562,7 +562,7 @@ App Group lookup degrades better.
   ratchet: pushes are dropped and collapsed, so a ratchet would desynchronise, and the
   ciphertext is never stored anywhere we control.
 - **Install key.** Rotated with `POST /installs/rotate` on Side A updates that ask for it and from
-  a Settings > Remote action; also after a restore to a new Mac (the Keychain item is
+  a Settings > iPhone action; also after a restore to a new Mac (the Keychain item is
   `ThisDeviceOnly`, so a migrated Mac registers a new install and asks the phone to re-pair).
 - **Unpair** on either side deletes the push key on both, the device at the relay and the token.
   An app deleted from the phone stops at APNs's 410.

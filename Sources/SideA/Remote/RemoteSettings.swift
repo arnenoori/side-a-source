@@ -8,7 +8,6 @@ struct RemoteSettings: View {
     @State private var renewingKey = false
     @AppStorage(RemoteController.lanKey) private var lan = false
     @AppStorage(RemoteController.anywhereKey) private var anywhere = true
-    @AppStorage(Island.onKey) private var islandOn = false
     @State private var keyFocus = false
 
     private var remote: RemoteController { store.remote }
@@ -16,15 +15,10 @@ struct RemoteSettings: View {
     var body: some View {
         Form {
             Section {
-                Toggle(isOn: Binding(get: { remote.on }, set: { remote.setEnabled($0) })) {
-                    Text("Side A Remote")
-                    if let detail = switchDetail { Text(detail) }
-                }
-                .disabled(!remote.available)
+                RemoteToggle(store: store).settingsRow(.remote)
             }
             if remote.on {
                 phones
-                ComputersSection(remote: remote)
                 onPhone
                 ScreenShareSection(share: remote.screen)
                 TranscriptionSection(transcription: remote.transcription, keyFocus: $keyFocus)
@@ -55,38 +49,14 @@ struct RemoteSettings: View {
         }
     }
 
-    private var switchDetail: String? {
-        if !remote.available { return store.isDemo ? "The demo doesn't serve Remote." : "Only Side A in Applications can serve Remote." }
-        return nil
-    }
-
+    /// What the iPhone answers and needs: the same switches as in Notch, Terminal and General, bound to the same
+    /// settings. Each reaches past the phone (the requests reach the notch too, the messages Autopilot, keep awake the
+    /// whole Mac), so they sit under Notch's own header or none, never one that says they're the phone's.
     @ViewBuilder private var onPhone: some View {
-        Section("On iPhone") {
-            if islandOn {
-                LabeledContent {
-                    Button("Show") { store.settingsTab = .notifications }
-                } label: {
-                    Text("Claude Code and Codex requests")
-                    Text("Set with the notch, in Notifications.")
-                }
-            } else {
-                Toggle("Claude Code requests", isOn: hook(.claude))
-                Toggle(isOn: hook(.codex)) {
-                    Text("Codex requests")
-                    Text("Approve the hook once with /hooks in Codex.")
-                }
-            }
-            Toggle("Messages to Claude in a terminal", isOn: Binding(get: { remote.inbox.installed }, set: { value in Task { await remote.inbox.set(value) } }))
-                .disabled(store.island.installed[.claude] != true)
-                .task { await remote.inbox.refresh() }
-            if !store.keepAwake.settings.enabled {
-                LabeledContent {
-                    Button("Turn On") { store.keepAwake.setEnabled(true) }
-                } label: {
-                    Text("This Mac can fall asleep")
-                    Text("Your iPhone can't reach it then. Keep awake is in General.")
-                }
-            }
+        Section("Requests") { RequestToggles(store: store, mirror: true) }
+        Section {
+            TerminalMessagesToggle(store: store).settingsMirror(.terminalMessages)
+            KeepAwakeToggle(keepAwake: store.keepAwake, marksOff: true).settingsMirror(.keepAwake)
         }
     }
 
@@ -97,20 +67,15 @@ struct RemoteSettings: View {
                 Spacer()
                 Button("Make New Key…") { renewingKey = true }
             }
+            .settingsRow(.remoteDiagnostics)
         } footer: {
-            VStack(alignment: .leading, spacing: 4) {
-                if let error = remote.error, error != remote.devices.unreadable { Text(error).foregroundStyle(.red) }
-                Text(remote.hello(paired: nil).versionLine)
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-                    .monospacedDigit()
-                    .textSelection(.enabled)
-            }
+            // The build and protocol go with Copy Diagnostics.
+            if let error = remote.error, error != remote.devices.unreadable { Text(error).foregroundStyle(.red) }
         }
     }
 
     @ViewBuilder private var phones: some View {
-        Section("iPhones and Computers") {
+        Section {
             if remote.devices.unreadable != nil {
                 LabeledContent {
                     Button("Pair Again…") { remote.resetDevices(); remote.beginPairing() }
@@ -132,20 +97,26 @@ struct RemoteSettings: View {
                     }
                 }
             }
-            pairRow
+            // Pair iPhone… stands for pairing once Remote is ready; until then the row saying why it can't yet.
+            if remote.pairReadiness == .ready { pairRow } else { pairRow.settingsRow(.pairIPhone) }
+        } header: {
+            Text("Paired Devices")
+        } footer: {
+            if remote.pairReadiness == .ready {
+                HStack {
+                    Spacer()
+                    Button("Pair iPhone…") { remote.beginPairing() }.settingsRow(.pairIPhone)
+                }
+            }
         }
     }
 
     @ViewBuilder private var pairRow: some View {
-        let none = remote.devices.devices.isEmpty
+        let none = remote.awaitsPairing
         switch remote.pairReadiness {
         case .ready:
-            LabeledContent {
-                Button("Pair iPhone…") { remote.beginPairing() }
-                    .buttonStyle(.borderedProminent)
-            } label: {
-                if none { statusLabel(Text("No iPhone yet"), "iphone.gen3", .secondary).foregroundStyle(.secondary) }
-            }
+            // Counted on the sidebar's iPhone badge, so marked the same way.
+            if none { statusLabel(Text("No iPhone yet"), "exclamationmark.triangle.fill", .yellow) }
         case .starting:
             LabeledContent {
                 ProgressView().controlSize(.small).frame(height: 22)
@@ -201,11 +172,13 @@ struct RemoteSettings: View {
                 Text("Also on this Wi-Fi")
                 if lan { Text(remote.boundLAN.first.map { RemoteController.hostPort($0, remote.port) } ?? "No Wi-Fi address yet") }
             }
+            .settingsRow(.wifi)
             if remote.relayURL != nil {
                 Toggle(isOn: Binding(get: { anywhere }, set: { remote.setAnywhere($0) })) {
                     Text("Reach this Mac from anywhere")
                     Text("Through Side A's relay, end to end encrypted.")
                 }
+                .settingsRow(.reachAnywhere)
                 if anywhere, remote.on { tunnelRow }
             }
         } header: {
@@ -265,11 +238,6 @@ struct RemoteSettings: View {
         } label: {
             statusLabel(Text(line), "exclamationmark.circle", .secondary)
         }
-    }
-
-    private func hook(_ agent: IslandAgent) -> Binding<Bool> {
-        Binding(get: { store.island.installed[agent] == true },
-                set: { value in Task { await store.setIsland(agent, value ? "on" : "off") } })
     }
 
     /// No tokens, hashes or keys: only what helps tell why a phone can't connect.
@@ -591,3 +559,15 @@ private struct Done: View {
     }
 }
 
+/// Remote's switch, at home in iPhone; Computers shows it too, since linking goes through this Mac's Remote server.
+struct RemoteToggle: View {
+    @Bindable var store: AccountStore
+
+    var body: some View {
+        Toggle(isOn: Binding(get: { store.remote.on }, set: { store.remote.setEnabled($0) })) {
+            Text("Side A Remote")
+            if !store.remote.available { Text(store.isDemo ? "The demo doesn't serve Remote." : "Only Side A in Applications can serve Remote.") }
+        }
+        .disabled(!store.remote.available)
+    }
+}

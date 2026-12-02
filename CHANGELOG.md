@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.5.71 — 2026-12-01
+
+Settings has a sidebar, as System Settings does, with eleven panes in four groups: Accounts, Autopilot, Pool and Usage; Sessions, Terminal, Notch and Notifications; iPhone and Computers; General. Each setting has one home; where another pane needs it, the same switch is there too. Search in the sidebar shows each result's pane as you move through the results and points to the setting, and a red count marks a pane that needs you, such as an account to sign in to again. The notch's switch is now called Notch, after its pane. An account's details, renaming it, its place in Autopilot, and signing out or removing it are now in a sheet from the ⓘ on its row.
+Side A and Side A Remote now show Claude and Codex with their real marks, Claude's spark and OpenAI's logo, in their own colours, everywhere a session, request, account or agent choice names one. The circle behind the agent's name in a conversation is gone.
+When a session's status changes, its icon now gives way to the new one with a short fade instead of a jump, and appears at once with Reduce Motion on.
+In the session list, History and search, every session's agent mark now sits right after its title, so the titles line up on one edge.
+On Side A Remote, a turn's working line fades out where it was as the reply's buttons come in, instead of vanishing and leaving a gap; a session you just started goes from Starting… to its first step the same way; and a request you allow or deny from a session's row swaps its hand for the working spinner along with the Allowed or Denied label.
+Side A Remote's expanded notifications show the agent's mark before their title.
+On Side A Remote, a turn you watched finish no longer says it worked for less time than its working line last showed, and the reply's buttons come down with the reply as it settles instead of waiting for it.
+
 ## 0.5.70 — 2026-12-01
 
 On Side A Remote, Quit on a session's row, from a swipe or its menu, now asks first, as Quit in the session's own menu does, also for a session that is ready or idle. The question opens from that row, which stays highlighted while it asks, and names the session in quotes; Quit Session… is now last in the row's menu.
@@ -25,6 +35,7 @@ With more than one computer paired, replying to a finished session from a notifi
 Opening another notification or widget while Side A Remote waits for a request you tapped no longer jumps back to that request when it arrives.
 When a queued message you changed had already gone to the session, your new words come back in the message field as a new message, instead of an edit that can't be saved.
 A snoozed Codex session you type to in its terminal now wakes even when its reply runs long and Side A wasn't watching while it worked, such as with Remote off and the Sessions window closed; before, it could stay snoozed until its time was up.
+Pairing Side A Remote with your Mac again keeps what you had typed in each session and not sent, and the conversations it shows while your Mac is out of reach; before, they were sometimes lost. Removing a Mac from Side A Remote still deletes them.
 
 ## 0.5.69 — 2026-12-01
 

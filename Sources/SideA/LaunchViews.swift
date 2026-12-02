@@ -17,11 +17,11 @@ struct LaunchRow: View {
                     case .launching, .booting: WorkingMark()
                     }
                 }
-                .frame(width: 12)
+                .frame(width: 12).swaps(on: glyph)
                 VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
                         Text(launch.title).font(.body).lineLimit(1)
-                        if launch.request.agent == .codex { CodexMark() }
+                        TitleMark(launch.request.agent)
                     }
                     Text(line).font(.subheadline).foregroundStyle(tint).lineLimit(1)
                 }
@@ -49,6 +49,15 @@ struct LaunchRow: View {
         case .launching, .booting: "Starting"
         case .attention(let kind, let text): kind == "trust" ? "Asks to trust the folder" : text.split(whereSeparator: \.isNewline).last.map(String.init) ?? "Waiting at a prompt"
         case .failed(let message): message
+        }
+    }
+
+    /// Which glyph the state shows, so only a new glyph swaps in.
+    private var glyph: Int {
+        switch launch.state {
+        case .failed: 0
+        case .attention: 1
+        case .launching, .booting: 2
         }
     }
 

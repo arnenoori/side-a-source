@@ -158,7 +158,7 @@ private struct MacAccounts: View {
                 Label {
                     Text(board.provider.title)
                 } icon: {
-                    Image(systemName: board.provider.symbol).accessibilityHidden(true)
+                    AgentMark(board.provider).accessibilityHidden(true)
                 }
             }
         }

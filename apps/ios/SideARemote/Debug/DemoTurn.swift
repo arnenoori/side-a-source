@@ -33,9 +33,11 @@ enum DemoTurn {
                     TranscriptTool(id: "demo-turn-\(seq)", name: name, summary: summary, action: action, status: .running, startedAt: now()),
                 ]))
             }
+            // Its words carry the session's own model: a Claude turn signed by a GPT model read as the wrong agent.
+            let speaker = model.sessions.session(session).flatMap { $0.settings?.model ?? $0.model }
             func say(_ text: String) {
                 let seq = (list.last?.seq ?? -1) + 1
-                list.append(TranscriptMessage(seq: seq, uuid: "demo-turn-\(seq)", role: .assistant, at: now(), model: "gpt-6-sol", text: text))
+                list.append(TranscriptMessage(seq: seq, uuid: "demo-turn-\(seq)", role: .assistant, at: now(), model: speaker, text: text))
             }
             @MainActor func show() { model.transcripts.set(list, hasEarlier: false, for: session) }
             @MainActor func plan(done: Int) {

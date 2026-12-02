@@ -121,6 +121,7 @@ final class AppRoot {
                 DemoStandby.link(self)
             }
             if arguments.contains("--demo-solo") { DemoSolo.apply(to: macs[0]) }
+            if arguments.contains("--demo-codex-asks") { DemoCodexAsks.apply(to: macs[0]) }
             if arguments.contains("--demo-stream") { DemoStream.start(model) }
             if arguments.contains("--demo-long-turn") { DemoTranscriptOpen.longTurn(model, arguments: arguments) }
             if arguments.contains("--demo-context") { DemoTranscriptOpen.context(model) }
@@ -216,11 +217,11 @@ final class AppRoot {
             epoch += 1
         }
         if let index = macs.firstIndex(where: { $0.macID == id }) {
-            // Its model goes, and nothing could show or end a call on it.
+            // Its model goes, and nothing could show or end a call on it. Its cache stays, drafts and cached transcripts
+            // with it, for the new model to read back: none of it came from the pairing being replaced.
             calls.macGone(id)
             macs[index].link?.stop()
             Paths.forget(macID: id)
-            StateCache.remove(id)
             macs[index] = .live(mac)
         } else {
             if macs.isEmpty { epoch += 1 }
@@ -228,7 +229,7 @@ final class AppRoot {
             // A list still filtered to another computer would hide the one just paired.
             shown = nil
         }
-        macs.last?.link?.setForeground(true)
+        macs.first { $0.macID == id }?.link?.setForeground(true)
         for stale in macs where stale.macID != id && stale.tools.answersAs == id { forget(stale.macID) }
     }
 

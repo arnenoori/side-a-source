@@ -116,7 +116,7 @@ open -n "dist/Side A.app" --args --demo
 The demo uses a temporary root (`$TMPDIR/SideA-preview-<pid>`) with fictional Claude and Codex
 accounts, limits and running sessions. It does not sign in, read real usage, check for updates,
 send analytics, or install the shell line, statusline or hooks. Use it to inspect layout, copy,
-VoiceOver and Reduce Motion, and for screenshots. **Show a sample request** in Settings > General
+VoiceOver and Reduce Motion, and for screenshots. **Show a sample request** in Settings > Notch
 tries the island without a session.
 
 Every demo store a process makes shares that one root, so tests make theirs with `AccountStore.forTest()`,

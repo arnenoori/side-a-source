@@ -31,6 +31,9 @@ struct LiveLine: Equatable {
         var symbol: String { self == .question ? "questionmark.bubble.fill" : "hand.raised.fill" }
     }
 
+    /// What leads the line: a step's symbol, or the agent's own mark while it writes.
+    enum Icon: Hashable { case symbol(String), agent(AgentProvider) }
+
     /// The plan's step in progress: where it is in the plan, and its words.
     struct Plan: Equatable {
         let step: Int
@@ -42,7 +45,7 @@ struct LiveLine: Equatable {
     var verb: String
     var target: String?
     var mono = false
-    var symbol: String
+    var icon: Icon
     var tone: Tone
     /// Names the step, so a new one swaps in rather than the words changing in place.
     var key: String
@@ -70,7 +73,7 @@ struct LiveLine: Equatable {
             verb = failed ? "Failed" : label.verb
             target = label.target
             mono = label.mono
-            symbol = failed ? "xmark.circle.fill" : ToolGlyph.symbol(for: tool.name)
+            icon = .symbol(failed ? "xmark.circle.fill" : ToolGlyph.symbol(for: tool.name))
             key = "\(tool.id)-\(tool.status.rawValue)"
         case .unknown where step?.isEmpty == false:
             // The page that opened it left its steps out; the session's own step line still says what it does, read as
@@ -79,22 +82,22 @@ struct LiveLine: Equatable {
             verb = said.verb
             target = said.target
             mono = said.tool != nil
-            symbol = said.tool.map(ToolGlyph.symbol(for:)) ?? agent.symbol
+            icon = said.tool.map { .symbol(ToolGlyph.symbol(for: $0)) } ?? .agent(agent)
             key = "step-\(step ?? "")"
         case .writing, .unknown:
             verb = "Working"
-            symbol = agent.symbol
+            icon = .agent(agent)
             key = "working"
         }
         if failed {
             tone = .failed
         } else if let hold {
             tone = .waiting
-            symbol = hold.symbol
+            icon = .symbol(hold.symbol)
         } else {
             tone = asked ? .held : .working
             // The plan step leads the line, so its mark does; the step it is on follows under it with its words.
-            if self.plan?.title != nil { symbol = "checklist" }
+            if self.plan?.title != nil { icon = .symbol("checklist") }
         }
     }
 
@@ -162,9 +165,19 @@ extension TurnFold {
         return nil
     }
 
+    /// How long it worked. The transcript ends a turn at its last message, but its live line's clock runs on this phone
+    /// until the phone hears the turn has ended: after the agent's last words, past the hooks that run as it stops, plus
+    /// the trip here and any difference between the two clocks. For a turn that ran here, `ranUntil`, when this phone saw
+    /// it end, is that same end: counted to it when it is later, what the turn says it took is never less than its line
+    /// last showed.
+    func worked(ranUntil: Date? = nil) -> TimeInterval? {
+        let watched = started.flatMap { start in ranUntil.map { $0.timeIntervalSince(start) } }
+        return [duration, watched].compactMap { $0 }.max()
+    }
+
     /// "Worked for 4m · 22 steps".
-    var summary: String {
-        let worked = duration.flatMap { Formatting.duration($0) }.map { "Worked for \($0)" } ?? "Worked"
+    func summary(ranUntil: Date? = nil) -> String {
+        let worked = worked(ranUntil: ranUntil).flatMap { Formatting.duration($0) }.map { "Worked for \($0)" } ?? "Worked"
         let steps = stepCount
         return steps > 0 ? "\(worked) · \(LiveLine.steps(steps))" : worked
     }

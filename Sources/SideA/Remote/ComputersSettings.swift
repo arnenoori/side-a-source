@@ -11,7 +11,7 @@ struct ComputersSection: View {
     @AppStorage(MoveSettings.standbyKey) private var standby = ""
 
     var body: some View {
-        Section("Computers") {
+        Section {
             ForEach(remote.computers.all) { computer in
                 LabeledContent {
                     Button("Unlink") { unlinking = computer }
@@ -20,19 +20,16 @@ struct ComputersSection: View {
                     Label(computer.name, systemImage: "desktopcomputer")
                 }
             }
-            LabeledContent {
-                Button("Link a Computer…") { linking = true }
-            } label: {
-                if remote.computers.all.isEmpty { Label("No computer yet", systemImage: "desktopcomputer").foregroundStyle(.secondary) }
+            if remote.computers.all.isEmpty {
+                Label("No computer yet", systemImage: "desktopcomputer").foregroundStyle(.secondary)
             }
-            if !remote.computers.all.isEmpty {
-                Toggle("Accept Sessions", isOn: $accepts)
-                Toggle("Include Ignored .env Files", isOn: $includesEnv)
-                Picker("Standby", selection: $standby) {
-                    Text("Off").tag("")
-                    ForEach(remote.computers.all) { Text($0.name).tag($0.id) }
-                }
-                .onChange(of: standby) { Task { await remote.moves.checkpointAll() } }
+        } header: {
+            Text("Linked Computers")
+        } footer: {
+            HStack {
+                Spacer()
+                // Linking goes through this Mac's Remote server.
+                Button("Link a Computer…") { linking = true }.disabled(!remote.on).settingsRow(.linkComputer)
             }
         }
         .sheet(isPresented: $linking) { LinkComputerSheet(remote: remote) }
@@ -40,6 +37,18 @@ struct ComputersSection: View {
             Button("Unlink", role: .destructive) { if let computer = unlinking { remote.computers.remove(computer.id, controller: remote) }; unlinking = nil }
         } message: {
             Text("Neither computer will be able to send the other sessions.")
+        }
+        if !remote.computers.all.isEmpty {
+            Section("Moving Sessions") {
+                Toggle("Accept sessions", isOn: $accepts).settingsRow(.acceptSessions)
+                Toggle("Include ignored .env files", isOn: $includesEnv).settingsRow(.includeEnv)
+                Picker("Standby", selection: $standby) {
+                    Text("Off").tag("")
+                    ForEach(remote.computers.all) { Text($0.name).tag($0.id) }
+                }
+                .onChange(of: standby) { Task { await remote.moves.checkpointAll() } }
+                .settingsRow(.standby)
+            }
         }
     }
 }
@@ -64,7 +73,7 @@ struct LinkComputerSheet: View {
                     .accessibilityLabel(pending.code.map(String.init).joined(separator: " "))
             } else {
                 Text("Link a Computer").font(.title2.weight(.semibold))
-                Text("On the other computer, open Side A’s Remote settings, click Pair, then Copy Link. A linked computer can start sessions on the other, so link only your own.")
+                Text("On the other computer, open Side A’s Settings > iPhone, click Pair iPhone, then Copy Link. A linked computer can start sessions on the other, so link only your own.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 TextField("Pairing link", text: $link).textFieldStyle(.roundedBorder).onSubmit(start)
             }

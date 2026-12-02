@@ -11,6 +11,7 @@ struct ScreenShareSection: View {
                 Text("Show this Mac's screen on iPhone")
                 Text("Face ID on the iPhone each time it opens. macOS shows that the screen is being recorded.")
             }
+            .settingsRow(.screenShare)
             if share.on {
                 if !share.recording {
                     LabeledContent {
@@ -20,10 +21,8 @@ struct ScreenShareSection: View {
                         Text("Then quit and reopen Side A.")
                     }
                 }
-                Toggle(isOn: Binding(get: { share.control }, set: { share.setControl($0) })) {
-                    Text("Allow clicks and typing from iPhone")
-                    Text("Off, the iPhone can only watch.")
-                }
+                Toggle("Allow clicks and typing from iPhone", isOn: Binding(get: { share.control }, set: { share.setControl($0) }))
+                .settingsRow(.screenControl)
                 if share.control, !share.accessibility {
                     LabeledContent {
                         Button("Open Settings") { NSWorkspace.shared.open(ScreenShare.accessibilitySettings) }

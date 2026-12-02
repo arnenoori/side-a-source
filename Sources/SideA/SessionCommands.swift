@@ -35,7 +35,7 @@ import SideAProtocol
             case ("not_hosted", _): "Keys only go to sessions Side A hosts."
             case (_, "continueOnPhone"?): continueHere
             case (_, "queueFull"?): "Five replies are already waiting for this session."
-            case (_, "setup"?): "Turn on the agent's hooks in Side A's Remote settings to reach this session."
+            case (_, "setup"?): "Turn on Claude Code requests in Side A's Settings > Notch to reach this session."
             default: "Side A can't get this to the session right now."
             }
             return Failure(status: 409, code: ErrorCode(rawValue: refusal.code), message: message, details: refusal.hint.map { ["hint": $0] })
@@ -66,7 +66,7 @@ import SideAProtocol
             switch hint {
             // Not a typing failure that also points the phone at Continue: those say what went wrong.
             case "continueOnPhone"? where message == Self.continueHere: "This session isn't running where Side A can reach it. Resume it to reply."
-            case "setup"?: "Turn on the Dynamic Island or Remote in Settings to reach this session."
+            case "setup"?: "Turn on Notch or Side A Remote in Settings to reach this session."
             default: message
             }
         }
