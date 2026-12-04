@@ -26,7 +26,7 @@ TOOK = re.compile(r"^took: (start) (.+) (\d+) ms$")
 STALL = re.compile(r"^stall: main thread blocked (\d+) ms, during (.*)$")
 
 
-def read(hours, source):
+def read(hours, source, all_processes=False):
     if source:
         lines = Path(source).read_text().splitlines()
     else:
@@ -41,7 +41,7 @@ def read(hours, source):
             entry = json.loads(line)
         except ValueError:
             continue  # log show's trailing summary line
-        if isinstance(entry, dict):
+        if isinstance(entry, dict) and (all_processes or str(entry.get("processImagePath", "")).endswith("/SideA")):
             yield entry
 
 
@@ -101,8 +101,9 @@ def main():
     parser.add_argument("--hours", type=int, default=24)
     parser.add_argument("--input", help="an ndjson export of `log show --signpost`")
     parser.add_argument("--top", type=int, default=10)
+    parser.add_argument("--all-processes", action="store_true", help="include test helpers and other processes")
     args = parser.parse_args()
-    times, stalls = gather(read(args.hours, args.input))
+    times, stalls = gather(read(args.hours, args.input, args.all_processes))
     print(f"Side A performance, last {args.hours} h\n")
     print(table(times, "bridge", args.top))
     print(table(times, "route", args.top))

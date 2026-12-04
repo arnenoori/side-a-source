@@ -1,3 +1,4 @@
+import SideASessionKit
 import AppKit
 import Darwin
 import SideACore
@@ -62,22 +63,15 @@ enum TerminalTyping {
     static func inFront(_ pid: Int) -> Bool { TerminalFocus.inFront(pid) }
 
 
-    @MainActor private static var held: [String: [CheckedContinuation<Void, Never>]] = [:]
+    @MainActor private static let held = KeyedAsyncLock<String>()
 
-    /// One at a time per pane, as hosted sessions' composer lock: a reply typed while a settings change walks a
-    /// picker would land in the picker, and two replies would paste into each other.
+    // Settings pickers and replies must own the same pane from inspection through typing.
     @MainActor static func lock(_ pane: TerminalFocus.TmuxPane) async {
-        let key = pane.socket + " " + pane.pane
-        if held[key] == nil { held[key] = []; return }
-        await withCheckedContinuation { held[key, default: []].append($0) }
+        await held.acquire(for: pane.socket + " " + pane.pane)
     }
 
     @MainActor static func unlock(_ pane: TerminalFocus.TmuxPane) {
-        let key = pane.socket + " " + pane.pane
-        guard var waiting = held[key], !waiting.isEmpty else { held[key] = nil; return }
-        let next = waiting.removeFirst()
-        held[key] = waiting
-        next.resume()
+        held.release(for: pane.socket + " " + pane.pane)
     }
 
     /// As a hosted reply goes: refused over a dialog or a draft nothing can set aside, pasted, and Enter only once the

@@ -5,6 +5,7 @@ for pool mode, its access token; no login is ever copied or written, and Codex d
 """
 from __future__ import annotations
 import base64
+import hostos
 import json
 import os
 from pathlib import Path
@@ -25,7 +26,6 @@ class RateLimited(ValueError):
 
 
 class RPC:
-    """Short-lived stdio client used only for identity and saved-thread checks."""
     def __init__(self, command, env, cwd):
         self.process = subprocess.Popen(command, env=env, cwd=cwd, stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -139,8 +139,6 @@ def is_mac_login(account):
 
 
 def invocation(root, account, binary=None):
-    """Command and environment for the account's one home: ~/.codex for the Mac's own
-    Codex login (run as the user normally would), its profile otherwise."""
     env = environment(root, account)
     if is_mac_login(account):
         env["CODEX_HOME"] = str(global_home())
@@ -170,7 +168,7 @@ def account_status(root, account, binary=None):
 
 
 def global_home():
-    return Path.home() / ".codex"
+    return hostos.codex_home(use_environment=False)
 
 
 def mail_hooks_trust(root, home):
@@ -189,14 +187,8 @@ def mail_hooks_trust(root, home):
 
 
 def login_email(auth):
-    # The email claim of the id_token payload; the signature is irrelevant for matching.
     token = ((auth or {}).get("tokens") or {}).get("id_token") or ""
-    try:
-        payload = token.split(".")[1]
-        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
-    except (IndexError, ValueError):
-        return ""
-    return (claims.get("email") or "").casefold()
+    return (token_claims(token).get("email") or "").casefold()
 
 
 def global_email():
@@ -205,8 +197,8 @@ def global_email():
 
 def read_auth(home):
     try:
-        return json.loads((home / "auth.json").read_text())
-    except (FileNotFoundError, ValueError):
+        return hostos.read_json(home / "auth.json")
+    except ValueError:
         return None
 
 
@@ -218,7 +210,6 @@ def global_account(config):
 
 
 def adopt(root, account):
-    """Record the Mac's own Codex login as an account. Its login stays in ~/.codex."""
     email = global_email()
     if not email:
         raise ValueError("No Codex login was found on this Mac.")
@@ -376,16 +367,12 @@ def sync_pool_home(root, url=None, remote=False, source=None):
     text = pool_config(source_config.read_text() if source_config.is_file() else "", url, source)
     stamp = json.dumps({"url": url, "source": source_config.stat().st_mtime if source_config.is_file() else 0})
     if not config.is_file() or config.read_text() != text:
-        temporary = home / ".config.toml.tmp"
-        temporary.write_text(text)
-        os.chmod(temporary, 0o600)
-        os.replace(temporary, config)
+        hostos.atomic_write_text(config, text)
     (home / POOL_STAMP).write_text(stamp)
     return str(home)
 
 
 def refresh_pool_homes(root, source=None):
-    """Follows edits to ~/.codex/config.toml into pool homes that are on."""
     source = source or global_home()
     for remote in (False, True):
         try:

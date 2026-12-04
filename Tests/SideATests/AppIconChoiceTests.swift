@@ -26,7 +26,7 @@ private func freshDefaults() throws -> UserDefaults {
     #expect(AppIconChoice.saved(in: defaults) == .defaultChoice)
 }
 
-@Test func everyAlternateIconIsBundled() {
+@MainActor @Test func everyAlternateIconIsBundled() {
     #expect(AppIconChoice.all.count == 7)
     for choice in AppIconChoice.all where choice != .defaultChoice {
         #expect(choice.image != nil, "\(choice.id) is missing from Resources/AppIcons")

@@ -73,3 +73,43 @@ private func aChangeIsKeyedAndSignedAsItsRouteAsks(_ row: SignedCall) async thro
         #expect(failure.status == 409 && failure.error.message == "It's working. Wait for it to finish.")
     }
 }
+
+@Test func useAccountAppliesTheListTheMacReturns() async throws {
+    let mac = FakeMac()
+    let body = try Fixtures.data("AccountList.basic")
+    mac.respond { _ in .init(body: body) }
+    let engine = try engine(mac)
+    try await engine.useAccount("0b9c2e4a-5f1d-4c1e-9a77-2f3e1d0c9b8a", confirm: "v1.1.c.AAAA")
+    let accounts = await engine.state.accounts
+    #expect(accounts["0b9c2e4a-5f1d-4c1e-9a77-2f3e1d0c9b8a"]?.active == true && accounts.count == 2)
+}
+
+@Test func modelsAskForOneAgentAndOptionallyASession() async throws {
+    let mac = FakeMac()
+    let list = try Fixtures.data("ModelList.codex")
+    mac.respond { _ in .init(body: list) }
+    let client = RemoteClient(endpoint: endpoint, credentials: Keys(token: "sa1_token"), transport: mac, cache: ResponseCache())
+    _ = try await client.models(.claude)
+    _ = try await client.models(.codex, session: "c1")
+    #expect(mac.calls.map { $0.url?.query } == ["kind=claude", "kind=codex&session=c1"])
+}
+
+@Test func anAllowWithAModeQueuesItsOwnItemCarryingTheMode() async throws {
+    let mac = FakeMac()
+    let engine = try engine(mac)
+    let item = await engine.answer("r1", .allow(confirmDestructive: false), mode: .acceptEdits, confirm: "v1.1.u.AAAA")
+    #expect(item.id == "r1:allowMode" && item.confirm == "v1.1.u.AAAA")
+    let body = try JSONDecoder().decode(AnswerBody.self, from: item.body)
+    #expect(body.answer == .allow(confirmDestructive: false) && body.mode == .acceptEdits)
+    let plain = await engine.answer("r2", .allow(confirmDestructive: false))
+    #expect(plain.id == "r2:allow")
+}
+
+@Test func aKeyIsKeptOnlyForTheSameBodyUntilTheMacAnswers() {
+    var key = SendKey<String>("k1")
+    #expect(key.sending("go", fresh: "k2") == "k1")
+    #expect(key.sending("go", fresh: "k3") == "k1")
+    #expect(key.sending("go now", fresh: "k4") == "k4")
+    key.answered(fresh: "k5")
+    #expect(key.value == "k5" && key.sending("go now", fresh: "k6") == "k5")
+}

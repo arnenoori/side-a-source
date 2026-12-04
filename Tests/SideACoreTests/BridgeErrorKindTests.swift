@@ -14,7 +14,8 @@ private struct Failure: BridgeError, LocalizedError {
     #expect(new.message == "Side A: Sign in to Work again; its saved login is now me@example.com's.")
     let old = BridgeErrorKind.details("Side A[signin]: Sign in to Work again; its saved login is now me@example.com's.\n")
     #expect(old.kind == .signIn && old.replacedBy == nil && old.message.hasSuffix("is now me@example.com's.\n"))
-    #expect(BridgeErrorKind.parse("Side A[idle]: Login idle.") == (.idle, "Side A: Login idle."))
+    let idle = BridgeErrorKind.details("Side A[idle]: Login idle.")
+    #expect(idle.kind == .idle && idle.message == "Side A: Login idle." && idle.replacedBy == nil)
 }
 
 @Test func anOwnerWithPunctuationSurvivesEitherWay() {

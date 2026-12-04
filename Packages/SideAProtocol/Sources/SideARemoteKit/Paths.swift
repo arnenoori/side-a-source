@@ -10,8 +10,6 @@ public struct RelayRefused: LocalizedError, Sendable, Equatable {
     public var errorDescription: String? { "The relay turned this iPhone away. If it was removed on the Mac, pair it again." }
 }
 
-/// How this process reaches one Mac right now: one of its direct addresses (LAN, tailnet, MagicDNS) or the relay
-/// tunnel, raced happy-eyeballs style and switched on the fly (docs/remote/tunnel.md, Paths and RoutedTransport).
 /// The TLS key is pinned the same on every path, so which one carries a request is invisible above the transport.
 public actor Paths {
     public enum Path: Sendable, Hashable, CustomStringConvertible {
@@ -30,20 +28,14 @@ public actor Paths {
     public struct Timing: Sendable {
         public var directTimeout: TimeInterval = 2.5
         public var relayTimeout: TimeInterval = 8
-        /// After the relay answers, how long a direct address still has to win.
         public var preferDirect: TimeInterval = 1.0
-        /// While on the relay, how often the direct addresses are tried again.
         public var recheck: TimeInterval = 15
-        /// A direct address takes over from the relay only after answering this many checks in a row.
         public var promoteAfter = 2
-        /// After a race finds nothing, no new race for 1 s, doubling to this; a network change or the foreground ends the wait.
         public var quietCap: TimeInterval = 30
-        /// A relay that doesn't answer sits out races for 5 s, doubling to this.
         public var relayQuietCap: TimeInterval = 60
         /// After a network change, how long a relay that doesn't answer is asked once more instead of sitting out: its
         /// socket may still be on the interface that went, as when Wi-Fi hands over to cellular.
         public var settle: TimeInterval = 10
-        /// The ports to try on an address that refuses the one it names.
         public var siblingPorts: @Sendable (Int) -> [Int] = Paths.siblingPorts(of:)
         public init() {}
     }
@@ -54,7 +46,6 @@ public actor Paths {
 
     public private(set) var endpoint: Endpoint
     public private(set) var current: Path?
-    /// Bumped on every switch; sockets opened under an older one move.
     private(set) var generation = 0
     nonisolated let trust: PinnedTrust
     nonisolated let direct: NWTransport
@@ -71,26 +62,21 @@ public actor Paths {
     /// Forgotten: a client made before the unpair finds no path, and nothing races or warms the relay again.
     private var stopped = false
     private var failures: [Path: Error] = [:]
-    /// Races in a row that found nothing, and until when a request fails at once instead of racing again.
     private var misses = 0
     private var quietUntil: Date?
     private var relayMisses = 0
     private var relayQuietUntil: Date?
     private(set) var networkChangedAt: Date?
     private var directMissed = false
-    /// Debug builds launched with SIDEA_RELAY_ONLY=1: no direct address is raced or rechecked, so a test on the same
-    /// Wi-Fi as the Mac still goes through the relay.
     private let relayOnly: Bool
 
     private struct Weak { weak var socket: RoutedSocket? }
 
-    /// Where a Mac whose port was taken may have moved: up to nine above each build's base (RemoteController.basePort).
     public static func siblingPorts(of port: Int) -> [Int] {
         for base in [47800, 47900] where (base...base + 9).contains(port) { return (base...base + 9).filter { $0 != port } }
         return []
     }
 
-    /// `authorization` is the relay header for this Mac (`Bearer d1.…`, or a pairing ticket); nil without a relay.
     public init(endpoint: Endpoint, timing: Timing = Timing(), monitorNetwork: Bool = true,
                 authorization: (@Sendable () async -> String?)? = nil) {
         self.endpoint = endpoint; self.timing = timing
@@ -113,7 +99,6 @@ public actor Paths {
         if monitorNetwork { Task { await self.watchNetwork() } }
     }
 
-    // Gone with its last client: its relay socket closes with it.
     deinit {
         rechecking?.cancel()
         bridge?.close()
@@ -122,7 +107,6 @@ public actor Paths {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var shared: [String: Paths] = [:]
 
-    /// One per Mac and key per process, so the app's engine, its image loads and Test Connection agree on a path.
     public static func shared(for endpoint: Endpoint, credentials: any CredentialStore) -> Paths {
         lock.withLock {
             // The device too: re-paired in the same process, the old route's device id mustn't go out with the new secret.
@@ -161,7 +145,6 @@ public actor Paths {
         bridge?.close()
     }
 
-    /// The relay header for `relay`: its pairing ticket, or the device credential from `credentials`.
     public static func bearer(_ relay: RelayRoute, macID: String, credentials: any CredentialStore) async -> String? {
         guard RelayRoute.allowed(relay.url) else { return nil }
         if let ticket = relay.ticket { return "SideA-Pair \(relay.installID).\(ticket)" }
@@ -169,14 +152,12 @@ public actor Paths {
         return "Bearer d1.\(relay.installID).\(device).\(secret.base64URL)"
     }
 
-    /// The path to use now, racing for one when there is none.
     public func path() async -> Path? {
         guard !stopped else { return nil }
         if let current { return current }
         return await choose()
     }
 
-    /// Calls `changed` on every switch, and once now.
     public func observe(_ changed: @escaping @Sendable (Path?) -> Void) -> UUID {
         let id = UUID()
         listeners[id] = changed
@@ -235,7 +216,6 @@ public actor Paths {
         }
     }
 
-    /// What failed before says nothing about what answers now, the relay included.
     private func forgetBackoff() {
         misses = 0
         quietUntil = nil
@@ -243,7 +223,6 @@ public actor Paths {
         relayQuietUntil = nil
     }
 
-    /// Test Connection: the path in use, or a fresh race with the relay back in, whatever the backoff says.
     public func retest() async -> Path? {
         guard !stopped else { return nil }
         // A race already running may have left the relay out; let it finish, then race with everything.
@@ -252,7 +231,6 @@ public actor Paths {
         return await path()
     }
 
-    /// A request on `path` failed for want of a connection: race again if it's still the one in use.
     public func failed(_ path: Path) async -> Path? {
         KitLog.log(.transport, "path \(path) failed")
         guard path == current else {
@@ -278,8 +256,6 @@ public actor Paths {
         if winner != current { await switchTo(winner) }
     }
 
-    /// `path` didn't answer and nothing else did: requests race again, and its sockets close so they reconnect now
-    /// instead of when a ping goes unanswered.
     private func drop(_ path: Path) {
         guard path == current, !stopped else { return }
         KitLog.log(.transport, "path \(path) didn't answer either, dropping it")
@@ -292,7 +268,6 @@ public actor Paths {
         for listener in listeners.values { listener(nil) }
     }
 
-    /// The Mac reported its addresses in a trusted hello.
     public func update(_ endpoints: Endpoints) {
         endpoint = endpoint.updated(with: endpoints)
     }
@@ -317,7 +292,6 @@ public actor Paths {
         for listener in listeners.values { listener(path) }
     }
 
-    /// The Mac's addresses, then the relay. A Mac paired with no address but the relay has none.
     private var candidates: [Path] {
         let relayResting = relayQuietUntil.map { $0 > .now } ?? false
         let addresses = relayOnly ? [] : endpoint.addresses
@@ -440,7 +414,6 @@ public actor Paths {
         }
     }
 
-    /// Nothing listens there: the host answered and turned the connection down.
     static func refused(_ error: Error) -> Bool {
         guard let error = error as? URLError, error.code == .cannotConnectToHost else { return false }
         return (error.userInfo[NSUnderlyingErrorKey] as? NSError)?.code == Int(ECONNREFUSED)
@@ -478,7 +451,6 @@ public actor Paths {
         }
     }
 
-    /// One look at the direct addresses; false once there's nothing more to check.
     private func recheckWhileRelayed() async -> Bool {
         guard current == .relay else { return false }
         for case .direct(let url) in candidates {
@@ -539,7 +511,6 @@ public actor Paths {
         return transport
     }
 
-    /// Keeps the relay socket open while on a direct path, so falling back costs no relay handshake.
     public func warmRelay() async {
         guard !stopped else { return }
         _ = await bridge?.warm()
@@ -549,13 +520,10 @@ public actor Paths {
 
     public enum RelayCheck: Sendable, Equatable {
         case notSetUp, answered, macOffline, refused
-        /// The relay reached the Mac, which took the connection and didn't answer.
         case notResponding
         case failed(String)
     }
 
-    /// Test Connection: whether the Mac answers a pinned hello through the relay now, whichever path is in use, so a
-    /// relay that's broken shows while a direct path still hides it. The path in use doesn't change.
     public func checkRelay() async -> RelayCheck {
         guard let bridge, !stopped else { return .notSetUp }
         guard await bridge.warm() else {
@@ -590,15 +558,12 @@ public actor Paths {
             return URLError.unanswered([NSLocalizedDescriptionKey: "Side A on \(endpoint.name) isn't responding. Quit it and open it again.",
                                         NSLocalizedFailureReasonErrorKey: why])
         }
-        // Each way in and why it didn't answer is for the log and a disclosure; what the Mac's state means is what's read.
         let plain = bridge?.current == .open(mac: false)
             ? "Side A on \(endpoint.name) isn't reachable right now. It may be asleep or closed."
             : "Can't reach \(endpoint.name) right now. It may be asleep, or Side A may be closed."
         return URLError(.cannotConnectToHost, userInfo: [NSLocalizedDescriptionKey: plain, NSLocalizedFailureReasonErrorKey: why])
     }
 
-    /// "Tailscale: no answer. Relay: the Mac isn't connected.": each way in and why it didn't answer, in place of a
-    /// bare error code. Direct addresses first, the same kind said once.
     static func explain(_ failures: [Path: Error], relay: RelayBridge.State?, relayResting: Bool) -> String {
         var lines: [String] = []
         let direct = failures.filter { !$0.key.isRelay }.sorted { $0.key.description < $1.key.description }
@@ -642,7 +607,6 @@ public actor Paths {
         return nil
     }
 
-    /// `request`'s URL moved onto `path`, whichever of the Mac's addresses it named.
     nonisolated static func rewrite(_ request: URLRequest, onto path: Path) -> URLRequest {
         guard let url = request.url, var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return request }
         let base: URL
@@ -691,7 +655,6 @@ public struct RoutedTransport: Transport {
 
     public func learned(_ endpoints: Endpoints) async { await paths.update(endpoints) }
 
-    /// The connection, not the Mac, failed.
     static let lost: Set<URLError.Code> = [.cannotConnectToHost, .cannotFindHost, .timedOut, .networkConnectionLost, .notConnectedToInternet,
                                            .secureConnectionFailed, .cannotLoadFromNetwork, .dnsLookupFailed, .internationalRoamingOff]
 
@@ -756,7 +719,6 @@ final class RoutedSocket: SocketConnection, @unchecked Sendable {
         }
     }
 
-    /// The path itself went: the next socket races for another rather than trying this one again.
     private func leavePath(after error: Error) async {
         if let lost = error as? URLError, RoutedTransport.lost.contains(lost.code), let path = await opened.value?.path {
             _ = await paths.failed(path)

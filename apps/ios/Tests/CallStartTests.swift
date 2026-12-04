@@ -151,6 +151,8 @@ final class CallStartTests: XCTestCase {
     func testAStartTheMacNeverAnswersTimesOut() async throws {
         let mac = RefusingMac(0, "", "")
         let (link, model) = try await linked(mac)
+        // AppRoot owns this in the app; the call's weak reference must survive the delayed failure here too.
+        defer { withExtendedLifetime(model) {} }
         let call = try await dial(model, link)
         guard case .trouble(let trouble)? = call.state.end else { return XCTFail("ended \(String(describing: call.state.end))") }
         XCTAssertEqual(trouble.kind, .timedOut)

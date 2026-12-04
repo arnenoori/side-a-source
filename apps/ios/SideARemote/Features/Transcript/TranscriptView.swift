@@ -288,10 +288,11 @@ struct TranscriptView: View {
             if let subagent { return await model.tools.follow(subagent, into: model.transcripts) }
             await model.link?.follow(sessionID)
         }
-        .task(id: session?.abilities) {
+        .task(id: session.map { $0.id + ":" + $0.agent.rawValue }) {
             guard let session else { return }
-            await model.tools.loadOptions()
-            await model.tools.loadModels(for: session)
+            async let options: Void = model.tools.loadOptions()
+            async let models: Void = model.tools.loadModels(for: session)
+            _ = await (options, models)
         }
         .task(id: match) { await reveal() }
         #if DEBUG

@@ -45,7 +45,7 @@ struct AutopilotCard: View {
             .sensoryFeedback(.impact(weight: .light), trigger: taps)
             .sensoryFeedback(.success, trigger: moved)
             .sensoryFeedback(.error, trigger: failed)
-            .task { await load() }
+            .task { if model.tools.autopilot == nil { await load() } }
         }
     }
 

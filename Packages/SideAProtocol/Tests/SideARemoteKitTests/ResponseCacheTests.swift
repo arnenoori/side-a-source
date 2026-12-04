@@ -50,7 +50,7 @@ private func taggingMac(_ body: @escaping @Sendable (URLRequest) -> Data) -> Fak
     _ = try await client.history(archived: true)
     #expect(cache.count == 2)
     #expect(mac.calls.allSatisfy { $0.value(forHTTPHeaderField: "If-None-Match") == nil })
-    _ = try await client.get("/v1/autopilot", as: AnyDecodable.self)
+    _ = try await client.get("/v1/uncached", as: AnyDecodable.self)
     #expect(cache.count == 2)
 }
 
@@ -120,3 +120,24 @@ private final class Counter: @unchecked Sendable {
 }
 
 private struct AnyDecodable: Decodable { init(from decoder: any Decoder) throws {} }
+
+@Test func expandedCachePathsReuseTagsAndSeparateQueries() async throws {
+    let cache = ResponseCache()
+    let mac = taggingMac { _ in Data("{}".utf8) }
+    let client = RemoteClient(endpoint: endpoint, credentials: Keys(token: "sa1_token"), transport: mac, cache: cache)
+    let paths = ["/v1/models", "/v1/autopilot", "/v1/usage/outlook", "/v1/call/settings", "/v1/computers",
+                 "/v1/moves", "/v1/standby", "/v1/search", "/v1/cleanup", "/v1/setup"]
+    for path in paths {
+        _ = try await client.get(path, as: AnyDecodable.self)
+        _ = try await client.get(path, as: AnyDecodable.self)
+        #expect(mac.calls.last?.value(forHTTPHeaderField: "If-None-Match") != nil)
+    }
+    #expect(cache.count == paths.count)
+    var request = URLRequest(url: try #require(URL(string: "https://mac.local/v1/models?session=a")))
+    request.httpMethod = "GET"
+    let first = ResponseCache.key(macID: "mac1", request)
+    request.url = try #require(URL(string: "https://mac.local/v1/models?session=b"))
+    #expect(first != ResponseCache.key(macID: "mac1", request))
+    request.httpMethod = "POST"
+    #expect(ResponseCache.key(macID: "mac1", request) == nil)
+}

@@ -49,13 +49,14 @@ enum AppIconOption: String, CaseIterable, Identifiable {
 struct AppIconStrip: View {
     private let choice = AppIconChoice.shared
     @State private var failed = 0
+    @State private var switching = false
     private static let side: CGFloat = 56
 
     private var current: AppIconOption { choice.option }
 
     var body: some View {
         ScrollView(.horizontal) {
-            HStack(alignment: .top, spacing: Space.s) {
+            LazyHStack(alignment: .top, spacing: Space.s) {
                 ForEach(AppIconOption.allCases) { option in
                     Button { choose(option) } label: { cell(option) }
                         .buttonStyle(.plain)
@@ -95,7 +96,11 @@ struct AppIconStrip: View {
     }
 
     private func choose(_ option: AppIconOption) {
-        guard option != current else { return }
-        Task { if await choice.switchTo(option) == false { failed += 1 } }
+        guard !switching, option != current else { return }
+        switching = true
+        Task {
+            defer { switching = false }
+            if await choice.switchTo(option) == false { failed += 1 }
+        }
     }
 }

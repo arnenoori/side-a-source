@@ -317,3 +317,144 @@ private func live(_ sync: SyncEngine, _ socket: FakeSocket) async throws {
     mac.respond { _ in .init(status: 503, body: Data(#"{"error":{"code":"relay_unavailable","message":"No relay.","retryable":true}}"#.utf8)) }
     await #expect(throws: RemoteFailure.self) { _ = try await client.testPush() }
 }
+
+/// When the network comes back, the attempt it starts reads Connecting at once rather than No Network until it ends.
+@Test func theNetworkComingBackReadsConnectingWhileTheFirstAttemptRuns() async throws {
+    let mac = FakeMac()
+    mac.helloFails(URLError(.notConnectedToInternet))
+    let sync = try engine(mac)
+    await sync.setNetwork(false)
+    await sync.start()
+    try await until("no network") { await sync.state.connection.cause == .noNetwork }
+
+    let hello = mac.hold("/v1/hello")
+    mac.helloFails(nil)
+    await sync.setNetwork(true)
+    try await until("the hello is asked") { hello.arrived > 0 }
+    #expect(await sync.state.connection == .connecting, "not No Network while the Mac is being reached")
+    hello.open()
+    await sync.stop()
+}
+
+/// Calls turned on from the phone change what the Mac offers, and nothing on the events socket says so.
+@Test func aHelloReadAgainBringsWhatTheMacNowOffers() async throws {
+    let mac = FakeMac()
+    let sync = try engine(mac)
+    await sync.start()
+    try await until("the first hello") { await sync.state.hello != nil }
+    #expect(await sync.state.hello?.capabilities.contains(.call) == false)
+
+    var offers = try #require(try JSONSerialization.jsonObject(with: Fixtures.data("Hello.paired")) as? [String: Any])
+    offers["capabilities"] = ((offers["capabilities"] as? [String]) ?? []) + ["call", "call.setup"]
+    mac.hello(.init(body: try JSONSerialization.data(withJSONObject: offers)))
+    let read = try await sync.refreshHello()
+    #expect(read.capabilities.isSuperset(of: [.call, .callSetup]), "the caller has it at once")
+    try await until("published") { await sync.state.hello?.capabilities.contains(.call) == true }
+
+    // A Mac that no longer knows this phone says so, and that is not taken as what it offers.
+    offers["paired"] = false
+    offers["capabilities"] = ["events"]
+    mac.hello(.init(body: try JSONSerialization.data(withJSONObject: offers)))
+    let refused = try await sync.refreshHello()
+    #expect(refused.paired == false)
+    #expect(await sync.state.hello?.capabilities.contains(.call) == true)
+    await sync.stop()
+}
+
+/// An event that doesn't decode is repaired by reading the state afresh. When that read fails too, the event must not
+/// count as had: the next hello asks for it again.
+@Test func aFailedRepairAsksForTheEventAgain() async throws {
+    let mac = FakeMac()
+    mac.respond { _ in .init(status: 503) }
+    let sync = try engine(mac)
+    await sync.start()
+    let first = try await mac.socket(0)
+    try first.push(fixture: "ServerEvent.welcome")
+    try first.push(fixture: "ServerEvent.snapshot")
+    try await until("snapshot") { await sync.state.seq == 41 }
+
+    first.push(raw: #"{"seq":42,"at":1,"type":"request.add","data":{"unreadable":true}}"#)
+    let second = try await mac.socket(1)
+    guard case .hello(_, let lastSeq, _)? = second.sent.first else {
+        Issue.record("no hello on the new socket")
+        return await sync.stop()
+    }
+    #expect(lastSeq == 41)
+    #expect(await sync.state.seq == 41)
+    await sync.stop()
+}
+
+/// URLSession can call a ping's handler a second time when the socket closes under it (the Mac's call socket trapped on
+/// it, #345). The first answer is the ping's; a second, at once or later from another thread, changes nothing.
+@Test func aPingWhoseHandlerIsCalledTwiceAnswersOnce() async throws {
+    try await URLSessionSocket.answered { handler in
+        handler(nil)
+        handler(URLError(.networkConnectionLost))
+    }
+    await #expect(throws: URLError.self) {
+        try await URLSessionSocket.answered { handler in
+            handler(URLError(.networkConnectionLost))
+            handler(nil)
+        }
+    }
+    try await URLSessionSocket.answered { handler in
+        handler(nil)
+        DispatchQueue.global().async { handler(URLError(.networkConnectionLost)) }
+    }
+}
+
+/// The app coming forward, or the network coming back, while an attempt is already on its way: when that attempt
+/// fails, the next one goes at once instead of after the backoff.
+@Test func aReconnectAskedForWhileAnAttemptRunsIsntLost() async throws {
+    var timing = fastTiming
+    timing.backoffBase = 30
+    timing.backoffCap = 30
+    let mac = FakeMac()
+    mac.hello(.init(status: 0))
+    let gate = mac.hold("/v1/hello")
+    let sync = try engine(mac, timing: timing)
+    await sync.start()
+    try await until("the first hello") { gate.arrived == 1 }
+    await sync.reconnectNow()
+    gate.open()
+    // One round is a hello to each of the two addresses; a lost ask would wait out the 30 s backoff before the third.
+    try await until("the next round") { mac.requests.count >= 3 }
+    await sync.stop()
+}
+
+/// A request the Mac took and never answered (Side A open, its main thread stuck) is told from a Mac that isn't there,
+/// until a hello is answered or fails another way.
+@Test func aMacThatTakesTheConnectionButNeverAnswersIsNotResponding() async throws {
+    let mac = FakeMac()
+    mac.helloFails(URLError.unanswered([NSLocalizedDescriptionKey: "Side A on MacBook Pro isn't responding. Quit it and open it again."]))
+    let sync = try engine(mac)
+    await sync.start()
+    try await until("not responding") { await sync.state.connection.cause == .notResponding }
+    guard case .offline(_, let reason, _) = await sync.state.connection else { Issue.record("not offline"); return }
+    #expect(reason == "Side A on MacBook Pro isn't responding. Quit it and open it again.")
+
+    mac.helloFails(URLError(.cannotConnectToHost))
+    try await until("a plain miss") {
+        let connection = await sync.state.connection
+        return !connection.isLive && connection.cause == .unknown
+    }
+
+    mac.helloFails(URLError.unanswered())
+    try await until("not responding again") { await sync.state.connection.cause == .notResponding }
+    mac.helloFails(nil)
+    let socket = try await mac.socket(0)
+    socket.push(nil, welcome("e", seq: 0, replay: false))
+    try await until("live") { await sync.state.connection.isLive }
+    #expect(await sync.state.connection.cause == .unknown)
+    await sync.stop()
+}
+
+@Test func onlyARequestOnAFreshConnectionCountsAsUnanswered() throws {
+    #expect(URLError.unanswered().isUnanswered && URLError.unanswered().code == .timedOut)
+    #expect(!URLError(.timedOut).isUnanswered)
+    // Side A not answering on the relay says nothing against the relay.
+    #expect(!Paths.relayRests(after: URLError.unanswered(), settling: false))
+    #expect(Paths.relayRests(after: URLError(.timedOut), settling: false))
+    let lan = Paths.Path.direct(try #require(URL(string: "https://192.168.1.20:47800")))
+    #expect(Paths.explain([lan: URLError.unanswered()], relay: nil, relayResting: false) == "Local network: Side A took the connection and didn't answer.")
+}

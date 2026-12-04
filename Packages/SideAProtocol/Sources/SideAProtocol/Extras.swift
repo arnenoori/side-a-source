@@ -76,7 +76,6 @@ public enum FileRefusal: String, Codable, Hashable, Sendable, Error {
 
 /// `GET /v1/approvals?cursor=`: the Remote approvals log.
 public struct ApprovalsPage: Codable, Hashable, Sendable {
-    /// One answered request: how it was answered, and what was asked.
     public struct Approval: Codable, Hashable, Sendable {
         public let resolution: RequestResolution
         public let request: RequestSummary
@@ -87,11 +86,8 @@ public struct ApprovalsPage: Codable, Hashable, Sendable {
     public init(approvals: [Approval], next: Cursor? = nil) { self.approvals = approvals; self.next = next }
 }
 
-/// What a request asked, kept after it resolved so the history row can say it.
 public struct RequestSummary: Codable, Hashable, Sendable {
-    /// "Bash", "Edit", "AskUserQuestion", or an MCP tool's name.
     public let tool: String
-    /// `RemoteRequest.headline` as it was: "Run a command", "Edit Island.swift".
     public let headline: String
     public let sessionTitle: String?
     public let agent: AgentProvider
@@ -139,19 +135,15 @@ public enum InterruptTiming {
     public static let carried: Double = 30
 }
 
-/// What Restart Fresh hands the new session, drafted by the Mac and edited on the phone.
 public struct Handoff: Codable, Hashable, Sendable {
     public var goal: String
     public var branch: String?
-    /// What was tried and failed.
     public var failed: String
     public var next: String
-    /// The last few turns, as markdown.
     public var lastMessages: String
     /// Read-only on the phone: the new session starts in the same folder.
     public let cwd: String
     public let project: String
-    /// The defaults the sheet starts on: the session's account or Autopilot's pick, and its model.
     public var accountID: String?
     public var model: String?
     // From a Mac with `restart.agent`; read-only on the phone.
@@ -198,18 +190,14 @@ public struct QuitIdleRequest: Codable, Hashable, Sendable {
 }
 
 public struct QuitIdleResult: Codable, Hashable, Sendable {
-    /// The sessions quit.
     public let quit: [SessionKey]
     public init(quit: [SessionKey]) { self.quit = quit }
 }
 
-/// A port a session's process tree listens on.
 public struct ListeningPort: Codable, Hashable, Sendable, Identifiable {
     public var id: Int { port }
     public let port: Int
-    /// "node", "vite".
     public let process: String
-    /// Set while a preview of it is up.
     public let previewURL: String?
     public init(port: Int, process: String, previewURL: String? = nil) { self.port = port; self.process = process; self.previewURL = previewURL }
 }
@@ -249,7 +237,6 @@ public struct MacState: Codable, Hashable, Sendable {
     public let memoryUsed: Int
     public let memoryTotal: Int
     public let memoryPressure: Pressure
-    /// What sessions hold together, for "sessions hold 9.2 GB".
     public let sessionMemory: Int
     public let keepAwake: Bool
     /// What the Mac's usage would have cost at API prices, across every account: the usage report has no per-account split.
@@ -275,7 +262,6 @@ public struct CleanupReport: Codable, Hashable, Sendable {
         public let bytes: Int
         public init(olderThanDays: Int, count: Int, bytes: Int) { self.olderThanDays = olderThanDays; self.count = count; self.bytes = bytes }
     }
-    /// What conversations take on disk.
     public let conversationBytes: Int
     public let conversations: Int
     /// For 30, 60 and 90 days.
@@ -304,7 +290,6 @@ public extension CleanupReport {
         public let branch: String?
         public let bytes: Int?
         public let keep: Keep?
-        /// The Mac's words for `keep`, e.g. "Holds .env".
         public let keepReason: String?
         public init(id: String, path: String, branch: String? = nil, bytes: Int? = nil, keep: Keep? = nil, keepReason: String? = nil) {
             self.id = id; self.path = path; self.branch = branch; self.bytes = bytes; self.keep = keep; self.keepReason = keepReason
@@ -339,19 +324,14 @@ public struct AutopilotDecision: Codable, Hashable, Sendable, Identifiable {
         public static let primed = Self(rawValue: "primed")
         /// A question or plan the Mac answered by itself after a minute; `title` names the session, `reason` the answer.
         public static let answered = Self(rawValue: "answered")
-        /// An account at its limit with no free account to move to.
         public static let stuck = Self(rawValue: "stuck")
-        /// A move only for priority, held back because the login moved recently.
         public static let priorityWait = Self(rawValue: "priorityWait")
-        /// A session a limit or a cut-off response stopped, sent "Please continue" by the Mac; `title` names it.
         public static let continued = Self(rawValue: "continued")
     }
     public let id: String
     public let at: Timestamp
     public let kind: Kind
-    /// "Moved 2 sessions Work → Personal", from the Mac.
     public let title: String
-    /// "Work reached 95% of its 5-hour limit".
     public let reason: String
     public let from: String?
     public let to: String?
@@ -368,7 +348,6 @@ public struct AutopilotDecision: Codable, Hashable, Sendable, Identifiable {
 /// `GET /v1/autopilot`, and what `POST /v1/autopilot/move` returns.
 public struct AutopilotState: Codable, Hashable, Sendable {
     public let enabled: Bool
-    /// A move Autopilot is holding, e.g. waiting for a pause; Move Now runs it.
     public let pending: AutopilotDecision?
     /// Newest first.
     public let decisions: [AutopilotDecision]
@@ -377,14 +356,10 @@ public struct AutopilotState: Codable, Hashable, Sendable {
     public let answersRecommended: Bool?
     /// Every move held, oldest first; `pending` is the first, which Move Now runs. Nil from a Mac without `rotation`, as are the fields below.
     public let held: [AutopilotDecision]?
-    /// Per login in use, where its sessions go next.
     public let next: [NextMove]?
-    /// When sessions stopped on a limit can go on.
     public let waiting: WaitingSummary?
-    /// The percentage at which Autopilot moves off an account.
     public let swapAt: Int?
     public let followFable: Bool?
-    /// Claude Code is running Fable and Autopilot is following it, so Fable's room is what counts.
     public let fableMode: Bool?
     /// Whether the Mac sends "Please continue" to a session a limit or a cut-off response stopped, once it can go on.
     /// Nil from a Mac without `autopilot.continues`.
@@ -397,7 +372,6 @@ public struct AutopilotState: Codable, Hashable, Sendable {
         self.held = held; self.next = next; self.waiting = waiting; self.swapAt = swapAt; self.followFable = followFable; self.fableMode = fableMode
     }
 
-    /// The same state with `continuesStopped` set.
     public func continuing(_ continues: Bool) -> AutopilotState {
         var copy = self
         copy.continuesStopped = continues
@@ -412,7 +386,6 @@ public struct AutopilotChange: Codable, Hashable, Sendable {
     public init(enabled: Bool) { self.enabled = enabled }
 }
 
-/// What an account's usage would have cost at API prices.
 public struct Worth: Codable, Hashable, Sendable {
     public let days7: Double
     public let days30: Double
@@ -420,7 +393,6 @@ public struct Worth: Codable, Hashable, Sendable {
     public init(days7: Double, days30: Double, currency: String = "USD") { self.days7 = days7; self.days30 = days30; self.currency = currency }
 }
 
-/// An incident on Anthropic's or OpenAI's status page.
 public struct Incident: Codable, Hashable, Sendable, Identifiable {
     public struct Status: OpenEnum {
         public let rawValue: String

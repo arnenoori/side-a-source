@@ -8,6 +8,8 @@ struct QueueSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var failure: String?
     @State private var removed = 0
+    @State private var sending: Set<String> = []
+    @State private var promoted: [String: String] = [:]
 
     private var queued: [QueuedReply] { model.sessions.session(sessionID)?.queued ?? [] }
     private var sooner: [Delivery] { model.deliveries(sessionID).filter { $0 != .afterTurn } }
@@ -17,6 +19,7 @@ struct QueueSheet: View {
             List {
                 ForEach(queued) { reply in
                     row(reply)
+                        .disabled(sending.contains(reply.id))
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                             Button("Remove", systemImage: "trash", role: .destructive) { remove(reply) }
                         }
@@ -42,6 +45,12 @@ struct QueueSheet: View {
         .presentationDetents([.medium, .large])
         .sensoryFeedback(.impact(weight: .light), trigger: removed)
         .onChange(of: queued.isEmpty) { _, empty in if empty { dismiss() } }
+        .onChange(of: model.transcripts.outgoing[sessionID]) { _, outgoing in
+            for (reply, turn) in promoted where outgoing?.contains(where: { $0.id == turn }) != true {
+                sending.remove(reply)
+                promoted[reply] = nil
+            }
+        }
     }
 
     private func row(_ reply: QueuedReply) -> some View {
@@ -55,7 +64,7 @@ struct QueueSheet: View {
             .buttonStyle(.plain)
             .accessibilityHint("Edits this message in the composer")
             if let first = sooner.first {
-                Button("Send Now") { send(reply, as: first) }
+                Button(sending.contains(reply.id) ? "Sending…" : "Send Now") { send(reply, as: first) }
                     .font(.subheadline.weight(.semibold))
                     .buttonStyle(.bordered)
                     .buttonBorderShape(.capsule)
@@ -85,9 +94,14 @@ struct QueueSheet: View {
     /// arrive twice; one already gone or changed there isn't sent at all. A reply that then fails is back in the field
     /// with Retry, as any is.
     private func send(_ reply: QueuedReply, as delivery: Delivery) {
+        guard sending.insert(reply.id).inserted else { return }
         removed += 1
-        if model.sendNow(reply, in: sessionID, as: delivery) { return }
+        if model.sendNow(reply, in: sessionID, as: delivery) {
+            promoted[reply.id] = model.transcripts.outgoing[sessionID]?.last?.id
+            return
+        }
         Task {
+            defer { sending.remove(reply.id) }
             do {
                 guard try await model.removeQueued(reply, in: sessionID, optimistic: false) else {
                     tell("It had already gone or changed on \(model.mac.kind.the(model.mac.name)), so nothing was sent. The queue shows what's there now.")

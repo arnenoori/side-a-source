@@ -11,6 +11,7 @@ struct MacDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @State private var notificationsDirty = false
     @State private var confirmsUnpair = false
     @State private var pairingAgain = false
 
@@ -27,8 +28,8 @@ struct MacDetailView: View {
             Section {
                 NavigationLink(value: SettingsPage.name(model.macID)) { LabeledContent("Name", value: model.mac.name) }
                 if let link {
-                    LabeledContent("Address", value: (link.state.address ?? link.mac.endpoint.baseURL).host() ?? "")
-                    if let hello = link.state.hello {
+                    LabeledContent("Address", value: (link.address ?? link.mac.endpoint.baseURL).host() ?? "")
+                    if let hello = link.hello {
                         LabeledContent("Side A", value: hello.versionLine)
                     }
                     LabeledContent("This \(ThisDevice.kind)", value: link.mac.deviceName)
@@ -41,7 +42,7 @@ struct MacDetailView: View {
                     Button("Pair Again", systemImage: "qrcode.viewfinder") { pairingAgain = true }
                 }
             }
-            MacNotificationSections(macID: model.macID, host: model.mac.kind)
+            MacNotificationSections(macID: model.macID, host: model.mac.kind) { notificationsDirty = true }
             if model.tools.setsUpCalls { CallsSettingsSection(model: model) }
             if link != nil || (model.isDemo && !root.reviewing) {
                 Section {
@@ -54,20 +55,23 @@ struct MacDetailView: View {
         .navigationTitle(model.mac.name)
         .navigationBarTitleDisplayMode(.inline)
         .pairAgain($pairingAgain, mac: model.mac.name)
-        .onDisappear { link?.reportPush() }
-        .onChange(of: scenePhase) { if $1 != .active { link?.reportPush() } }
+        .onDisappear { reportNotifications() }
+        .onChange(of: scenePhase) { if $1 != .active { reportNotifications() } }
         .confirmationDialog("Unpair \(model.mac.name)?", isPresented: $confirmsUnpair, titleVisibility: .visible) {
             Button("Unpair", role: .destructive) {
                 let macID = model.macID, animation = Motion.smooth(reduceMotion)
                 dismiss()
-                Task { [root] in
-                    try? await Task.sleep(for: .milliseconds(400))
-                    withAnimation(animation) { root.forget(macID) }
-                }
+                withAnimation(animation) { root.forget(macID) }
             }
         } message: {
             Text("You'll need to pair again to use it.")
         }
+    }
+
+    private func reportNotifications() {
+        guard notificationsDirty else { return }
+        notificationsDirty = false
+        link?.reportPush()
     }
 
     /// Pair Again beside the card's own fix, where the capsule offers it too: an address that changed looks like a

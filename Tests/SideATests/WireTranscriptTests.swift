@@ -8,15 +8,16 @@ private func message(_ seq: Int, _ role: TranscriptRole, _ text: String? = nil, 
     TranscriptMessage(seq: seq, uuid: "u\(seq)", role: role, at: Double(seq), inherited: inherited, text: text, tools: tools)
 }
 
-private func page(_ messages: [TranscriptMessage], generation: String = "g1", before: String? = nil) -> TranscriptPage {
+private func page(_ messages: [TranscriptMessage], generation: String = "g1", before: String? = nil, replaced: [TranscriptMessage] = [], after: String = "a") -> TranscriptPage {
     let object: [String: Any?] = [
-        "sessionID": "claude-s1", "generation": generation, "messages": [], "replaced": [], "before": before, "after": "a", "hasMoreAfter": false,
+        "sessionID": "claude-s1", "generation": generation, "messages": [], "replaced": [], "before": before, "after": after, "hasMoreAfter": false,
         "count": messages.count, "inheritedBefore": 0, "reset": false,
     ]
     // Built through its decoder, as the bridge's reply is, then given the messages.
     let data = try! JSONSerialization.data(withJSONObject: object.compactMapValues { $0 }) // swiftlint:disable:this force_try
     var json = try! JSONSerialization.jsonObject(with: data) as! [String: Any] // swiftlint:disable:this force_try force_cast
     json["messages"] = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(messages)) // swiftlint:disable:this force_try
+    json["replaced"] = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(replaced)) // swiftlint:disable:this force_try
     return try! JSONDecoder().decode(TranscriptPage.self, from: JSONSerialization.data(withJSONObject: json)) // swiftlint:disable:this force_try
 }
 
@@ -59,4 +60,51 @@ private func page(_ messages: [TranscriptMessage], generation: String = "g1", be
     desk.wire["new"] = WireWindow(page([message(1, .user, "hi")]))
     desk.keepWire("new")
     #expect(desk.wire.count == SessionDesk.wireKept && desk.wire["c0"] == nil && desk.wire["c3"] != nil && desk.wire["c4"] == nil && desk.wire["new"] != nil)
+}
+
+@Test func wireDeltasReplaceRowsAndPreserveEarlierPagesAndPreparedWords() {
+    var window = WireWindow(page([message(3, .user, "question"), message(4, .assistant, "partial")], before: "g1.3.0", after: "g1.4.0"))
+    window.prepend(page([message(1, .user, "first"), message(2, .assistant, "unchanged")]))
+    let original = window.prepared[2]?.segments.map { String($0.text.characters) }
+    let revision = window.revision
+    let merged = window.append(page([message(5, .assistant, "another")], replaced: [message(4, .assistant, "complete")], after: "g1.5.1"))
+    #expect(merged)
+    #expect(window.messages.map(\.seq) == [1, 2, 3, 4, 5])
+    #expect(window.prepared[4]?.text == "complete")
+    #expect(window.prepared[2]?.segments.map { String($0.text.characters) } == original)
+    #expect(window.starts == [2, 4])
+    #expect(window.after.raw == "g1.5.1" && window.before == nil && window.revision > revision)
+    let rebuilt = window.append(page([message(6, .user, "rebuilt")], generation: "g2"))
+    #expect(!rebuilt)
+    #expect(window.messages.map(\.seq) == [1, 2, 3, 4, 5])
+}
+
+@Test func classicTurnAndDayMarkersAreBuiltInOnePass() {
+    let messages = [SessionMessage(role: "compact", text: "summary", tools: [], uuid: "1", ts: 1, inherited: false, model: nil),
+                    SessionMessage(role: "assistant", text: "reply", tools: [], uuid: "2", ts: nil, inherited: false, model: nil),
+                    SessionMessage(role: "tool", text: "step", tools: [], uuid: "3", ts: 2, inherited: false, model: nil),
+                    SessionMessage(role: "user", text: "next", tools: [], uuid: "4", ts: 4000, inherited: false, model: nil),
+                    SessionMessage(role: "error", text: "failed", tools: [], uuid: "5", ts: 4001, inherited: false, model: nil)]
+    let markers = ClassicMarkers(messages)
+    #expect(markers.starts == [1, 4])
+    #expect(Set(markers.days.keys) == [0, 3])
+}
+
+@MainActor @Test func changedHiddenWindowsAreInvalidatedWhileTheOpenWireWindowKeepsItsCursor() {
+    let store = AccountStore.forTest(), defaults = temporaryDefaults()
+    let model = SessionStore(store: store, prefs: SessionPrefs(defaults: defaults))
+    // A harness source enables the wire path in a demo, without starting an interpreter in this test.
+    model.transcriptSource = (home: store.root, bridge: store.root.appendingPathComponent("fixture.py"), python: "/usr/bin/python3", root: store.root)
+    model.selectedID = "s1"
+    model.desk.wire["s1"] = WireWindow(page([message(1, .user, "question")], after: "g1.1.0"))
+    model.invalidate("s1")
+    #expect(model.desk.wire["s1"]?.after.raw == "g1.1.0")
+    model.selectedID = "s2"
+    model.invalidate("s1")
+    #expect(model.desk.wire["s1"] == nil)
+    model.selectedID = "s1"
+    model.desk.wire["s1"] = WireWindow(page([message(1, .user, "question")]))
+    defaults.set(true, forKey: SessionPrefs.classicKey)
+    model.invalidate("s1")
+    #expect(model.desk.wire["s1"] == nil)
 }

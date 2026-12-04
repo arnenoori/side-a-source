@@ -174,8 +174,7 @@ public enum ConfirmMessage {
     private static func digest(_ data: Data) -> String { Data(SHA256.hash(data: data)).base64URL }
 
     private static let canonicalJSON: JSONEncoder = {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let encoder = JSONEncoder.sideACanonical()
         return encoder
     }()
 }

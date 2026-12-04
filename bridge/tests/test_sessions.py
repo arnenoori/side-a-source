@@ -53,6 +53,131 @@ class SessionTests(unittest.TestCase):
             for entry in entries:
                 stream.write(json.dumps(entry) + '\n')
 
+    def test_search_highlights_clipped_text_and_intersects_words_across_messages(self):
+        self.write('both', [user('u1', 'x' * 400 + ' Needle here ' + 'y' * 400, '2026-10-01T10:00:00Z'),
+                            reply('a1', 'Separate haystack answer', '2026-10-01T10:01:00Z')])
+        self.write('one', [user('u2', 'Needle only', '2026-10-01T10:00:00Z')])
+        sessions.index(self.root)
+        with patch.object(sessions, 'PERSIST_DB', True):
+            self.addCleanup(sessions.close_databases)
+            with sessions.open_db(self.root) as db:
+                statements = []
+                db.set_trace_callback(statements.append)
+            result = sessions.search(self.root, 'needle haystack')['sessions']
+            self.assertEqual([row['id'] for row in result], ['both'])
+            self.assertEqual(result[0]['hits'], 2)
+            snippets = result[0]['snippets']
+            self.assertLessEqual(len(snippets), 3)
+            needle = next(row for row in snippets if row['uuid'] == 'u1')['text']
+            self.assertIn('\x02Needle\x03', needle)
+            self.assertTrue(needle.startswith('…') and needle.endswith('…'))
+            self.assertLessEqual(len(needle), 240)
+            self.assertTrue(any('WHERE rowid IN' in sql for sql in statements))
+            self.assertFalse(any('MATCH' in sql and 'rowid IN' in sql for sql in statements))
+            self.assertEqual(sessions.search(self.root, 'zz needle')['sessions'], [])
+            self.assertEqual([row['id'] for row in sessions.search(self.root, 'here needle')['sessions']], ['both'])
+
+    def test_short_search_prefers_metadata_and_bounds_message_reads(self):
+        self.write('short', [user('u1', 'UI fix', '2026-10-01T10:00:00Z')])
+        self.write('other', [user('u2', 'Different topic', '2026-10-01T10:00:00Z')])
+        sessions.index(self.root)
+        found = sessions.search(self.root, 'ui')['sessions']
+        self.assertEqual([row['id'] for row in found], ['short'])
+        self.assertIn('\x02UI\x03', found[0]['snippets'][0]['text'])
+        self.assertEqual(sessions.search(self.root, 'zz')['sessions'], [])
+        self.assertEqual({row['id'] for row in sessions.search(self.root, '')['sessions']}, {'short', 'other'})
+
+    def test_candidate_retention_is_bounded_per_session(self):
+        self.write('many', [user(f'u{i}', f'Needle message {i}', '2026-10-01T10:00:00Z') for i in range(30)])
+        sessions.index(self.root)
+        result = sessions.search(self.root, 'needle')['sessions'][0]
+        self.assertEqual(result['hits'], 6)
+        self.assertEqual(len(result['snippets']), 3)
+
+    def test_search_retains_role_weights_recency_and_project_filters(self):
+        now = time.time()
+        with sessions.open_db(self.root) as db:
+            for i, role in enumerate(('title', 'user', 'assistant', 'subagent', 'tool')):
+                sid = 'role-' + role
+                db.execute('INSERT INTO sessions(id, agent, cwd, last_ts, prompts) VALUES(?,?,?,?,?)', (sid, 'claude', '/code/app', now, 1))
+                sessions.add_rows(db, [('matching needle', sid, f'u{i}', role, now)])
+            db.execute('INSERT INTO sessions(id, agent, cwd, last_ts, prompts) VALUES(?,?,?,?,?)', ('older', 'claude', '/code/other', now - 90 * 86400, 1))
+            sessions.add_rows(db, [('matching needle', 'older', 'old', 'user', now)])
+        found = sessions.search(self.root, 'needle')['sessions']
+        self.assertEqual([row['id'] for row in found], ['role-title', 'role-user', 'role-assistant', 'role-subagent', 'role-tool', 'older'])
+        self.assertEqual([row['id'] for row in sessions.search(self.root, 'needle', project='/code/other')['sessions']], ['older'])
+        self.assertNotIn('older', [row['id'] for row in sessions.search(self.root, 'needle', days=30)['sessions']])
+
+    def test_warm_connections_have_indexes_pragmas_and_no_ddl_under_a_writer(self):
+        db = sessions.connect(self.root)
+        indexes = {row[1] for row in db.execute('PRAGMA index_list(sessions)')}
+        self.assertTrue({'sessions_last_ts', 'sessions_forked_from', 'sessions_cwd_last'} <= indexes)
+        db.execute('BEGIN IMMEDIATE')
+        try:
+            # A second connection must read while the indexer holds the writer lock.
+            with sessions.open_db(self.root, readonly=True) as reader:
+                self.assertEqual(reader.execute('PRAGMA cache_size').fetchone()[0], -32000)
+                self.assertEqual(reader.execute('PRAGMA mmap_size').fetchone()[0], 268435456)
+                self.assertEqual(reader.execute('PRAGMA temp_store').fetchone()[0], 2)
+                self.assertEqual(reader.execute('PRAGMA synchronous').fetchone()[0], 1)
+        finally:
+            db.rollback(); db.close()
+        with patch.object(sessions, 'PERSIST_DB', True):
+            try:
+                with sessions.open_db(self.root) as pooled:
+                    statements = []
+                    pooled.set_trace_callback(statements.append)
+                sessions.recent(self.root, only=[])
+                with sessions.open_db(self.root) as again:
+                    self.assertIs(pooled, again)
+                self.assertFalse(any('CREATE ' in sql or 'journal_mode' in sql or 'GROUP BY cwd' in sql for sql in statements))
+                with self.assertRaisesRegex(ValueError, 'abort'), sessions.open_db(self.root) as writer:
+                    writer.execute("INSERT INTO handoffs(id, from_conversation, to_conversation) VALUES('x','a','b')")
+                    raise ValueError('abort')
+                self.assertFalse(pooled.in_transaction)
+                self.assertEqual(sessions.handoffs(self.root), {'handoffs': []})
+            finally:
+                sessions.close_databases()
+
+    def test_pooled_connection_is_replaced_after_database_replacement_or_removal(self):
+        with patch.object(sessions, 'PERSIST_DB', True):
+            try:
+                with sessions.open_db(self.root) as first:
+                    pass
+                path = self.root / 'runtime/sessions.db'
+                replacement = self.root / 'replacement.db'
+                new = sqlite3.connect(replacement)
+                new.execute('CREATE TABLE marker(value)'); new.commit(); new.close()
+                replacement.replace(path)
+                with sessions.open_db(self.root) as second:
+                    self.assertIsNot(first, second)
+                    self.assertEqual(second.execute('PRAGMA user_version').fetchone()[0], sessions.VERSION)
+                path.unlink()
+                with sessions.open_db(self.root) as third:
+                    self.assertIsNot(second, third)
+                    self.assertEqual(len(sessions._DB_POOL), 1)
+            finally:
+                sessions.close_databases()
+
+    def test_view_commands_borrow_one_connection_and_skip_absent_subagents(self):
+        self.write('one', [user('u1', 'A conversation', '2026-10-01T10:00:00Z')])
+        sessions.index(self.root)
+        for run in (lambda: sessions.show(self.root, 'one'), lambda: sessions.page(self.root, 'one'),
+                    lambda: sessions.handoff_turns(self.root, 'one', 5), lambda: sessions.turn_diff(self.root, 'one')):
+            with patch.object(sessions, 'connect', wraps=sessions.connect) as connect:
+                run()
+                connect.assert_called_once_with(self.root)
+        generation = sessions.page(self.root, 'one')['generation']
+        with patch.object(sessions, 'connect', wraps=sessions.connect) as connect:
+            sessions.message(self.root, 'one', 0, generation)
+            connect.assert_called_once_with(self.root)
+        self.assertEqual(sessions.recent(self.root, only=['one'])['projects'], [])
+        with sessions.open_db(self.root) as db:
+            statements = []
+            db.set_trace_callback(statements.append)
+            sessions.name_subagents(db, 'one', self.project / 'one.jsonl', 'claude', 'one', False)
+            self.assertEqual(statements, [])
+
     def test_a_handoff_link_survives_and_nests_the_conversation_it_started(self):
         self.write('claude-one', [user('u1', 'Fix the island height', '2026-10-01T10:00:00Z'), reply('a1', 'Looking.', '2026-10-01T10:01:00Z')])
         self.write('codex-two', [user('u2', 'This continues work Claude started', '2026-10-01T11:00:00Z'), reply('a2', 'On it.', '2026-10-01T11:01:00Z')])

@@ -54,10 +54,15 @@ final class ConnectionTest {
         let paths = Paths.shared(for: mac.endpoint, credentials: KeychainCredentials())
         async let relay = paths.checkRelay()
 
-        let path = await paths.retest()
         let client = RemoteClient(endpoint: mac.endpoint, credentials: KeychainCredentials())
         var hello: Result<Hello, Error>
-        do { hello = .success(try await client.hello()) } catch { hello = .failure(error) }
+        if let known = await engine?.state.hello {
+            _ = await paths.retest()
+            hello = .success(known)
+        } else {
+            do { hello = .success(try await client.hello()) } catch { hello = .failure(error) }
+        }
+        let path = await paths.current
 
         if let path {
             steps[Self.reaching].outcome = .passed(Self.reached(path, mac: name))
@@ -177,13 +182,24 @@ final class ConnectionTest {
     static func live(_ engine: SyncEngine?, within: Duration = .seconds(6)) async -> Bool {
         guard let engine else { return false }
         if await engine.state.connection.isLive { return true }
+        let updates = await engine.observe()
         await engine.reconnectNow()
-        let deadline = ContinuousClock.now + within
-        while ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(250))
-            if await engine.state.connection.isLive { return true }
+        return await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                for await state in updates {
+                    if Task.isCancelled { return false }
+                    if state.connection.isLive { return true }
+                }
+                return false
+            }
+            group.addTask {
+                do { try await Task.sleep(for: within) } catch { return false }
+                return false
+            }
+            let live = await group.next() ?? false
+            group.cancelAll()
+            return live
         }
-        return false
     }
 
     func sendTestNotification() async {

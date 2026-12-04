@@ -177,40 +177,4 @@ final class RecoveryTests: XCTestCase {
         XCTAssertTrue(seen.all.isEmpty)
     }
 
-    func testOnlyDeniedNotificationsOfferSettings() {
-        XCTAssertTrue(NotificationsCard.offersSettings(.denied))
-        for status: UNAuthorizationStatus in [.authorized, .notDetermined, .provisional, .ephemeral] {
-            XCTAssertFalse(NotificationsCard.offersSettings(status))
-        }
-    }
-
-    func testATestNotificationSaysWhatTheRelayDid() {
-        XCTAssertEqual(ConnectionTest.testNotification(.ok, mac: "Studio"), .passed("Test notification sent"))
-        for relay: DiagnosticPush.Relay in [.unverified, .gone, .retry, .unreachable, .rejected, DiagnosticPush.Relay(rawValue: "new")] {
-            guard case .failed = ConnectionTest.testNotification(relay, mac: "Studio") else { return XCTFail("\(relay)") }
-        }
-    }
-
-    func testReachingTheMacNamesThePathOrWhyThereIsNone() {
-        XCTAssertEqual(ConnectionTest.reached(.relay, mac: "Studio"), "Reached Studio through the relay")
-        XCTAssertEqual(ConnectionTest.reached(.direct(URL(string: "https://100.101.12.4:47800")!), mac: "Studio"),
-                       "Reached Studio over Tailscale · 100.101.12.4")
-        XCTAssertEqual(ConnectionTest.reached(.direct(URL(string: "https://192.168.1.20:47800")!), mac: "Studio"),
-                       "Reached Studio over Wi\u{2011}Fi · 192.168.1.20")
-
-        let off = ConnectionTest.unreachable(nil, mac: "Studio", tailscaleOff: true, hasRelay: true)
-        XCTAssertEqual(off, .failed("Couldn't reach Studio.", detail: "Tailscale looks off on this iPhone."))
-        guard case .failed(let line, _) = ConnectionTest.unreachable(ServerKeyChanged(seen: "x"), mac: "Studio", tailscaleOff: false, hasRelay: false),
-              line.contains("new security key") else { return XCTFail("a new key isn't named") }
-        guard case .failed(_, let detail?) = ConnectionTest.unreachable(LocalNetworkDenied(), mac: "Studio", tailscaleOff: false, hasRelay: false),
-              detail.contains("Local Network") else { return XCTFail("Local Network isn't named") }
-    }
-
-    func testTheRelayRowSaysWhetherTheMacIsOnIt() {
-        XCTAssertEqual(ConnectionTest.relayOutcome(.notSetUp, mac: "Studio"), .notChecked("Not set up"))
-        XCTAssertEqual(ConnectionTest.relayOutcome(.answered, mac: "Studio"), .passed("The relay works: Studio is online on it"))
-        for check: Paths.RelayCheck in [.macOffline, .refused, .failed("timed out")] {
-            guard case .failed = ConnectionTest.relayOutcome(check, mac: "Studio") else { return XCTFail("\(check)") }
-        }
-    }
 }

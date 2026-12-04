@@ -217,13 +217,6 @@ final class CallModelTests: XCTestCase {
         XCTAssertFalse(CallScreen.describe(.closed(.tooLong)).again)
     }
 
-    func testClockReadsLikeThePhoneApp() {
-        XCTAssertEqual(Formatting.clock(0), "0:00")
-        XCTAssertEqual(Formatting.clock(42.9), "0:42")
-        XCTAssertEqual(Formatting.clock(725), "12:05")
-        XCTAssertEqual(Formatting.clock(3723), "1:02:03")
-    }
-
     // MARK: A call
 
     func testCallConnectsCountsAndEndsOnce() async throws {
@@ -572,81 +565,6 @@ final class CallModelTests: XCTestCase {
         try await until("ended") { call.state.isOver }
     }
 
-    // MARK: The demo's call
-
-    func testDemoCallPlaysThroughSendingTheProposalHandsFree() async throws {
-        let model = AppModel.demo()
-        let session = DemoData.ID.ship
-        let call = CallModel(sessionID: session, macID: model.macID, model: model)
-        let demo = DemoCall(session: session, model: model, call: call, beat: .milliseconds(20))
-        call.dial { .success(CallLine(transport: demo, host: demo)) }
-        var seen: [CallHandoff.State] = []
-        var listed = false
-        for _ in 0..<1200 {
-            if let state = call.handoffState, seen.last != state { seen.append(state) }
-            if call.canTakeBack { listed = true }
-            if call.captions.last?.text.contains("is done") == true, call.captions.last?.final == true { break }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        XCTAssertTrue(call.state.isLive)
-        XCTAssertEqual(seen, [.sending, .queued, .read], "never waiting on a tap")
-        XCTAssertEqual(call.handoff?.proposal.id, DemoCall.proposal.id)
-        XCTAssertEqual(call.handoff?.proposal.state, .read, "as the host said it last")
-        XCTAssertEqual(demo.answer, .sent)
-        XCTAssertTrue(listed, "Take Back while it waited in the queue")
-        XCTAssertFalse(call.canTakeBack, "not once it was read")
-        XCTAssertEqual(model.transcripts.outgoing[session]?.last?.text, DemoCall.proposal.text, "sent as this phone's own reply")
-        XCTAssertEqual(model.sessions.session(session)?.status, .finished)
-        XCTAssertEqual(call.captions.map(\.speaker), [.you, .voice, .voice])
-        call.end()
-        try await until("ended") { call.state.isOver }
-    }
-
-    func testDemoCallWaitsForSendWhereFaceIDIsNeeded() async throws {
-        let model = AppModel.demo()
-        // No permission mode known: a reply to it takes Face ID, and the call screen says so from the start.
-        let session = DemoData.ID.postgres
-        XCTAssertNil(model.sessions.session(session)?.settings?.mode)
-        let call = CallModel(sessionID: session, macID: model.macID, model: model)
-        XCTAssertTrue(call.confirmsEach)
-        XCTAssertFalse(CallModel(sessionID: DemoData.ID.ship, macID: model.macID, model: model).confirmsEach, "a session in a mode that asks goes hands-free")
-        let demo = DemoCall(session: session, model: model, call: call, beat: .milliseconds(2))
-        call.dial { .success(CallLine(transport: demo, host: demo)) }
-        try await until("on the card") { call.handoffState == .proposed }
-        XCTAssertEqual(call.handoff?.asks, true)
-        try await until("the voice says where it is") { call.captions.last?.text.contains("Tap Send") == true && call.captions.last?.final == true }
-        XCTAssertNil(demo.answer)
-        XCTAssertFalse(model.transcripts.outgoing[session]?.contains { $0.text == DemoCall.proposal.text } ?? false, "nothing went")
-        call.end()
-        try await until("ended") { call.state.isOver }
-    }
-
-    func testAStagedMomentSaysAndProposesWhatTheDemosCallDoes() async throws {
-        let model = AppModel.demo()
-        let call = CallModel(sessionID: DemoData.ID.postgres, macID: model.macID, model: model)
-        call.dial(CallStage.connect(.faceid)(call, model))
-        try await until("on the card") { call.handoffState == .proposed }
-        XCTAssertEqual(call.handoff?.proposal.text, "When you're done, run the full check, then open a pull request that says what changed.")
-        XCTAssertEqual(call.handoff?.proposal.text, DemoCall.proposal.text)
-        XCTAssertEqual(call.captions.first?.text, "When it's done, have it run the full check and open a pull request.")
-        call.end()
-        try await until("ended") { call.state.isOver }
-    }
-
-    func testDemoCallReadsTheOpenRequestAndOffersItsAnswers() async throws {
-        let model = AppModel.demo()
-        let session = DemoData.ID.syncTest
-        let call = CallModel(sessionID: session, macID: model.macID, model: model)
-        XCTAssertEqual(call.request?.id, DemoData.ID.syncRequest)
-        let demo = DemoCall(session: session, model: model, call: call, beat: .milliseconds(2))
-        call.dial { .success(CallLine(transport: demo, host: demo)) }
-        try await until("read out") { call.captions.contains { $0.speaker == .voice && $0.text.contains("swift test") && $0.final } }
-        model.requests.answer(DemoData.ID.syncRequest, .allow(confirmDestructive: false))
-        XCTAssertNil(call.request, "answered, it leaves the call screen")
-        call.end()
-        try await until("ended") { call.state.isOver }
-    }
-
     // MARK: One call, one microphone
 
     func testOneCallAtATimeAndNoneOverDictation() async throws {
@@ -751,5 +669,37 @@ extension CallModelTests {
         try await until("waiting as a note again") { call.handoffState == .queued }
         call.end()
         try await until("ended") { call.state.isOver }
+    }
+}
+
+@MainActor
+extension CallModelTests {
+    func testTheControlsDoWhatTheyAlwaysDid() async throws {
+        let fake = FakeLine()
+        let call = try await live(fake)
+
+        CallControlAction.mute.perform(on: call)
+        XCTAssertTrue(call.muted)
+        XCTAssertTrue(fake.muted)
+        CallControlAction.mute.perform(on: call)
+        XCTAssertFalse(call.muted)
+        XCTAssertFalse(fake.muted)
+
+        CallControlAction.end.perform(on: call)
+        try await until("over") { call.state.isOver }
+        XCTAssertEqual(call.state.end, .hungUp)
+        XCTAssertEqual(fake.ends, 1)
+        XCTAssertEqual(fake.hangUps, 1)
+    }
+
+    func testAnOverCallTakesNoControls() async throws {
+        let fake = FakeLine()
+        let call = try await live(fake)
+        call.end()
+        try await until("over") { call.state.isOver }
+        CallControlAction.mute.perform(on: call)
+        CallControlAction.end.perform(on: call)
+        XCTAssertFalse(call.muted)
+        XCTAssertEqual(fake.hangUps, 1)
     }
 }

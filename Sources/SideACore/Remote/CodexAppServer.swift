@@ -85,8 +85,7 @@ public enum CodexAppServer {
     public static func response(id: JSON, result: JSON) -> Data { encode(.object(["id": id, "result": result])) }
 
     static func encode(_ json: JSON) -> Data {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let encoder = JSONEncoder.sideACanonical()
         return (try? encoder.encode(json)) ?? Data("{}".utf8)
     }
 

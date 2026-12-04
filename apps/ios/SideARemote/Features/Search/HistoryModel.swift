@@ -19,6 +19,11 @@ final class HistoryList {
 
     init(tools: MacTools, archived: Bool, demo: [PastSession]?) {
         self.tools = tools; self.archived = archived; self.demo = demo
+        if !archived, let page = tools.past.page {
+            sessions = page.sessions
+            next = page.next
+            loaded = true
+        }
     }
 
     func refresh() async {
@@ -57,16 +62,23 @@ final class HistoryList {
     }
 
     @discardableResult func change(_ session: PastSession, _ change: HistoryChange) async throws -> PastSession {
-        let updated: PastSession
-        if demo != nil {
-            updated = session.applying(change)
-            demo = demo?.map { $0.id == session.id ? updated : $0 }
-            tools.past.set(updated, renamed: false)
-        } else {
-            updated = try await tools.change(session.id, change)
+        let optimistic = session.applying(change)
+        apply(optimistic)
+        do {
+            let updated: PastSession
+            if demo != nil {
+                updated = optimistic
+                demo = demo?.map { $0.id == session.id ? updated : $0 }
+                tools.past.set(updated, renamed: change.title != nil)
+            } else {
+                updated = try await tools.change(session.id, change, seed: session)
+            }
+            apply(updated)
+            return updated
+        } catch {
+            apply(session)
+            throw error
         }
-        apply(updated)
-        return updated
     }
 
     /// A change made here or in another list of the same Mac's: one archived leaves this list and one unarchived comes
@@ -96,53 +108,61 @@ final class HistorySearch {
 
     @ObservationIgnored private let tools: MacTools
     @ObservationIgnored private let demo: HistoryStore?
+    @ObservationIgnored private var cache: [String: SearchResults] = [:]
+    @ObservationIgnored private var revision = 0
 
     init(tools: MacTools, demo: HistoryStore?) { self.tools = tools; self.demo = demo }
 
+    func hasCached(_ text: String) -> Bool { demo != nil || cache[text] != nil }
+
     func search(_ text: String) async {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text != query else { return }
-        guard !text.isEmpty else {
-            query = ""; results = []; next = nil; error = nil
-            return
-        }
-        if let demo {
-            query = text
-            results = demo.search(text)
-            return
-        }
+        guard text != query || (!searching && results.isEmpty && !text.isEmpty) else { return }
+        revision += 1
+        let request = revision
+        query = text
+        results = []; next = nil; error = nil; searching = false
+        guard !text.isEmpty else { return }
+        if let demo { results = demo.search(text); return }
+        if let page = cache[text] { results = page.results; next = page.next; return }
         searching = true
-        defer { searching = false }
+        defer {
+            if revision == request {
+                searching = false
+                if Task.isCancelled { query = "" }
+            }
+        }
         do {
             let page = try await tools.search(text, cursor: nil)
-            query = text
-            results = page.results
-            next = page.next
-            error = nil
+            guard !Task.isCancelled, revision == request else { return }
+            if cache.count >= 30 { cache.removeAll() }
+            cache[text] = page
+            results = page.results; next = page.next
         } catch is CancellationError {
         } catch {
-            query = text
-            results = []
-            self.error = MacTools.message(error)
+            if revision == request { self.error = MacTools.message(error) }
         }
     }
 
     func loadMore() async {
         guard let next, !searching else { return }
+        let request = revision, text = query
         searching = true
-        defer { searching = false }
+        defer { if revision == request { searching = false } }
         do {
-            let page = try await tools.search(query, cursor: next)
+            let page = try await tools.search(text, cursor: next)
+            guard !Task.isCancelled, revision == request else { return }
             let known = Set(results.map(\.id))
             results += page.results.filter { !known.contains($0.id) }
             self.next = page.next
         } catch is CancellationError {
         } catch {
-            self.error = MacTools.message(error)
+            if revision == request { self.error = MacTools.message(error) }
         }
     }
 
     func apply(_ session: PastSession) {
+        cache.removeAll()
         if let index = results.firstIndex(where: { $0.id == session.id }) { results[index] = session }
     }
 }
@@ -152,9 +172,16 @@ extension PastSession {
         let custom = change.title.map { $0.isEmpty ? nil : $0 } ?? customTitle
         return PastSession(id: id, agent: agent, title: custom ?? title, project: project, cwd: cwd, branch: branch,
                            firstAt: firstAt, lastAt: lastAt, snippet: snippet, snippetUUID: snippetUUID, parentID: parentID,
-                           pinned: change.pinned ?? pinned, archived: change.archived ?? archived, customTitle: custom)
+                           pinned: change.archived == true ? false : change.pinned ?? pinned,
+                           archived: change.pinned == true ? false : change.archived ?? archived, customTitle: custom)
     }
 
     var isPinned: Bool { pinned ?? false }
     var isArchived: Bool { archived ?? false }
+}
+
+extension RemoteSession {
+    var historySeed: PastSession {
+        PastSession(id: conversationID ?? id, agent: agent, title: title, project: project, cwd: cwd, branch: branch, lastAt: statusAt)
+    }
 }

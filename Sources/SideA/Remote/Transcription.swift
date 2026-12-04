@@ -281,9 +281,7 @@ enum TranscriptionPrompt {
     /// send the names of the user's own documents to the provider.
     static func files(in folder: String) async -> [String] {
         guard let root = FileReads.real(folder), !FileReads.wide(root) else { return [] }
-        guard let paths = await FileMentions.gitListed(root, timeout: TranscribeRoute.macListing) else { return [] }
-        let home = FileReads.real(NSHomeDirectory())
-        return FileRank.matches("", in: paths.filter { FileReads.listable($0, root: root, home: home) })
+        return FileRank.matches("", in: await FileMentions.shared.paths(in: root, gitOnly: true))
     }
 }
 

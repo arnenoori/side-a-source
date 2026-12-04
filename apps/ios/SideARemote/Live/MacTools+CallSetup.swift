@@ -11,8 +11,7 @@ extension MacTools {
     var callEntry: CallEntry { CallEntry(capabilities) }
 
     func callSettings() async throws -> CallSettings {
-        let client = try await client()
-        return try await client.reaching { try await client.callSettings() }
+        try await withClient(reaching: true) { try await $0.callSettings() }
     }
 
     func changeCallSettings(_ change: CallSettingsChange, on mac: String) async throws -> CallSettings {
@@ -28,38 +27,25 @@ extension MacTools {
             guard confirm != nil else { throw ToolError.locked }
         }
         let key = UUID().uuidString.lowercased()
-        return try await signed {
-            let client = try await client()
-            return try await client.reaching { try await client.changeCallSettings(change, confirm: confirm, idempotencyKey: key) }
+        return try await withSignedClient(reaching: true) {
+            try await $0.changeCallSettings(change, confirm: confirm, idempotencyKey: key)
         }
     }
 
     /// The key goes once, over the paired connection's pinned TLS, and the phone keeps nothing of it: the caller clears its
     /// field whatever the answer.
     func sendCallKey(_ key: String, to mac: String) async throws -> CallSettings {
-        let live = try connection()
-        guard !needsKeys else { throw ToolError.pairAgain }
         let body = CallKey(key: key)
-        guard let confirm = await live.signAfresh(.callSetup, ConfirmMessage.subject(callKey: body), "Send this OpenAI key to \(mac)") else {
-            throw ToolError.cancelled
-        }
-        let idempotency = UUID().uuidString.lowercased()
-        return try await signed {
-            let client = try await client()
-            return try await client.reaching { try await client.sendCallKey(body, confirm: confirm, idempotencyKey: idempotency) }
+        return try await withFaceID(.callSetup, subject: ConfirmMessage.subject(callKey: body), reason: "Send this OpenAI key to \(mac)", fresh: true) { confirm in
+            let idempotency = UUID().uuidString.lowercased()
+            return try await withClient(reaching: true) { try await $0.sendCallKey(body, confirm: confirm, idempotencyKey: idempotency) }
         }
     }
 
     func removeCallKey(from mac: String) async throws -> CallSettings {
-        let live = try connection()
-        guard !needsKeys else { throw ToolError.pairAgain }
-        guard let confirm = await live.signAfresh(.callSetup, ConfirmMessage.removingCallKey, "Remove the OpenAI key from \(mac)") else {
-            throw ToolError.cancelled
-        }
-        let idempotency = UUID().uuidString.lowercased()
-        return try await signed {
-            let client = try await client()
-            return try await client.reaching { try await client.removeCallKey(confirm: confirm, idempotencyKey: idempotency) }
+        try await withFaceID(.callSetup, subject: ConfirmMessage.removingCallKey, reason: "Remove the OpenAI key from \(mac)", fresh: true) { confirm in
+            let idempotency = UUID().uuidString.lowercased()
+            return try await withClient(reaching: true) { try await $0.removeCallKey(confirm: confirm, idempotencyKey: idempotency) }
         }
     }
 
@@ -71,8 +57,7 @@ extension MacTools {
         if ask != .ifMade, !needsKeys {
             confirm = await live.sign(.unlock, .callSetup, ConfirmMessage.subject(sample: voice, retry: ask == .retry), "Hear a voice")
         }
-        let client = try await client()
-        return try await client.reaching { try await client.voiceSample(voice, confirm: confirm, retry: ask == .retry) }
+        return try await withClient(reaching: true) { try await $0.voiceSample(voice, confirm: confirm, retry: ask == .retry) }
     }
 
     /// What the Mac offers changes with calls on or off, and only a hello says so. Taken here at once, so the call setup

@@ -15,6 +15,7 @@ final class TranscriptStream {
     private weak var store: AccountStore?
     private let hub: EventHub
     private var watcher: FolderWatcher?
+    private var lastFlush = ContinuousClock.now - .seconds(1)
     private var pending: Set<SessionKey> = []
     private var flushing: Task<Void, Never>?
     private var running: Set<SessionKey> = []
@@ -49,10 +50,12 @@ final class TranscriptStream {
             pending.insert(session)
         }
         guard !pending.isEmpty, flushing == nil else { return }
+        let delay = max(.zero, lastFlush + .milliseconds(250) - .now)
         flushing = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(250))
+            if delay > .zero { try? await Task.sleep(for: delay) }
             guard let self, !Task.isCancelled else { return }
             flushing = nil
+            lastFlush = .now
             let sessions = pending
             pending = []
             for session in sessions { update(session) }

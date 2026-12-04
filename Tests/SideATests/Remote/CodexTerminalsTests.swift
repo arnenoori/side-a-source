@@ -67,3 +67,54 @@ import Testing
     await #expect(throws: SessionCommands.cannot("Ask Claude in a reply.")) { try await commands.review(id, ReviewRequest()) }
     await #expect(throws: SessionCommands.Failure.noSession) { try await commands.compact("nope") }
 }
+
+/// Codex's app server went away: the replies its threads still followed (sent and unread, in Codex's queue, or held by
+/// Interrupt and Send) go back to the phone at once, instead of staying open with nothing left to settle them.
+@MainActor @Test func aLostConnectionToCodexGivesBackWhatItHadNotRead() throws {
+    let store = AccountStore.forTest()
+    let live = try JSONDecoder().decode(LiveSession.self, from: JSONSerialization.data(withJSONObject: [
+        "pid": 7171, "id": "t1", "status": "busy", "cwd": "/tmp/app", "started": 1_700_000_000, "agent": "codex"]))
+    let receipts = store.remote.receipts
+    receipts.expect("k-sent", text: "steer it", live: live, client: "c-sent", delivery: .typed)
+    receipts.expect("k-queued", text: "then this", live: live, client: "c-queued", delivery: .queued)
+    receipts.expect("k-held", text: "held back", live: live, client: "c-held", delivery: .typed)
+    let link = CodexTerminals.Link(home: "/tmp/codex-home")
+    var state = CodexTerminals.Thread(status: .idle, turn: nil)
+    state.sent["c-sent"] = ("steer it", Date())
+    state.queued["c-queued"] = ("then this", Date())
+    state.carry = ([(id: "c-held", text: "held back")], Date())
+    link.threads["t1"] = state
+
+    store.remote.codex.reset(link)
+    #expect(link.threads.isEmpty)
+    let rows = receipts.receipts(live) ?? []
+    #expect(rows.count == 3 && rows.allSatisfy { $0.stage == .unsent }, "\(rows)")
+    #expect(rows.filter { $0.reason == CodexTerminals.lostConnection }.count == 2)
+    #expect(rows.contains { $0.reason == ReplyReceipt.stopped(agent: .codex) })
+}
+
+/// The daemon's lists (`thread/loaded/list`, `thread/queue/list`) come a page at a time. `thread/loaded/list` was paged
+/// with no bound: a daemon that kept handing out cursors kept Side A asking for ever.
+@MainActor @Test func aDaemonsListIsReadAtMostTwentyPagesAndNeverTheSameCursorTwice() async {
+    var asked = 0
+    let endless = await CodexTerminals.paged { _ in
+        asked += 1
+        return .object(["data": .array([.string("t\(asked)")]), "nextCursor": .string("c\(asked)")])
+    }
+    #expect(asked == 20 && endless.data.count == 20 && !endless.finished)
+    asked = 0
+    let looping = await CodexTerminals.paged { _ in
+        asked += 1
+        return .object(["data": .array([.string("t")]), "nextCursor": .string("again")])
+    }
+    #expect(asked == 2 && !looping.finished)
+
+    var cursors: [CodexAppServer.JSON] = []
+    let whole = await CodexTerminals.paged { cursor in
+        cursors.append(cursor)
+        return cursor == .null ? .object(["data": .array([.string("a")]), "nextCursor": .string("next")]) : .object(["data": .array([.string("b")])])
+    }
+    #expect(whole.finished && whole.data == [.string("a"), .string("b")] && cursors == [.null, .string("next")])
+    let broken = await CodexTerminals.paged { cursor in cursor == .null ? .object(["data": .array([.string("a")]), "nextCursor": .string("next")]) : nil }
+    #expect(!broken.finished && broken.data == [.string("a")], "as far as it got")
+}

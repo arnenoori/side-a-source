@@ -3,6 +3,7 @@ import SwiftUI
 import UIKit
 import XCTest
 @testable import SideARemote
+import SideAProtocol
 
 @MainActor
 final class DrawerLogicTests: XCTestCase {
@@ -50,7 +51,6 @@ final class DrawerLogicTests: XCTestCase {
         XCTAssertFalse(AttachRows.make(canUpload: true, room: 2, hasCamera: false, clipboardHasImage: false).camera)
     }
 }
-
 
 @MainActor
 final class CameraLogicTests: XCTestCase {
@@ -260,5 +260,105 @@ final class ComposerFieldTests: XCTestCase {
         view.text = "x"
         view.updatePlaceholder()
         XCTAssertTrue(view.placeholderLabel.isHidden)
+    }
+}
+
+/// The Commands sheet puts its command at the front of the field, keeps what was typed, and leaves the caret after it.
+@MainActor
+extension ComposerFieldTests {
+    func testACommandInAnEmptyFieldLeavesTheCaretReadyForItsArguments() {
+        let picked = ComposerCommand.put("/compact", before: "")
+        XCTAssertEqual(picked.text, "/compact ")
+        XCTAssertEqual(picked.caret, 9)
+    }
+
+    func testWhatWasTypedIsKeptAfterTheCommand() {
+        let picked = ComposerCommand.put("/compact", before: "keep the test plan  ")
+        XCTAssertEqual(picked.text, "/compact keep the test plan")
+        XCTAssertEqual(picked.caret, 9, "after the command, not somewhere inside it")
+    }
+
+    func testACommandAlreadyLeadingTheFieldGivesWay() {
+        XCTAssertEqual(ComposerCommand.put("/model", before: "/mo").text, "/model ")
+        XCTAssertEqual(ComposerCommand.put("/effort", before: "/model high").text, "/effort high")
+    }
+}
+
+/// The session composer's trailing edge: the mic wherever a dictation can start, beside the round button, in one place
+/// whatever the field holds.
+@MainActor
+extension ComposerFieldTests {
+    private func edge(text: Bool, editing: Bool = false, running: Bool = false, disabled: Bool = false) -> ComposerTrailing {
+        ComposerTrailing.of(hasText: text, editing: editing, canInterrupt: running, disabled: disabled)
+    }
+
+    func testAPhotoThatDidNotUploadHoldsSendUntilRetriedOrRemoved() throws {
+        let attachments = ComposerAttachments()
+        XCTAssertFalse(ComposerTrailing.holds(attachments.gate("s")))
+        let id = try XCTUnwrap(attachments.reserve(preview: UIImage(), in: "s"))
+        XCTAssertTrue(ComposerTrailing.holds(attachments.gate("s")), "one on its way")
+        attachments.fail(id, "The photo couldn't be loaded.", in: "s")
+        XCTAssertTrue(ComposerTrailing.holds(attachments.gate("s")), "one that didn't upload, until its tile says")
+        attachments.remove(id, from: "s")
+        XCTAssertFalse(ComposerTrailing.holds(attachments.gate("s")))
+    }
+
+    func testTheMicIsThereWhateverTheFieldHolds() {
+        for running in [false, true] {
+            for editing in [false, true] {
+                for text in [false, true] {
+                    let edge = edge(text: text, editing: editing, running: running)
+                    XCTAssertTrue(edge.offersMic, "text \(text), editing \(editing), running \(running)")
+                    XCTAssertTrue(edge.micBeside, "beside the round button, text \(text), editing \(editing), running \(running)")
+                }
+            }
+        }
+    }
+
+    /// Mic beside Send, as Messages has it, between turns and during one, where Send waits for the turn to end. With
+    /// nothing to send, the mic alone, or beside the agent's Stop while a turn runs.
+    func testWithWordsInTheFieldTheMicSitsBesideSend() {
+        XCTAssertEqual(edge(text: false), ComposerTrailing(round: nil, micBeside: true, disabled: false), "no greyed Send")
+        XCTAssertEqual(edge(text: true), ComposerTrailing(round: .send, micBeside: true, disabled: false))
+        XCTAssertEqual(edge(text: true, running: true), ComposerTrailing(round: .send, micBeside: true, disabled: false))
+        XCTAssertEqual(edge(text: false, running: true), ComposerTrailing(round: .stop, micBeside: true, disabled: false))
+    }
+
+    /// The first letter, typed or dictated, moves nothing: the mic is beside Send's place, kept empty until there is
+    /// something to send.
+    func testTheFirstLetterMovesNothing() {
+        let empty = edge(text: false), typed = edge(text: true)
+        XCTAssertNil(empty.round)
+        XCTAssertEqual(typed.round, .send)
+        XCTAssertEqual(empty.micBeside, typed.micBeside)
+    }
+
+    func testAComposerThatIsOffOffersNothing() {
+        XCTAssertFalse(edge(text: false, disabled: true).offersMic)
+        XCTAssertFalse(edge(text: false, running: true, disabled: true).offersMic)
+    }
+}
+
+/// Retry on the Not-sent line sends without waiting on the tray: a photo still uploading, or one that failed, stays in the
+/// tray for the next message instead of vanishing with it.
+@MainActor
+extension DrawerAttachmentTests {
+    func testOnlyReadyPhotosGoAndTheRestStay() throws {
+        let tray = ComposerAttachments()
+        tray.giveBack(["p1"], of: "picked", to: "s")
+        let uploading = try XCTUnwrap(tray.reserve(preview: UIImage(), in: "s"))
+        let failed = try XCTUnwrap(tray.reserve(preview: UIImage(), in: "s"))
+        tray.fail(failed, "The photo couldn't be read.", in: "s")
+        XCTAssertEqual(tray.take("s", for: "t"), ["p1"])
+        XCTAssertEqual(tray.items("s").map(\.id), [uploading, failed])
+        XCTAssertEqual(tray.take("s"), [], "nothing ready is left")
+        XCTAssertEqual(tray.items("s").count, 2)
+    }
+
+    func testAllReadyEmptiesTheTray() {
+        let tray = ComposerAttachments()
+        tray.giveBack(["p1", "p2"], of: "picked", to: "s")
+        XCTAssertEqual(tray.take("s"), ["p1", "p2"])
+        XCTAssertTrue(tray.items("s").isEmpty)
     }
 }

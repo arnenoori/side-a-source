@@ -111,12 +111,14 @@ final class EventHub: @unchecked Sendable {
     }
 
     /// Replay when the ring still holds everything after `lastSeq` in this epoch; otherwise one snapshot. Both are
-    /// decided after one hop to the main actor, so every event recorded before it is already in the ring.
+    /// checked again after the greeting hop, so events recorded during it are included too.
     private func welcome(_ client: Client, epoch: String?, lastSeq: Int?) {
         let snapshot = snapshot, hello = hello
         let id = client.peer.id
-        DispatchQueue.main.async {
-            let (build, greeting) = MainActor.assumeIsolated { (snapshot(), hello()) }
+        let needsSnapshot = ring.replay(epoch: epoch, after: lastSeq, now: Date().timeIntervalSince1970) == nil
+        Task { @MainActor in
+            let greeting = hello()
+            let build = needsSnapshot ? snapshot() : nil
             self.queue.async { [self] in
                 guard let client = clients[id] else { return }
                 client.ready = true
@@ -125,6 +127,8 @@ final class EventHub: @unchecked Sendable {
                     for event in events { deliver(event, to: client) }
                     return
                 }
+                // The ring can expire during the actor hop; retry with a snapshot instead of dropping events.
+                guard let build else { return welcome(client, epoch: nil, lastSeq: nil) }
                 // Over 512 KiB the snapshot would fill the socket's send budget (4008, and a reconnect into the same
                 // snapshot): the phone reads it from GET /v1/state instead.
                 guard let snapshot = Self.encode(EventEnvelope(seq: nil, at: Date().timeIntervalSince1970, event: .snapshot(build(ring.seq, ring.epoch).scoped(to: client.peer.device)))),
@@ -143,9 +147,9 @@ final class EventHub: @unchecked Sendable {
     }
 
     /// One event's JSON to one socket: text, or gzipped binary for a phone that asked and a frame big enough to gain.
-    private func deliver(_ data: Data, to client: Client, packed: Data? = nil) {
+    private func deliver(_ data: Data, to client: Client, packed: Data? = nil, prepared: Bool = false) {
         #if canImport(Compression)
-        if client.gzip, data.count >= Gzip.threshold, let packed = packed ?? Gzip.compress(data), packed.count < data.count {
+        if client.gzip, data.count >= Gzip.threshold, let packed = prepared ? packed : Gzip.compress(data), packed.count < data.count {
             return client.peer.send(.binary(packed))
         }
         #endif
@@ -171,14 +175,23 @@ final class EventHub: @unchecked Sendable {
         #else
         let packed: Data? = nil
         #endif
-        for client in clients.values where client.ready { deliver(encoded, to: client, packed: packed) }
+        for client in clients.values where client.ready { deliver(encoded, to: client, packed: packed, prepared: true) }
     }
 
     /// Transcript events go only to the sockets named, and never into the ring.
     /// From the main actor: the sends happen on the hub's queue, where sockets attach and go.
     func transcript(_ events: [ServerEvent], to ids: [UInt64]) {
         queue.async { [self] in
-            for id in ids { if let client = clients[id], client.ready { events.forEach { send(client, $0) } } }
+            let targets = ids.compactMap { clients[$0] }.filter(\.ready)
+            for event in events {
+                guard let data = Self.encode(EventEnvelope(seq: nil, at: Date().timeIntervalSince1970, event: event)) else { continue }
+                #if canImport(Compression)
+                let packed = data.count >= Gzip.threshold && targets.contains(where: \.gzip) ? Gzip.compress(data) : nil
+                #else
+                let packed: Data? = nil
+                #endif
+                for client in targets { deliver(data, to: client, packed: packed, prepared: true) }
+            }
         }
     }
 

@@ -105,8 +105,7 @@ extension Moves {
         guard index == next else { throw MoveFailure.refused("A piece of the session arrived out of order.") }
         let url = folder.appendingPathComponent(name)
         if index == 0 {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            guard FileManager.default.createFile(atPath: url.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
+            do { try PrivateFiles.writePrivate(data, to: url) } catch {
                 throw MoveFailure.refused("\(me().name) couldn't store the session.")
             }
         } else {

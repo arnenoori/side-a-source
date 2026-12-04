@@ -20,7 +20,6 @@ final class DictationRecorder: DictationMic {
         guard let recorder else { return }
         recorder.stop()
         recorder.deleteRecording()
-        for observer in observers { NotificationCenter.default.removeObserver(observer) }
         Self.release(AVAudioSession.sharedInstance())
     }
 
@@ -37,7 +36,7 @@ final class DictationRecorder: DictationMic {
     var onInterrupted: () -> Void = {}
 
     nonisolated(unsafe) private var recorder: AVAudioRecorder?
-    nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
+    private let observers = ObserverBag()
 
     var isRecording: Bool { recorder?.isRecording ?? false }
     var time: TimeInterval { recorder?.currentTime ?? 0 }
@@ -72,8 +71,7 @@ final class DictationRecorder: DictationMic {
     func stop() {
         recorder?.stop()
         recorder = nil
-        for observer in observers { NotificationCenter.default.removeObserver(observer) }
-        observers = []
+        observers.removeAll()
         Self.release(AVAudioSession.sharedInstance())
     }
 
@@ -88,13 +86,12 @@ final class DictationRecorder: DictationMic {
     }
 
     private func observe() {
-        let center = NotificationCenter.default
-        observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+        observers.observe(AVAudioSession.interruptionNotification) { [weak self] note in
             let began = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) == AVAudioSession.InterruptionType.began.rawValue
             MainActor.assumeIsolated { if began { self?.onInterrupted() } }
-        })
-        observers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+        }
+        observers.observe(UIApplication.didEnterBackgroundNotification) { [weak self] _ in
             MainActor.assumeIsolated { self?.onInterrupted() }
-        })
+        }
     }
 }

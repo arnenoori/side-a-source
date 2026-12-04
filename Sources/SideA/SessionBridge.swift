@@ -1,3 +1,4 @@
+import SideAProtocol
 import Foundation
 
 actor SessionBridge {
@@ -27,9 +28,9 @@ actor SessionBridge {
     func warm() throws { _ = try start() }
 
     static func decode<T: Decodable>(_ data: Data, as type: T.Type) throws -> T {
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let decoder = JSONDecoder.sideASnakeCase()
         let reply = try decoder.decode(Reply<T>.self, from: data)
+        if reply.cancelled == true { throw CancellationError() }
         if let error = reply.error { throw BridgeFailure(message: error) }
         guard let result = reply.result else { throw BridgeFailure(message: "Session search did not answer.") }
         return result
@@ -51,7 +52,7 @@ actor SessionBridge {
         var line = try JSONSerialization.data(withJSONObject: ["id": id, "args": args])
         line.append(0x0A)
         Task { [weak self] in
-            try? await Task.sleep(for: timeout)
+            do { try await Task.sleep(for: timeout) } catch { return }
             await self?.expire(id)
         }
         return try await withCheckedThrowingContinuation { continuation in
@@ -95,6 +96,16 @@ actor SessionBridge {
         guard let colon = head.firstIndex(of: UInt8(ascii: ":")) else { return }
         let digits = head[head.index(after: colon)...].drop { $0 == 0x20 }.prefix { (0x30...0x39).contains($0) }
         guard let id = Int(String(decoding: digits, as: UTF8.self)) else { return }
+        // Cancellation envelopes are small; avoid parsing a conversation just to route its reply.
+        if line.count < 128 {
+            do {
+                let reply = try JSONDecoder().decode(ReplyStatus.self, from: line)
+                if reply.cancelled == true {
+                    waiting.removeValue(forKey: id)?.continuation.resume(throwing: CancellationError())
+                    return
+                }
+            } catch { /* A malformed envelope is reported by the caller's decoder. */ }
+        }
         waiting.removeValue(forKey: id)?.continuation.resume(returning: line)
     }
 
@@ -123,6 +134,13 @@ actor SessionBridge {
     private struct Reply<T: Decodable>: Decodable {
         let result: T?
         let error: String?
+        // swiftlint:disable:next discouraged_optional_boolean -- Older bridges omit cancellation.
+        let cancelled: Bool?
+    }
+
+    private struct ReplyStatus: Decodable {
+        // swiftlint:disable:next discouraged_optional_boolean -- Normal replies omit cancellation.
+        let cancelled: Bool?
     }
 }
 

@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 /// An image's bytes, read where the bridge's `sessions image` says they are and checked against their id; the bridge
 /// itself never sends bytes. Thumbnails are made once into runtime/thumbs.
 enum RemoteImages {
+    static let locations = RemoteCache()
     /// What `sessions image` answers: a file, base64 at an offset in a transcript, or a transcript line to parse.
     struct Location: Decodable, Sendable {
         let id: String?

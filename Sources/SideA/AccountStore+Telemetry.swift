@@ -79,9 +79,15 @@ extension AccountStore {
     func checkMemory() async {
         guard let level = MemoryPressure.currentLevel(), MemoryPressure.levelTight(level) else { memoryWarning = nil; return }
         struct Live: Decodable { struct Session: Decodable { let memory: Int? }; let sessions: [Session] }
-        guard let data = try? await bridgeOutput(["sessions", "live"], timeout: 30, priority: .utility),
-              let live = try? JSONDecoder().decode(Live.self, from: data) else { return }
-        let pressure = MemoryPressure(sessionsMB: live.sessions.compactMap(\.memory).reduce(0, +), level: level)
+        let memory: Int
+        if !sessions.liveOwners.isEmpty {
+            memory = sessions.liveMemory
+        } else {
+            guard let data = try? await bridgeOutput(["sessions", "live"], timeout: 30, priority: .utility),
+                  let live = try? JSONDecoder().decode(Live.self, from: data) else { return }
+            memory = live.sessions.compactMap(\.memory).reduce(0, +)
+        }
+        let pressure = MemoryPressure(sessionsMB: memory, level: level)
         memoryWarning = pressure.tight ? pressure.line : nil
         guard pressure.tight, MemoryPressure.shouldNotify(now: Date(), last: telemetry.memoryNotifiedAt) else { return }
         telemetry.memoryNotifiedAt = Date()

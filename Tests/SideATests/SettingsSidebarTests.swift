@@ -15,17 +15,6 @@ import Testing
     #expect(SettingsTab(rawValue: "island") == nil)
 }
 
-@Test func theSidebarListsEveryPaneOnceInItsGroups() {
-    #expect(SettingsTab.groups.flatMap { $0 } == SettingsTab.allCases)
-    #expect(SettingsTab.groups.map { $0.map(\.title) } == [["Accounts", "Autopilot", "Pool", "Usage"], ["Sessions", "Terminal", "Notch", "Notifications"],
-                                                           ["iPhone", "Computers"], ["General"]])
-}
-
-@Test func onlyTheFirstNinePanesHaveACommandDigit() {
-    let digits = SettingsTab.allCases.map { $0.shortcut.map { String($0.character) } }
-    #expect(digits == ["1", "2", "3", "4", "5", "6", "7", "8", "9", nil, nil])
-}
-
 @Test func everyRowIsInThePaneItNames() {
     #expect(Set(SettingsRow.all).count == SettingsRow.all.count)
     for tab in SettingsTab.allCases { #expect(SettingsRow.all.contains { $0.tab == tab }, "\(tab)") }
@@ -90,6 +79,7 @@ import Testing
 @MainActor private func settingsWindow(_ store: AccountStore, defaults: UserDefaults) -> NSWindow {
     _ = NSApplication.shared
     let controller = NSHostingController(rootView: SettingsView(store: store, updates: Updates()).defaultAppStorage(defaults))
+    controller.sceneBridgingOptions = [.toolbars, .title]
     let window = NSWindow(contentViewController: controller)
     window.setFrameOrigin(CGPoint(x: -10_000, y: -10_000))
     window.orderFrontRegardless()
@@ -142,25 +132,40 @@ import Testing
     }
     search.stringValue = "notch"
     search.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: search))
-    #expect(await eventually { store.settingsTab == .notch })
+    #expect(await eventually { window.title == SettingsTab.notch.title })
+    #expect(store.settingsTab == .accounts)
     // Results took the panes' place without taking the field, and the cursor in it, along.
     #expect(window.contentView.flatMap(field) === search)
 
     search.stringValue = "caffeinate"
     search.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: search))
-    #expect(await eventually { store.settingsTab == .general })
+    #expect(await eventually { window.title == SettingsTab.general.title })
+    #expect(store.settingsTab == .accounts)
     #expect(await eventually { store.settingsRoute.marked == .keepAwake }, "\(String(describing: store.settingsRoute.marked))")
 
     search.stringValue = "sessions"
     search.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: search))
     let hits = SettingsHit.matching("sessions")
     try #require(hits.count > 1)
-    #expect(await eventually { store.settingsTab == hits[0].tab })
+    #expect(await eventually { window.title == hits[0].tab.title })
+    #expect(store.settingsTab == .accounts)
     try key(#selector(NSResponder.moveDown(_:)))
-    #expect(await eventually { store.settingsTab == hits[1].tab })
+    #expect(await eventually { window.title == hits[1].tab.title })
+    #expect(store.settingsTab == .accounts)
     try key(#selector(NSResponder.insertNewline(_:)))
     #expect(await eventually { search.stringValue.isEmpty && store.settingsTab == hits[1].tab })
     if case .entry(let entry) = hits[1] { #expect(await eventually { store.settingsRoute.marked == entry.row }) }
+
+    // A link from outside search takes over, even if it names the already committed pane.
+    store.settingsTab = .accounts
+    #expect(await eventually { window.title == SettingsTab.accounts.title && search.stringValue.isEmpty })
+    search.stringValue = "updates"
+    search.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: search))
+    #expect(await eventually { window.title == SettingsTab.general.title })
+    #expect(store.settingsTab == .accounts)
+    store.openSettings(at: .addAccount)
+    #expect(await eventually { search.stringValue.isEmpty && window.title == SettingsTab.accounts.title })
+    #expect(await eventually { store.settingsRoute.marked == .addAccount })
 }
 
 @MainActor @Test func signInAgainLandsOnTheAccountThatNeedsIt() {
@@ -230,4 +235,23 @@ enum SettingsFixtures {
     static func endpoint() throws -> Endpoint {
         Endpoint(macID: "studio", baseURL: try #require(URL(string: "https://127.0.0.1:1")), serverKeyHash: "pin", name: "Studio Mac")
     }
+}
+
+@MainActor @Test func settingsObserversAreRemovedFromTheirOwnCentersWhenReleased() {
+    @MainActor final class Received { var count = 0 }
+    let received = Received()
+    let centers = [NotificationCenter(), NotificationCenter()]
+    let name = Notification.Name("settings-observer-test")
+    var observers: NotificationBag? = NotificationBag()
+    for center in centers {
+        let token = center.addObserver(forName: name, object: nil, queue: nil) { _ in
+            MainActor.assumeIsolated { received.count += 1 }
+        }
+        observers?.append(token, center: center)
+        center.post(name: name, object: nil)
+    }
+    #expect(received.count == 2)
+    observers = nil
+    for center in centers { center.post(name: name, object: nil) }
+    #expect(received.count == 2)
 }

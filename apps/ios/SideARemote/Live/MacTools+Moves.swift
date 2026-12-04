@@ -14,8 +14,7 @@ extension MacTools {
             moves.set(computers: demo.computers)
             return demo.computers
         }
-        let client = try await client()
-        let list = try await client.reaching { try await client.computers() }.computers
+        let list = try await withClient(reaching: true) { try await $0.computers() }.computers
         moves.set(computers: list)
         return list
     }
@@ -26,8 +25,7 @@ extension MacTools {
             guard let demo = moves.demo else { throw ToolError.demo }
             return try demo.preview(session, to: computer.id)
         }
-        let client = try await client()
-        return try await client.reaching { try await client.movePreview(session, MoveRequest(computer: computer.id, when: when)) }
+        return try await withClient(reaching: true) { try await $0.movePreview(session, MoveRequest(computer: computer.id, when: when)) }
     }
 
     /// Face ID only: the host takes nothing else for a move, so the unlock key is never tried first. `key` is the sheet's,
@@ -40,11 +38,9 @@ extension MacTools {
             return record
         }
         let body = MoveRequest(computer: computer.id, when: when)
-        let confirm = try await faceID(.action, subject: ConfirmMessage.subject(action: .moveSession, target: session.id, body: body),
-                                       reason: "Move to \(computer.name)")
-        let record = try await signed {
-            let client = try await client()
-            return try await client.reaching { try await client.move(session.id, body, confirm: confirm, idempotencyKey: key) }
+        let record = try await withFaceID(.action, subject: ConfirmMessage.subject(action: .moveSession, target: session.id, body: body),
+                                        reason: "Move to \(computer.name)", reaching: true) { client, confirm in
+            try await client.move(session.id, body, confirm: confirm, idempotencyKey: key)
         }
         moves.update(record)
         followMoves()
@@ -64,9 +60,10 @@ extension MacTools {
 
     /// The host's moves, and the checkpoints it keeps for other computers, which are read on the same occasions.
     func loadMoves() async {
-        await readMoves()
+        async let records: Void = readMoves()
+        async let copies: Void = loadStandby()
+        _ = await (records, copies)
         if moves.inFlight { followMoves() }
-        await loadStandby()
     }
 
     /// While a move is under way its record changes on the host and nothing says so, so it is read again until it settles.

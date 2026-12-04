@@ -5,11 +5,12 @@ import SwiftUI
 struct ScreenShareSection: View {
     let share: ScreenShare
 
+    @Environment(\.settingsPaneActive) private var paneActive
+
     var body: some View {
         Section {
             Toggle(isOn: Binding(get: { share.on }, set: { share.setOn($0) })) {
                 Text("Show this Mac's screen on iPhone")
-                Text("Face ID on the iPhone each time it opens. macOS shows that the screen is being recorded.")
             }
             .settingsRow(.screenShare)
             if share.on {
@@ -28,7 +29,6 @@ struct ScreenShareSection: View {
                         Button("Open Settings") { NSWorkspace.shared.open(ScreenShare.accessibilitySettings) }
                     } label: {
                         warning("Allow Side A in Accessibility")
-                        Text("Until then the iPhone can only watch.")
                     }
                 }
                 if let watcher = share.watcher {
@@ -47,7 +47,10 @@ struct ScreenShareSection: View {
         } header: {
             Text("Screen")
         }
-        .task {
+        .settingsAnimation(value: share.on)
+        .settingsAnimation(value: share.control)
+        .task(id: paneActive) {
+            guard paneActive else { return }
             // Permissions are granted in System Settings, which tells no one; asked again while this is open.
             while !Task.isCancelled {
                 share.refresh()

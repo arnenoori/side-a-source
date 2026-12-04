@@ -19,7 +19,7 @@ final class Calls {
     @ObservationIgnored var connect: @MainActor (CallModel, AppModel) -> () async -> Result<CallLine, CallEnd> = Calls.line
     /// Said once the app is back in front after a call ended behind it.
     @ObservationIgnored private var notice: String?
-    @ObservationIgnored private var observers: [NSObjectProtocol] = []
+    @ObservationIgnored private let observers = ObserverBag()
 
     init(watchesForeground: Bool = false) {
         if watchesForeground { watch() }
@@ -86,17 +86,16 @@ final class Calls {
     }
 
     private func watch() {
-        let center = NotificationCenter.default
-        observers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+        observers.observe(UIApplication.didEnterBackgroundNotification) { [weak self] _ in
             MainActor.assumeIsolated { self?.current?.end(.left) }
-        })
-        observers.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+        }
+        observers.observe(UIApplication.didBecomeActiveNotification) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, let notice = self.notice else { return }
                 self.notice = nil
                 Pill.show(notice)
             }
-        })
+        }
     }
 
     static func line(_ call: CallModel, _ model: AppModel) -> () async -> Result<CallLine, CallEnd> {

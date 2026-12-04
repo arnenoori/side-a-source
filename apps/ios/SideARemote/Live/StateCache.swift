@@ -4,7 +4,7 @@ import SideARemoteShared
 
 /// Open requests are never kept: one answered from a stale copy could be a request that's gone. In the app's own
 /// Caches, never the App Group.
-struct StateCache: Codable {
+nonisolated struct StateCache: Codable, Sendable {
     var sessions: [RemoteSession]
     var finished: [SessionKey: FinishedSession]
     var accounts: [RemoteAccount]
@@ -29,15 +29,24 @@ struct StateCache: Codable {
         return caches.appendingPathComponent("state", isDirectory: true).appendingPathComponent("\(safe).json")
     }
 
-    static func load(_ macID: String) -> StateCache? {
-        guard let url = url(macID), let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder.reader().decode(StateCache.self, from: data)
+    static func load(_ macID: String) async -> StateCache? {
+        guard let url = url(macID) else { return nil }
+        return await withCheckedContinuation { continuation in
+            queue.async {
+                do {
+                    let data = try Data(contentsOf: url)
+                    continuation.resume(returning: try JSONDecoder.reader().decode(StateCache.self, from: data))
+                } catch { continuation.resume(returning: nil) }
+            }
+        }
     }
 
     func save(_ macID: String) {
-        guard let url = Self.url(macID), let data = try? JSONEncoder().encode(self) else { return }
+        guard let url = Self.url(macID) else { return }
+        let snapshot = self
         Self.queue.async {
             do {
+                let data = try JSONEncoder().encode(snapshot)
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             } catch {

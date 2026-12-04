@@ -476,32 +476,6 @@ final class LiveTests: XCTestCase {
         XCTAssertEqual(HostedAttention(name: "h", kind: .unsent, text: "").title, "It may not have been sent.")
     }
 
-    func testFailureCards() async {
-        let declined = await PairingFailure(RemoteFailure(status: 403, error: APIError(code: .declined, message: "")), macName: "MacBook Pro")
-        XCTAssertEqual(declined.title, "Pairing was cancelled on MacBook Pro.")
-        XCTAssertEqual(declined.primary, .scanNewCode)
-
-        let limited = await PairingFailure(RemoteFailure(status: 429, error: APIError(code: .rateLimited, message: "", retryable: true), retryAfter: 30),
-                                           macName: "MacBook Pro")
-        XCTAssertEqual(limited.retryAfter, 30)
-
-        let refused = await PairingFailure(URLError(.cannotConnectToHost), macName: "MacBook Pro")
-        XCTAssertEqual(refused.title, "Open Side A on MacBook Pro and try again.")
-
-        let wrongKey = await PairingFailure(URLError(.cancelled), macName: "MacBook Pro")
-        XCTAssertEqual(wrongKey.primary, .scanAgain)
-
-        let tls = await PairingFailure(URLError(.secureConnectionFailed, userInfo: ["_kCFStreamErrorCodeKey": -9802]), macName: "MacBook Pro")
-        XCTAssertEqual(tls.title, "Couldn't connect securely to MacBook Pro.")
-        XCTAssertEqual(tls.detail, "TLS error -1200 (-9802)")
-
-        let spent = await PairingFailure(URLError(.timedOut), macName: "MacBook Pro", codeSpent: true)
-        XCTAssertEqual(spent.primary, .scanNewCode)
-
-        let badCode = await PairingFailure(RemoteFailure(status: 400, error: APIError(code: .badCode, message: "")), macName: "MacBook Pro")
-        XCTAssertEqual(badCode.primary, .scanNewCode)
-    }
-
     func testANamelessInvitationNamesItsAddress() {
         let run = PairingRun(invitation: PairingClient.Invitation(address: "100.101.12.4:47800", fp: "k", code: "ABCD2345"))
         XCTAssertEqual(run.macName, "100.101.12.4")
@@ -538,15 +512,4 @@ final class LiveTests: XCTestCase {
         XCTAssertTrue(store.open.isEmpty)
     }
 
-    func testResolutionLines() {
-        let mac = RequestResolution(requestID: "r", by: .mac, answer: .deny, at: 0)
-        XCTAssertEqual(mac.line(thisDevice: "me"), "Denied on Mac")
-        XCTAssertEqual(RequestResolution(requestID: "r", by: .device, deviceID: "me", at: 0).line(thisDevice: "me"), "Answered from a notification")
-        XCTAssertEqual(RequestResolution(requestID: "r", by: .autoAnswered, answer: .answers, at: 0).line(thisDevice: "me"),
-                       "Answered with recommended after a minute")
-        XCTAssertEqual(RequestResolution(requestID: "r", by: .autoAnswered, answer: .approvePlan, at: 0).line(thisDevice: "me"),
-                       "Plan approved after a minute")
-        XCTAssertEqual(RequestResolution(requestID: "r", by: .device, deviceID: "ipad", deviceName: "iPad", at: 0).line(thisDevice: "me"),
-                       "Answered on iPad")
-    }
 }

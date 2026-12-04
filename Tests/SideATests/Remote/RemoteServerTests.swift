@@ -375,3 +375,88 @@ private func ready(_ server: RemoteServer) async {
     #expect(other.hasPrefix("HTTP/1.1 401") && !other.contains("Idempotent-Replay") && runs.withLock { $0 } == 2)
     #expect(await post(one, #"{"x":1}"#).hasPrefix("HTTP/1.1 422") && runs.withLock { $0 } == 2)
 }
+
+/// Remote off and on again makes a new event ring that counts from 0: a phone whose place was in the old one gets a
+/// snapshot, not a replay from a seq that means something else now.
+@MainActor @Test func remoteTurnedOffAndOnAgainStartsANewEpoch() async throws {
+    let keychain = try TestKeychain()
+    let remote = RemoteController(store: AccountStore.forTest(), keychain: keychain.store, addresses: ["127.0.0.1"], port: freePort())
+    remote.on = true
+    remote.start()
+    defer { remote.tearDown() }
+    #expect(await eventually { remote.hub != nil })
+    let first = remote.epoch
+    #expect(remote.hub?.epoch == first)
+
+    remote.tearDown()
+    remote.start()
+    #expect(await eventually { remote.hub != nil })
+    #expect(remote.epoch != first && remote.hub?.epoch == remote.epoch)
+    #expect(remote.hello(paired: true).epoch == remote.epoch)
+}
+
+@MainActor private func controller(_ keychain: RemoteKeychain = .inMemory()) -> RemoteController {
+    RemoteController(store: AccountStore.forTest(), keychain: keychain, addresses: ["127.0.0.1"], port: 1_025)
+}
+
+@MainActor @Test func aKeyErrorGoesWhenALaterReadOfTheKeySucceeds() {
+    let keychain = RemoteKeychain.inMemory()
+    keychain.failWrites(true)
+    let remote = controller(keychain)
+    #expect(remote.readInstallKey() == nil)
+    #expect(remote.error != nil)
+    keychain.failWrites(false)
+    #expect(remote.readInstallKey() != nil)
+    #expect(remote.error == nil)
+}
+
+@MainActor @Test func readingTheKeyForAViewNeverChangesTheMessage() {
+    let keychain = RemoteKeychain.inMemory()
+    keychain.failWrites(true)
+    let remote = controller(keychain)
+    #expect(remote.installKey == nil)
+    #expect(remote.error == nil)
+    remote.error = "Paired devices couldn't be read."
+    keychain.failWrites(false)
+    #expect(remote.installKey != nil)
+    #expect(remote.error == "Paired devices couldn't be read.")
+}
+
+@MainActor @Test func aSuccessOfSomethingElseLeavesAMessageAlone() {
+    let remote = controller()
+    remote.report("The relay key couldn't be read.", from: .key)
+    remote.resolve(.pairing)
+    remote.resolve(.devices)
+    #expect(remote.error == "The relay key couldn't be read.")
+    remote.resolve(.key)
+    #expect(remote.error == nil)
+    remote.error = "Paired devices couldn't be read."
+    remote.resolve(.devices)
+    #expect(remote.error != nil)
+}
+
+@MainActor private func pairedRemote(_ keychain: RemoteKeychain) throws -> RemoteController {
+    let remote = RemoteController(store: AccountStore.forTest(), keychain: keychain, addresses: ["127.0.0.1"], port: 1_025)
+    try remote.devices.add(RemoteDevice(id: "dz1", name: "iPhone", model: "", system: "", app: "1", build: 1, hash: Data(), secretHash: "", created: 0), replacing: nil)
+    remote.push.putDevice = { _, _ in true }
+    return remote
+}
+
+private func logged(_ fragment: String) -> Bool { RemoteLog.shared.recent.contains { $0.contains(fragment) } }
+
+@MainActor @Test func aDeviceRecordTheKeychainWontTakeIsLogged() async throws {
+    let keychain = RemoteKeychain.inMemory()
+    let remote = try pairedRemote(keychain)
+    keychain.failWrites(true)
+
+    _ = await remote.push.register("dz1", PushRegistration(apnsToken: "aa", bundleID: "b", apnsEnvironment: .sandbox))
+    #expect(logged("couldn't save device dz1's push registration"))
+
+    remote.noteCapabilities("dz1", [.rotation])
+    #expect(logged("couldn't save device dz1's capabilities"))
+
+    remote.devices.seen("dz1")
+    remote.devices.flush()
+    #expect(logged("couldn't save the paired devices"))
+    #expect(remote.devices.devices.first?.lastSeen != nil)
+}

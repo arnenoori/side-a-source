@@ -45,3 +45,45 @@ import Testing
     for _ in 0..<250 where store.error == nil { try await Task.sleep(for: .milliseconds(20)) }
     #expect(store.error == "Removed \(studio.name), but its saved sign-in is still in your Keychain.")
 }
+
+@MainActor @Test func signingOutClearsHealthReadTimesAndCachedPoolTokens() async throws {
+    let store = demoStore(Calls(), failing: [])
+    let account = store.config.accounts[1]
+    let id = account.id
+    store.health[id] = .signIn()
+    store.readAt[id] = Date()
+    store.loginEnds[id] = Date().timeIntervalSince1970 + 3600
+    var reads = 0
+    let bridge: ([String]) async throws -> Data = { _ in
+        reads += 1
+        return Data("{\"accessToken\":\"test-token-\(reads)\",\"expiresAt\":4102444800000,\"hash\":\"test-hash\"}".utf8)
+    }
+    let first = try await store.poolTokens.token(id, refused: nil, codex: false, now: 0, bridge: bridge)
+    await store.signOut(id)
+    #expect(store.health[id] == nil)
+    #expect(store.usage[id] == nil)
+    #expect(store.readAt[id] == nil)
+    #expect(store.loginEnds[id] == nil)
+    let next = try await store.poolTokens.token(id, refused: nil, codex: false, now: 0, bridge: bridge)
+    #expect(reads == 2)
+    #expect(first != next)
+}
+
+@MainActor @Test func failedSignOutPreservesHealthReadTimesAndPoolTokens() async throws {
+    let store = demoStore(Calls(), failing: ["logout"])
+    let id = store.config.accounts[1].id
+    let readAt = Date()
+    store.health[id] = .offline
+    store.readAt[id] = readAt
+    store.loginEnds[id] = 123
+    let bridge: ([String]) async throws -> Data = { _ in
+        Data(#"{"accessToken":"test-token","expiresAt":4102444800000,"hash":"test-hash"}"#.utf8)
+    }
+    let first = try await store.poolTokens.token(id, refused: nil, codex: false, now: 0, bridge: bridge)
+    await store.signOut(id)
+    #expect(store.health[id] == .offline)
+    #expect(store.readAt[id] == readAt)
+    #expect(store.loginEnds[id] == 123)
+    let cached = try await store.poolTokens.token(id, refused: nil, codex: false, now: 0) { _ in throw BridgeFailure(message: "Cache was cleared") }
+    #expect(cached == first)
+}

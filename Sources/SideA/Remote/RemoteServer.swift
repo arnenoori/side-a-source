@@ -273,7 +273,7 @@ final class RemoteServer: @unchecked Sendable {
             devices?.removeAll { $0.id == device }
             vouched.remove(device)
             for socket in sockets.values where socket.device == device { socket.close(4401, "revoked") }
-            idempotency.forget(device: device)
+            Task { await idempotency.forget(device: device) }
             previews = previews.filter { $0.value.device != device }
         }
     }
@@ -552,37 +552,56 @@ final class RemoteServer: @unchecked Sendable {
     }
 
     private func idempotent(_ request: HTTPRequest, device: String, key: String, caller: Caller, reply: @escaping @Sendable (HTTPResponse) -> Void) {
-        let now = Date().timeIntervalSince1970
-        if now - trimmed.timeIntervalSince1970 > 3_600 { trimmed = Date(); idempotency.trim(now: now) }
-        switch idempotency.begin(device: device, key: key, method: request.method, path: request.target, body: request.body, now: now) {
-        case .replay(let status, let contentType, let body):
-            var response = HTTPResponse(status: status, body: body)
-            if let contentType { response.headers.add("Content-Type", contentType) }
-            response.headers.add("Idempotent-Replay", "true")
-            reply(response)
-        case .mismatch:
-            reply(Self.error(422, .idempotencyMismatch, "This Idempotency-Key was used with another request."))
-        case .unknown:
-            reply(Self.error(409, .outcomeUnknown, "Side A quit before it could say whether this reached the Mac."))
-        case .unavailable:
-            note("idempotency record couldn't be written")
-            reply(Self.error(503, .notReady, "Side A couldn't record this request, so it didn't run."))
-        case .running:
-            waitingForFirst[device + "\n" + key, default: []].append { [weak self] in
+        let waitingKey = device + "\n" + key
+        // Register ownership before awaiting SQLite: a fast finish must not overtake a duplicate's begin.
+        if waitingForFirst[waitingKey] != nil {
+            waitingForFirst[waitingKey, default: []].append { [weak self] in
                 self?.idempotent(request, device: device, key: key, caller: caller, reply: reply)
             }
-        case .run:
-            let handler = handler
-            Task {
-                let response = await handler(request, caller)
-                self.queue.async { [self] in
-                    beforeRecording?(request)
-                    idempotency.finish(device: device, key: key, status: response.status, contentType: response.headers["Content-Type"], body: response.body)
-                    reply(response)
-                    for waiter in waitingForFirst.removeValue(forKey: device + "\n" + key) ?? [] { waiter() }
+            return
+        }
+        waitingForFirst[waitingKey] = []
+        let now = Date().timeIntervalSince1970
+        let trim = now - trimmed.timeIntervalSince1970 > 3_600
+        if trim { trimmed = Date() }
+        Task {
+            if trim { await idempotency.trim(now: now) }
+            let lookup = await idempotency.begin(device: device, key: key, method: request.method, path: request.target, body: request.body, now: now)
+            self.queue.async { [self] in
+                switch lookup {
+                case .replay(let status, let contentType, let body):
+                    var response = HTTPResponse(status: status, body: body)
+                    if let contentType { response.headers.add("Content-Type", contentType) }
+                    response.headers.add("Idempotent-Replay", "true")
+                    complete(response, key: waitingKey, reply: reply)
+                case .mismatch:
+                    complete(Self.error(422, .idempotencyMismatch, "This Idempotency-Key was used with another request."), key: waitingKey, reply: reply)
+                case .unknown, .running:
+                    complete(Self.error(409, .outcomeUnknown, "Side A quit before it could say whether this reached the Mac."), key: waitingKey, reply: reply)
+                case .unavailable:
+                    note("idempotency record couldn't be written")
+                    complete(Self.error(503, .notReady, "Side A couldn't record this request, so it didn't run."), key: waitingKey, reply: reply)
+                case .run:
+                    let handler = handler
+                    Task {
+                        let response = await handler(request, caller)
+                        self.queue.async { [self] in
+                            beforeRecording?(request)
+                            Task {
+                                await idempotency.finish(device: device, key: key, status: response.status, contentType: response.headers["Content-Type"], body: response.body)
+                                self.queue.async { self.complete(response, key: waitingKey, reply: reply) }
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
+
+    private func complete(_ response: HTTPResponse, key: String, reply: @Sendable (HTTPResponse) -> Void) {
+        let waiters = waitingForFirst.removeValue(forKey: key) ?? []
+        reply(response)
+        for waiter in waiters { waiter() }
     }
 
     private func upgrade(_ request: HTTPRequest, device: String, on connection: HTTPConnection, reply: @escaping @Sendable (HTTPResponse) -> Void) {

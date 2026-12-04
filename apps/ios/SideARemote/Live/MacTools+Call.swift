@@ -22,15 +22,13 @@ extension MacTools {
             guard let unlocked = await live.sign(.unlock, .call, subject, "Start a call") else { throw ToolError.locked }
             confirm = unlocked
         }
-        return try await signed { [ask, confirm] in
-            let client = try await client()
-            return try await client.reaching { try await client.startCall(session, ask, confirm: confirm, idempotencyKey: key) }
+        return try await withSignedClient(reaching: true) { [ask, confirm] in
+            try await $0.startCall(session, ask, confirm: confirm, idempotencyKey: key)
         }
     }
 
     func readCall(_ session: SessionKey) async throws -> CallUpdate {
-        let client = try await client()
-        return try await client.reaching { try await client.call(session) }
+        try await withClient(reaching: true) { try await $0.call(session) }
     }
 
     func renewCall(_ session: SessionKey, _ callID: String) async throws -> CallLease {
@@ -38,17 +36,14 @@ extension MacTools {
     }
 
     func endCall(_ session: SessionKey, _ callID: String, key: String) async throws {
-        let client = try await client()
-        try await client.reaching { try await client.endCall(session, callID, idempotencyKey: key) }
+        try await withClient(reaching: true) { try await $0.endCall(session, callID, idempotencyKey: key) }
     }
 
     func answerProposal(_ session: SessionKey, _ callID: String, _ proposalID: String, _ ack: CallProposalAck, key: String) async throws -> CallUpdate {
-        let client = try await client()
-        return try await client.reaching { try await client.answerProposal(session, callID, proposalID, ack, idempotencyKey: key) }
+        try await withClient(reaching: true) { try await $0.answerProposal(session, callID, proposalID, ack, idempotencyKey: key) }
     }
 
     func stopHandsFree(_ session: SessionKey, _ callID: String, key: String) async throws -> CallUpdate {
-        let client = try await client()
-        return try await client.reaching { try await client.stopHandsFree(session, callID, idempotencyKey: key) }
+        try await withClient(reaching: true) { try await $0.stopHandsFree(session, callID, idempotencyKey: key) }
     }
 }

@@ -11,7 +11,7 @@ struct AutopilotSettings: View {
                     Text("Autopilot").font(.headline)
                     // Counted on the sidebar's Autopilot badge when Terminal can't switch, so marked the same way.
                     if !store.shellSwitching && store.config.smartMode {
-                        Text("\(Text(Image(systemName: "exclamationmark.triangle.fill")).foregroundStyle(.yellow)) Can't move Terminal to another account")
+                        Text("\(Text(Image(systemName: "exclamationmark.triangle.fill")).foregroundStyle(.yellow)) Turn on Switch in Terminal below.")
                     } else if let status {
                         Text(status)
                     }
@@ -50,12 +50,14 @@ struct AutopilotSettings: View {
                 DayTimeline(store: store).settingsRow(.yourDay)
             }
         }.formStyle(.grouped)
+        .settingsAnimation(value: store.config.smartMode)
+        .settingsAnimation(value: store.config.continueStopped != false)
     }
 
     /// What Autopilot is doing, when it's on.
     private var status: String? {
         guard store.config.smartMode else { return nil }
-        return store.active.map { "Using \($0.name)\(store.fableMode ? " for Fable" : "")" } ?? "Watching your accounts"
+        return store.active.map { "Using \($0.name)\(store.fableMode ? " for Fable" : "")" }
     }
 }
 
@@ -70,7 +72,7 @@ struct UpNext: View {
         let top = max(ranked.first?.2 ?? 1, 0.01)
         let pick = Planner.best(store.config.accounts.filter { $0.provider == .claude }, usage: usage, health: store.health, active: store.activeIDs[.claude], full: store.config.moveAt, now: now)
         if ranked.isEmpty {
-            Text("Add Claude accounts to see how Autopilot ranks them.").foregroundStyle(.secondary)
+            Text("Add a Claude account.").foregroundStyle(.secondary)
         }
         ForEach(ranked, id: \.0.id) { account, usage, score in
             HStack(spacing: 10) {
@@ -119,19 +121,13 @@ struct DayTimeline: View {
                         Image(systemName: "sunrise.fill").font(.system(size: 11)).foregroundStyle(.orange)
                             .help("Idle 5-hour windows start from \(TokenCount.clock(schedule.start - WorkSchedule.lead))")
                             .accessibilityLabel("Idle 5-hour windows start from \(TokenCount.clock(schedule.start - WorkSchedule.lead))")
-                            .position(x: x(schedule.start - WorkSchedule.lead), y: -9)
+                            .position(x: min(max(x(schedule.start - WorkSchedule.lead), 7), max(7, proxy.size.width - 7)), y: -9)
                     }
-                    Rectangle().fill(.primary).frame(width: 1.5, height: proxy.size.height + 6).offset(x: x(nowMinute), y: -3)
+                    Rectangle().fill(.primary).frame(width: 1.5, height: proxy.size.height + 6).offset(x: min(x(nowMinute), max(0, proxy.size.width - 1.5)), y: -3)
                 }
             }
             .frame(height: 26).padding(.top, 14)
-            HStack {
-                ForEach([0, 6, 12, 18], id: \.self) { hour in
-                    Text(TokenCount.clock(hour * 60)).font(.caption2).foregroundStyle(.secondary)
-                    if hour != 18 { Spacer() }
-                }
-                Spacer()
-            }
+            SettingsHourLabels()
             Text(schedule.map { "You usually work \(TokenCount.clock($0.start))–\(TokenCount.clock($0.end))." } ?? "Learning your hours.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }

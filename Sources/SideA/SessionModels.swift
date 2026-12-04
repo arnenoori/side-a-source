@@ -30,6 +30,7 @@ struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     let prUrl: String?
     let hits: Int?
     let snippets: [Snippet]?
+    var path: String? = nil
 
     var name: String { title ?? firstPrompt ?? "Untitled session" }
     var project: String { cwd.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "" }

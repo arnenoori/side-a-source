@@ -3,10 +3,6 @@ import SideARemoteKit
 import SideARemoteShared
 import SwiftUI
 
-/// New Session: a session's composer before the session. Where and who in the title, what else the start goes to under
-/// it, and the prompt written in the composer a session has, with Start as its send button. Start sends it as the
-/// session's first message: the prompt rises out of the composer into the first bubble, the composer becomes the one a
-/// running session has, and the title and buttons become its page's, so the page the presenter swaps in is this one.
 struct NewSessionSheet: View {
     let onStarted: (HostedSession, AppModel) -> Void
     @Environment(AppRoot.self) private var root
@@ -30,7 +26,6 @@ struct NewSessionSheet: View {
     private var draft: String { form.draft }
     @AppStorage(PrefKey.openOnMac) private var openOnMac = true
     @State private var loadError: String?
-    /// The start in flight, shown as the session's first turn.
     @State private var launch: Launch?
     @State private var waitingForMac = false
     @State private var startTask: Task<Void, Never>?
@@ -46,21 +41,17 @@ struct NewSessionSheet: View {
     @State private var attach = AttachSurface()
     @State private var held: ComposerAttachments?
     @State private var dictation = Dictation()
-    /// Where the prompt and its photos sit in the composer, which the first bubble rises from.
     @State private var composed: CGRect = .zero
     @State private var risingFrom: CGRect?
-    /// The card while it starts, which a start that didn't happen settles the bubble back onto.
     @State private var startingCard: CGRect = .zero
     @State private var settling: CGRect?
     @State private var pageWidth: CGFloat = 390
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    /// A phone's New Session grows out of the compose button and shrinks back into it.
     static let zoomID = "new-session"
 
     struct Launch: Equatable {
         let turn: TranscriptStore.Outgoing
-        /// The photos' tray, which a reset form no longer names.
         let draft: String
         let title: String
         let project: String
@@ -74,14 +65,11 @@ struct NewSessionSheet: View {
     private var model: AppModel {
         Self.target(picked: macID, shown: root.shown, last: ListPrefsStore.lastHost(), hosts: hosts.map(\.macID)).flatMap(root.model(for:)) ?? shown
     }
-    /// Where a new session starts: the computer picked in the sheet, else the one the list is showing, else the one the
-    /// last session was started on, else the first that can host. Never one that can't host while another can.
     static func target(picked: String?, shown: String?, last: String?, hosts: [String]) -> String? {
         if let picked { return picked }
         return [shown, last].compactMap(\.self).first(where: hosts.contains) ?? hosts.first
     }
     private var tools: MacTools { model.tools }
-    /// The computer answered and has no folder to start in, and none was typed in.
     private var noFolders: Bool { tools.projects.isEmpty && !loading && project == nil }
     private var composerHidden: Bool { noFolders && launch == nil }
     private var hasPrompt: Bool { !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -104,7 +92,6 @@ struct NewSessionSheet: View {
     private var chosenModel: ModelOption? { models.first { $0.id == modelID } }
     private var accounts: [RemoteAccount] { model.accounts.accounts.filter { $0.provider == agent && $0.ready } }
     private var pinned: RemoteAccount? { accounts.first { $0.id == accountID } }
-    /// The login a session with no account picked runs on: the one in use on that computer.
     private var inUse: RemoteAccount? { accounts.first(where: \.active) }
     private var canOpenTab: Bool { tools.can(.hostedShow) }
 
@@ -150,12 +137,10 @@ struct NewSessionSheet: View {
 
     private var title: String {
         if let launch { return launch.title }
-        // Beside it, the title menu's chevron.
         let fits = NewSessionStart.fits(pageWidth - 176, .headline, size: UIContentSizeCategory(typeSize))
         return noFolders ? "New Session" : NewSessionContext.title(form, loading: loading, fits: fits)
     }
 
-    /// Under the title: where else the start goes. Started, the folder, as the session's page has it.
     private var subtitle: String {
         if let launch { return launch.project }
         if noFolders { return model.mac.name }
@@ -164,15 +149,12 @@ struct NewSessionSheet: View {
                                         fits: NewSessionStart.fits(pageWidth - 148, .caption1, size: UIContentSizeCategory(typeSize)))
     }
 
-    // MARK: The page
-
     @ViewBuilder private var page: some View {
         ZStack(alignment: .top) {
             Color.clear
                 .contentShape(.rect)
                 .onTapGesture { if launch == nil { focused = true } }
             if let launch {
-                // The bubble carries itself up from the composer; the page around it is there from the start.
                 StartingTranscript(sessionID: launch.draft, prompt: launch.turn, agent: launch.agent, since: launch.turn.at, rising: risingFrom,
                                    settling: settling)
                     .transition(reduceMotion ? .opacity : .identity)
@@ -215,8 +197,6 @@ struct NewSessionSheet: View {
         }
     }
 
-    // MARK: The composer
-
     private var bottom: some View {
         VStack(spacing: Space.xs) {
             if launch == nil {
@@ -248,8 +228,6 @@ struct NewSessionSheet: View {
         .dictation(dictation, text: Bindable(form).prompt, selection: $promptSelection, focused: $focused, session: nil, project: project?.name, shelf: draft)
     }
 
-    /// One card throughout: the composer the prompt is written in, then, as Start sends it, the composer of a session that
-    /// is running. The two swap at once rather than fading, and only the field and the round button differ.
     private var card: some View {
         VStack(spacing: 0) {
             if let launch {
@@ -273,15 +251,12 @@ struct NewSessionSheet: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, Space.xs)
                         .padding(.top, Space.xs)
-                        // In once the card has grown to hold them, not over the bar while it grows.
                         .transition(.opacity.animation(Motion.smooth(reduceMotion).delay(0.15)))
                 }
                 ComposerField(text: Bindable(form).prompt, selection: $promptSelection, isFocused: $focused, placeholder: "What should \(agent.title) do?",
                               label: "Prompt", minLines: 3, maxLines: maxLines, insets: UIEdgeInsets(top: 12, left: Space.m, bottom: 2, right: Space.m),
                               field: attach.field, paste: attach.target, landing: dictation.landing)
                     .heldWhileDictating(dictation)
-                    // A long prompt scrolls under the card's edge rather than stopping half a line into it. The first line
-                    // sits below the fade until it scrolls.
                     .mask {
                         VStack(spacing: 0) {
                             LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 10)
@@ -289,7 +264,6 @@ struct NewSessionSheet: View {
                         }
                     }
             }
-            // What Start sends leaves from here: the photos and the words rise together into the first bubble.
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { composed = $0 }
             bar
                 .background {
@@ -301,7 +275,6 @@ struct NewSessionSheet: View {
         .dictating(dictation)
     }
 
-    /// As many lines as the page has room for over the bar and the keyboard, so a long prompt scrolls inside the field.
     private var maxLines: Int { max(3, Int((room - 160) / 24)) }
 
     private var bar: some View {
@@ -339,7 +312,6 @@ struct NewSessionSheet: View {
         }
     }
 
-    /// The bar's send button, as Start: the accent while there is something to start, grey until then.
     private var startButton: some View {
         let deferred = model.mac.isAway
         return Button(action: tapStart) {
@@ -354,8 +326,6 @@ struct NewSessionSheet: View {
         .animation(Motion.snappy(reduceMotion), value: canStart)
     }
 
-    /// What stands in the way of a start, over the composer, with what fixes it. Capped as the card is: larger, a notice's
-    /// button leaves its words no room.
     private var notices: some View {
         Group {
             if let error {
@@ -387,8 +357,6 @@ struct NewSessionSheet: View {
         .transition(.opacity)
     }
 
-    // MARK: The account
-
     private var startingOn: RemoteAccount? { pinned ?? inUse }
 
     private func gauge(_ account: RemoteAccount) -> AccountGauge {
@@ -411,7 +379,6 @@ struct NewSessionSheet: View {
         return out.back.map { "\(out.account.name) is out, back \(Formatting.until($0, now: .now))" } ?? "\(out.account.name) is out"
     }
 
-    /// Start never goes to a login that is out without asking: another with room, or this one anyway.
     @ViewBuilder private var outChoices: some View {
         if let out = accountOut {
             if let spare = out.spare {
@@ -429,10 +396,6 @@ struct NewSessionSheet: View {
         if accountOut != nil { confirmingOut = true } else { start() }
     }
 
-    // MARK: The toolbar
-
-    /// One leading button and one ⋯ throughout, their contents changing as it starts, so the bar's buttons stay put and
-    /// only what they do becomes the session page's.
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
             Group {
@@ -440,7 +403,6 @@ struct NewSessionSheet: View {
                     Button("Cancel", systemImage: "xmark") { hasDraft ? (discarding = true) : leave() }
                         .keyboardShortcut(.cancelAction)
                 } else {
-                    // Back to the list; the start goes on.
                     Button("Back", systemImage: "chevron.backward", action: hide)
                 }
             }
@@ -469,22 +431,19 @@ struct NewSessionSheet: View {
                           canOpenTab: canOpenTab, opensTab: $openOnMac)
     }
 
-
     private var recent: [RemoteProject] { tools.recentProjects }
 
-    /// The chosen folder leads even when it isn't among the recent ones.
     private var folders: [RemoteProject] {
         guard let project, !recent.contains(where: { $0.id == project.id }) else { return recent }
         return [project] + recent
     }
 }
 
-// MARK: Loading, leaving and starting
-
 extension NewSessionSheet {
     private func load() async {
         // Before anything is awaited, so what is picked while the computer answers isn't overwritten when it does.
         seed()
+        loading = tools.recentProjects.isEmpty || tools.options == nil
         async let options: Void = tools.loadOptions()
         loadError = nil
         do { try await tools.loadProjects() } catch { if !Task.isCancelled { loadError = MacTools.message(error) } }
@@ -493,7 +452,6 @@ extension NewSessionSheet {
         guard !Task.isCancelled else { return }
         loading = false
         if project == nil { project = recent.first }
-        // Nothing to start in: the keyboard would type into a field the empty page covers.
         if noFolders { focused = false }
         let available = NewSessionChoices.available(agent, among: tools.options?.agents ?? [])
         if available != agent { agent = available }
@@ -503,6 +461,7 @@ extension NewSessionSheet {
     private func seed() {
         guard form.seeded != model.macID else { return }
         let opening = form.seeded == nil
+        if project == nil || !opening { project = tools.recentProjects.first }
         form.seeded = model.macID
         form.choices = NewSessionChoices.seeded(ListPrefsStore.newSession(mac: model.macID), opening: opening, agent: agent,
                                                 agents: tools.options?.agents ?? [])
@@ -533,8 +492,6 @@ extension NewSessionSheet {
         }
     }
 
-    /// Back while it starts: the page goes and the start goes on. Started, the session is in the list; refused, New Session
-    /// comes back with the prompt, the photos and the reason.
     private func hide() {
         form.hidden = true
         dismiss()
@@ -565,15 +522,13 @@ extension NewSessionSheet {
         let model = model, tools = tools, attachments = attachments, worktree = worktree, draft = draft, form = form, requests = keys
         let tapped = Date.now
         let text = request.prompt ?? ""
-        // The turn keeps this id as the session's first prompt, so the bubble, its photos and its place carry over.
+        // Preserve this turn ID when the session arrives so its bubble and photos keep their identity.
         let shown = Launch(turn: TranscriptStore.Outgoing(id: UUID().uuidString.lowercased(), text: text, at: tapped, state: .sending), draft: draft,
                            title: NewSessionStart.title(prompt: text, folder: project.path), project: project.name, agent: request.agent, chip: chip)
         attachments.preview(draft, as: shown.turn.id)
         starts += 1
         error = nil
         form.hidden = false
-        // The bubble leaves from just over the card it becomes, where the photos and the words were, so it never passes
-        // behind the card's glass.
         risingFrom = reduceMotion || composed.isEmpty ? nil
             : CGRect(x: composed.minX, y: composed.minY, width: composed.width, height: max(0, composed.height - StartingComposerContent.fieldHeight))
         settling = nil
@@ -581,8 +536,6 @@ extension NewSessionSheet {
         // vanishes rather than slides.
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         focused = false
-        // At once: the card takes its new size in the same frame, its controls where they were, and the bubble moves
-        // itself. Reduced, the page fades in.
         if reduceMotion { withAnimation(Motion.smooth(true)) { launch = shown } } else { launch = shown }
         startTask = Task {
             defer { waitingForMac = false }
@@ -617,9 +570,6 @@ extension NewSessionSheet {
         }
     }
 
-    /// A start that didn't happen goes back to the composer: the bubble settles back onto the card, which becomes the
-    /// composer it rose from with the prompt and its photos in it, and what went wrong over it. One whose page was left
-    /// opens New Session again to say so.
     private func back(from launch: Launch, _ reason: String?, form: NewSessionForm, requests: KeyRequests?) {
         if form.hidden {
             attachments.forget(launch.turn.id)
@@ -645,7 +595,6 @@ extension NewSessionSheet {
         withAnimation(Motion.move(reduceMotion)) {
             settling = CGRect(x: startingCard.minX, y: startingCard.minY - 1, width: startingCard.width, height: 1)
         } completion: {
-            // The bubble becomes the composer's tray and field where it lies, in one frame; the reason then fades in.
             var swap = Transaction()
             swap.disablesAnimations = true
             withTransaction(swap, returned)
@@ -654,9 +603,6 @@ extension NewSessionSheet {
     }
 
     #if DEBUG
-    /// `--new-session` opens the sheet; `--prompt-text`, `--demo-agent codex`, `--attach <n>`, `--attach-failed`,
-    /// `--pick-folder`, `--new-session-pick worktree,account,computer,notab`, `--long-names`, `--start`, `--drawer` and
-    /// `--dictate` set it up for a screenshot. `NewSessionDebug` has the demo's start.
     private func debugLaunch() async {
         let arguments = ProcessInfo.processInfo.arguments
         func value(_ flag: String) -> String? { arguments.firstIndex(of: flag).flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1] : nil } }
@@ -712,12 +658,9 @@ final class NewSessionForm {
     var effort: Effort? { get { choices.current.effort } set { choices.current.effort = newValue } }
     var worktree: Bool { get { choices.worktree } set { choices.worktree = newValue } }
     var accountID: String? { get { choices.current.accountID } set { choices.current.accountID = newValue } }
-    /// The computer whose saved choices the sheet was last given.
     var seeded: String?
     var key = UUID().uuidString.lowercased()
     let draft = "new-session-" + UUID().uuidString.lowercased()
-    /// Why the last start didn't happen, kept with the draft so a page left while it started says so when it comes back.
     var error: String?
-    /// Left with Back while it started.
     var hidden = false
 }

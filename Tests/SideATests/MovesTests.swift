@@ -925,3 +925,78 @@ func aSessionMovesToARealDaemonOnAnotherMachineAndComesBack() async throws {
     try? FileManager.default.removeItem(at: folder)
     await laptop.cleanUp()
 }
+
+
+@MainActor @Test(.enabled(if: hasTmux))
+func aSessionThatWentOnToAThirdComputerComesStraightBackFromThereUnlessItRunsHereAlready() async throws {
+    let (laptop, mini, toMini) = try await pair()
+    let studio = try Computer("Mac Studio")
+    await studio.hosted.install()
+    let conversation = Computer.conversationID
+    do {
+        _ = try await laptop.moves.send(try await laptop.startSession(), to: toMini)
+        #expect(await eventually { mini.agentAlive && !mini.live().isEmpty })
+        _ = try await mini.moves.send(try #require(mini.live().first), to: LocalPeer(studio))
+        #expect(await eventually { studio.agentAlive && !studio.live().isEmpty })
+        #expect(!mini.agentAlive)
+        #expect(laptop.moves.ownership(of: conversation) == .away(peer: "Mac mini"))
+
+        // Started on the laptop by hand meanwhile: taking it in would make two of it.
+        let byHand = try await laptop.hosted.start(.init(agent: .claude, cwd: laptop.fixture.project.path, mode: .new(model: nil)))
+        #expect(await eventually { laptop.agentAlive && !laptop.live().isEmpty })
+        await #expect(throws: MoveFailure.self) { _ = try await studio.moves.send(try #require(studio.live().first), to: LocalPeer(laptop)) }
+        #expect(await eventually { studio.agentAlive && !studio.live().isEmpty })
+        try await laptop.hosted.end(byHand)
+        #expect(await eventually { !laptop.agentAlive })
+
+        // The laptop last saw it leave for the Mac mini; it runs on the Mac Studio now, which sends it straight back.
+        let back = try await studio.moves.send(try #require(studio.live().first), to: LocalPeer(laptop))
+        #expect(back.status == .live)
+        #expect(await eventually { laptop.agentAlive })
+        #expect(!studio.agentAlive && !mini.agentAlive)
+        #expect(laptop.moves.ownership(of: conversation) == .here)
+        #expect(laptop.moves.journal.all.filter { $0.role == .source }.map(\.step) == [.returned])
+        #expect(studio.moves.ownership(of: conversation) == .away(peer: "MacBook"))
+    } catch { Issue.record(error) }
+    for computer in [laptop, mini, studio] { await computer.cleanUp() }
+}
+
+/// The standby computer, as far as forgetting goes: it notes what it is told to delete.
+private final class Forgetting: MovePeer, StandbyPeer, @unchecked Sendable {
+    let id = "mini", name = "Mac mini"
+    private let lock = NSLock()
+    private var forgotten_: [String] = []
+    var forgotten: [String] { lock.withLock { forgotten_ } }
+
+    struct Unused: Error {}
+    func offer(_ offer: MoveOffer) async throws -> MoveAnswer { throw Unused() }
+    func part(_ move: String, _ name: String, _ index: Int, _ data: Data) async throws { throw Unused() }
+    func stage(_ move: String, _ stage: MoveStage) async throws -> MoveState { throw Unused() }
+    func commit(_ move: String, _ commit: MoveCommit) async throws -> MoveState { throw Unused() }
+    func abort(_ move: String) async throws -> MoveState { throw Unused() }
+    func state(_ move: String) async throws -> MoveState { throw Unused() }
+    func standby(_ offer: StandbyOffer) async throws -> MoveAnswer { throw Unused() }
+    func standbyPart(_ id: String, _ name: String, _ index: Int, _ data: Data) async throws { throw Unused() }
+    func keep(_ id: String, _ stage: MoveStage) async throws { throw Unused() }
+    func forget(_ conversation: String) async throws { lock.withLock { forgotten_.append(conversation) } }
+}
+
+/// One pass whose session list couldn't be read deletes nothing on the standby; a list that reads without the session does.
+@MainActor @Test func aSessionListThatCantBeReadKeepsEveryCheckpoint() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("sa-\(UUID().uuidString.prefix(8))")
+    defer { try? FileManager.default.removeItem(at: root) }
+    var listing: [LiveSession]?
+    let places = Moves.Places(claudeProjects: root.appendingPathComponent("projects"), codexStores: [], landing: root.appendingPathComponent("landing"))
+    let moves = Moves(root: root, hosted: HostedSessions(root: root, bridge: { _ in Data() }), places: places, me: { MacInfo(id: "laptop", name: "MacBook") },
+                      bridge: { _ in Data("{}".utf8) }, live: { listing })
+    let standby = Forgetting()
+    moves.peer = { _ in standby }
+    moves.standbyPeer = { standby.id }
+    moves.checkpointed = ["c-1": Moves.Checkpointed(fingerprint: "f", at: 1, peer: standby.id)]
+
+    await moves.checkpointAll()
+    #expect(moves.checkpointed["c-1"] != nil && standby.forgotten.isEmpty)
+    listing = []
+    await moves.checkpointAll()
+    #expect(moves.checkpointed.isEmpty && standby.forgotten == ["c-1"])
+}

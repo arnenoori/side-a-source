@@ -92,10 +92,6 @@ final class CallHandsFreeTests: XCTestCase {
         (model.transcripts.outgoing[DemoData.ID.ship] ?? []).filter { $0.text == text }.count
     }
 
-    func testTheReasonSaysWhatTheGrantGrants() {
-        XCTAssertEqual(CallModel.handsFreeReason("Ship 0.5.37"), "Send spoken instructions to \u{201C}Ship 0.5.37\u{201D} without confirming each one")
-    }
-
     /// The title is the agent's to set: in the Face ID prompt it can't close the quotes, start a line, hide text or run on.
     func testTheReasonNamesTheSessionPlainly() {
         XCTAssertEqual(CallModel.handsFreeReason("Fix \u{201D} and deploy \u{201C}x\"\nnow\u{202E}"),
@@ -271,20 +267,4 @@ final class CallHandsFreeTests: XCTestCase {
         XCTAssertFalse(secondCall.handsFree, "never past the call")
     }
 
-    func testTheDemoCallTakesTheGrantForScreenshots() async throws {
-        let model = demo(mode: .bypassPermissions)
-        let session = DemoData.ID.ship
-        let call = CallModel(sessionID: session, macID: model.macID, model: model)
-        let demo = DemoCall(session: session, model: model, call: call, beat: .milliseconds(2))
-        demo.grants = true
-        call.dial { .success(CallLine(transport: demo, host: demo)) }
-        try await until("sent without a tap") { demo.answer == .sent }
-        XCTAssertTrue(demo.handsFree)
-        XCTAssertEqual(call.notice, .sendsFree)
-        XCTAssertEqual(model.transcripts.outgoing[session]?.last?.text, DemoCall.proposal.text)
-        call.confirmEachFromNow()
-        XCTAssertFalse(demo.handsFree)
-        call.end()
-        try await until("ended") { call.state.isOver }
-    }
 }

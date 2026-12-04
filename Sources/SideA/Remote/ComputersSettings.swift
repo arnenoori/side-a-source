@@ -33,10 +33,10 @@ struct ComputersSection: View {
             }
         }
         .sheet(isPresented: $linking) { LinkComputerSheet(remote: remote) }
-        .confirmationDialog("Unlink \(unlinking?.name ?? "")?", isPresented: Binding(get: { unlinking != nil }, set: { if !$0 { unlinking = nil } })) {
-            Button("Unlink", role: .destructive) { if let computer = unlinking { remote.computers.remove(computer.id, controller: remote) }; unlinking = nil }
-        } message: {
-            Text("Neither computer will be able to send the other sessions.")
+        .confirmationDialog("Unlink computer?", isPresented: Binding(get: { unlinking != nil }, set: { if !$0 { unlinking = nil } }), presenting: unlinking) { computer in
+            Button("Unlink \(computer.name)", role: .destructive) { remote.computers.remove(computer.id, controller: remote) }
+        } message: { computer in
+            Text("This Mac and \(computer.name) will no longer be able to send each other sessions.")
         }
         if !remote.computers.all.isEmpty {
             Section("Moving Sessions") {
@@ -58,6 +58,7 @@ struct LinkComputerSheet: View {
     let remote: RemoteController
     @Environment(\.dismiss) private var dismiss
     @State private var link = ""
+    @State private var linkingTask: Task<Void, Never>?
     @State private var pending: LinkedComputers.Pending?
     @State private var working = false
     @State private var failure: String?
@@ -73,7 +74,7 @@ struct LinkComputerSheet: View {
                     .accessibilityLabel(pending.code.map(String.init).joined(separator: " "))
             } else {
                 Text("Link a Computer").font(.title2.weight(.semibold))
-                Text("On the other computer, open Side A’s Settings > iPhone, click Pair iPhone, then Copy Link. A linked computer can start sessions on the other, so link only your own.")
+                Text("On the other computer: Settings > iPhone > Pair iPhone > Copy Link. Link only your own computers.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 TextField("Pairing link", text: $link).textFieldStyle(.roundedBorder).onSubmit(start)
             }
@@ -81,7 +82,7 @@ struct LinkComputerSheet: View {
             HStack {
                 Spacer()
                 Button("Cancel") { cancel() }.keyboardShortcut(.cancelAction)
-                if pending == nil {
+                if !working {
                     Button("Link", action: start).keyboardShortcut(.defaultAction).disabled(link.isEmpty || working)
                 } else {
                     ProgressView().controlSize(.small)
@@ -90,17 +91,20 @@ struct LinkComputerSheet: View {
         }
         .padding(24)
         .frame(width: 420)
+        .onDisappear { linkingTask?.cancel() }
     }
 
     private func start() {
         guard !working else { return }
         working = true
         failure = nil
-        Task {
+        linkingTask = Task {
             do {
                 let pending = try await remote.computers.begin(link: link, me: remote.mac)
+                guard !Task.isCancelled else { await remote.computers.cancel(pending); return }
                 self.pending = pending
                 _ = try await remote.computers.finish(pending, controller: remote)
+                guard !Task.isCancelled else { return }
                 dismiss()
             } catch {
                 pending = nil
@@ -111,6 +115,8 @@ struct LinkComputerSheet: View {
     }
 
     private func cancel() {
+        linkingTask?.cancel()
+        linkingTask = nil
         if let pending { Task { await remote.computers.cancel(pending) } }
         dismiss()
     }

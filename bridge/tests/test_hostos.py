@@ -18,6 +18,94 @@ def load(name):
     return module
 
 
+class SharedFileTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.folder = Path(self.temp.name)
+        self.path = self.folder / 'private' / 'state'
+
+    def test_atomic_writes_are_private_before_publication_and_use_the_target_directory(self):
+        replace = os.replace
+
+        def publish(source, target):
+            source = Path(source)
+            self.assertEqual(source.parent, self.path.parent)
+            self.assertEqual(source.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(self.path.read_bytes(), b'old')
+            replace(source, target)
+
+        hostos.atomic_write_bytes(self.path, b'old')
+        with patch.object(hostos.os, 'replace', side_effect=publish):
+            hostos.atomic_write_bytes(self.path, b'new\x00')
+        self.assertEqual(self.path.read_bytes(), b'new\x00')
+        self.assertEqual(self.path.parent.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_text_and_json_preserve_utf8_and_serialization_options(self):
+        hostos.atomic_write_text(self.path, 'café\n', mode=0o700)
+        self.assertEqual(self.path.read_bytes(), 'café\n'.encode())
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o700)
+        hostos.atomic_write_json(self.path, {'name': 'café'}, separators=(',', ':'), ensure_ascii=False)
+        self.assertEqual(self.path.read_bytes(), '{"name":"café"}'.encode())
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+
+    def test_failed_stream_write_does_not_publish_and_removes_the_temporary_file(self):
+        hostos.atomic_write_bytes(self.path, b'old')
+        with self.assertRaisesRegex(OSError, 'write failed'):
+            with hostos.atomic_writer(self.path) as stream:
+                stream.write(b'partial')
+                self.assertEqual(os.fstat(stream.fileno()).st_mode & 0o777, 0o600)
+                raise OSError('write failed')
+        self.assertTrue(stream.closed)
+        self.assertEqual(self.path.read_bytes(), b'old')
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_permission_or_replace_failure_preserves_the_target_and_cleans_up(self):
+        hostos.atomic_write_bytes(self.path, b'old')
+        for operation in ('fchmod', 'replace'):
+            with self.subTest(operation=operation):
+                with patch.object(hostos.os, operation, side_effect=OSError(operation)), self.assertRaises(OSError):
+                    hostos.atomic_write_text(self.path, 'new')
+                self.assertEqual(self.path.read_bytes(), b'old')
+                self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_writers_to_the_same_target_have_distinct_temporary_files(self):
+        with hostos.atomic_writer(self.path) as first:
+            first.write(b'first')
+            with hostos.atomic_writer(self.path) as second:
+                second.write(b'second')
+                self.assertEqual(len(list(self.path.parent.iterdir())), 2)
+            self.assertEqual(self.path.read_bytes(), b'second')
+        self.assertEqual(self.path.read_bytes(), b'first')
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_read_json_defaults_only_for_missing_files(self):
+        default = {}
+        self.assertIsNone(hostos.read_json(self.path))
+        self.assertIs(hostos.read_json(self.path, default), default)
+        hostos.atomic_write_json(self.path, ['café', None])
+        self.assertEqual(hostos.read_json(str(self.path)), ['café', None])
+        self.path.write_text('{broken')
+        with self.assertRaises(json.JSONDecodeError):
+            hostos.read_json(self.path, default)
+        with patch.object(Path, 'read_text', side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                hostos.read_json(self.path, default)
+
+    def test_codex_home_respects_overrides_except_for_the_default_login_home(self):
+        home = self.folder / 'home'
+        override = self.folder / 'profile'
+        with patch.object(Path, 'home', return_value=home), patch.dict(os.environ):
+            os.environ.pop('CODEX_HOME', None)
+            self.assertEqual(hostos.codex_home(), home / '.codex')
+            os.environ['CODEX_HOME'] = ''
+            self.assertEqual(hostos.codex_home(), home / '.codex')
+            os.environ['CODEX_HOME'] = str(override)
+            self.assertEqual(hostos.codex_home(), override)
+            self.assertEqual(hostos.codex_home(use_environment=False), home / '.codex')
+
+
 class ClaudeFoldersTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

@@ -112,10 +112,10 @@ private func live(_ pid: Int, hosted: String?, id: String?) -> LiveSession {
     let name = try #require(sessions.desk.launches.first?.hosted)
     // Remote never started in this store, so the window's own listener is the only one.
     #expect(store.hosted.attentionListeners.keys.sorted() == [SessionStore.attentionListener])
-    store.hosted.onAttention?(name, .init(kind: "trust", text: "Do you trust the files in this folder?"))
+    store.hosted.onAttention?(name, .init(kind: .trust, text: "Do you trust the files in this folder?"))
     #expect(sessions.desk.launches.first?.state == .attention(kind: "trust", text: "Do you trust the files in this folder?"))
     // A reply that may not have gone in is about a running session, not a start.
-    store.hosted.onAttention?(name, .init(kind: "unsent", text: "It may not have been sent."))
+    store.hosted.onAttention?(name, .init(kind: .unsent, text: "It may not have been sent."))
     #expect(sessions.desk.launches.first?.state == .attention(kind: "trust", text: "Do you trust the files in this folder?"))
     // Remote's listener joins the window's; it does not replace it.
     store.hosted.onAttention = { _, _ in }

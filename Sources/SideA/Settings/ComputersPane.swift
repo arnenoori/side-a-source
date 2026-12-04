@@ -11,5 +11,6 @@ struct ComputersPane: View {
             ComputersSection(remote: store.remote)
         }
         .formStyle(.grouped)
+        .settingsAnimation(value: store.remote.computers.all.isEmpty)
     }
 }

@@ -22,19 +22,19 @@ import Testing
 /// A second note before the session took the first goes with it, not over it; and a note never takes a stop's place.
 @MainActor @Test func aNoteJoinsAnUnreadNoteAndWaitsBehindAStop() throws {
     let (store, live) = try working()
-    try store.sessions.leaveMail("note", text: "first", to: live)
-    try store.sessions.leaveMail("note", text: " second ", to: live)
+    try store.sessions.leaveMail(.note, text: "first", to: live)
+    try store.sessions.leaveMail(.note, text: " second ", to: live)
     #expect(mail(store)?["kind"] as? String == "note" && mail(store)?["text"] as? String == "first\n\nsecond")
 
-    try store.sessions.leaveMail("stop", to: live)
-    #expect(throws: SessionStore.MailError.stopWaiting) { try store.sessions.leaveMail("note", text: "third", to: live) }
+    try store.sessions.leaveMail(.stop, to: live)
+    #expect(throws: SessionStore.MailError.stopWaiting) { try store.sessions.leaveMail(.note, text: "third", to: live) }
     #expect(mail(store)?["kind"] as? String == "stop")
     // Acted on, it still holds the response it ended for a few seconds; after that a note goes.
     let file = store.root.appendingPathComponent("runtime/mail/4343.json")
     try JSONSerialization.data(withJSONObject: ["kind": "stop", "since": Date().timeIntervalSince1970 - 1]).write(to: file)
-    #expect(throws: SessionStore.MailError.stopWaiting) { try store.sessions.leaveMail("note", text: "third", to: live) }
+    #expect(throws: SessionStore.MailError.stopWaiting) { try store.sessions.leaveMail(.note, text: "third", to: live) }
     try JSONSerialization.data(withJSONObject: ["kind": "stop", "since": Date().timeIntervalSince1970 - SessionStore.stopHold - 1]).write(to: file)
-    try store.sessions.leaveMail("note", text: "fourth", to: live)
+    try store.sessions.leaveMail(.note, text: "fourth", to: live)
     #expect(mail(store)?["kind"] as? String == "note" && mail(store)?["text"] as? String == "fourth")
 }
 
@@ -60,7 +60,7 @@ import Testing
     }
     hook.start()
     let sent = (0..<400).map { "note \($0)" }
-    for text in sent { try store.sessions.leaveMail("note", text: text, to: live) }
+    for text in sent { try store.sessions.leaveMail(.note, text: text, to: live) }
     done.withLock { $0 = true }
     #expect(finished.wait(timeout: .now() + 10) == .success)
     let arrived = (taken.withLock { $0 } + [mail(store)?["text"] as? String].compactMap { $0 }).flatMap { $0.components(separatedBy: "\n\n") }

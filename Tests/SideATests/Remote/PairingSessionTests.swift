@@ -149,3 +149,56 @@ private func request(_ code: String, saw key: Data = spki, phone: Curve25519.Key
     await eventually { session.attempt == nil }
     #expect(session.attempt == nil && session.phase == .code)
 }
+
+@MainActor private final class PairingRig {
+    let keychain: TestKeychain
+    let store: AccountStore
+    let remote: RemoteController
+
+    init(signs: @escaping @Sendable (RemoteKeychain.Identity) -> Bool = { _ in true }) throws {
+        keychain = try TestKeychain()
+        store = AccountStore.forTest()
+        remote = RemoteController(store: store, keychain: keychain.store, addresses: ["127.0.0.1"], port: freePort())
+        store.remote = remote
+        remote.signs = signs
+        remote.on = true
+        remote.start()
+    }
+
+    func stop() { remote.endPairing(); remote.server?.stop() }
+
+    func request(_ code: String, saw key: Data? = nil) -> PairRequest {
+        PairRequest(code: code, device: DeviceInfo(name: "Arne’s iPhone", model: "iPhone18,1", system: "iOS 27.0", app: "1.0", build: 13, capabilities: []),
+                    deviceID: Secret.base64url(Data(Secret.bytes(16))),
+                    devicePublicKey: Secret.base64url(Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation),
+                    deviceSecretHash: Secret.base64url(Data(count: 32)), serverKeyHash: Secret.base64url(key ?? remote.spki ?? Data()))
+    }
+}
+
+@MainActor @Test func pairIPhoneSaysWhatItWaitsFor() async throws {
+    let gate = DispatchSemaphore(value: 0)
+    let starting = try PairingRig(signs: { _ in gate.wait(); return true })
+    #expect(starting.remote.pairReadiness == .starting)
+    gate.signal()
+    try #require(await eventually(15) { starting.remote.pairReadiness == .ready })
+    starting.stop()
+
+    let refused = try PairingRig(signs: { _ in false })
+    defer { refused.stop() }
+    try #require(await eventually(15) { refused.remote.pairReadiness == .keyBroken })
+    #expect(refused.remote.server == nil)
+}
+
+@MainActor @Test func theSheetSaysPairedOnlyOnceTheDeviceIsSaved() async throws {
+    let rig = try PairingRig()
+    defer { rig.stop() }
+    let remote = rig.remote
+    try #require(await eventually(15) { remote.pairReadiness == .ready })
+    remote.beginPairing()
+    let session = try #require(remote.pairing)
+    let pending = try session.submit(rig.request(session.code.code), spki: try #require(remote.spki)).get()
+    session.decide(.pair)
+    guard case .pairing = session.phase else { Issue.record("expected .pairing, got \(session.phase)"); return }
+    #expect(remote.completePairing(pending.attemptID) != nil)
+    #expect(session.phase == .paired("Arne’s iPhone") && remote.devices.devices.count == 1)
+}

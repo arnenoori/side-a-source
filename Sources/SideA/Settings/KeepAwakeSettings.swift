@@ -3,6 +3,7 @@ import SwiftUI
 /// Keep awake's rows, in General's first group; its error goes in that group's footer.
 struct KeepAwakeSettings: View {
     @Bindable var keepAwake: KeepAwakeController
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Group {
@@ -10,14 +11,17 @@ struct KeepAwakeSettings: View {
             if keepAwake.settings.enabled && keepAwake.offersLid || keepAwake.settings.lidClosed || keepAwake.busy {
                 Toggle("Also with the lid closed", isOn: Binding(get: { keepAwake.settings.lidClosed }, set: { value in Task { await keepAwake.setLidClosed(value) } }))
                     .disabled(keepAwake.busy)
+                    .padding(.leading, 18)
                     .settingsRow(.lidClosed)
                 if keepAwake.settings.lidClosed {
                     HelperApproval(keepAwake: keepAwake)
                     Toggle("Also on battery", isOn: Binding(get: { keepAwake.settings.onBattery }, set: { keepAwake.setOnBattery($0) }))
+                        .padding(.leading, 18)
                         .settingsRow(.onBattery)
                 }
             }
         }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: keepAwake.settings)
     }
 }
 
@@ -39,6 +43,7 @@ struct KeepAwakeToggle: View {
 /// System Settings is where the user approves the helper, so the row follows its status while it waits.
 private struct HelperApproval: View {
     var keepAwake: KeepAwakeController
+    @Environment(\.settingsPaneActive) private var paneActive
 
     var body: some View {
         Group {
@@ -48,7 +53,7 @@ private struct HelperApproval: View {
                     .foregroundStyle(.green)
             case .needsApproval:
                 HStack {
-                    Label("Needs a one-time approval in Login Items.", systemImage: "lock.circle")
+                    Label("Approve in Login Items.", systemImage: "lock.circle")
                     Spacer()
                     Button("Open Login Items") { keepAwake.openLoginItems() }
                 }
@@ -59,14 +64,16 @@ private struct HelperApproval: View {
                     Button("Turn On") { Task { await keepAwake.setLidClosed(true) } }
                 }
             case .unavailable:
-                Label("Only Side A in Applications can do this.", systemImage: "exclamationmark.circle")
+                Label("Move Side A to Applications.", systemImage: "exclamationmark.circle")
             }
         }
         .font(.callout)
-        .task(id: keepAwake.helper) {
+        .task(id: "\(paneActive)-\(keepAwake.helper)") {
+            guard paneActive else { return }
             keepAwake.refreshHelper()
             while keepAwake.helper == .needsApproval, !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled else { return }
                 keepAwake.refreshHelper()
             }
         }

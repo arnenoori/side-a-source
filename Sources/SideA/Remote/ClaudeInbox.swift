@@ -1,3 +1,4 @@
+import SideACore
 import Darwin
 import Foundation
 import Observation
@@ -21,9 +22,24 @@ final class ClaudeInbox {
 
     private var folder: URL? { store?.root.appendingPathComponent("runtime/inbox") }
 
-    func refresh() async { await run("status") }
+    @ObservationIgnored private var refreshing: Task<Void, Never>?
+    @ObservationIgnored private var refreshedAt = Date.distantPast
 
-    func set(_ on: Bool) async { await run(on ? "on" : "off") }
+    func refresh() async {
+        if let refreshing { return await refreshing.value }
+        guard Date().timeIntervalSince(refreshedAt) >= 5 else { return }
+        let task = Task { await run("status") }
+        refreshing = task
+        await task.value
+        refreshedAt = Date()
+        refreshing = nil
+    }
+
+    func set(_ on: Bool) async {
+        if let refreshing { await refreshing.value }
+        await run(on ? "on" : "off")
+        refreshedAt = Date()
+    }
 
     private func run(_ state: String) async {
         guard let store, !store.isDemo else { return }
@@ -66,11 +82,8 @@ final class ClaudeInbox {
         }
         let leftAt = Date().timeIntervalSince1970
         do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             let data = try JSONSerialization.data(withJSONObject: ["text": text, "id": id])
-            let staged = folder.appendingPathComponent(".\(live.pid).\(id)")
-            guard FileManager.default.createFile(atPath: staged.path, contents: data, attributes: [.posixPermissions: 0o600]) else { return false }
-            guard rename(staged.path, url.path) == 0 else { try? FileManager.default.removeItem(at: staged); return false }
+            try PrivateFiles.writePrivate(data, to: url)
         } catch {
             return false
         }

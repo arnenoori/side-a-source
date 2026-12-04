@@ -1,3 +1,4 @@
+import SideASessionKit
 import Foundation
 import SideACore
 import SideAProtocol
@@ -10,7 +11,9 @@ extension RemoteRoutes {
 
     @Sendable static func setup(_ context: Context) async -> HTTPResponse {
         let push = await MainActor.run { context.controller.push }
-        _ = await push.checkRelay()
+        Task {
+            _ = try? await context.controller.cache.value("relay status", ttl: 30) { await push.checkRelay() }
+        }
         let status = await MainActor.run { () -> SetupStatus? in
             guard let store = context.controller.store else { return nil }
             let island = store.island
@@ -51,9 +54,9 @@ enum RemoteOptions {
                          signedIn: Set(AgentProvider.allCases.filter { SessionCommands.signedIn(store, $0) }))
         }
         guard let known else { return nil }
-        let codexModels = await Self.codexModels(codex: known.codex, home: known.homes.codex)
-        let commands = await Self.commands(known.homes, cache: controller.cache)
-        return [AgentOptions(agent: .claude, installed: known.claude, models: claudeModels(used: known.used), commands: commands.claude,
+        async let codexModels = Self.codexModels(codex: known.codex, home: known.homes.codex)
+        async let commands = Self.commands(known.homes, cache: controller.cache)
+        return await [AgentOptions(agent: .claude, installed: known.claude, models: claudeModels(used: known.used), commands: commands.claude,
                              signedIn: known.signedIn.contains(.claude)),
                 AgentOptions(agent: .codex, installed: known.codex != nil, models: codexModels, commands: commands.codex,
                              signedIn: known.signedIn.contains(.codex))]
@@ -70,7 +73,7 @@ enum RemoteOptions {
     }
 
     static func commands(_ homes: Homes, cache: RemoteCache) async -> (claude: [Option], codex: [Option]) {
-        let commands = try? await cache.value("commands \(homes.home.path) \(homes.codex.path)", ttl: 30) {
+        let commands = try? await cache.value("commands \(homes.home.path) \(homes.codex.path)", ttl: 300, staleTTL: 300) {
             await Task.detached { (claudeCommands(home: homes.home.appendingPathComponent(".claude")), codexCommands(home: homes.codex)) }.value
         }
         return (commands?.0 ?? [], commands?.1 ?? [])
@@ -118,22 +121,14 @@ enum RemoteOptions {
         }
     }
 
-    private static let cache = Cache()
-    private final class Cache: @unchecked Sendable {
-        let lock = NSLock()
-        var codex: (at: Date, home: URL, models: [ModelOption])?
-    }
+    private static let cache = RemoteCache()
 
     static func codexModels(codex: String?, home: URL) async -> [ModelOption] {
-        if let cached = cache.lock.withLock({ cache.codex }), cached.home == home, Date().timeIntervalSince(cached.at) < 600 { return cached.models }
-        if let codex {
+        if let codex, let models = try? await cache.value("models \(codex) \(home.path)", ttl: 600, staleTTL: 600, {
             let result = await HostedSessions.process(codex, ["debug", "models"], environment: ["CODEX_HOME": home.path], timeout: 20)
-            if result.status == 0, let catalog = try? JSONDecoder().decode(CodexCatalog.self, from: Data(result.output.utf8)) {
-                let models = codexOptions(catalog)
-                cache.lock.withLock { cache.codex = (Date(), home, models) }
-                return models
-            }
-        }
+            guard result.status == 0 else { throw BridgeFailure(message: "Codex couldn't list its models.") }
+            return try codexOptions(JSONDecoder().decode(CodexCatalog.self, from: Data(result.output.utf8)))
+        }) { return models }
         return configuredCodexModel(home: home).map { [ModelOption(id: $0, title: ModelName.short($0), agent: .codex)] } ?? []
     }
 

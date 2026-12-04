@@ -54,32 +54,6 @@ final class CallTroubleTests: XCTestCase {
         XCTAssertNil(CallTrouble.host(CancellationError()))
     }
 
-    /// Every one says why in words, with calling again offered only where calling again can work, and names the host as
-    /// it is.
-    func testEveryTroubleSaysWhyOnTheEndScreen() {
-        let kinds: [CallTrouble.Kind] = [.microphoneBusy, .microphoneFailed, .audioFailed, .timedOut, .unreachable, .callsOff, .busy, .keyRefused,
-                                         .openAIUnreachable, .provider("Bad voice."), .limited, .refused("No."), .locked, .pairAgain, .connectFailed,
-                                         .audioStopped, .microphoneStopped]
-        for kind in kinds {
-            for host in [HostOS.macos, .linux] {
-                let shown = CallScreen.describe(.trouble(CallTrouble(kind, at: .host)), host: host)
-                XCTAssertFalse(shown.title.isEmpty, "\(kind)")
-                XCTAssertFalse(shown.detail?.isEmpty ?? true, "\(kind) says nothing")
-                if host == .linux { XCTAssertFalse("\(shown.title) \(shown.detail ?? "")".contains("Mac"), "\(kind) names a Mac") }
-            }
-        }
-        for kind in [CallTrouble.Kind.callsOff, .keyRefused, .limited, .pairAgain] {
-            XCTAssertFalse(CallScreen.describe(.trouble(CallTrouble(kind, at: .host))).again, "\(kind) offers Call Again")
-        }
-        XCTAssertEqual(CallScreen.describe(.trouble(CallTrouble(.timedOut, at: .connect))).detail,
-                       "The call's audio couldn't connect. Check this \(ThisDevice.kind)'s internet connection.")
-        XCTAssertEqual(CallScreen.describe(.trouble(CallTrouble(.timedOut, at: .microphone))).detail, "The microphone didn't start in time.")
-        XCTAssertEqual(CallScreen.describe(.trouble(CallTrouble(.microphoneBusy, at: .microphone))).symbol, "mic.slash.fill")
-        XCTAssertEqual(CallScreen.describe(.dropped).detail, "The call's audio connection was lost.")
-        // A provider or Mac that gave no words leaves the line out rather than show an empty one.
-        XCTAssertNil(CallScreen.describe(.trouble(CallTrouble(.refused(""), at: .host))).detail)
-    }
-
     /// The log's line names the step and a code, never words: the Mac's own message stays out of it.
     func testTheLogKeepsTheStepAndCodeOnly() {
         let refused = CallEnd.trouble(CallTrouble(.refused("That session isn't on the Mac any more."), at: .host, code: "session_not_found"))

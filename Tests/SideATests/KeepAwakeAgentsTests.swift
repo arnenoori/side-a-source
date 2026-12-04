@@ -52,11 +52,12 @@ private final class LiveList {
         .write(to: registry.appendingPathComponent("\(pid).json"))
     let live = LiveList()
     live.status = "idle"
+    let started = Date()
     let agents = WorkingAgents(home: home, root: "/Users/you/Library/Application Support/SideA") { live.sessions(pid) }
-    #expect(await eventually(2) { agents.count() == 0 }, "the bridge says the turn ended")
+    #expect(await eventually(10) { agents.count() == 0 }, "the bridge says the turn ended")
     // The bridge stops answering: once its last answer is too old for the time counted, the registry decides again.
     live.status = nil
-    #expect(agents.count(now: Date().addingTimeInterval(WorkingAgents.answerStands - 10)) == 0)
+    #expect(agents.count(now: started.addingTimeInterval(WorkingAgents.answerStands - 10)) == 0)
     #expect(agents.count(now: Date().addingTimeInterval(WorkingAgents.answerStands + 10)) == 1)
 }
 

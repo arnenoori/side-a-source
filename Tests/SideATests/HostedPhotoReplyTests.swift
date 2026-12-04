@@ -11,7 +11,7 @@ func aReplyOfPhotosAloneIsSentNotOnlyTypedIn() async throws {
     await hosted.install()
     do {
         try #require(hosted.available)
-        var attention: [String] = []
+        var attention: [HostedSessions.Attention.Kind] = []
         hosted.onAttention = { _, said in attention.append(said.kind) }
         let name = try await hosted.start(.init(agent: .claude, cwd: fixture.project.path, mode: .new(model: nil)))
         #expect(await eventually { Hosting.ready(.claude, screen: await hosted.capture(name)) })

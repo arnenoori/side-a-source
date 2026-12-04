@@ -4,15 +4,6 @@ import SideAProtocol
 import SideAProtocolFixtures
 import Testing
 
-@Test func theClientAdvertisesRotation() {
-    #expect(ClientInfo.current.capabilities.contains(.rotation))
-}
-
-@Test func theClientAdvertisesReadyGroups() {
-    #expect(ClientInfo.current.capabilities.contains(.readyGroups))
-    #expect(Capability.readyGroups.rawValue == "ready.groups")
-}
-
 @Test func anAutopilotUpdateMovesTheStateAndAnOlderSnapshotLeavesItAlone() async throws {
     let mac = FakeMac()
     let sync = try engine(mac)
@@ -48,4 +39,8 @@ import Testing
     #expect(sent.map { $0.url?.path } == ["/v1/accounts/a1/priority", "/v1/accounts/a1/auto", "/v1/rotation/swap-at", "/v1/rotation/follow-fable"])
     #expect(sent.map { $0.value(forHTTPHeaderField: ConfirmSignature.header) } == ["v1.1.c.AAAA", "v1.2.c.AAAA", "v1.3.c.AAAA", "v1.4.c.AAAA"])
     #expect(sent.allSatisfy { $0.value(forHTTPHeaderField: "Idempotency-Key")?.isEmpty == false })
+}
+
+@Test func readyGroupsKeepsItsWireName() {
+    #expect(Capability.readyGroups.rawValue == "ready.groups")
 }

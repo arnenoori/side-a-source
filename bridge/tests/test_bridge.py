@@ -4,10 +4,12 @@ import io
 import json
 import os
 from pathlib import Path
+import queue
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import MagicMock, patch
@@ -1562,6 +1564,90 @@ export SIDE_A_PIN=studio; rm '%s'/studio; show
         replies=[json.loads(line) for line in stdout.getvalue().splitlines()]
         self.assertEqual([(r['id'],r.get('error'),r.get('result')) for r in replies],
                          [(0,"'str' object has no attribute 'get'",None),(1,'list index out of range',None),(2,None,{'ok':'s1'})])
+
+    def test_sessions_serve_coalesces_queued_searches_and_interrupts_sql_without_exiting(self):
+        import sessions
+        requests = queue.Queue()
+        showing, release, queued_cancelled, searching = (threading.Event() for _ in range(4))
+        errors = []
+
+        class Input:
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                request = requests.get(timeout=10)
+                if request is None:
+                    raise StopIteration
+                return json.dumps(request) + '\n'
+
+        class Output(io.StringIO):
+            def write(self, text):
+                if json.loads(text).get('id') == 1:
+                    queued_cancelled.set()
+                return super().write(text)
+
+        def feed():
+            try:
+                requests.put({'id': 0, 'args': ['show', 'block']})
+                if not showing.wait(5):
+                    raise AssertionError('show did not start')
+                requests.put({'id': 1, 'args': ['search', 'obsolete']})
+                requests.put({'id': 2, 'args': ['search', 'slow']})
+                if not queued_cancelled.wait(5):
+                    raise AssertionError('queued search was not cancelled immediately')
+                release.set()
+                if not searching.wait(5):
+                    raise AssertionError('search did not start')
+                requests.put({'id': 3, 'args': ['search', 'latest']})
+                requests.put({'id': 4, 'args': ['recent']})
+            except Exception as error:
+                errors.append(error)
+            finally:
+                release.set()
+                requests.put(None)
+
+        run = bridge.run_sessions
+        search_db = sessions.search_db
+
+        def execute(root, args):
+            if args.action == 'show':
+                showing.set()
+                if not release.wait(5):
+                    raise AssertionError('show was not released')
+                return {'ok': True}
+            return run(root, args)
+
+        def slow(db, text, *args):
+            if text == 'slow':
+                searching.set()
+                db.execute('WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<1000000000) SELECT sum(x) FROM n').fetchone()
+                raise AssertionError('SQLite was not interrupted')
+            return search_db(db, text, *args)
+
+        stdout = Output()
+        producer = threading.Thread(target=feed, daemon=True)
+        with patch.object(bridge, 'run_sessions', side_effect=execute), patch.object(sessions, 'search_db', side_effect=slow), \
+             patch.object(sys, 'stdin', Input()), patch.object(sys, 'stdout', stdout):
+            producer.start()
+            bridge.serve_sessions(self.root, bridge.build_parser().sessions)
+            producer.join(timeout=5)
+        self.assertFalse(producer.is_alive())
+        self.assertEqual(errors, [])
+        replies = [json.loads(line) for line in stdout.getvalue().splitlines()]
+        self.assertEqual(len(replies), 5)
+        by_id = {reply['id']: reply for reply in replies}
+        self.assertEqual(by_id[1], {'id': 1, 'cancelled': True})
+        self.assertEqual(by_id[2], {'id': 2, 'cancelled': True})
+        self.assertEqual(by_id[3]['result'], {'sessions': []})
+        self.assertIn('sessions', by_id[4]['result'])
+        self.assertFalse(sessions._DB_POOL)
+        self.assertIsNone(sessions._ACTIVE_SEARCH_DB)
+        self.assertFalse(sessions.PERSIST_DB)
+
+    def test_cleanup_days_list_is_parsed_once(self):
+        args = bridge.build_parser().parse_args(['--root', str(self.root), 'cleanup', 'disk', '--days-list', '30,60,90'])
+        self.assertEqual(args.days_list, [30, 60, 90])
     def test_sessions_serve_takes_the_id_after_options_on_the_system_python_too(self):
         home=self.root/'home'; project=home/'.claude/projects/-code-app'; project.mkdir(parents=True)
         lines=[{'type':'user','uuid':'u1','timestamp':'2026-10-01T10:00:00Z','cwd':'/code/app','message':{'content':'Add search'}},

@@ -1,3 +1,4 @@
+import SideASessionKit
 import AppKit
 import CryptoKit
 import Foundation
@@ -66,7 +67,7 @@ final class RemoteController {
     @ObservationIgnored var epoch = RemoteController.freshEpoch()
     @ObservationIgnored private var monitor: NWPathMonitor?
     @ObservationIgnored private var busySince: Date?
-    @ObservationIgnored private var observers: [NSObjectProtocol] = []
+    @ObservationIgnored private let observers = NotificationBag()
     @ObservationIgnored lazy var idempotencyURL = (store?.root ?? URL(fileURLWithPath: NSTemporaryDirectory()))
         .appendingPathComponent("remote/idempotency.sqlite")
     @ObservationIgnored lazy var approvals = ApprovalsLog(url: (store?.root ?? URL(fileURLWithPath: NSTemporaryDirectory()))
@@ -125,17 +126,17 @@ final class RemoteController {
         let center = NSWorkspace.shared.notificationCenter
         observers.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.refresh() }
-        })
+        }, center: center)
         observers.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.macWillSleep() }
-        })
+        }, center: center)
         observers.append(NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 if self?.opened == true { self?.devices.flush() }
                 // Quitting is the owner's doing: the relay says nothing to the phones about a Mac that said so.
                 self?.tunnel?.goodbye(TunnelControl.Goodbye.quit)
             }
-        })
+        }, center: .default)
         if on {
             open()
             bringUp()
@@ -246,7 +247,7 @@ final class RemoteController {
             }
             store?.hosted.onEnded = { [weak terminals] name, status, reason in terminals?.ended(name, status: status, reason: reason) }
             store?.hosted.onAttention = { [weak self] name, attention in
-                if attention.kind == "unsent", let reply = attention.reply { self?.receipts.unsent(reply, reason: attention.text) }
+                if attention.kind == .unsent, let reply = attention.reply { self?.receipts.unsent(reply, reason: attention.text) }
                 self?.events?.hostedAttention(name, attention)
             }
             let screens = ScreenHub(queue: server.queue, share: screen) { [weak self] name in
@@ -399,22 +400,22 @@ final class RemoteController {
         }
     }
 
-    private var interfaces: RemoteAddresses { RemoteAddresses.current(primary: Self.primaryInterface()) }
+    private(set) var boundTailnet: [String] = []
+    private(set) var boundLAN: [String] = []
+
+    private func snapshotInterfaces() { guard fixed == nil else { return }
+        let interfaces = RemoteAddresses.current(primary: Self.primaryInterface())
+        boundLAN = lanOn ? interfaces.lan : []
+        guard let status = tailscale, status.state == .ready else { boundTailnet = []; return }
+        boundTailnet = interfaces.tailnet.isEmpty ? status.addresses : status.addresses.filter(interfaces.tailnet.contains)
+    }
 
     private static func primaryInterface() -> String? {
-        let global = SCDynamicStoreCopyValue(nil, "State:/Network/Global/IPv4" as CFString) as? [String: Any]
-        return global?["PrimaryInterface"] as? String
+        let global = SCDynamicStoreCopyValue(nil, "State:/Network/Global/IPv4" as CFString) as? [String: Any]; return global?["PrimaryInterface"] as? String
     }
-
-    var boundTailnet: [String] {
-        guard let status = tailscale, status.state == .ready else { return [] }
-        let held = interfaces.tailnet
-        return held.isEmpty ? status.addresses : status.addresses.filter(held.contains)
-    }
-
-    var boundLAN: [String] { lanOn ? interfaces.lan : [] }
 
     private func rebind() {
+        snapshotInterfaces()
         guard on, let server else { return }
         let addresses = fixed ?? boundTailnet + boundLAN
         var names = Set<String>()

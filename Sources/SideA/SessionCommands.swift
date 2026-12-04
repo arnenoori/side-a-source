@@ -340,7 +340,7 @@ import SideAProtocol
         switch decision {
         case .note:
             guard let live = target.live else { return .failed(.noSession) }
-            do throws(Failure) { try mail("note", text: text, to: live) } catch { return .failed(error) }
+            do throws(Failure) { try mail(.note, text: text, to: live) } catch { return .failed(error) }
             return .done(ReplyResult(delivery: .note, sessionID: target.key))
         case .queued:
             guard let conversation = target.conversation else { return .failed(.cannotDeliver(.setup)) }
@@ -376,7 +376,7 @@ import SideAProtocol
             // Its turn paused on background work: the Stop hook that paused it waits for a note, so this reaches it.
             if state == .idle, message.mode != .keys, hooks, let live = target.live, live.provider == .claude, live.hosted == nil,
                (live.runningTasks ?? 0) > 0 {
-                do throws(Failure) { try mail("note", text: text, to: live) } catch { return .failed(error) }
+                do throws(Failure) { try mail(.note, text: text, to: live) } catch { return .failed(error) }
                 return .done(ReplyResult(delivery: .note, sessionID: target.key))
             }
             if state == .idle, message.mode != .keys, let inboxed = inbox(text, target: target) { return inboxed }
@@ -423,7 +423,7 @@ import SideAProtocol
             return InterruptResult(method: .turnInterrupt)
         }
         guard state == .working || (when == .nextStep && state == .waiting) else { throw .cannotDeliver(.cannot) }
-        try mail("stop", to: live)
+        try mail(.stop, to: live)
         return InterruptResult(method: .stop)
     }
 
@@ -444,7 +444,7 @@ import SideAProtocol
         }
     }
 
-    private func mail(_ kind: String, text: String? = nil, to live: LiveSession) throws(Failure) {
+    private func mail(_ kind: SessionMailKind, text: String? = nil, to live: LiveSession) throws(Failure) {
         do throws(SessionStore.MailError) {
             try store.sessions.leaveMail(kind, text: text, to: live)
         } catch {

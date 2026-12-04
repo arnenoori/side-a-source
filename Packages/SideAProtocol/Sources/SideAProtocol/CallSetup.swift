@@ -97,8 +97,7 @@ public enum CallSetupRoute {
     public static let keyWaits: Double = 45
 
     static let canonical: JSONEncoder = {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let encoder = JSONEncoder.sideACanonical()
         return encoder
     }()
 }

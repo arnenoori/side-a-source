@@ -60,10 +60,7 @@ import SideACore
     private func save() {
         guard let file else { return }
         do {
-            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
-            try JSONEncoder().encode(kept).write(to: file, options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            try PrivateFiles.writePrivate(JSONEncoder().encode(kept), to: file)
         } catch {
             RemoteLog.shared("live sample ledger not kept: \(error.localizedDescription)")
         }

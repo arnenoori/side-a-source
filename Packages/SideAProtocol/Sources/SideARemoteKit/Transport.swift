@@ -94,9 +94,6 @@ public struct URLSessionTransport: Transport {
     let trust: PinnedTrust?
     public init(session: URLSession = .shared) { self.session = session; trust = nil }
 
-    /// `session` already has `trust` as its delegate.
-    init(session: URLSession, trust: PinnedTrust) { self.session = session; self.trust = trust }
-
     /// A session that checks every connection, REST and WebSocket alike, against `trust`.
     public init(trust: PinnedTrust) {
         let configuration = URLSessionConfiguration.ephemeral

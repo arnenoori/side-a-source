@@ -1,3 +1,4 @@
+import SideASessionKit
 import AppKit
 import Combine
 import Sparkle
@@ -250,7 +251,7 @@ final class Updates: NSObject, ObservableObject, SPUUpdaterDelegate {
     }
     private var attempted: Date?
     private var ticker: Timer?
-    private var wake: NSObjectProtocol?
+    private let observers = NotificationBag()
 
     /// Checks on `UpdateSchedule`, by the wall clock, so sleep and failed checks only delay the next look by minutes.
     private func scheduleChecks() {
@@ -260,7 +261,7 @@ final class Updates: NSObject, ObservableObject, SPUUpdaterDelegate {
         timer.tolerance = 30
         RunLoop.main.add(timer, forMode: .common)
         ticker = timer
-        wake = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+        observers.observe(NSWorkspace.didWakeNotification, center: NSWorkspace.shared.notificationCenter, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.checkIfDue() }
         }
     }

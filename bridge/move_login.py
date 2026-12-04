@@ -8,8 +8,7 @@ which every terminal on it uses, never leaves.
 """
 from __future__ import annotations
 import contextlib
-import json
-import os
+from hostos import atomic_write_json as write_private
 from pathlib import Path
 import subprocess
 
@@ -67,14 +66,6 @@ def rescued(account, login):
     common.read_secret.cache_clear()
     backup = common.read_secret(common.backup_service(account))
     return backup if (backup or {}).get("rescued") and common.expiry_of(backup) > common.expiry_of(login) else None
-
-
-def write_private(path, value):
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    temporary = path.with_name(path.name + ".part")
-    with open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as handle:
-        json.dump(value, handle)
-    temporary.replace(path)
 
 
 def can(root, identifier):

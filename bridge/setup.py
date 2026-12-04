@@ -4,7 +4,9 @@ Nothing here writes to any file. MCP env values and headers can hold secrets, so
 names leave this module; URLs leave as scheme://host[:port] and commands as the program's name.
 """
 from __future__ import annotations
-import json
+from concurrent.futures import ThreadPoolExecutor
+import hostos
+from hostos import codex_home
 import os
 from pathlib import Path
 import re
@@ -20,18 +22,13 @@ PROJECT_LIMIT = 50
 
 def read_json(path):
     try:
-        value = json.loads(Path(path).read_text())
+        value = hostos.read_json(path)
     except (OSError, ValueError):
         return None
     return value if isinstance(value, dict) else None
 
 
-def codex_home():
-    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-
-
 def binary_candidates(name):
-    """Where Side A looks for a CLI, in order. The one list every caller shares, so a login and the setup check agree."""
     return [Path.home() / ".local/bin" / name, Path.home() / ".npm-global/bin" / name, Path("/opt/homebrew/bin") / name, Path("/usr/local/bin") / name]
 
 
@@ -48,6 +45,10 @@ def tool(name):
     path = find_binary(name)
     if not path:
         return {"name": name, "path": None, "version": None}
+    if name == "claude":
+        real = Path(path).resolve()
+        if real.parent.name == "versions" and re.fullmatch(r"\d+\.\d+\.\d+", real.name):
+            return {"name": name, "path": path, "version": real.name}
     try:
         result = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL, check=False)
         match = re.search(r"\b\d+\.\d+(?:\.\d+)?\b", result.stdout + result.stderr) if result.returncode == 0 else None
@@ -194,7 +195,6 @@ def codex_servers():
 
 
 def named(holder, key):
-    """The name: settings pairs under `key`; any other shape (a list someone wrote by hand) is passed over."""
     value = holder.get(key) if isinstance(holder, dict) else None
     return value.items() if isinstance(value, dict) else ()
 
@@ -310,8 +310,11 @@ def agents():
 
 
 def overview(root=None):
-    return {"tools": [tool("claude"), tool("codex")], "mcpServers": mcp_servers(root), "hooks": hooks(),
-            "skills": skills(), "agents": agents()}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        tools = pool.map(tool, ("claude", "codex"))
+        result = {"mcpServers": mcp_servers(root), "hooks": hooks(), "skills": skills(), "agents": agents()}
+        result["tools"] = list(tools)
+    return result
 
 
 STATUS = (("✓", "connected"), ("connected", "connected"), ("✗", "failed"), ("failed", "failed"),

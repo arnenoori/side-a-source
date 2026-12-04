@@ -89,8 +89,7 @@ public struct TunnelControl: Codable, Sendable, Equatable {
     }
 
     public var text: String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let encoder = JSONEncoder.sideACanonical()
         return String(decoding: (try? encoder.encode(self)) ?? Data(), as: UTF8.self)
     }
 

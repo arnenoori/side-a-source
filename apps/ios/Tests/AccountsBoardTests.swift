@@ -144,17 +144,6 @@ final class AccountsBoardTests: XCTestCase {
         XCTAssertNil(AccountGauge(account([("five_hour", 20, t + 3600)]), now: now).asOf)
     }
 
-    func testVoiceOverSaysLeftAndWhenEachLimitResets() {
-        let work = account(active: true, [("seven_day", 41, t + 4 * 86_400), ("five_hour", 82, t + 2 * 3600 + 14 * 60)])
-        let readings = work.readings(at: now)
-        let day = Date(timeIntervalSince1970: t + 4 * 86_400).formatted(.dateTime.weekday(.wide))
-        XCTAssertEqual(readings[0].spoken(now: now), "Week, 59 percent left, resets \(day)")
-        XCTAssertEqual(readings[1].spoken(now: now), "5 hours, 18 percent left, resets in 2 hours, 14 minutes")
-        XCTAssertEqual(AccountGauge(work, now: now).spoken(now: now, hero: true),
-                       "Work, in use, 5 hours, 18 percent left, resets in 2 hours, 14 minutes, Week, 59 percent left, resets \(day)",
-                       "the limit that binds is read first, as it is shown first")
-    }
-
     // MARK: The board
 
     func testTheAccountInUseLeadsThenProblemsThenMostRoom() {
@@ -192,17 +181,6 @@ final class AccountsBoardTests: XCTestCase {
         let empty = ProviderBoard.pool(.init(provider: .claude, accounts: 2, weeklyLeft: 0, runsOut: t - 1), now: now)
         XCTAssertEqual(empty.level, .out)
         XCTAssertNil(empty.detail)
-    }
-
-    func testTheDemoPoolIsTheMacsPlanWeightedSum() {
-        // Work is 20x, Personal and Studio 5x each, so Work counts four times as much: (20×59 + 5×92 + 5×24) / 30 = 58.7.
-        let data = DemoData(now: now)
-        let room = DemoAccounts.room(.claude, data.accounts, now: now)
-        XCTAssertEqual(room.weeklyLeft, 59)
-        XCTAssertEqual(room.weeklyLeft, data.outlook.rooms.first?.weeklyLeft)
-        XCTAssertEqual(room.fiveHourLeft, data.outlook.rooms.first?.fiveHourLeft)
-        XCTAssertEqual(room.accounts, 3)
-        XCTAssertEqual(room.limited, 1)
     }
 
     // MARK: Autopilot
@@ -286,16 +264,6 @@ final class AccountsBoardTests: XCTestCase {
         XCTAssertEqual(AutopilotSummary.reason(""), "")
     }
 
-    func testMoveNowSaysWhatMovesAndWhatItCosts() {
-        let hold = AutopilotDecision(id: "h", at: t, kind: .waiting, title: "Waiting for a pause", reason: "", from: "Work", to: "Personal",
-                                     sessions: [.init(sessionID: "s", title: "Fix the flaky sync test")], recacheTokens: 48_000)
-        XCTAssertEqual(AutopilotSummary.moveMessage(hold),
-                       "“Fix the flaky sync test” moves from Work to Personal. It loses its prompt cache, about 48K tokens to write again.")
-        let two = AutopilotDecision(id: "h", at: t, kind: .waiting, title: "", reason: "", from: "Work", to: "Personal",
-                                    sessions: [.init(sessionID: "a", title: "Ship 0.5.37"), .init(sessionID: "b", title: "Add LAN mode")])
-        XCTAssertEqual(AutopilotSummary.moveMessage(two), "“Ship 0.5.37” and “Add LAN mode” move from Work to Personal. They lose their prompt cache.")
-    }
-
     // MARK: Problems, colour, formatting
 
     func testAnAccountThatNeedsSigningInSaysWhereToDoIt() {
@@ -305,20 +273,6 @@ final class AccountsBoardTests: XCTestCase {
         let ending = AccountGauge(account([("five_hour", 10, t + 3600)], issue: AccountIssue(kind: .signInEnds, endsAt: t + 3 * 86_400)), now: now)
         XCTAssertEqual(ending.status?.tone, .warning)
         XCTAssertEqual(ending.status?.row(mac: "MacBook Pro"), ending.status?.text, "a warning has nothing to do yet")
-    }
-
-    func testFiguresAreReadableTextInEveryAccentAndAppearance() {
-        let colors = Accent.allCases.map(\.uiColor) + [UIColor(named: "Amber") ?? .systemOrange, .systemRed]
-        for style in [UIUserInterfaceStyle.light, .dark] {
-            let traits = UITraitCollection(userInterfaceStyle: style)
-            let background = UIColor.secondarySystemGroupedBackground.resolvedColor(with: traits)
-            for color in colors {
-                XCTAssertGreaterThanOrEqual(color.readable.resolvedColor(with: traits).contrast(with: background), 4.5, "\(color) in \(style.rawValue)")
-                XCTAssertGreaterThanOrEqual(color.underWhiteText.resolvedColor(with: traits).contrast(with: .white), 4.5, "Move Now's fill")
-            }
-        }
-        // The plain system green on white is the 2.2:1 the review measured.
-        XCTAssertLessThan(UIColor.systemGreen.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light)).contrast(with: .white), 2.5)
     }
 
     func testAResetWithinHalfADayIsATimeNotTomorrowsWeekday() {

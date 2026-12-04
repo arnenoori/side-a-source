@@ -21,7 +21,7 @@ struct SessionViewer: View {
                     header(detail)
                     Rectangle().fill(Ink.line).frame(height: 1)
                     // Find, a page opened at a search hit and a fork's copied history are still the old view's.
-                    if !classic, !model.finding, model.focus == nil, detail.later == nil, let window = model.desk.wire[detail.session.id], !window.messages.isEmpty {
+                    if !classic, !model.finding, model.focus == nil, detail.focus == nil, (detail.later ?? 0) == 0, let window = model.desk.wire[detail.session.id], !window.messages.isEmpty {
                         WireConversation(model: model, session: detail.session, window: window, working: model.liveByID[detail.session.id]?.status.isWorking == true,
                                          forks: Dictionary(grouping: detail.forks, by: { $0.forkPoint ?? "" }), onResend: resend)
                     } else {
@@ -53,6 +53,11 @@ struct SessionViewer: View {
             }
         }
         .animation(Ink.ease, value: model.error)
+        .onChange(of: classic) {
+            if classic { model.loadClassicSelection() }
+            else if let id = model.selectedID { model.openWire(id) }
+        }
+        .onChange(of: model.finding) { if model.finding { model.loadClassicSelection() } }
         .onChange(of: model.selectedID) {
             model.finding = false
             findText = ""
@@ -91,7 +96,7 @@ struct SessionViewer: View {
                 .help(model.isPinned(session.id) ? "Unpin" : "Pin to the top of the list")
                 Menu {
                     if let live {
-                        let abilities = WireBuilders.session(live, store: model.store, finished: []).abilities
+                        let abilities = model.viewerAbilities(live)
                         if abilities.contains(.review) {
                             Button { model.review(live) } label: { Label("Review Changes", systemImage: "text.magnifyingglass") }
                         }
@@ -172,6 +177,8 @@ struct SessionViewer: View {
         // A fork's copied history can open with a summary, so count up to the last inherited message.
         let inherited = (detail.messages.lastIndex { $0.inherited } ?? -1) + 1
         let forksAt = Dictionary(grouping: detail.forks, by: { $0.forkPoint ?? "" })
+        let markers = ClassicMarkers(detail.messages)
+        let highlighted = Set(matches)
         let shown = Array(detail.messages.enumerated()).filter { showInherited || $0.offset >= inherited }
         return ScrollViewReader { proxy in
             ScrollView {
@@ -186,10 +193,10 @@ struct SessionViewer: View {
                         }
                     }
                     ForEach(shown, id: \.element.key) { index, message in
-                        if let gap = dayBreak(detail.messages, index) { Divided(text: gap).padding(.vertical, 6) }
-                        if startsTurn(detail.messages, index) { AgentHeader(codex: detail.session.isCodex).padding(.top, 4) }
+                        if let gap = markers.days[index] { Divided(text: gap).padding(.vertical, 6) }
+                        if markers.starts.contains(index) { AgentHeader(codex: detail.session.isCodex).padding(.top, 4) }
                         MessageView(message: message, flashing: flash != nil && flash == message.uuid,
-                                    highlight: model.finding && matches.contains(index) ? findText : nil, onResend: resend,
+                                    highlight: model.finding && highlighted.contains(index) ? findText : nil, onResend: resend,
                                     onRewind: model.canRewind(detail.session, message) ? { model.rewind(detail.session, at: message) } : nil)
                             .id(message.key)
                             .opacity(message.inherited ? 0.6 : 1)
@@ -264,20 +271,6 @@ struct SessionViewer: View {
             proxy.scrollTo(key, anchor: .center)
         }
         withAnimation(Ink.glide) { flash = detail.messages[index].uuid }
-    }
-
-    private func startsTurn(_ messages: [SessionMessage], _ index: Int) -> Bool {
-        guard ["assistant", "tool", "error"].contains(messages[index].role) else { return false }
-        return !messages[..<index].contains { $0.role != "compact" } || messages[..<index].last { $0.role != "compact" }?.role == "user"
-    }
-
-    private func dayBreak(_ messages: [SessionMessage], _ index: Int) -> String? {
-        guard let ts = messages[index].ts else { return nil }
-        let previous = messages[..<index].last { $0.ts != nil }?.ts
-        guard previous == nil || ts - previous! > 3600 else { return nil }
-        let date = Date(timeIntervalSince1970: ts)
-        return Calendar.current.isDateInToday(date) ? "Today, \(date.formatted(date: .omitted, time: .shortened))"
-            : date.formatted(.dateTime.weekday(.wide).month(.abbreviated).day().hour().minute())
     }
 
     private func jump(_ detail: SessionDetail, _ proxy: ScrollViewProxy, inherited: Int) {

@@ -10,16 +10,22 @@ final class LiveLink {
     static var liveMacs: Set<String> { Set(liveOwners.keys) }
     /// Which link made each Mac live: a stopped link takes away only its own, never a replacement's for the same Mac.
     @ObservationIgnored private static var liveOwners: [String: ObjectIdentifier] = [:]
-    @ObservationIgnored private var stopped = false
+    @ObservationIgnored private(set) var stopped = false
     private(set) var mac: PairedMac
     private(set) var state = RemoteState()
+    private(set) var hello: Hello?
+    private(set) var address: URL?
     let engine: SyncEngine
     @ObservationIgnored private weak var model: AppModel?
     @ObservationIgnored private var updates: Task<Void, Never>?
     @ObservationIgnored private var sent: [RequestID: Sent] = [:]
     @ObservationIgnored private let path = NWPathMonitor()
+    @ObservationIgnored private var needsNotificationSweep = false
     @ObservationIgnored private var saving: Task<Void, Never>?
     @ObservationIgnored private var following: Set<SessionKey> = []
+    @ObservationIgnored private var prefetchTasks: [SessionKey: Task<Void, Never>] = [:]
+    @ObservationIgnored private var prefetchIDs: [SessionKey: UUID] = [:]
+    @ObservationIgnored private static var pushOwners: [String: ObjectIdentifier] = [:]
     @ObservationIgnored private var prefetched: [SessionKey: Timestamp?] = [:]
     @ObservationIgnored private let routed: Bool
     @ObservationIgnored private var routeWatch: Task<Void, Never>?
@@ -56,16 +62,25 @@ final class LiveLink {
     func stop() {
         stopped = true
         setLive(false)
+        if Self.pushOwners[mac.endpoint.macID] == ObjectIdentifier(self) {
+            PushRegistrar.shared.observers[mac.endpoint.macID] = nil
+            Self.pushOwners[mac.endpoint.macID] = nil
+        }
+        dropsRefresh?.cancel()
+        dropsRefresh = nil
+        for task in prefetchTasks.values { task.cancel() }
+        prefetchTasks = [:]
+        prefetchIDs = [:]
         updates?.cancel()
         saving?.cancel()
         routeWatch?.cancel()
         reconnectingEnds?.cancel()
         path.cancel()
-        if PushRegistrar.shared.observers[mac.endpoint.macID] != nil { PushRegistrar.shared.observers[mac.endpoint.macID] = nil }
         Task { [engine] in await engine.stop() }
     }
 
     func attach(_ model: AppModel) {
+        guard !stopped else { return }
         self.model = model
         flights.model = model
         let engine = engine
@@ -75,6 +90,7 @@ final class LiveLink {
         model.transcripts.photosBack = { [weak model] photos, session in
             for photo in photos { model?.tools.attachments.giveBack(photo.ids, of: photo.turn, to: session) }
         }
+        Self.pushOwners[mac.endpoint.macID] = ObjectIdentifier(self)
         PushRegistrar.shared.observers[mac.endpoint.macID] = { [weak self] in self?.reportPush() }
         model.transcripts.onLoadEarlier = { session in Task { try? await engine.transcript(session).loadEarlier() } }
         model.transcripts.onLoadSteps = { session, seq in try await engine.transcript(session).loadSteps(through: seq) }
@@ -140,13 +156,15 @@ final class LiveLink {
     }
 
     func follow(_ session: SessionKey) async {
+        prefetchTasks.removeValue(forKey: session)?.cancel()
+        prefetchIDs[session] = nil
         following.insert(session)
         defer { following.remove(session) }
         let feed = await engine.watch(session)
         let windows = await feed.windows()
         let start = ContinuousClock.now
-        if let point = model?.transcripts.resume[session], let rows = model?.transcripts.messages[session], !rows.isEmpty, rows.count <= StateCache.keptMessages {
-            await feed.seed(TranscriptWindow(generation: point.generation, messages: rows, hasEarlier: point.before != nil, before: point.before, after: point.after))
+        if let point = model?.transcripts.resume[session], let rows = model?.transcripts.messages[session], !rows.isEmpty {
+            await feed.seed(TranscriptWindow(generation: point.generation, messages: rows, hasEarlier: point.before != nil && (rows.first?.seq ?? 0) > 0, before: point.before, after: point.after))
         }
         await loadLatest(feed, session)
         let shown = model?.transcripts.messages[session]?.count ?? 0
@@ -312,7 +330,7 @@ final class LiveLink {
         saving?.cancel()
         guard let model else { return }
         // Before the first snapshot there's nothing finished to say, and the cache's own list stays.
-        let finished = state.epoch != nil ? state.finished : StateCache.load(mac.endpoint.macID)?.finished ?? [:]
+        let finished = state.epoch != nil ? state.finished : flights.cachedFinished ?? [:]
         model.cache(finished: finished).save(mac.endpoint.macID)
     }
 
@@ -335,16 +353,25 @@ final class LiveLink {
         let connected = state.connection.isLive && !self.state.connection.isLive
         let finishedMoved = state.epoch != nil && state.finished.mapValues(\.turnID) != self.state.finished.mapValues(\.turnID)
         let restarted = self.state.epoch != nil && state.epoch != nil && state.epoch != self.state.epoch
+        if hello != state.hello { hello = state.hello }
+        if address != state.address { address = state.address }
         self.state = state
         if finishedMoved, !connected { sweepFinished(state) }
         setLive(state.connection.isLive)
         if connected {
             Launch.mark("live")
             reportPush()
+            needsNotificationSweep = true
+        }
+        if needsNotificationSweep, state.connection.isLive, state.caughtUp {
+            needsNotificationSweep = false
             sweepNotifications()
         }
         if state.epoch != nil { Launch.mark("snapshot", "\(state.sessions.count) sessions") }
-        if let hello = state.hello, hello.paired == true { mac = mac.updating(hello.endpoints, capabilities: hello.capabilities, os: hello.mac.os) }
+        if let hello = state.hello, hello.paired == true {
+            let updated = mac.updating(hello.endpoints, capabilities: hello.capabilities, os: hello.mac.os)
+            if mac != updated { mac = updated }
+        }
         guard let model else { return }
         if restarted {
             model.transcripts.restarted(mac: mac.endpoint.name, receipts: Set(state.sessions.values.flatMap { $0.receipts ?? [] }.map(\.id)))
@@ -387,7 +414,6 @@ final class LiveLink {
     private func sweepNotifications() {
         let asked = Date.now
         Task { [engine, mac] in
-            do { try await engine.refreshRequests() } catch { return }
             let state = await engine.state
             let open = Set(state.requests.keys).union(state.pending.compactMap(\.answering))
             await DeliveredRequests.sweep(mac: mac.endpoint.macID, open: open, asked: asked, onlyMac: PairedMac.all().count == 1,
@@ -403,21 +429,45 @@ final class LiveLink {
     }
 
     private func prefetch() {
-        guard let model, state.epoch != nil else { return }
-        let likely = (model.sessions.rows(.needsYou) + model.sessions.rows(.working)).prefix(4)
-        let due = likely.filter { !following.contains($0.id) && prefetched[$0.id] != .some($0.statusAt) }.map(\.id)
-        guard !due.isEmpty else { return }
-        for session in likely where due.contains(session.id) { prefetched[session.id] = .some(session.statusAt) }
-        Task { [engine] in
-            let start = ContinuousClock.now
-            for session in due {
-                guard let page = try? await engine.client.transcript(session, .latest), !following.contains(session) else { continue }
-                model.transcripts.set(page.messages, hasEarlier: page.before != nil, for: session)
-                // The point it was following from describes the rows this page just replaced.
-                model.transcripts.resume[session] = nil
+        guard let model, state.epoch != nil, !self.stopped else { return }
+        let likely = Array((model.sessions.rows(.needsYou) + model.sessions.rows(.working)).prefix(4))
+        let wanted = Set(likely.map(\.id)).subtracting(self.following)
+        for session in self.prefetchTasks.keys where !wanted.contains(session) {
+            self.prefetchTasks.removeValue(forKey: session)?.cancel()
+            self.prefetchIDs[session] = nil
+        }
+        Task { [weak self, engine] in
+            await withTaskGroup(of: Void.self) { group in
+                guard let self, !self.stopped else { return }
+                for row in likely where wanted.contains(row.id) && !self.following.contains(row.id) && self.prefetched[row.id] != .some(row.statusAt) {
+                    // A running request finishes before another tick can schedule this session again.
+                    guard self.prefetchTasks[row.id] == nil else { continue }
+                    // Keep the reader's scrolled window; follow resumes it from its cursor on return.
+                    if model.transcripts.resume[row.id] != nil, (model.transcripts.messages[row.id]?.count ?? 0) > StateCache.keptMessages { continue }
+                    let session = row.id, token = UUID()
+                    self.prefetchIDs[session] = token
+                    let task = Task { [weak self] in
+                        defer {
+                            if self?.prefetchIDs[session] == token {
+                                self?.prefetchTasks[session] = nil
+                                self?.prefetchIDs[session] = nil
+                            }
+                        }
+                        do {
+                            let page = try await engine.client.transcript(session, .opening(prompts: 2))
+                            guard !Task.isCancelled, let self, !self.stopped, !self.following.contains(session), self.prefetchIDs[session] == token else { return }
+                            let context = (page.context ?? []).filter { $0.seq < page.messages.first?.seq ?? .max }
+                            let rows = context + page.messages
+                            model.transcripts.set(rows, hasEarlier: page.before != nil && (rows.first?.seq ?? 0) > 0, for: session)
+                            model.transcripts.resume[session] = .init(generation: page.generation, before: page.before, after: page.after)
+                            self.prefetched[session] = .some(row.statusAt)
+                            self.saveSoon()
+                        } catch { RemoteLog.log(.sync, "prefetch failed: \(error.localizedDescription)") }
+                    }
+                    self.prefetchTasks[session] = task
+                    group.addTask { await task.value }
+                }
             }
-            RemoteLog.log(.sync, "prefetched \(due.count) transcripts in \(Launch.ms(since: start)) ms")
-            saveSoon()
         }
     }
 }

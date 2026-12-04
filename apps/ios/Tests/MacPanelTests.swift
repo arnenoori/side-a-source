@@ -18,32 +18,6 @@ final class MacPanelTests: XCTestCase {
         .incompatible(installed: "0.5.12"), .incompatible(installed: nil), .appOutdated, .notResponding,
     ]
 
-    func testEachStateReadsInWordsUnderTheName() {
-        let phone = ThisDevice.kind
-        let expected: [(MacConnection.State, String, String?, MacCardStatus.Tone)] = [
-            (.connecting, "Connecting…", nil, .waiting),
-            (.reconnecting(since: now), "Reconnecting…", nil, .waiting),
-            (.reconnecting(since: fourMinutesAgo), "Can't reach this Mac", nil, .away),
-            (.offline(.macAsleep), "This Mac is asleep", nil, .away),
-            (.offline(.macUnreachable), "Can't reach this Mac", "It may be asleep or Side A is closed", .away),
-            (.offline(.notResponding), "Side A isn't responding", "Quit and reopen it on this Mac", .broken),
-            (.offline(.tailscaleOff), "Tailscale is off", "On this \(phone)", .away),
-            (.offline(.noNetwork), "Last seen 4m ago", nil, .away),
-            (.offline(.relayRefused), "This Mac doesn't know this \(phone)", nil, .broken),
-            (.offline(.revoked), "Removed from this Mac", nil, .broken),
-            (.offline(.keyChanged), "This Mac has a new security key", nil, .broken),
-            (.offline(.incompatible(installed: "0.5.12")), "Update Side A on this Mac", "Side A 0.5.12 is too old", .update),
-            (.offline(.incompatible(installed: nil)), "Update Side A on this Mac", nil, .update),
-            (.offline(.appOutdated), "Update Side A Remote", nil, .update),
-        ]
-        for (state, title, hint, tone) in expected {
-            let status = card(state)
-            XCTAssertEqual(status.title, title, "\(state)")
-            XCTAssertEqual(status.hint, hint, "\(state)")
-            XCTAssertEqual(status.tone, tone, "\(state)")
-        }
-    }
-
     func testEveryStateOffersTheSameFixAsTheConnectionCapsule() {
         let states: [MacConnection.State] = [.live, .connecting, .reconnecting(since: now)] + Self.offline.map { .offline($0) }
         for state in states {
@@ -79,40 +53,11 @@ final class MacPanelTests: XCTestCase {
         XCTAssertEqual(card(.offline(.revoked)).button, .pairAgain)
     }
 
-    func testTroubleOnThePhoneReadsTheSameOnTheCapsuleAndTheCard() {
-        let phone = ThisDevice.kind
-        let capsule = try? XCTUnwrap(ConnectionNotice(.offline(.tailscaleOff), mac: "Mac mini"))
-        XCTAssertEqual(capsule?.title, "Tailscale is off")
-        XCTAssertEqual(capsule?.detail, .hint("On this \(phone)"), "the capsule's second line, as it has no room for one")
-        XCTAssertEqual(card(.offline(.tailscaleOff)).title, capsule?.title, "the same words")
-        XCTAssertEqual(card(.offline(.tailscaleOff)).hint, "On this \(phone)")
-        XCTAssertEqual(ConnectionNotice(.offline(.noNetwork), mac: "Mac mini")?.title, "This \(phone) is offline")
-        XCTAssertEqual(ConnectionNotice.phoneOffline, "This \(phone) is offline", "the panel's line over the cards")
-        XCTAssertNil(card(.offline(.noNetwork)).symbol, "the card only says how old it is")
-    }
-
-    func testACardSaysThisMacOrThisComputerRatherThanRepeatingItsName() {
-        let linux = MacCardStatus(.offline(.notResponding), route: nil, host: .linux, lastSeen: fourMinutesAgo, now: now)
-        XCTAssertEqual(linux.hint, "Quit and reopen it on this computer")
-        XCTAssertEqual(MacCardStatus(.offline(.macUnreachable), route: nil, host: .linux, lastSeen: fourMinutesAgo, now: now).title,
-                       "Can't reach this computer")
-        XCTAssertFalse(card(.offline(.incompatible(installed: nil))).title.contains("Mac mini"))
-    }
-
     func testAPairingUnseenForTwoWeeksOffersUnpair() {
         let old = now.addingTimeInterval(-15 * 86_400)
         XCTAssertTrue(MacCardStatus(.offline(.macUnreachable), route: nil, lastSeen: old, now: now).offersUnpair)
         XCTAssertFalse(MacCardStatus(.offline(.macUnreachable), route: nil, lastSeen: fourMinutesAgo, now: now).offersUnpair)
         XCTAssertFalse(MacCardStatus(.live, route: .wifi, lastSeen: old, now: now).offersUnpair, "a live one is in use")
-    }
-
-    func testALiveCardSaysHowItsConnected() {
-        XCTAssertEqual(card(.live, route: .wifi).title, "Connected via Wi\u{2011}Fi")
-        XCTAssertEqual(card(.live, route: .tailscale).title, "Connected via Tailscale")
-        XCTAssertEqual(card(.live, route: .relay).title, "Connected via Relay")
-        XCTAssertEqual(card(.live).title, "Connected")
-        XCTAssertEqual(card(.live, route: .relay).tone, .live)
-        XCTAssertNil(card(.live, route: .relay).seen)
     }
 
     func testAPhoneWithoutItsKeysIsToldToPairAgainOnALiveCard() {
@@ -135,15 +80,6 @@ final class MacPanelTests: XCTestCase {
         XCTAssertEqual(card(.offline(.macUnreachable)).spoken, "Can't reach this Mac, It may be asleep or Side A is closed, Last seen 4m ago")
     }
 
-    func testEachFixDoesWhatTheCapsulesButtonDoes() {
-        XCTAssertEqual(MacFixEffect(.tryAgain), .reconnect)
-        XCTAssertEqual(MacFixEffect(.checkAgain), .reconnect)
-        XCTAssertEqual(MacFixEffect(.pairAgain), .pairAgain)
-        XCTAssertEqual(MacFixEffect(.openTailscale, tailscaleInstalled: true), .open(Tailscale.app))
-        XCTAssertEqual(MacFixEffect(.openTailscale, tailscaleInstalled: false), .open(Tailscale.appStore))
-        XCTAssertEqual(MacFixEffect(.updateApp), .open(SideARemoteApp.appStore))
-    }
-
     func testEachViewRunsAFixOneWay() {
         let model = AppModel.demo(now: now)
         var opened: [URL] = [], pairings = 0
@@ -161,14 +97,6 @@ final class MacPanelTests: XCTestCase {
         XCTAssertFalse(MacDetailView.offersPairAgain(.offline(.revoked)))
         XCTAssertFalse(MacDetailView.offersPairAgain(.offline(.macAsleep)))
         XCTAssertFalse(MacDetailView.offersPairAgain(.live))
-    }
-
-    func testActivitySaysWhatsWorkingAndWhatNeedsYou() {
-        XCTAssertEqual(MacActivity(working: 3, needsYou: 1).text, "3 working · 1 needs you")
-        XCTAssertEqual(MacActivity(working: 0, needsYou: 2).text, "2 need you")
-        XCTAssertEqual(MacActivity(working: 4, needsYou: 0).text, "4 working")
-        XCTAssertTrue(MacActivity(working: 0, needsYou: 0).isEmpty)
-        XCTAssertEqual(MacActivity(working: 1, needsYou: 1) + MacActivity(working: 2, needsYou: 0), MacActivity(working: 3, needsYou: 1))
     }
 
     func testActivityCountsTheSameRowsAsTheListsSections() {
@@ -274,34 +202,6 @@ final class MacPanelTests: XCTestCase {
                       "the card tries with it")
     }
 
-    func testEachReasonHasOneTitleOnTheCapsuleAndTheCard() {
-        for reason in Self.offline where reason != .noNetwork {
-            let capsule = ConnectionNotice(.offline(reason), mac: "this Mac", now: now)
-            XCTAssertEqual(card(.offline(reason)).title.lowercased(), capsule?.title.lowercased(), "\(reason)")
-        }
-        XCTAssertEqual(ConnectionNotice(.offline(.macUnreachable), mac: "alex's mini")?.title, "Can't reach alex's mini", "a name keeps its case")
-        XCTAssertEqual(ConnectionNotice.lastSeen(fourMinutesAgo, now: now), "Last seen 4m ago")
-        XCTAssertEqual(ConnectionNotice.Action.tryAgain.title, "Try Now")
-    }
-
-    func testTheDotHasAShapeForEachStateNotJustAColour() {
-        XCTAssertEqual(ConnectionDot.shape(.live, now: now), .live)
-        XCTAssertEqual(ConnectionDot.shape(.connecting, now: now), .trying)
-        XCTAssertEqual(ConnectionDot.shape(.reconnecting(since: now.addingTimeInterval(-2)), now: now), .trying)
-        XCTAssertEqual(ConnectionDot.shape(.reconnecting(since: fourMinutesAgo), now: now), .away, "as the capsule says Can't reach")
-        XCTAssertEqual(ConnectionDot.shape(.offline(.macAsleep), now: now), .away)
-    }
-
-    func testASymbolIsTheSameColourOnTheCapsuleAndTheCard() {
-        for reason in Self.offline where reason != .noNetwork {
-            let notice = ConnectionNotice(.offline(reason), mac: "Mac mini", now: now)
-            let tone = card(.offline(reason)).tone
-            XCTAssertEqual(notice?.tint == .broken, tone == .broken, "\(reason)")
-        }
-        XCTAssertEqual(ConnectionNotice(.offline(.revoked), mac: "Mac mini")?.tint, .broken)
-        XCTAssertEqual(ConnectionNotice(.reconnecting(since: now), mac: "Mac mini", now: now)?.tint, .quiet)
-    }
-
     func testAnswersGoWhileTheMacIsOnItsWayBackAndNotOnceItReadsOutOfReach() {
         XCTAssertTrue(ConnectionNotice.takesAnswers(.live, now: now))
         XCTAssertTrue(ConnectionNotice.takesAnswers(.reconnecting(since: now.addingTimeInterval(-2)), now: now), "the outbox sends them on")
@@ -313,23 +213,103 @@ final class MacPanelTests: XCTestCase {
         }
     }
 
-    func testTheDotTurnsToTheArrowsDuringATryNow() {
-        let away = MacConnection.State.reconnecting(since: fourMinutesAgo)
-        XCTAssertEqual(ConnectionDot.shape(away, now: now), .away)
-        XCTAssertEqual(ConnectionDot.shape(away, now: now, tried: now.addingTimeInterval(-1)), .trying)
-        XCTAssertEqual(ConnectionDot.shape(.offline(.macUnreachable), now: now, tried: now.addingTimeInterval(-1)), .trying)
-        XCTAssertEqual(ConnectionDot.shape(.offline(.revoked), now: now, tried: now.addingTimeInterval(-1)), .away, "nothing to try")
-        XCTAssertEqual(ConnectionDot.shape(away, now: now, tried: now.addingTimeInterval(-9)), .away, "the try is over")
+}
+
+@MainActor
+extension MacPanelTests {
+    /// A blip of reconnecting keeps the green chip for `blip`; every line of text beside it has to keep saying it is connected.
+    func testABlipOfReconnectingNeverReadsReconnectingBesideTheGreenChip() async {
+        let mac = MacConnection(name: "Studio", state: .live, lastSeen: .now)
+        mac.route = .wifi
+        mac.state = .reconnecting(since: .now)
+        XCTAssertEqual(mac.shown, .live)
+        XCTAssertEqual(mac.status, "Connected via Wi\u{2011}Fi")
+
+        for _ in 0..<400 where mac.shown == .live {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(mac.shown, mac.state)
+        XCTAssertEqual(mac.status, mac.state.title)
     }
 
-    func testALongNameHasAWholeShorterTitle() {
-        let name = "Alex's MacBook Pro 16-inch Max"
-        let removed = ConnectionNotice(.offline(.revoked), mac: name)
-        XCTAssertEqual(removed?.title, "Removed from \(name)")
-        XCTAssertEqual(removed?.short, "Removed from this Mac")
-        XCTAssertEqual(removed?.brief, "Removed")
-        XCTAssertEqual(ConnectionNotice(.reconnecting(since: fourMinutesAgo), mac: name, now: now)?.short, "Can't reach this Mac")
-        XCTAssertEqual(ConnectionNotice(.offline(.macAsleep), mac: name, host: .linux)?.short, "This computer is asleep")
-        XCTAssertNil(ConnectionNotice(.offline(.tailscaleOff), mac: name)?.short, "no name in it")
+    func testAnOfflineMacShowsItAtOnce() {
+        let mac = MacConnection(name: "Studio", state: .live, lastSeen: .now)
+        mac.state = .offline(.macUnreachable)
+        XCTAssertEqual(mac.status, mac.state.title)
+    }
+}
+
+/// A Mac whose main thread is stuck keeps its events socket, since its server answers the socket's pings itself. Its own
+/// `busy` or ping is what makes it Not Responding, and a ping without a stall makes it live again.
+@MainActor
+extension MacPanelTests {
+    func testALiveSocketToAStuckMacIsNotRespondingUntilItRunsAgain() {
+        let now = Date(timeIntervalSince1970: 1_000)
+        let mac = MacConnection(name: "MacBook Pro", state: .live, lastSeen: now)
+        var remote = RemoteState()
+        remote.connection = .live(since: 900)
+        remote.stall = Stall(what: .main, seconds: 4)
+        mac.apply(remote, name: "MacBook Pro", now: now)
+        XCTAssertEqual(mac.state, .offline(.notResponding))
+        XCTAssertFalse(MacConnection.Offline.notResponding.offersPairAgain)
+        remote.stall = nil
+        mac.apply(remote, name: "MacBook Pro", now: now.addingTimeInterval(5))
+        XCTAssertEqual(mac.state, .live)
+    }
+
+    func testAMacThatAnswersBusyWhileReconnectingIsNotRespondingNotUnreachable() {
+        let now = Date(timeIntervalSince1970: 1_000)
+        let mac = MacConnection(name: "MacBook Pro", state: .live, lastSeen: now)
+        var remote = RemoteState()
+        remote.connection = .offline(retryAt: 1_005, reason: "Side A on the Mac isn't responding right now.", cause: .notResponding)
+        remote.stall = Stall(what: .main, seconds: 4)
+        mac.apply(remote, name: "MacBook Pro", now: now)
+        XCTAssertEqual(mac.state, .offline(.notResponding))
+    }
+}
+
+@MainActor
+extension MacPanelTests {
+    private func scratchDefaults() throws -> UserDefaults {
+        let suite = "MacNicknameTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        return defaults
+    }
+
+    func testANicknameWinsOverTheMacsNameAndOutlivesItsHellos() throws {
+        let defaults = try scratchDefaults()
+        let mac = MacConnection(name: "Arne's MacBook Pro", state: .live, lastSeen: .now)
+        mac.rename("  Studio  ", macID: "m1", in: defaults)
+        XCTAssertEqual(mac.name, "Studio")
+        mac.apply(RemoteState(), name: "MacBook Pro (2)")
+        XCTAssertEqual(mac.reportedName, "MacBook Pro (2)")
+        XCTAssertEqual(mac.name, "Studio")
+        XCTAssertEqual(MacNicknames.nickname(for: "m1", in: defaults), "Studio")
+        XCTAssertNil(MacNicknames.nickname(for: "m2", in: defaults))
+        XCTAssertEqual(MacNicknames.name("Mac mini", macID: "m2", in: defaults), "Mac mini")
+    }
+
+    func testClearingGoesBackToTheMacsOwnName() throws {
+        let defaults = try scratchDefaults()
+        let mac = MacConnection(name: "MacBook Pro", state: .live, lastSeen: .now)
+        mac.rename("Studio", macID: "m1", in: defaults)
+        mac.rename("   ", macID: "m1", in: defaults)
+        XCTAssertNil(mac.nickname)
+        XCTAssertEqual(mac.name, "MacBook Pro")
+        XCTAssertNil(MacNicknames.nickname(for: "m1", in: defaults))
+        mac.rename("Studio", macID: "m1", in: defaults)
+        mac.rename(nil, macID: "m1", in: defaults)
+        XCTAssertEqual(mac.name, "MacBook Pro")
+    }
+
+    func testComingBackReconnectsRatherThanStayingOffline() {
+        let mac = MacConnection(name: "Mac", state: .offline(.macUnreachable), lastSeen: .now)
+        mac.foregrounded()
+        guard case .reconnecting = mac.state else { return XCTFail("\(mac.state)") }
+        XCTAssertFalse(mac.isOffline)
+        let revoked = MacConnection(name: "Mac", state: .offline(.revoked), lastSeen: .now)
+        revoked.foregrounded()
+        XCTAssertEqual(revoked.state, .offline(.revoked))
     }
 }

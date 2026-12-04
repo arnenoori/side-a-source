@@ -85,7 +85,7 @@ extension Island {
 
     private func leaveNote(_ text: String, to running: LiveSession) -> Bool {
         do {
-            try store?.sessions.leaveMail("note", text: text, to: running)
+            try store?.sessions.leaveMail(.note, text: text, to: running)
             return store != nil
         } catch {
             return false

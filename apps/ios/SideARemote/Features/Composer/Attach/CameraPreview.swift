@@ -90,20 +90,19 @@ nonisolated final class SessionRunner: @unchecked Sendable {
     private var positioned: AVCaptureDevice.Position?
     private var device: AVCaptureDevice?
     private var pending: [PhotoCatcher] = []
-    private var observers: [NSObjectProtocol] = []
+    private let observers = ObserverBag()
 
     init?() {
         guard AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) != nil else { return nil }
-        let center = NotificationCenter.default
         let names: [(Notification.Name, Bool)] = [(AVCaptureSession.wasInterruptedNotification, true),
                                                   (AVCaptureSession.interruptionEndedNotification, false),
                                                   (AVCaptureSession.runtimeErrorNotification, true)]
         for (name, interrupted) in names {
-            observers.append(center.addObserver(forName: name, object: session, queue: nil) { [weak self] _ in self?.onInterruption?(interrupted) })
+            observers.observe(name, object: session, queue: nil) { [weak self] _ in self?.onInterruption?(interrupted) }
         }
     }
 
-    deinit { for observer in observers { NotificationCenter.default.removeObserver(observer) } }
+    nonisolated deinit {}
 
     func start(front: Bool) {
         queue.async { [self] in

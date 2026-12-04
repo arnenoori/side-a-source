@@ -107,8 +107,7 @@ enum RemoteRoutes {
     }
 
     static let encoder: JSONEncoder = {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let encoder = JSONEncoder.sideACanonical()
         return encoder
     }()
 

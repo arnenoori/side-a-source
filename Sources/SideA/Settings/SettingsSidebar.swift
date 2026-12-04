@@ -8,6 +8,8 @@ struct SettingsSidebar: View {
     @Bindable var store: AccountStore
     @Binding var query: String
     @Binding var picked: Int
+    let selected: SettingsTab
+    let pick: (SettingsTab) -> Void
     let focus: Int
     /// Shows a result while it's highlighted, the search still open.
     let show: (SettingsHit) -> Void
@@ -23,12 +25,13 @@ struct SettingsSidebar: View {
     var body: some View {
         let found = SettingsHit.matching(query)
         let searching = !query.trimmingCharacters(in: .whitespaces).isEmpty
-        let highlighted = searching && found.indices.contains(picked) ? found[picked] : nil
+        let index = min(max(picked, 0), max(found.count - 1, 0))
+        let highlighted = searching && !found.isEmpty ? found[index] : nil
         // One list for panes and results alike: a second list in its place would take the search field with it, and the
         // cursor too, at the first key typed.
-        List(selection: Binding<Row?>(get: { searching ? highlighted.map { _ in .hit(picked) } : .pane(store.settingsTab) }, set: { row in
+        List(selection: Binding<Row?>(get: { searching ? highlighted.map { _ in .hit(index) } : .pane(selected) }, set: { row in
             switch row {
-            case .pane(let tab): store.settingsTab = tab
+            case .pane(let tab): pick(tab)
             case .hit(let index): picked = index
             case nil: break
             }
@@ -51,14 +54,15 @@ struct SettingsSidebar: View {
     }
 
     @ViewBuilder private var panes: some View {
+        let issuesByTab = Dictionary(grouping: store.settingsIssues, by: \.tab)
         ForEach(Array(SettingsTab.groups.enumerated()), id: \.offset) { _, group in
             Section {
                 ForEach(group, id: \.self) { tab in
-                    let count = store.settingsIssues(in: tab)
+                    let count = issuesByTab[tab]?.count ?? 0
                     HStack {
                         Label { Text(tab.title) } icon: { SettingsTile(tab: tab) }
                         Spacer(minLength: 4)
-                        SettingsBadge(count: count, selected: tab == store.settingsTab)
+                        SettingsBadge(count: count, selected: tab == selected)
                     }
                     .accessibilityElement(children: .combine)
                     .accessibilityValue(count == 0 ? "" : count == 1 ? "Needs attention" : "\(count) need attention")
@@ -71,11 +75,16 @@ struct SettingsSidebar: View {
     @ViewBuilder private func results(_ found: [SettingsHit]) -> some View {
         if found.isEmpty { Text("No Results").foregroundStyle(.secondary) }
         ForEach(Array(found.enumerated()), id: \.element) { index, result in
-            Label {
-                Text(result.highlighted(query)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-            } icon: {
-                SettingsTile(tab: result.tab)
+            Button { open(result) } label: {
+                Label {
+                    Text(result.highlighted(query)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    SettingsTile(tab: result.tab)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(.rect)
             }
+            .buttonStyle(.plain)
             .tag(Row.hit(index))
             .accessibilityLabel(result.spoken)
         }
@@ -155,7 +164,8 @@ struct SettingsBadge: View {
                 .transition(.opacity.combined(with: .scale(scale: 0.8)))
             }
         }
-        .frame(width: 24, height: 18, alignment: .trailing)
+        .frame(minWidth: 24, minHeight: 18, maxHeight: 18, alignment: .trailing)
+        .padding(.horizontal, 4)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: count)
         .accessibilityHidden(true)
     }

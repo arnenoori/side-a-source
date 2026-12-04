@@ -65,11 +65,13 @@ enum SettingsRow: Hashable {
     private(set) var target: SettingsRow?
     /// Counts the requests, so asking again for the row already asked for still scrolls to it.
     private(set) var requests = 0
+    private(set) var previewing = false
     private(set) var marked: SettingsRow?
     @ObservationIgnored var markFor: Duration = .seconds(1.6)
     @ObservationIgnored private var unmark: Task<Void, Never>?
 
-    func request(_ row: SettingsRow) {
+    func request(_ row: SettingsRow, preview: Bool = false) {
+        previewing = preview
         target = row
         requests += 1
     }
@@ -122,10 +124,16 @@ extension AccountStore {
     func sawMirror(_ row: SettingsRow, in pane: SettingsTab) { mirrored[row, default: []].insert(pane) }
 }
 
+private struct SettingsPaneActiveKey: EnvironmentKey { static let defaultValue = true }
+
 private struct SettingsPaneKey: EnvironmentKey { static let defaultValue: SettingsTab? = nil }
 private struct SettingsRowsKey: EnvironmentKey { static let defaultValue: SettingsRowRecorder? = nil }
 
 extension EnvironmentValues {
+    var settingsPaneActive: Bool {
+        get { self[SettingsPaneActiveKey.self] }
+        set { self[SettingsPaneActiveKey.self] = newValue }
+    }
     /// The pane a view is drawn in.
     var settingsPane: SettingsTab? {
         get { self[SettingsPaneKey.self] }

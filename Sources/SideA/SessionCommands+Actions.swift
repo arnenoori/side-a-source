@@ -109,19 +109,27 @@ extension SessionCommands {
             throw .noSession
         }
         let accountID = store.sessions.accountID(of: live)
-        struct Listing: Decodable { let sessions: [SessionInfo] }
+
+        async let recentData = store.sessions.remoteSearch(["recent", "--only", conversation])
+        async let pageData = store.sessions.remoteReply(["show", "--format", "remote", "--limit", "40", "--", conversation])
+        async let branchValue = RemoteProjects.branch(cwd)
+        async let changes = Self.changes(cwd)
         let info: SessionInfo?
         let page: TranscriptPage
         do {
-            info = try SessionBridge.decode(try await store.sessions.remoteReply(["recent", "--only", conversation]), as: Listing.self).sessions.first
-            page = try RemoteTranscript.page(try await store.sessions.remoteReply(["show", "--format", "remote", "--limit", "40", "--", conversation]))
+            info = try SessionBridge.decode(await recentData, as: SessionsListing.self).sessions.first
+            page = try RemoteTranscript.page(await pageData)
         } catch { throw Self.readFailure(error) }
-        let branch = await RemoteProjects.git(cwd).branch ?? info?.branch
+        let branch = await branchValue ?? info?.branch
         let goal = String((info?.firstPrompt ?? info?.title ?? live.title ?? "").prefix(2000))
+        async let path = transcriptPath(conversation, agent: live.provider, known: info?.path)
         var draft = Handoff(goal: goal, branch: branch, failed: live.flag?.text ?? "", next: "",
                             lastMessages: Self.lastMessages(page.messages, agent: live.provider), cwd: cwd,
                             project: URL(fileURLWithPath: cwd).lastPathComponent, accountID: accountID, model: info?.model)
-        await addHandoffFacts(&draft, live: live)
+        draft.plan = store.remote.codex.row(live)?.plan ?? live.plan
+        draft.fromAgent = live.provider
+        draft.changes = await changes
+        draft.transcriptPath = await path
         return draft
     }
 

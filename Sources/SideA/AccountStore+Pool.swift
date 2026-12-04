@@ -208,9 +208,9 @@ extension AccountStore: PoolDecisions {
     /// A quit removes the claim: the helper takes the pool over and leaves Side A closed. Without a helper, no pool
     /// file is left for shells to find, so commands use logins again at once.
     private func watchQuit() {
-        guard poolQuitObserver == nil else { return }
+        guard poolQuitObserver.isEmpty else { return }
         let files = poolFiles
-        poolQuitObserver = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
+        poolQuitObserver.observe(NSApplication.willTerminateNotification, queue: .main) { _ in
             try? FileManager.default.removeItem(at: files.app)
             if Self.poolHelper().status != .enabled { try? FileManager.default.removeItem(at: files.pool) }
         }
@@ -388,18 +388,18 @@ extension AccountStore: PoolDecisions {
         defer { poolTesting = false }
         await checkRemotePool()
         guard pool != nil else { poolTest = nil; return }
-        var results: [String: String] = [:]
+        var results: [String: PoolTestResult] = [:]
         for account in AgentProvider.allCases.flatMap(poolMembers) {
             do {
                 _ = try await poolToken(account.id, refused: nil)
                 _ = try await bridgeOutput(["usage", account.id])
                 if health[account.id]?.takesWork == false { health[account.id] = nil; poolBlocked[account.id] = nil }
-                results[account.id] = (poolBlocked[account.id] ?? 0) > Date().timeIntervalSince1970 ? "Login works; resting after a refusal" : "Ready"
+                results[account.id] = (poolBlocked[account.id] ?? 0) > Date().timeIntervalSince1970 ? .failed("Login works; resting after a refusal") : .ready
             } catch where [.rateLimited, .idle].contains(BridgeErrorKind(error)) {
-                results[account.id] = "Ready"
+                results[account.id] = .ready
             } catch {
                 poolTokenFailed(account.id, error)
-                results[account.id] = error.localizedDescription.replacingOccurrences(of: "Side A: ", with: "")
+                results[account.id] = .failed(error.localizedDescription.replacingOccurrences(of: "Side A: ", with: ""))
             }
         }
         poolTest = results

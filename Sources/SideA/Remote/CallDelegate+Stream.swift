@@ -117,9 +117,8 @@ final class ClaudeStream: @unchecked Sendable {
     // MARK: Under the lock
 
     private func start() -> [Effect] {
-        let files = FileManager.default
-        let folder = files.temporaryDirectory.appendingPathComponent("SideA-call-\(UUID().uuidString)", isDirectory: true)
-        do { try files.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]) } catch {
+        let folder: URL
+        do { folder = try PrivateFiles.makeScratchDirectory(prefix: "SideA-call-") } catch {
             return refuse("no folder to run in")
         }
         // A write after the process exits must fail with EPIPE instead of taking the app down.
@@ -146,7 +145,7 @@ final class ClaudeStream: @unchecked Sendable {
         }
         do { try process.run() } catch {
             stdout.fileHandleForReading.readabilityHandler = nil
-            try? files.removeItem(at: folder)
+            try? FileManager.default.removeItem(at: folder)
             return refuse("couldn't start claude")
         }
         self.process = process

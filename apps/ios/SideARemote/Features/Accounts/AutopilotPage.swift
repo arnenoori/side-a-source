@@ -30,7 +30,7 @@ struct AutopilotPage: View {
         .navigationTitle("Autopilot")
         .sensoryFeedback(.success, trigger: changed)
         .sensoryFeedback(.error, trigger: failed)
-        .task { await load() }
+        .task { if model.tools.autopilot == nil { await load() } }
         .refreshable { await load() }
     }
 
@@ -43,10 +43,10 @@ struct AutopilotPage: View {
                 LabeledContent("Autopilot", value: state.enabled ? "On" : "Off")
             }
             if model.tools.can(.autopilotAnswers), let answers = state.answersRecommended {
-                Toggle("Answer with recommended after 1 minute", isOn: binding(answers) { try await model.tools.setAnswersRecommended($0) })
+                Toggle("Auto-answer after 1 minute", isOn: binding(answers) { try await model.tools.setAnswersRecommended($0) })
             }
             if model.tools.can(.autopilotContinues), let continues = state.continuesStopped {
-                Toggle("Continue sessions once a limit lifts", isOn: binding(continues) { try await model.tools.setContinuesStopped($0) })
+                Toggle("Continue after limits reset", isOn: binding(continues) { try await model.tools.setContinuesStopped($0) })
             }
             if model.tools.can(.rotation) {
                 if let swapAt = state.swapAt {

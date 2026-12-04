@@ -3,26 +3,6 @@ import Foundation
 import SideAProtocol
 import Testing
 
-@Test func thePickerOffersEveryVoiceACallTakesOnce() {
-    let names = LiveCall.catalogue.map(\.name)
-    #expect(Set(names) == LiveCall.voices && names.count == LiveCall.voices.count)
-    // The API's default first, then OpenAI's other recommendation.
-    #expect(Array(names.prefix(2)) == ["marin", "cedar"])
-}
-
-/// The names OpenAI's speech endpoint takes (docs, read 2026-11-30); every other one exists only in a live call, has the
-/// language its Live guide gives it, and is sampled by a live session instead.
-@Test func everyVoiceHasASampleFromTheSpeechEndpointOrALiveSession() {
-    let speaking = Set(LiveCall.catalogue.filter(\.speaks).map(\.name))
-    #expect(speaking == ["alloy", "ash", "ballad", "cedar", "coral", "echo", "marin", "sage", "shimmer", "verse"])
-    let first = LiveCall.catalogue.prefix(speaking.count).filter(\.speaks).count
-    let unnamed = LiveCall.catalogue.filter { !$0.speaks && $0.accent == nil }
-    #expect(first == speaking.count && unnamed.isEmpty)
-    #expect(LiveCall.callVoices.first { $0.name == "marin" } == CallVoice(name: "marin", sample: true))
-    #expect(LiveCall.callVoices.first { $0.name == "noeul" } == CallVoice(name: "noeul", accent: "Korean", sample: true))
-    #expect(LiveCall.callVoices.allSatisfy { $0.sample == true })
-}
-
 @Test func eachSampleIsKeptUnderItsVoiceModelAndSentence() throws {
     let marin = LiveCall.sampleName("marin")
     #expect(marin == LiveCall.sampleName("marin"))

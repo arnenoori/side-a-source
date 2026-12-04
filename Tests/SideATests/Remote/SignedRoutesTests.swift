@@ -201,12 +201,12 @@ private func level(_ response: HTTPResponse) -> String? {
 
 private enum ProofNone { static let none = ConfirmProof.none }
 
-@Test func aRefusedSignatureDoesntSpoilItsKey() {
+@Test func aRefusedSignatureDoesntSpoilItsKey() async {
     let store = IdempotencyStore(url: nil)
     let now = Date().timeIntervalSince1970
-    #expect(store.begin(device: "d", key: "r:allow", method: "POST", path: "/p", body: Data(), now: now) == .run)
-    store.finish(device: "d", key: "r:allow", status: 401, contentType: "application/json", body: Data("{}".utf8))
-    #expect(store.begin(device: "d", key: "r:allow", method: "POST", path: "/p", body: Data(), now: now) == .run)
+    #expect(await store.begin(device: "d", key: "r:allow", method: "POST", path: "/p", body: Data(), now: now) == .run)
+    await store.finish(device: "d", key: "r:allow", status: 401, contentType: "application/json", body: Data("{}".utf8))
+    #expect(await store.begin(device: "d", key: "r:allow", method: "POST", path: "/p", body: Data(), now: now) == .run)
 }
 
 @Test func theRemoteLogIsOneLinePerEventAndOnlyYours() throws {

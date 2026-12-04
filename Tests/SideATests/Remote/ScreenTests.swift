@@ -31,30 +31,6 @@ struct ScreenTests {
         #expect(ScreenInput.keyCode(.escape) == 53 && ScreenInput.keyCode(.tab) == 48 && ScreenInput.keyCode(ScreenKey(rawValue: "c")) == 8)
     }
 
-    @Test func withAStandInInputIsWrittenDownNotPosted() {
-        let stand = ScreenStandIn(displays: [ScreenDisplay(id: 1, name: "D", width: 100, height: 50, main: true)], windows: [])
-        ScreenStandIn.current = stand
-        defer { ScreenStandIn.current = nil }
-        ScreenInput.click(CGPoint(x: 10, y: 20), kind: .click)
-        ScreenInput.click(CGPoint(x: 11, y: 21), kind: .rightClick)
-        ScreenInput.scroll(at: CGPoint(x: 5, y: 6), dx: .nan, dy: 40)
-        ScreenInput.press(ScreenKeyPress(key: .escape))
-        ScreenInput.press(ScreenKeyPress(key: ScreenKey(rawValue: "c"), modifiers: [.command, .shift]))
-        ScreenInput.type("hi")
-        #expect(stand.posted == ["click 10,20", "rightClick 11,21", "scroll 5,6 by 0,40", "key escape code 53", "key command+shift+c code 8", #"text "hi""#])
-    }
-
-    @Test func aStandInsPermissionsReplaceTheSystems() {
-        let stand = ScreenStandIn(displays: [ScreenDisplay(id: 1, name: "D", width: 100, height: 50, main: true)], windows: [])
-        ScreenStandIn.current = stand
-        defer { ScreenStandIn.current = nil }
-        #expect(ScreenAccess.recording && ScreenInput.trusted && !ScreenInput.locked)
-        stand.recording = false
-        stand.accessibility = false
-        stand.locked = true
-        #expect(!ScreenAccess.recording && !ScreenInput.trusted && ScreenInput.locked)
-    }
-
     @Test func aReportThatCameLateIsDroppedSoTheWatcherNeverOutlivesTheSocket() {
         let share = ScreenShare()
         let hub = ScreenHub(queue: DispatchQueue(label: "screen-test"), share: share) { _ in nil }
@@ -88,19 +64,19 @@ struct ScreenTests {
         #expect(share.watcher == nil)
     }
 
-    @Test func everyRefusalHasItsOwnCodeAndWordsThatNameTheFix() {
-        let codes = ScreenClose.refusals.map(\.closeCode)
-        #expect(Set(codes).count == codes.count)
-        #expect(ScreenRefusal.off.message.contains("Settings"))
-        #expect(ScreenRefusal.permission.message.contains("Screen Recording"))
-        #expect(ScreenRefusal.replaced.message.contains("Another device"))
-    }
-
     @Test func aStillLanScreenAtItsStartingRateIsNotCalledReduced() {
         let start = ScreenLimits.direct.bitrate * 2 / 5
         #expect(!ScreenViewer.reduced(bitrate: start, on: .direct))
         #expect(!ScreenViewer.reduced(bitrate: ScreenLimits.direct.bitrate, on: .direct))
         #expect(ScreenViewer.reduced(bitrate: start - 1, on: .direct))
         #expect(ScreenViewer.reduced(bitrate: ScreenLimits.relay.bitrate, on: .relay))
+    }
+}
+
+@MainActor
+extension ScreenTests {
+    @Test func everyRefusalHasItsOwnCloseCode() {
+        let codes = ScreenClose.refusals.map(\.closeCode)
+        #expect(Set(codes).count == codes.count)
     }
 }

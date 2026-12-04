@@ -64,8 +64,6 @@ final class ScreenModel: Identifiable {
         else if !screenOn { phase = .stopped(.off(Self.words(.off, kind))) }
     }
 
-    static let offMessage = ScreenRefusal.off.message
-
     static func words(_ reason: ScreenRefusal, _ kind: HostOS) -> String {
         guard !kind.isMac else { return reason.message }
         switch reason {

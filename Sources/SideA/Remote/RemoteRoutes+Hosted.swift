@@ -29,7 +29,7 @@ extension RemoteRoutes {
         guard let body = context.body(StartHosted.self) else { return badJSON }
         if let refused = Hosting.promptRefusal(body.prompt) { return invalidReply(refused, "leading_dash") }
         guard await MainActor.run(body: { context.controller.store?.hosted.available }) == true else { return tmuxMissing }
-        guard await RemoteProjects.list(context.controller).contains(where: { $0.path == body.cwd }) else {
+        guard await RemoteProjects.known(context.controller, cwd: body.cwd) else {
             return RemoteServer.error(404, .notFound, "That folder isn't one of the Mac's projects.")
         }
         if let resume = body.resume, !IDs.safe(resume) { return RemoteServer.error(404, .sessionNotFound, "That conversation isn't on the Mac.") }
@@ -171,12 +171,12 @@ extension RemoteRoutes {
 
 enum RemoteProjects {
     static func list(_ controller: RemoteController) async -> [RemoteProject] {
-        struct Recent: Decodable { let sessions: [SessionInfo] }
+
         guard let store = await MainActor.run(body: { controller.store }) else { return [] }
         let generation = await MainActor.run { store.sessions.listGeneration }
         let args = ["recent", "--days", "60", "--limit", "500"]
         guard let data = try? await controller.cache.value("projects", ttl: 15, generation: generation, { try await store.sessions.remoteReply(args) }),
-              let recent = try? SessionBridge.decode(data, as: Recent.self) else { return [] }
+              let recent = try? SessionBridge.decode(data, as: SessionsListing.self) else { return [] }
         let (live, root) = await MainActor.run { (store.sessions.live, store.root.path) }
         var last: [String: Double] = [:]
         for session in recent.sessions {
@@ -194,8 +194,7 @@ enum RemoteProjects {
 
     /// What `sidea use <name>` takes for a Claude account: the bridge's `pin_name`.
     static func pin(_ name: String) -> String {
-        let slug = name.lowercased().split { !($0.isASCII && ($0.isLetter || $0.isNumber)) }.joined(separator: "-")
-        return slug.isEmpty ? "account" : slug
+        AccountSlug.pinName(name)
     }
 
     typealias Git = (root: String?, branch: String?, branches: [String])
@@ -206,7 +205,7 @@ enum RemoteProjects {
             for (index, path) in paths.enumerated() {
                 if index >= 8, let (done, git) = await group.next() { out[done] = git }
                 group.addTask {
-                    let git = try? await cache.value("git " + path, ttl: 30) { () async -> Git in await git(path) }
+                    let git = try? await cache.value("git " + path, ttl: 120, staleTTL: 300) { () async -> Git in await git(path) }
                     return (index, git ?? (nil, nil, []))
                 }
             }
@@ -215,15 +214,50 @@ enum RemoteProjects {
         }
     }
 
+    static func known(_ controller: RemoteController, cwd: String) async -> Bool {
+
+        guard let store = await MainActor.run(body: { controller.store }), cwd != store.root.path else { return false }
+        var directory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: cwd, isDirectory: &directory), directory.boolValue else { return false }
+        if let data = await controller.cache.peek("projects", as: Data.self),
+           let recent = try? SessionBridge.decode(data, as: SessionsListing.self), recent.sessions.contains(where: { $0.cwd == cwd }) { return true }
+        guard let data = try? await store.sessions.remoteReply(["recent", "--days", "60", "--limit", "1", "--project", cwd]),
+              let recent = try? SessionBridge.decode(data, as: SessionsListing.self) else { return false }
+        return recent.sessions.contains { $0.cwd == cwd }
+    }
+
+    /// nil means no readable symbolic HEAD; detached HEAD is an empty string, so it needs no subprocess either.
+    static func head(_ path: String) -> String? {
+        var folder = URL(fileURLWithPath: path).standardizedFileURL
+        while folder.path != "/" {
+            let dot = folder.appendingPathComponent(".git")
+            var git = dot
+            if let link = try? String(contentsOf: dot, encoding: .utf8), link.hasPrefix("gitdir: ") {
+                let target = String(link.dropFirst(8)).trimmingCharacters(in: .whitespacesAndNewlines)
+                git = URL(fileURLWithPath: target, relativeTo: folder)
+            }
+            if let text = try? String(contentsOf: git.appendingPathComponent("HEAD"), encoding: .utf8) {
+                let head = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                return head.hasPrefix("ref: refs/heads/") ? String(head.dropFirst(16)) : ""
+            }
+            folder.deleteLastPathComponent()
+        }
+        return nil
+    }
+
+    static func branch(_ path: String) async -> String? {
+        if let head = await Task.detached(operation: { head(path) }).value { return head.isEmpty ? nil : head }
+        return await run(["-C", path, "branch", "--show-current"]).flatMap { $0.isEmpty ? nil : $0 }
+    }
+
     static func git(_ path: String) async -> Git {
-        guard var root = await run(["-C", path, "rev-parse", "--show-toplevel"]) else { return (nil, nil, []) }
-        // Git answers with symlinks resolved; the root keeps the folder's own spelling, as the phone was given it.
+        async let rootValue = run(["-C", path, "rev-parse", "--show-toplevel"])
+        async let branch = branch(path)
+        async let branches = run(["-C", path, "for-each-ref", "--sort=-committerdate", "--count=20", "--format=%(refname:short)", "refs/heads"])
+        guard var root = await rootValue else { return (nil, nil, []) }
         let real = realpath(path, nil).map { pointer in defer { free(pointer) }; return String(cString: pointer) } ?? path
         if real.hasPrefix(root), path.hasSuffix(real.dropFirst(root.count)) { root = String(path.dropLast(real.count - root.count)) }
-        let branch = await run(["-C", path, "branch", "--show-current"]).flatMap { $0.isEmpty ? nil : $0 }
-        let branches = await run(["-C", path, "for-each-ref", "--sort=-committerdate", "--count=20", "--format=%(refname:short)", "refs/heads"])?
-            .split(separator: "\n").map(String.init) ?? []
-        return (root, branch, branches)
+        return await (root, branch, branches?.split(separator: "\n").map(String.init) ?? [])
     }
 
     /// Two seconds at most, and nothing of the app's environment but a PATH. Through `ProcessRunner`, so no thread of

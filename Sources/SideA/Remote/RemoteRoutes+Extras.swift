@@ -80,13 +80,13 @@ extension RemoteRoutes {
         if let project = query["project"], !project.isEmpty { args += ["--project", project] }
         if archived { args += hidden.isEmpty ? ["--only-none"] : hidden.sorted().flatMap { ["--only", $0] } }
         if !archived, offset == 0 { args += pins.flatMap { ["--pin", $0] } }
-        struct Listing: Decodable { let sessions: [SessionInfo]; let pinned: [SessionInfo]? }
-        let listing: Listing
+
+        let listing: SessionsListing
         // The rows only; pins, titles and live state come fresh from the store below.
         let key = "history " + args.joined(separator: "\u{1F}")
         do {
             listing = try SessionBridge.decode(try await context.controller.cache.value(key, ttl: 10, generation: generation) { [args] in try await bridge(context, args) },
-                                               as: Listing.self)
+                                               as: SessionsListing.self)
         } catch { return failed(error) }
         let skipped = archived ? Set<String>() : hidden.union(pins)
         let rows = listing.sessions.filter { !skipped.contains($0.id) }
@@ -106,10 +106,10 @@ extension RemoteRoutes {
         guard IDs.safe(id) else { return RemoteServer.error(404, .sessionNotFound, "That conversation isn't on the Mac.") }
         if change.pinned == true, change.archived == true { return RemoteServer.error(400, .badRequest, "A conversation can't be pinned and archived.") }
         if let title = change.title, title.count > 200 { return RemoteServer.error(422, .invalidReply, "That title is too long.") }
-        struct Listing: Decodable { let sessions: [SessionInfo] }
+
         let found: SessionInfo
         do {
-            guard let row = try SessionBridge.decode(try await bridge(context, ["recent", "--only", id]), as: Listing.self).sessions.first else {
+            guard let row = try SessionBridge.decode(try await bridge(context, ["recent", "--only", id]), as: SessionsListing.self).sessions.first else {
                 return RemoteServer.error(404, .sessionNotFound, "That conversation isn't on the Mac.")
             }
             found = row
@@ -133,9 +133,16 @@ extension RemoteRoutes {
         guard !text.isEmpty, text.count <= 500 else { return RemoteServer.error(400, .badRequest, "Send what to search for in q.") }
         guard let offset = offset(query["cursor"]) else { return RemoteServer.error(400, .badRequest, "That cursor isn't one this Mac gave out.") }
         let limit = min(max(query["limit"].flatMap(Int.init) ?? pageSize, 1), pageSize)
-        struct Listing: Decodable { let sessions: [SessionInfo] }
-        let listing: Listing
-        do { listing = try SessionBridge.decode(try await bridge(context, ["search", "--", text]), as: Listing.self) } catch { return failed(error) }
+
+        let listing: SessionsListing
+        let generation = await MainActor.run { context.controller.store?.sessions.listGeneration ?? 0 }
+        do {
+            let data = try await context.controller.cache.value("search " + text, ttl: 30, staleTTL: 120, generation: generation) {
+                guard let store = await MainActor.run(body: { context.controller.store }) else { throw BridgeFailure(message: "Remote is starting.") }
+                return try await store.sessions.remoteSearch(["search", "--", text])
+            }
+            listing = try SessionBridge.decode(data, as: SessionsListing.self)
+        } catch { return failed(error) }
         return await onMain(context) { store in
             let rows = listing.sessions.filter { !store.sessions.isArchived($0.id) }
             let page = rows.dropFirst(offset).prefix(limit).map { WireBuilders.past($0, sessions: store.sessions) }
@@ -207,16 +214,36 @@ extension RemoteRoutes {
 
     @Sendable static func cleanupReport(_ context: Context) async -> HTTPResponse {
         let keep = await keep(context)
-        async let d30 = cleanup(context, ["disk", "--days", "30"] + keep, timeout: 180)
-        async let d60 = cleanup(context, ["disk", "--days", "60"] + keep, timeout: 180)
-        async let d90 = cleanup(context, ["disk", "--days", "90"] + keep, timeout: 180)
-        async let trees = cleanup(context, ["worktrees"], timeout: 300)
-        struct Trees: Decodable { let worktrees: [Worktree] }
-        guard let disks = try? [await d30, await d60, await d90].map({ try JSONDecoder().decode(DiskReport.self, from: $0) }),
-              let found = try? JSONDecoder().decode(Trees.self, from: await trees), let all = disks.last else { return cleanupFailed }
-        return json(200, CleanupReport(conversationBytes: Int(all.total), conversations: all.conversations ?? all.projects.map(\.conversations).reduce(0, +),
-                                       archivable: disks.map { .init(olderThanDays: Int($0.old.days), count: $0.old.count, bytes: Int($0.old.bytes)) },
-                                       archived: all.archived.count, worktrees: found.worktrees.map(Self.left)))
+        do {
+            let report = try await context.controller.cache.value("cleanup " + keep.joined(separator: "\u{1F}"), ttl: 120, staleTTL: 300) {
+                try await cleanupSnapshot(context, keep: keep)
+            }
+            return json(200, report)
+        } catch { return cleanupFailed }
+    }
+
+    static func cleanupSnapshot(_ context: Context, keep: [String]) async throws -> CleanupReport {
+        async let diskData = cleanup(context, ["disk", "--days", "90", "--days-list", "30,60,90"] + keep, timeout: 180)
+        async let trees = worktrees(context)
+        let all = try JSONDecoder().decode(DiskReport.self, from: await diskData)
+        let olds = [30, 60, 90].compactMap { all.buckets?[String($0)] }
+        let buckets = olds.count == 3 ? olds : [all.old]
+        return try await CleanupReport(conversationBytes: Int(all.total), conversations: all.conversations ?? all.projects.map(\.conversations).reduce(0, +),
+                                       archivable: buckets.map { .init(olderThanDays: Int($0.days), count: $0.count, bytes: Int($0.bytes)) },
+                                       archived: all.archived.count, worktrees: trees.values.map(Self.left).sorted { $0.path < $1.path })
+    }
+
+    static func worktrees(_ context: Context) async throws -> [String: Worktree] {
+        try await context.controller.cache.value("worktree paths", ttl: 120, staleTTL: 300) {
+            struct Trees: Decodable { let worktrees: [Worktree] }
+            let trees = try JSONDecoder().decode(Trees.self, from: await cleanup(context, ["worktrees"], timeout: 300))
+            return Dictionary(trees.worktrees.map { (worktreeID($0.path), $0) }, uniquingKeysWith: { _, new in new })
+        }
+    }
+
+    static func invalidateCleanup(_ context: Context) async {
+        await context.controller.cache.remove(prefix: "cleanup ")
+        await context.controller.cache.remove("worktree paths")
     }
 
     static func left(_ tree: Worktree) -> CleanupReport.LeftWorktree {
@@ -241,14 +268,17 @@ extension RemoteRoutes {
         guard let body = context.body(ArchiveRequest.self), (1...3650).contains(body.olderThanDays) else { return badJSON }
         if let refused = await refusal(context, .archive, body: body) { return refused }
         let keep = await keep(context)
-        guard let data = try? await cleanup(context, ["archive", "--days", String(body.olderThanDays)] + keep, timeout: 600),
-              let count = count(data, "moved") else { return cleanupFailed }
+        let data = try? await cleanup(context, ["archive", "--days", String(body.olderThanDays)] + keep, timeout: 600)
+        await invalidateCleanup(context)
+        guard let data, let count = count(data, "moved") else { return cleanupFailed }
         return json(200, CleanupResult(count: count))
     }
 
     @Sendable static func restore(_ context: Context) async -> HTTPResponse {
         if let refused = await refusal(context, .restore) { return refused }
-        guard let data = try? await cleanup(context, ["restore"], timeout: 600), let count = count(data, "restored") else { return cleanupFailed }
+        let data = try? await cleanup(context, ["restore"], timeout: 600)
+        await invalidateCleanup(context)
+        guard let data, let count = count(data, "restored") else { return cleanupFailed }
         return json(200, CleanupResult(count: count))
     }
 
@@ -259,18 +289,23 @@ extension RemoteRoutes {
     @Sendable static func removeWorktree(_ context: Context) async -> HTTPResponse {
         let id = context.params["id"] ?? ""
         if let refused = await refusal(context, .removeWorktree, target: id) { return refused }
-        struct Trees: Decodable { let worktrees: [Worktree] }
-        struct Removed: Decodable { let removed: Bool; let error: String? }
-        guard let data = try? await cleanup(context, ["worktrees"], timeout: 300), let trees = try? JSONDecoder().decode(Trees.self, from: data) else {
-            return cleanupFailed
-        }
-        guard let tree = trees.worktrees.first(where: { worktreeID($0.path) == id }) else {
+
+        let trees: [String: Worktree]
+        do {
+            if let cached = await context.controller.cache.peek("worktree paths", as: [String: Worktree].self), cached[id] != nil {
+                trees = cached
+            } else {
+                await context.controller.cache.remove("worktree paths")
+                trees = try await worktrees(context)
+            }
+        } catch { return cleanupFailed }
+        guard let tree = trees[id] else {
             return RemoteServer.error(404, .notFound, "That worktree isn't on the Mac any more.")
         }
-        let left = Self.left(tree)
-        if let keep = left.keep { return RemoteServer.error(409, .worktreeKept, left.keepReason ?? "Clean Up keeps that worktree.", details: ["reason": keep.rawValue]) }
-        guard let output = try? await cleanup(context, ["remove-worktree", tree.path], timeout: 60),
-              let result = try? JSONDecoder().decode(Removed.self, from: output) else { return cleanupFailed }
+        // Only the path is cached: remove-worktree rechecks the current changes, locks and sessions before deleting.
+        let output = try? await cleanup(context, ["remove-worktree", tree.path], timeout: 60)
+        await invalidateCleanup(context)
+        guard let output, let result = try? JSONDecoder().decode(WorktreeRemoved.self, from: output) else { return cleanupFailed }
         guard result.removed else { return RemoteServer.error(409, .worktreeKept, result.error ?? "git refused to remove it.", details: ["reason": "changes"]) }
         return HTTPResponse(status: 204)
     }

@@ -1,3 +1,4 @@
+import SideASessionKit
 import AppKit
 import CoreGraphics
 import IOKit
@@ -55,7 +56,7 @@ final class KeepAwakeController {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var lidCheck: Task<Void, Never>?
-    @ObservationIgnored private var observer: NSObjectProtocol?
+    @ObservationIgnored private let observers = NotificationBag()
     @ObservationIgnored private var asked = false
     @ObservationIgnored private var handingOff = false
     @ObservationIgnored var phoneConnected: (() -> Bool)?
@@ -79,7 +80,8 @@ final class KeepAwakeController {
         // An unsigned build's helper accepts no caller, so the lid option couldn't work there.
         offersLid = system.power().battery != nil && KeepAwakeHelper.teamID() != nil
         helper = system.helper
-        observer = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+        observers.clear()
+        observers.observe(NSApplication.willTerminateNotification, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.stop() }
         }
         restartLoop()

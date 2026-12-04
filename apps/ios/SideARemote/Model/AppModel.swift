@@ -126,15 +126,20 @@ final class AppModel {
                              history: HistoryStore([]), isDemo: false, paired: true, live: live)
         model.pairing = mac
         model.foldAnswers()
-        if let cache = StateCache.load(mac.endpoint.macID) {
-            model.restore(cache)
-            Launch.mark("sessions from cache", "\(cache.sessions.count) sessions, \(cache.transcripts.count) transcripts")
-        }
-        if let link {
-            model.link = link
-            link.attach(model)
-            let engine = link.engine
-            model.images.fetch = { id, thumbnail in try await engine.client.image(id, thumbnail: thumbnail) }
+        model.link = link
+        Task {
+            let cache = await StateCache.load(mac.endpoint.macID)
+            guard link?.stopped != true else { return }
+            if let cache {
+                model.restore(cache)
+                link?.flights.cachedFinished = cache.finished
+                Launch.mark("sessions from cache", "\(cache.sessions.count) sessions, \(cache.transcripts.count) transcripts")
+            }
+            if let link {
+                link.attach(model)
+                let engine = link.engine
+                model.images.fetch = { id, thumbnail in try await engine.client.image(id, thumbnail: thumbnail) }
+            }
         }
         return model
     }

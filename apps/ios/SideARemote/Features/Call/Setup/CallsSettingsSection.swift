@@ -7,6 +7,7 @@ import SwiftUI
 /// what it last read, greyed.
 struct CallsSettingsSection: View {
     let model: AppModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var setup: CallSetupPurpose?
     @State private var changing = false
     @State private var failure: String?
@@ -26,7 +27,8 @@ struct CallsSettingsSection: View {
             }
         }
         .disabled(away)
-        .task(id: model.mac.isOffline) { await store.refresh() }
+        .task(id: model.mac.isOffline) { if !model.mac.isOffline { await store.refresh() } }
+        .animation(Motion.smooth(reduceMotion), value: store.settings?.on)
         .callSetup($setup, model: model)
         .confirmationDialog("Remove the OpenAI key from \(model.mac.name)?", isPresented: $removing, titleVisibility: .visible) {
             Button("Remove Key", role: .destructive) { remove() }
@@ -54,7 +56,7 @@ struct CallsSettingsSection: View {
                 Button { setup = .voice } label: {
                     LabeledContent {
                         HStack(spacing: Space.xs) {
-                            Text(settings.voice.capitalized)
+                            Text(settings.voice.capitalized).foregroundStyle(.secondary)
                             Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
                         }
                     } label: {
@@ -69,7 +71,7 @@ struct CallsSettingsSection: View {
                 } label: {
                     LabeledContent {
                         HStack(spacing: Space.xs) {
-                            Text("Saved")
+                            Text("Saved").foregroundStyle(.secondary)
                             Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
                         }
                     } label: {
@@ -86,6 +88,7 @@ struct CallsSettingsSection: View {
     }
 
     private func change(_ on: Bool) {
+        guard !changing else { return }
         changing = true
         failure = nil
         Task {

@@ -16,7 +16,7 @@ struct SettingsView: View {
         Form {
             Section {
                 ForEach(root.macs, id: \.macID) { mac in
-                    NavigationLink(value: SettingsPage.mac(mac.macID)) { MacRow(mac: mac.mac, version: mac.link?.state.hello?.app) }
+                    NavigationLink(value: SettingsPage.mac(mac.macID)) { MacRow(mac: mac.mac) }
                 }
                 Button("Pair Another \(root.macs.map(\.mac.kind).shared.titleNoun)", systemImage: "plus") { pairing = true }
                 if root.reviewing {
@@ -47,10 +47,10 @@ struct SettingsView: View {
                     ForEach(SortBy.allCases) { Text($0.title).tag($0) }
                 }
             }
-            if root.macs.contains(where: { $0.tools.can(.transcribe) }) {
+            if let transcriber = root.macs.first(where: { $0.tools.can(.transcribe) }) {
                 Section("Dictation") {
                     Picker("Transcribe On", selection: $dictatesOnPhone) {
-                        Text(root.current.mac.name).tag(false)
+                        Text(transcriber.mac.name).tag(false)
                         Text("This \(ThisDevice.kind)").tag(true)
                     }
                 }
@@ -105,7 +105,7 @@ struct SettingsView: View {
     }
 
     private var versionLine: String {
-        let macs = root.macs.compactMap { mac in mac.link?.state.hello.map { (name: mac.mac.name, hello: $0) } }
+        let macs = root.macs.compactMap { mac in mac.link?.hello.map { (name: mac.mac.name, hello: $0) } }
         let lines = macs.map { "\(macs.count == 1 ? $0.hello.mac.kind.titleNoun : $0.name) \($0.hello.versionLine)" }
         return ([Hello.version(ClientInfo.current.version, build: ClientInfo.current.build)] + lines).joined(separator: " · ")
     }
@@ -152,7 +152,11 @@ private struct AcknowledgementsView: View {
 
 private struct MacRow: View {
     let mac: MacConnection
-    let version: String?
+
+    private static func offlineSubtitle(_ mac: MacConnection) -> String {
+        if let seen = ConnectionNotice.lastSeen(mac.lastSeen), !seen.isEmpty { return seen }
+        return mac.status
+    }
 
     var body: some View {
         HStack(spacing: Space.s) {
@@ -162,8 +166,7 @@ private struct MacRow: View {
                 .overlay(alignment: .bottomTrailing) { ConnectionDot(state: mac.shown).offset(x: 2, y: 2) }
             VStack(alignment: .leading, spacing: 2) {
                 Text(mac.name)
-                Text([version.map { "Side A \($0)" }, mac.shown == .live ? mac.status : ConnectionNotice.lastSeen(mac.lastSeen)]
-                        .compactMap { $0 }.joined(separator: " · "))
+                Text(mac.shown == .live ? mac.status : Self.offlineSubtitle(mac))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }

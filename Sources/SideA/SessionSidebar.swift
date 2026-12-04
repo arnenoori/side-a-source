@@ -204,15 +204,16 @@ extension SessionStore {
 
     func archivePicked() {
         let ids = desk.picked.filter { liveByID[$0] == nil && !isArchived($0) }
-        ids.forEach { setArchived($0, true) }
+        ids.forEach { setArchived($0, true, refresh: false) }
         desk.picked = []
         guard !ids.isEmpty else { return }
-        desk.offer("Archived \(ids.count)") { [weak self] in ids.forEach { self?.setArchived($0, false) } }
+        Task { await refresh() }
+        desk.offer("Archived \(ids.count)") { [weak self] in ids.forEach { self?.setArchived($0, false, refresh: false) }; Task { await self?.refresh() } }
     }
 
     func pinPicked() {
         let ids = desk.picked.filter { !isPinned($0) }
-        ids.forEach { setPinned($0, true) }
+        ids.forEach { setPinned($0, true, refresh: false) }
         desk.picked = []
         if !ids.isEmpty { Task { await refresh() } }
     }

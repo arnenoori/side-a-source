@@ -14,6 +14,7 @@ differs.
 from __future__ import annotations
 import contextlib
 import hashlib
+from hostos import atomic_write_bytes as write_private
 import io
 import json
 import os
@@ -46,7 +47,7 @@ EXECUTABLE_CONFIG = (".claude/settings.json", ".claude/settings.local.json", ".m
 
 
 class Refused(ValueError):
-    """A state Side A will not move, with the sentence the sheet shows."""
+    pass
 
 
 def git(*args, cwd, index=None, data=None, check=True, text=True):
@@ -80,10 +81,7 @@ def checked(pattern, value, what):
     return value
 
 
-# --- The workspace ---------------------------------------------------------------------------
-
 def layout(folder):
-    """Where the checkout `folder` is in lives: its top, its own git directory and the shared one."""
     folder = Path(folder)
     if not folder.is_dir():
         raise Refused(f"No such folder: {folder}")
@@ -110,7 +108,6 @@ def with_index(place):
 
 
 def trees(place):
-    """HEAD, the index as a tree, and the working tree as a tree with untracked files in it."""
     top = place["top"]
     base = git("rev-parse", "--verify", "HEAD^{commit}", cwd=top).strip()
     index = with_index(place)
@@ -136,7 +133,6 @@ def filtered_paths(top):
 
 
 def problems(place):
-    """Why this checkout cannot be captured exactly, as sentences. Empty when it can."""
     top, own = place["top"], place["git"]
     found = []
     if git("rev-parse", "--is-bare-repository", cwd=top).strip() == "true":
@@ -167,7 +163,6 @@ def problems(place):
 
 
 def tree_entries(top, tree):
-    """path -> (mode, type, object) for every entry of a tree."""
     entries = {}
     for line in git("ls-tree", "-r", "-z", tree, cwd=top).split("\0"):
         if line:
@@ -178,7 +173,6 @@ def tree_entries(top, tree):
 
 
 def disk_entry(top, path):
-    """What is on disk at `path`, as the manifest records it: a symlink's target or a file's raw bytes."""
     full = Path(top) / path
     if full.is_symlink():
         target = os.readlink(full)
@@ -189,7 +183,6 @@ def disk_entry(top, path):
 
 
 def changed_files(top, base, work):
-    """Every path that differs between HEAD and the working tree, with what is on disk there now."""
     before, after = tree_entries(top, base), tree_entries(top, work)
     if any(kind == "commit" for _, kind, _ in after.values()):
         raise Refused("A folder inside this checkout is its own git repository. Side A does not move nested repositories.")
@@ -232,7 +225,6 @@ def lossy(top, files, after):
 
 
 def env_files(top):
-    """Ignored .env files, the same ones a Side A worktree copies on one computer."""
     listing = git("ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z", cwd=top)
     found = []
     for path in listing.split("\0"):
@@ -244,13 +236,11 @@ def env_files(top):
 
 
 def executable_config(top, base, work):
-    """Agent configuration that runs commands and differs from the last commit: shown in the sheet."""
     before, after = tree_entries(top, base), tree_entries(top, work)
     return [path for path in EXECUTABLE_CONFIG if before.get(path) != after.get(path)]
 
 
 def inspect(folder):
-    """What a move of this folder would carry, and why it cannot when it cannot. Changes nothing."""
     try:
         place = layout(folder)
     except Refused as error:
@@ -274,7 +264,6 @@ def inspect(folder):
 
 
 def candidates(top, base):
-    """Commits the other computer may already have, nearest first: what the bundle can leave out."""
     seen = git("rev-list", "--first-parent", f"--max-count={CANDIDATES}", base, cwd=top).split()
     for ref in ("@{upstream}", "refs/remotes/origin/HEAD"):
         code, out = git("rev-parse", "--verify", "-q", f"{ref}^{{commit}}", cwd=top, check=False)
@@ -284,7 +273,6 @@ def candidates(top, base):
 
 
 def known(folder, commits):
-    """Which of `commits` this repository has."""
     top = layout(folder)["top"]
     have = []
     for commit in commits[:CANDIDATES * 2]:
@@ -294,10 +282,6 @@ def known(folder, commits):
 
 
 def find(root, commits, origin=None, folders=(), landing=None):
-    """The repository on this computer a move should land beside: one that already has the work's newest
-    commits, else one with the same origin. Looks at `folders`, at every folder a session here ran in, and
-    at what earlier moves cloned under `landing`, so a session that comes a second time gets a worktree of
-    the clone it left and not another clone."""
     import cleanup
     best = None
     landed = sorted(str(child) for child in Path(landing).iterdir() if child.is_dir()) if landing and Path(landing).is_dir() else []
@@ -317,8 +301,6 @@ def find(root, commits, origin=None, folders=(), landing=None):
 
 
 def capture(folder, move, out, have=(), env=False):
-    """Captures the checkout under a private ref and writes `workspace.bundle` (and `extras.tar` for
-    ignored .env files when asked) into `out`. Returns the manifest the other computer verifies."""
     checked(MOVE_ID, move, "move id")
     place = layout(folder)
     top = place["top"]
@@ -366,14 +348,12 @@ def project_name(place):
 
 
 def release(folder, move):
-    """Drops the private ref a capture made; its objects go with git's next cleanup."""
     checked(MOVE_ID, move, "move id")
     git("update-ref", "-d", REF.format(move), cwd=layout(folder)["top"], check=False)
     return {"released": True}
 
 
 def verify_landing(tree, manifest):
-    """Raises unless the checkout at `tree` is byte for byte what the manifest describes."""
     place = layout(tree)
     base, staged, work = trees(place)
     if (base, staged, work) != (manifest["base"], manifest["index"], manifest["work"]):
@@ -446,13 +426,11 @@ def land(bundle, manifest, name, repo=None, landing=None, extras=None):
 
 
 def within(path, tree):
-    """Whether `path`, links followed, is `tree` or inside it."""
     real, top = os.path.realpath(path), os.path.realpath(tree)
     return real == top or real.startswith(top + os.sep)
 
 
 def land_env(tree, extras, manifest):
-    """Writes the .env files that came along, never over one that is already there."""
     wanted = manifest.get("env") or {}
     if sha256_file(extras) != wanted.get("sha256"):
         raise Refused("The .env files were damaged on the way.")
@@ -474,7 +452,6 @@ def land_env(tree, extras, manifest):
 
 
 def discard(home, name, move, created=False):
-    """Removes what `land` made, and only that: its worktree, its branch and its ref."""
     checked(NAME, name, "session name")
     home = Path(home)
     if created:
@@ -490,17 +467,7 @@ def discard(home, name, move, created=False):
     return {"discarded": True}
 
 
-# --- The conversation ------------------------------------------------------------------------
-
-def write_private(path, data):
-    temporary = f"{path}.sidea-{os.getpid()}"
-    with open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as handle:
-        handle.write(data)
-    os.replace(temporary, path)
-
-
 def claude_slug(folder):
-    """The folder name Claude Code files a project's transcripts under."""
     slug = re.sub(r"[^a-zA-Z0-9]", "-", str(folder))
     if len(slug) > MAX_SLUG:
         raise Refused("This folder's path is too long for Side A to file its conversation.")
@@ -508,8 +475,6 @@ def claude_slug(folder):
 
 
 def claude_files(projects, session, folder=None):
-    """A Claude conversation's files as (member name, path): the transcript, the folder beside it that
-    holds subagents and large tool results, and the project's memory."""
     projects = Path(projects)
     here = projects / claude_slug(folder) / f"{session}.jsonl" if folder else None
     if not here or not here.is_file():
@@ -553,7 +518,6 @@ def codex_files(stores, session, depth=8):
 
 
 def export_conversation(agent, session, out, projects=None, stores=(), folder=None):
-    """Writes `conversation.tar` into `out` and returns what is in it, with a hash for each file."""
     checked(SESSION, session, "session id")
     members = claude_files(projects, session, folder) if agent == "claude" else codex_files(list(stores), session)
     if len(members) > MAX_MEMBERS:
@@ -589,7 +553,6 @@ def safe_members(archive, prefixes):
 
 
 def continues(old, new):
-    """Whether `new` is `old` with more appended: the one case where a transcript already here is replaced."""
     return len(new) >= len(old) and new[:len(old)] == old
 
 
@@ -602,12 +565,7 @@ def resumes(agent, session, member):
 
 
 def import_conversation(agent, session, archive_path, expected, projects=None, store=None, folder=None, copy=False):
-    """Files an exported conversation where this computer's CLI will find it for `folder`. A transcript
-    that is already here is replaced only by one that continues it.
-
-    A `copy` is filed only to be forked: nothing already here is replaced, and `resumable` lists the files it
-    created that would let the CLI resume the original by its id, for the caller to remove once the fork has
-    read them."""
+    """A copy never replaces an existing transcript; its resumable originals are removed only after the fork reads them."""
     checked(SESSION, session, "session id")
     if sha256_file(archive_path) != expected.get("sha256"):
         raise Refused("The conversation was damaged on the way.")
@@ -683,7 +641,6 @@ def park(agent, session, away, projects=None, stores=()):
 
 
 def unpark(session, away):
-    """Puts a parked conversation back where it was. A file that has appeared there since is left alone."""
     checked(SESSION, session, "session id")
     away = Path(away) / session
     record = away / "parked.json"
@@ -706,7 +663,6 @@ def unpark(session, away):
 
 
 def run(request):
-    """One action from the app, as a dictionary in and a dictionary out. A refusal is an answer, not an error."""
     action = request.get("action")
     try:
         if action == "inspect":

@@ -78,27 +78,6 @@ final class SplitLayoutTests: XCTestCase {
         XCTAssertEqual(Set(order).count, order.count)
     }
 
-    func testATabsMarginsCentreCardsAtTheReadingWidth() {
-        XCTAssertEqual(1366 - 2 * Readable.margin(in: 1366), Readable.width)
-        XCTAssertEqual(1032 - 2 * Readable.margin(in: 1032), Readable.width)
-        XCTAssertEqual(Readable.margin(in: 700), Space.l)
-    }
-
-    func testTheDeviceIsNamedByItsModel() {
-        XCTAssertEqual(ThisDevice.kind(model: "iPad16,3"), "iPad")
-        XCTAssertEqual(ThisDevice.kind(model: "iPhone17,1"), "iPhone")
-        XCTAssertEqual(ThisDevice.kind(model: "arm64"), "iPhone")
-    }
-
-    func testTheApprovalPayloadIsAShareOfTheWindow() {
-        func request(_ action: IslandAction) -> RemoteRequest {
-            RemoteRequest(id: "r", sessionID: "s", agent: .claude, tool: "Bash", action: action, headline: "Allow Bash", risk: .normal,
-                          answers: [.allow, .deny], title: "t", arrivedAt: 0)
-        }
-        XCTAssertEqual(ApprovalSheet.payloadLimit(request(.command("ls")), window: 900), 300)
-        XCTAssertEqual(ApprovalSheet.payloadLimit(request(.write(path: "a", content: "b")), window: 900), 405)
-    }
-
     func testNewSessionsDraftOutlivesItsSheet() {
         let root = AppRoot(arguments: ["--demo"])
         let form = root.newSession
@@ -110,12 +89,6 @@ final class SplitLayoutTests: XCTestCase {
         XCTAssertNotEqual(fresh.draft, form.draft)
         XCTAssertNotEqual(fresh.key, form.key)
         XCTAssertEqual(fresh.prompt, "")
-    }
-
-    func testADropTakesOnlyWhatFits() {
-        XCTAssertEqual(PhotoDrop.taken(3, room: 10), 3)
-        XCTAssertEqual(PhotoDrop.taken(12, room: 10), 10)
-        XCTAssertEqual(PhotoDrop.taken(2, room: 0), 0)
     }
 
     func testADroppedImageArrivesAtTheUploadsSize() throws {

@@ -261,7 +261,7 @@ final class RemoteEvents: Island.Watcher {
     }
 
     func hostedAttention(_ name: String, _ attention: HostedSessions.Attention) {
-        record(.hostedAttention(HostedAttention(name: name, kind: .init(rawValue: attention.kind), text: Redact.secrets(attention.text))))
+        record(.hostedAttention(HostedAttention(name: name, kind: .init(rawValue: attention.kind.rawValue), text: Redact.secrets(attention.text))))
     }
 
     func usageChanged() {

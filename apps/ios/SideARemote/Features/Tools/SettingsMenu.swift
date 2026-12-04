@@ -1,5 +1,6 @@
 import SideAProtocol
 import SideARemoteKit
+import SideASessionKit
 import SwiftUI
 
 struct LiveModelSheet: View {
@@ -161,22 +162,13 @@ extension MacTools {
     }
 }
 
-enum ModelName {
+typealias ModelName = SideASessionKit.ModelName
+
+extension ModelName {
     static func brief(_ name: String) -> String {
         let plain = name.split(whereSeparator: { "[(".contains($0) }).first.map { $0.trimmingCharacters(in: .whitespaces) } ?? name
         let named = plain.contains("-") && plain == plain.lowercased() ? short(plain) : plain
         let title = named.hasPrefix("Claude ") ? String(named.dropFirst(7)) : named
         return title.hasPrefix("GPT") ? title : String(title.split(separator: " ").first ?? Substring(title))
-    }
-
-    static func short(_ id: String) -> String {
-        if id.hasPrefix("gpt-") {
-            let parts = id.dropFirst(4).split(separator: "-").map(String.init)
-            return "GPT-" + (parts.first ?? "") + parts.dropFirst().map { " " + $0.capitalized }.joined()
-        }
-        let parts = id.replacingOccurrences(of: "claude-", with: "").split(separator: "-").map(String.init).filter { $0.count < 8 }
-        guard let name = parts.first else { return id }
-        let version = parts.dropFirst().joined(separator: ".")
-        return name.capitalized + (version.isEmpty ? "" : " " + version)
     }
 }

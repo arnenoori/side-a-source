@@ -156,9 +156,11 @@ struct SessionsView: View {
                     }
                 }
             }
-            for mac in root.visible {
-                await mac.tools.loadMoves()
-                await mac.tools.loadPast()
+            await withTaskGroup(of: Void.self) { group in
+                for mac in root.visible {
+                    group.addTask { await mac.tools.loadMoves() }
+                    group.addTask { await mac.tools.loadPast() }
+                }
             }
         }
         .macPanel(isPresented: Binding { showsMac != nil } set: { if !$0 { showsMac = nil } }, focus: showsMac?.id)

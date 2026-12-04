@@ -32,6 +32,7 @@ final class CallSetupStore {
 
     private(set) var settings: CallSettings?
     private(set) var loading = Loading.idle
+    @ObservationIgnored private var revision = 0
     @ObservationIgnored let backend: any CallSetupBackend
     /// The demo's stand-in for a Mac out of reach.
     var demoOffline = false
@@ -47,9 +48,12 @@ final class CallSetupStore {
     }
 
     func refresh() async {
+        let asked = revision
         if settings == nil { loading = .loading }
         do {
-            settings = try await backend.read()
+            let latest = try await backend.read()
+            guard revision == asked else { return }
+            settings = latest
             loading = .loaded
         } catch {
             if settings == nil { loading = .failed(MacTools.message(error)) }
@@ -92,8 +96,20 @@ final class CallSetupStore {
     func sample(_ voice: String, ask: CallSampleAsk) async throws -> Data { try await backend.sample(voice, ask: ask) }
 
     private func apply(_ change: CallSettingsChange) async throws {
-        settings = try await backend.change(change)
-        loading = .loaded
+        revision += 1
+        let before = settings
+        if var optimistic = settings {
+            if let on = change.on { optimistic.on = on }
+            if let voice = change.voice { optimistic.voice = voice }
+            settings = optimistic
+        }
+        do {
+            settings = try await backend.change(change)
+            loading = .loaded
+        } catch {
+            settings = before
+            throw error
+        }
     }
 }
 

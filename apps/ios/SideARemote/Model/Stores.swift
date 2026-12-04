@@ -121,6 +121,7 @@ final class SessionsStore {
     private(set) var ended: Set<SessionKey> = []
 
     func markEnded(_ ids: some Sequence<SessionKey>) { ended.formUnion(ids) }
+    func restoreEnded(_ id: SessionKey, wasEnded: Bool) { if !wasEnded { ended.remove(id) } }
 
     private func rebucket() {
         let sorted = sessions.sorted { (extras[$0.id]?.startedAt ?? .distantPast) > (extras[$1.id]?.startedAt ?? .distantPast) }
@@ -289,7 +290,7 @@ final class TranscriptStore {
 
     /// Where the Mac's view of each open session stood at the last row held (`TranscriptWindow.after`), kept with the rows so the
     /// next open asks for what came after them and nothing more.
-    struct ResumePoint: Codable, Equatable {
+    nonisolated struct ResumePoint: Codable, Equatable, Sendable {
         let generation: String
         let before: Cursor?
         let after: Cursor

@@ -11,15 +11,16 @@ enum SettingsWindow {
 struct SettingsPane: View {
     let tab: SettingsTab
     @Bindable var store: AccountStore
-    @ObservedObject var updates: Updates
+    let updates: Updates
+    @Environment(\.settingsPaneActive) private var paneActive
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ScrollViewReader { proxy in
             content
-                .onAppear { land(proxy) }
-                .onChange(of: store.settingsRoute.requests) { land(proxy) }
-                .onChange(of: store.settingsTab) { land(proxy) }
+                .task(id: Landing(request: store.settingsRoute.requests, active: paneActive)) {
+                    await land(proxy)
+                }
         }
         .environment(\.settingsPane, tab)
     }
@@ -40,19 +41,23 @@ struct SettingsPane: View {
         }
     }
 
-    private func land(_ proxy: ScrollViewProxy) {
-        guard store.settingsTab == tab, let asked = store.settingsRoute.take(for: tab) else { return }
+    private struct Landing: Equatable { let request: Int; let active: Bool }
+
+    private func land(_ proxy: ScrollViewProxy) async {
+        guard paneActive, let asked = store.settingsRoute.take(for: tab) else { return }
         let row = store.landing(for: asked)
         // A pane shown for the first time lays out its rows after this; scroll once it has.
-        Task {
+        for _ in 0..<3 {
             await Task.yield()
+            guard !Task.isCancelled else { return }
             if reduceMotion {
                 proxy.scrollTo(row, anchor: .center)
             } else {
                 withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(row, anchor: .center) }
             }
-            store.settingsRoute.mark(row, fades: !reduceMotion)
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
         }
+        store.settingsRoute.mark(row, fades: !reduceMotion)
     }
 }
 
@@ -112,4 +117,17 @@ struct SettingsWindowStyle: NSViewRepresentable {
             window?.toolbarStyle = .unified
         }
     }
+}
+
+private struct SettingsRowAnimation<Value: Equatable>: ViewModifier {
+    let value: Value
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content.animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: value)
+    }
+}
+
+extension View {
+    func settingsAnimation(value: some Equatable) -> some View { modifier(SettingsRowAnimation(value: value)) }
 }

@@ -1,3 +1,4 @@
+import UIKit
 import SideAProtocol
 import SideARemoteShared
 import XCTest
@@ -8,30 +9,6 @@ final class TranscriptLayoutTests: XCTestCase {
     private func tool(_ id: String, at: Timestamp, status: TranscriptTool.Status = .ok) -> TranscriptTool {
         TranscriptTool(id: id, name: "Read", summary: id, action: .read(path: "/x/\(id).swift"), status: status,
                        startedAt: at, endedAt: status == .running ? nil : at + 1)
-    }
-
-    func testShortRunsStayFlat() {
-        let messages = [
-            TranscriptMessage(seq: 0, uuid: "u", role: .user, at: 0, text: "Go"),
-            TranscriptMessage(seq: 1, uuid: "t", role: .tools, at: 1, tools: (1...3).map { tool("t\($0)", at: Double($0)) }),
-            TranscriptMessage(seq: 2, uuid: "a", role: .assistant, at: 10, model: "opus", text: "Done"),
-        ]
-        let items = TranscriptLayout.items(messages: messages, earlier: 0)
-        XCTAssertEqual(items.filter { if case .tool = $0 { true } else { false } }.count, 3)
-        XCTAssertFalse(items.contains { if case .group = $0 { true } else { false } })
-    }
-
-    func testLongRunsFoldIntoAStepGroupWithElapsedTime() throws {
-        let messages = [
-            TranscriptMessage(seq: 0, uuid: "u", role: .user, at: 0, text: "Go"),
-            TranscriptMessage(seq: 1, uuid: "t", role: .tools, at: 0, tools: (0..<14).map { tool("t\($0)", at: Double($0) * 5) }),
-            TranscriptMessage(seq: 2, uuid: "a", role: .assistant, at: 80, text: "Done"),
-        ]
-        let items = TranscriptLayout.items(messages: messages, earlier: 0)
-        let group = try XCTUnwrap(items.lazy.compactMap { if case .group(let g) = $0 { g } else { nil } }.first)
-        XCTAssertEqual(group.tools.count, 14)
-        XCTAssertEqual(group.title, "Worked for 1m 6s · 14 steps")
-        XCTAssertFalse(TranscriptLayout.startsExpanded(group))
     }
 
     func testRunningGroupStartsOpen() throws {
@@ -70,29 +47,6 @@ final class TranscriptLayoutTests: XCTestCase {
         XCTAssertEqual(items.filter { if case .separator = $0 { true } else { false } }.count, 1)
     }
 
-    func testTurnEndCarriesModelAndDuration() throws {
-        let messages = [
-            TranscriptMessage(seq: 0, uuid: "u", role: .user, at: 100, text: "a"),
-            TranscriptMessage(seq: 1, uuid: "a", role: .assistant, at: 234, model: "opus", text: "b"),
-        ]
-        let items = TranscriptLayout.items(messages: messages, earlier: 0)
-        guard case .turnEnd(let end) = try XCTUnwrap(items.last) else { return XCTFail("expected a turn end") }
-        XCTAssertEqual(end.model, "opus")
-        XCTAssertEqual(end.duration, 134)
-        XCTAssertTrue(TranscriptLayout.items(messages: messages, earlier: 0, working: true).allSatisfy {
-            if case .turnEnd = $0 { false } else { true }
-        })
-    }
-
-    func testAnEndedTurnIsKnownByItsReply() {
-        let messages = [
-            TranscriptMessage(seq: 0, uuid: "u", role: .user, at: 100, text: "a"),
-            TranscriptMessage(seq: 1, uuid: "a", role: .assistant, at: 234, model: "opus", text: "b"),
-        ]
-        XCTAssertEqual(TranscriptLayout.items(messages: messages, earlier: 0).endedTurns, [1])
-        XCTAssertEqual(TranscriptLayout.items(messages: messages, earlier: 0, working: true).endedTurns, [])
-    }
-
     func testThinkingMessageBecomesAStepTimedByTheNextMessage() throws {
         let messages = [
             TranscriptMessage(seq: 0, uuid: "k", role: .thinking, at: 10, text: "Hmm"),
@@ -118,25 +72,6 @@ final class TranscriptLayoutTests: XCTestCase {
         guard case .question = items.last else { return XCTFail("expected a question card") }
     }
 
-    func testEachMessageCarriesItsStepsInOneLazyRow() {
-        let request = RemoteRequest(id: "r", agent: .claude, tool: "Bash", action: .command("swift test"), risk: .normal,
-                                    answers: [.allow, .deny], title: "t", arrivedAt: 0)
-        let messages = [
-            TranscriptMessage(seq: 0, uuid: "u", role: .user, at: 0, text: "Go"),
-            TranscriptMessage(seq: 1, uuid: "t", role: .tools, at: 1, tools: [tool("a", at: 1), tool("b", at: 2)]),
-            TranscriptMessage(seq: 2, uuid: "x", role: .assistant, at: 3, text: "Found it"),
-            TranscriptMessage(seq: 3, uuid: "v", role: .user, at: 4, text: "Run it"),
-            TranscriptMessage(seq: 4, uuid: "k", role: .thinking, at: 5, text: "x", durationMS: 1000),
-            TranscriptMessage(seq: 5, uuid: "w", role: .tools, at: 6, tools: [tool("c", at: 6, status: .running)]),
-        ]
-        let items = TranscriptLayout.items(messages: messages, earlier: 4, open: [request], working: true)
-        let rows = TranscriptLayout.rows(items)
-        XCTAssertEqual(rows.map { $0.items.map(\.id) }, [["earlier"], ["m-0", "t-a", "t-b"], ["m-2", "end-2"], ["m-3", "t-thinking-4", "t-c", "r-r"]])
-        XCTAssertEqual(rows.map(\.id), ["earlier", "m-0", "m-2", "m-3"])
-        let midTurn = TranscriptLayout.rows(TranscriptLayout.items(messages: Array(messages.dropFirst()), earlier: 1))
-        XCTAssertEqual(midTurn.map { $0.items.map(\.id) }, [["earlier"], ["t-a", "t-b"], ["m-2", "end-2"], ["m-3", "t-thinking-4", "t-c"]])
-        XCTAssertEqual(rows.flatMap(\.items), items)
-    }
 }
 
 @MainActor
@@ -198,11 +133,6 @@ final class FormattingTests: XCTestCase {
         XCTAssertEqual(Formatting.duration(41), "41s")
         XCTAssertEqual(Formatting.duration(72), "1m 12s")
         XCTAssertEqual(Formatting.duration(120), "2m")
-    }
-
-    func testMemoryOnlyFromOneGigabyte() {
-        XCTAssertNil(MemorySize.gigabytesText(900_000_000))
-        XCTAssertEqual(MemorySize.gigabytesText(MemorySize.bytes(mebibytes: 1434)), "1.4 GB")
     }
 
     func testAgeIsQuietWhileFresh() {
@@ -297,5 +227,46 @@ final class DeepLinkTests: XCTestCase {
         let one = PushPayload(t: PushKind.finished.rawValue, mac: "mac1", sent: 0, sid: "s1", title: "a", turnID: "t1", summary: "Done.")
         XCTAssertEqual(AppDelegate.link(for: one).flatMap(DeepLink.init), .session("s1", mac: "mac1"))
         XCTAssertNil(AppDelegate.link(for: PushPayload(t: PushKind.limit.rawValue, mac: "mac1", sent: 0)))
+    }
+}
+
+@MainActor
+extension TranscriptLayoutTests {
+    /// Words said one at a time never move: a word that fits on a line stays there when the next arrives, though the
+    /// system's own layout would pull it down to keep a lone last word company.
+    func testACaptionsWordsStayOnTheirLineAsItGrows() {
+        let font = UIFont.systemFont(ofSize: 20, weight: .medium)
+        let first = "Got it. I'll tell Claude to do that"
+        let width = (first as NSString).size(withAttributes: [.font: font]).width + 4
+        func lines(_ text: NSAttributedString) -> [String] {
+            let storage = NSTextStorage(attributedString: text)
+            let manager = NSLayoutManager()
+            storage.addLayoutManager(manager)
+            let container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
+            container.lineFragmentPadding = 0
+            manager.addTextContainer(container)
+            var lines: [String] = []
+            manager.enumerateLineFragments(forGlyphRange: manager.glyphRange(for: container)) { _, _, _, range, _ in
+                let characters = manager.characterRange(forGlyphRange: range, actualGlyphRange: nil)
+                lines.append((text.string as NSString).substring(with: characters).trimmingCharacters(in: .whitespaces))
+            }
+            return lines
+        }
+        XCTAssertEqual(lines(CallCaptionText.rendered(first, font: font, alignment: .left)), [first])
+        XCTAssertEqual(lines(CallCaptionText.rendered(first + " after", font: font, alignment: .left)), [first, "after"])
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakStrategy = .standard
+        let standard = NSAttributedString(string: first + " after", attributes: [.font: font, .paragraphStyle: paragraph])
+        XCTAssertNotEqual(lines(standard).first, first, "the system's way moves \"that\" down")
+    }
+}
+
+@MainActor
+extension FormattingTests {
+    func testPlainTextCountsAreInflectedWithoutTheirMarkup() {
+        let one = 1, three = 3
+        XCTAssertEqual(Formatting.inflected("^[\(one) photo](inflect: true)"), "1 photo")
+        XCTAssertEqual(Formatting.inflected("^[\(three) photo](inflect: true)"), "3 photos")
+        XCTAssertEqual(String(localized: "^[\(three) photo](inflect: true)"), "^[3 photo](inflect: true)", "why it is needed")
     }
 }

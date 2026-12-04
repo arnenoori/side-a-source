@@ -6,6 +6,7 @@ import re
 import subprocess
 
 import hostos
+from hostos import atomic_write_text as write_private
 
 SOCKET = "sidea"
 MINIMUM = (3, 4)
@@ -287,13 +288,6 @@ def tmux_path(root):
     return path if path and os.access(path, os.X_OK) else None
 
 
-def write_private(path, text, mode=0o600):
-    temp = path.with_name("." + path.name + ".side-a")
-    temp.write_text(text)
-    os.chmod(temp, mode)
-    os.replace(temp, path)
-
-
 def adapted(text):
     """CONFIG for a host that isn't a Mac: its own shell, and no `pbcopy`. A Mac's text is returned as it is."""
     if hostos.DARWIN:
@@ -316,8 +310,6 @@ def config(terminfo=None):
 
 
 def install(root, bundled=None):
-    """Writes the config and launcher, records which tmux to use, and reloads a running server.
-    Without a usable tmux, tmux-path is removed and hosting stays off."""
     folder = runtime(root)
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     (folder / "hosted").mkdir(exist_ok=True, mode=0o700)
@@ -347,7 +339,6 @@ def server(binary):
 
 
 def panes(root):
-    """pane_pid -> tmux session name for every live pane on Side A's server; empty without one."""
     binary = tmux_path(root)
     if not binary:
         return {}
@@ -366,7 +357,6 @@ def panes(root):
 
 
 def hosted_by(pid, parents, panes, steps=32):
-    """(session name, steps) when a pane's process is pid or one of its ancestors, else None."""
     for step in range(steps):
         if pid in panes:
             return panes[pid], step
@@ -377,7 +367,6 @@ def hosted_by(pid, parents, panes, steps=32):
 
 
 def match(sessions, parents, panes):
-    """Sets `hosted` on each session row; when several reach one pane, the closest one keeps it."""
     best = {}
     for row in sessions:
         found = hosted_by(row["pid"], parents, panes)

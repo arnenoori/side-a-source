@@ -14,19 +14,24 @@ final class MacTools {
     /// A row this phone added itself, before the Mac's list had it, is not one.
     private(set) var dropped: Set<String> = []
     private(set) var attention: [String: HostedAttention] = [:]
-    private(set) var options: OptionsList?
-    @ObservationIgnored private var optionsFresh = false
+    var options: OptionsList?
+    @ObservationIgnored var optionsFresh = false
     private(set) var projects: [RemoteProject] = []
-    private(set) var autopilot: AutopilotState?
-    private(set) var outlook: UsageOutlook?
+    var autopilot: AutopilotState?
+    var outlook: UsageOutlook?
 
     private(set) var forkedFrom: [String: String] = [:]
 
     let past = PinsAndTitles()
     private(set) var snoozing: [SessionKey: (snooze: SessionSnooze?, at: Date)] = [:]
 
-    private(set) var changed: [SessionKey: SessionSettings] = [:]
-    private(set) var sessionModels: [SessionKey: [ModelOption]] = [:]
+    var changed: [SessionKey: SessionSettings] = [:]
+    var sessionModels: [SessionKey: [ModelOption]] = [:]
+
+    @ObservationIgnored var changingAutopilot = false
+    @ObservationIgnored var optionsLoad: Task<OptionsList?, Never>?
+    @ObservationIgnored var modelLoads: [String: Task<[ModelOption]?, Never>] = [:]
+    @ObservationIgnored var modelsAt: [String: Date] = [:]
 
     let attachments = ComposerAttachments()
     let moves = SessionMoves()
@@ -178,7 +183,7 @@ final class MacTools {
         if !dropped.isDisjoint(with: listed) { dropped.subtract(listed) }
         if hosted != state.hosted { hosted = state.hosted }
         if attention != state.attention { attention = state.attention }
-        if let latest = state.autopilot, autopilot != latest { autopilot = latest }
+        if !changingAutopilot, let latest = state.autopilot, autopilot != latest { autopilot = latest }
         for (id, settings) in changed {
             guard let row = state.sessions[id] else { continue }
             let left = settings.pending(over: row.settings)
@@ -220,13 +225,6 @@ final class MacTools {
 
     func client() async throws -> RemoteClient {
         await (try connection()).engine.client
-    }
-
-    func loadOptions(force: Bool = false) async {
-        guard !isDemo, can(.options), force || options == nil || !optionsFresh else { return }
-        guard let client = try? await client(), let list = try? await client.reaching({ try await client.options() }) else { return }
-        options = list
-        optionsFresh = true
     }
 
     func restore(options: OptionsList?, projects: [RemoteProject]?) {
@@ -349,9 +347,9 @@ final class MacTools {
     /// A dialog that's already gone (409 `cannot_deliver`) just clears the card.
     func trust(_ name: String) async throws {
         guard let hosted = hosted[name] else { throw ToolError.gone }
-        let confirm = try await faceID(.trust, subject: ConfirmMessage.subject(trust: name, cwd: hosted.cwd), reason: "Trust \(hosted.project) and start")
         do {
-            self.hosted[name] = try await signed { try await client().trust(hosted, confirm: confirm) }
+            self.hosted[name] = try await withFaceID(.trust, subject: ConfirmMessage.subject(trust: name, cwd: hosted.cwd),
+                                                   reason: "Trust \(hosted.project) and start") { try await $0.trust(hosted, confirm: $1) }
         } catch let failure as RemoteFailure where failure.error.code == .cannotDeliver {}
         attention[name] = nil
         await dismissedAtEngine(name)
@@ -422,28 +420,29 @@ final class MacTools {
         return models
     }
 
-    func loadModels(for session: RemoteSession) async {
-        guard session.takesModelSettings else { return }
-        guard isLive, let client = try? await client() else { return }
-        if let list = try? await client.reaching({ try await client.models(session.agent, session: session.id) }) { sessionModels[session.id] = list.models }
-    }
-
     func change(_ session: RemoteSession, _ change: SettingsChange, title: String) async throws -> SettingsResult {
-        if isDemo {
-            let result = SettingsResult(settings: SessionSettings(model: change.model, effort: change.effort, mode: change.mode, fast: change.fast),
-                                        nextTurn: session.agent == .codex)
-            changed[session.id] = (changed[session.id] ?? SessionSettings()).merging(result.settings)
+        let before = changed[session.id]
+        changed[session.id] = (before ?? SessionSettings()).merging(SessionSettings(model: change.model, effort: change.effort, mode: change.mode, fast: change.fast))
+        do {
+            if isDemo {
+                let result = SettingsResult(settings: SessionSettings(model: change.model, effort: change.effort, mode: change.mode, fast: change.fast),
+                                            nextTurn: session.agent == .codex)
+                changed[session.id] = (changed[session.id] ?? SessionSettings()).merging(result.settings)
+                return result
+            }
+            let result = try await guarded(.settings, subject: ConfirmMessage.subject(sessionID: session.id, settings: change),
+                                           level: change.raises ? .biometric : .unlock, reason: "Switch to \(title)", mustSign: true) { confirm in
+                try await client().settings(session.id, change, confirm: confirm)
+            }
+            let done = result.settings
+            let mine = SessionSettings(model: change.model.map { done.model ?? $0 }, effort: change.effort.map { done.effort ?? $0 },
+                                       mode: change.mode.map { done.mode ?? $0 }, fast: change.fast.map { done.fast ?? $0 })
+            changed[session.id] = (changed[session.id] ?? SessionSettings()).merging(mine)
             return result
+        } catch {
+            changed[session.id] = before
+            throw error
         }
-        let result = try await guarded(.settings, subject: ConfirmMessage.subject(sessionID: session.id, settings: change),
-                                       level: change.raises ? .biometric : .unlock, reason: "Switch to \(title)", mustSign: true) { confirm in
-            try await client().settings(session.id, change, confirm: confirm)
-        }
-        let done = result.settings
-        let mine = SessionSettings(model: change.model.map { done.model ?? $0 }, effort: change.effort.map { done.effort ?? $0 },
-                                   mode: change.mode.map { done.mode ?? $0 }, fast: change.fast.map { done.fast ?? $0 })
-        changed[session.id] = (changed[session.id] ?? SessionSettings()).merging(mine)
-        return result
     }
 
     func files(_ session: SessionKey, matching query: String) async -> [String] {
@@ -570,95 +569,49 @@ final class MacTools {
         autopilot = await adopted(try await guarded(subject: ConfirmMessage.subject(action: .moveNow), reason: "Move sessions now") { try await client().moveNow(confirm: $0) })
     }
 
-    func setAutopilot(_ enabled: Bool) async throws {
-        let change = AutopilotChange(enabled: enabled)
-        if isDemo {
-            autopilot = autopilot?.changing(enabled: enabled) ?? AutopilotState(enabled: enabled)
-            return
-        }
-        let confirm = try await faceID(.autopilot, subject: ConfirmMessage.subject(autopilot: change),
-                                       reason: enabled ? "Turn on Autopilot" : "Turn off Autopilot")
-        autopilot = await adopted(try await signed { try await client().setAutopilot(change, confirm: confirm) })
-    }
-
-    func setAnswersRecommended(_ enabled: Bool) async throws {
-        let change = AutopilotChange(enabled: enabled)
-        if isDemo {
-            autopilot = autopilot?.changing(answersRecommended: enabled) ?? AutopilotState(enabled: true, answersRecommended: enabled)
-            return
-        }
-        let confirm = try await faceID(.autopilot, subject: ConfirmMessage.subject(autopilotAnswers: change),
-                                       reason: enabled ? "Answer with recommended after 1 minute" : "Stop answering with recommended")
-        autopilot = await adopted(try await signed { try await client().setAutopilotAnswers(change, confirm: confirm) })
-    }
-
-    func setContinuesStopped(_ enabled: Bool) async throws {
-        let change = AutopilotChange(enabled: enabled)
-        if isDemo {
-            autopilot = (autopilot ?? AutopilotState(enabled: true)).continuing(enabled)
-            return
-        }
-        let confirm = try await faceID(.autopilot, subject: ConfirmMessage.subject(autopilotContinues: change),
-                                       reason: enabled ? "Continue sessions once a limit lifts" : "Stop continuing sessions")
-        autopilot = await adopted(try await signed { try await client().setAutopilotContinues(change, confirm: confirm) })
-    }
-
-    func loadOutlook() async {
-        guard isLive, can(.rotation), let latest = try? await client().outlook() else { return }
-        if outlook != latest { outlook = latest }
-    }
-
-    func setSwapAt(_ percent: Int) async throws {
-        if isDemo { autopilot = autopilot?.changing(swapAt: percent); return }
-        let confirm = try await faceID(.rotation, subject: ConfirmMessage.subject(swapAt: percent), reason: "Move at \(Remaining.text(Remaining.left(usedThreshold: percent)))")
-        autopilot = await adopted(try await signed { try await client().setSwapAt(percent, confirm: confirm) })
-    }
-
-    func setFollowFable(_ enabled: Bool) async throws {
-        if isDemo { autopilot = autopilot?.changing(followFable: enabled); return }
-        let confirm = try await faceID(.rotation, subject: ConfirmMessage.subject(followFable: enabled),
-                                       reason: enabled ? "Follow Fable" : "Stop following Fable")
-        autopilot = await adopted(try await signed { try await client().setFollowFable(enabled, confirm: confirm) })
-    }
-
     func setPriority(_ account: RemoteAccount, _ level: PriorityLevel) async throws {
         let engine = try connection().engine
-        let confirm = try await faceID(.rotation, subject: ConfirmMessage.subject(account: account.id, priority: level),
-                                       reason: "Use \(account.name) \(RotationText.priority(level).lowercased())")
-        try await signed { try await engine.setPriority(account.id, level, confirm: confirm) }
+        try await withFaceID(.rotation, subject: ConfirmMessage.subject(account: account.id, priority: level),
+                             reason: "Use \(account.name) \(RotationText.priority(level).lowercased())") { try await engine.setPriority(account.id, level, confirm: $0) }
     }
 
     func setAuto(_ account: RemoteAccount, _ enabled: Bool) async throws {
         let engine = try connection().engine
-        let confirm = try await faceID(.rotation, subject: ConfirmMessage.subject(account: account.id, auto: enabled),
-                                       reason: enabled ? "Let Autopilot use \(account.name)" : "Keep Autopilot off \(account.name)")
-        try await signed { try await engine.setAuto(account.id, enabled, confirm: confirm) }
+        try await withFaceID(.rotation, subject: ConfirmMessage.subject(account: account.id, auto: enabled),
+                             reason: enabled ? "Let Autopilot use \(account.name)" : "Keep Autopilot off \(account.name)") { try await engine.setAuto(account.id, enabled, confirm: $0) }
     }
 
     func useAccount(_ account: RemoteAccount) async throws {
         let engine = try connection().engine
-        let confirm = try await faceID(.account, subject: ConfirmMessage.subject(useAccount: account.id), reason: "Use \(account.name)")
-        try await signed { try await engine.useAccount(account.id, confirm: confirm) }
+        try await withFaceID(.account, subject: ConfirmMessage.subject(useAccount: account.id), reason: "Use \(account.name)") { try await engine.useAccount(account.id, confirm: $0) }
     }
 
-    func faceID(_ purpose: ConfirmPurpose, subject: String, reason: String) async throws -> String {
+    func faceID(_ purpose: ConfirmPurpose, subject: String, reason: String, fresh: Bool = false) async throws -> String {
         let live = try connection()
         guard !needsKeys else { throw ToolError.pairAgain }
-        guard let confirm = await live.sign(.confirm, purpose, subject, reason) else { throw ToolError.cancelled }
+        let confirm = await (fresh ? live.signAfresh(purpose, subject, reason) : live.sign(.confirm, purpose, subject, reason))
+        guard let confirm else { throw ToolError.cancelled }
         return confirm
     }
 
     func history(archived: Bool, cursor: Cursor?) async throws -> HistoryPage { try await client().history(archived: archived, cursor: cursor) }
     func search(_ query: String, cursor: Cursor?) async throws -> SearchResults { try await client().search(query, cursor: cursor, limit: 30) }
-    func change(_ conversation: String, _ change: HistoryChange) async throws -> PastSession {
-        if isDemo {
-            let updated = (past.rows[conversation] ?? PastSession(id: conversation, agent: .claude, title: "", project: "")).applying(change)
-            past.set(updated, renamed: false)
+    func change(_ conversation: String, _ change: HistoryChange, seed: PastSession? = nil) async throws -> PastSession {
+        let before = past.rows[conversation], rename = past.renames[conversation]
+        let recent = past.recent, page = past.page
+        let original = before ?? past.page?.sessions.first { $0.id == conversation } ?? seed
+            ?? PastSession(id: conversation, agent: .claude, title: "", project: "")
+        past.set(original.applying(change), renamed: change.title != nil)
+        if isDemo { return original.applying(change) }
+        do {
+            let updated = try await client().change(conversation, change)
+            past.set(updated, renamed: change.title != nil)
             return updated
+        } catch {
+            past.set(original, renamed: false)
+            past.restore(before, id: conversation, rename: rename, recent: recent, page: page)
+            throw error
         }
-        let updated = try await client().change(conversation, change)
-        past.set(updated, renamed: change.title != nil)
-        return updated
     }
 
     /// The demo has no Mac to carry a rename into its rows.

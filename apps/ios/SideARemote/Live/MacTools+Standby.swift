@@ -17,13 +17,11 @@ extension MacTools {
             guard let demo = standby.demo else { throw ToolError.demo }
             state = try await demo.continueCopy(copy.conversationID)
         } else {
-            let confirm = try await faceID(.action, subject: ConfirmMessage.subject(action: .copyStandby, target: copy.conversationID),
-                                           reason: "Continue \u{201C}\(StandbyText.title(copy))\u{201D} as a copy")
-            let key = standby.key.sending(copy.conversationID)
             do {
-                state = try await signed {
-                    let client = try await client()
-                    return try await client.reaching { try await client.continueCopy(copy.conversationID, confirm: confirm, idempotencyKey: key) }
+                state = try await withFaceID(.action, subject: ConfirmMessage.subject(action: .copyStandby, target: copy.conversationID),
+                                            reason: "Continue \u{201C}\(StandbyText.title(copy))\u{201D} as a copy") { confirm in
+                    let key = standby.key.sending(copy.conversationID)
+                    return try await withClient(reaching: true) { try await $0.continueCopy(copy.conversationID, confirm: confirm, idempotencyKey: key) }
                 }
             } catch let failure as RemoteFailure {
                 standby.key.answered()

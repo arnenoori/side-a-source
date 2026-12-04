@@ -10,7 +10,6 @@ import Foundation
 // route. Nothing here lets the Mac type.
 
 public extension Capability {
-    /// The Mac can host a call on a session: it holds an OpenAI key and Calls is on in its settings.
     static let call = Self(rawValue: "call")
     /// The Mac takes a call's hands-free grant (`CallStart.handsFree`): one Face ID at the start lets that call's
     /// instructions to a session that runs without asking go without Face ID each (`ConfirmPolicy.reply(_:sessionMode:granted:)`).
@@ -109,11 +108,8 @@ public enum CallRoute {
     /// for Face ID on the phone (→ `CallUpdate`).
     public static func handsFree(_ session: SessionKey, _ callID: String) -> String { "/v1/sessions/\(session)/call/\(callID)/hands-free" }
 
-    /// The largest offer the Mac passes on.
     public static let largestOffer = 64 << 10
-    /// How long a lease runs; the phone renews well inside it.
     public static let leaseSeconds = 30
-    /// The longest call the Mac keeps going.
     public static let longestSeconds = 20 * 60
     /// OpenAI replays this much of a call to a control socket that attaches again; a longer gap ends the call.
     public static let replayWindow: Double = 3
@@ -138,9 +134,7 @@ public struct CallStarted: Codable, Hashable, Sendable {
     /// OpenAI's answer, for `setRemoteDescription`.
     public let sdp: String
     public let leaseSeconds: Int
-    /// From the start: the Mac ends the call then.
     public var maxSeconds: Int?
-    /// The Mac took the hands-free grant `CallStart.handsFree` asked for.
     // swiftlint:disable:next discouraged_optional_boolean -- absent: no grant (not asked, the Mac doesn't read the session as running without asking, or an older Mac)
     public var handsFree: Bool?
 
@@ -166,13 +160,11 @@ public struct CallState: OpenEnum {
     public static let ended = Self(rawValue: "ended")
 }
 
-/// When the session's agent gets the instruction.
 public struct CallDelivery: OpenEnum {
     public let rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
     /// Into the running turn (a steer), or as the next prompt when the agent is idle.
     public static let now = Self(rawValue: "now")
-    /// Once the agent finishes its turn.
     public static let afterTurn = Self(rawValue: "afterTurn")
     /// Interrupt, then send. Not offered yet: the voice model has no way to ask for it.
     public static let restart = Self(rawValue: "restart")
@@ -207,11 +199,8 @@ public struct CallProposalState: OpenEnum {
     /// that route would need Face ID for them (`ConfirmPolicy.reply`: a `!` command, a permissive or unknown-mode
     /// session) and the proposal isn't `handsFree`: then it shows them with Send and Discard and waits for the user.
     public static let proposed = Self(rawValue: "proposed")
-    /// The phone sent it through the reply route.
     public static let sent = Self(rawValue: "sent")
-    /// The agent will read it when its current step or turn ends.
     public static let queued = Self(rawValue: "queued")
-    /// The agent's own transcript shows it.
     public static let read = Self(rawValue: "read")
     public static let failed = Self(rawValue: "failed")
     public static let discarded = Self(rawValue: "discarded")
@@ -225,15 +214,12 @@ public struct CallProposalState: OpenEnum {
 
 public struct CallProposal: Codable, Hashable, Sendable, Identifiable {
     public let id: String
-    /// Exactly what the phone signs and sends.
     public let text: String
     public let delivery: CallDelivery
-    /// The session's turn when it was made (`RemoteSession.turnID`).
     public var turnID: String?
     /// The mark (`ReplyMark.marks`) the reply carries as `RemoteReply.seen`, so a turn that moved on is refused 409.
     public var seen: String?
     public var state: CallProposalState
-    /// Why it failed, in words for the call screen.
     public var reason: String?
     /// The Mac takes these words without Face ID under the call's hands-free grant: the phone that holds the grant sends
     /// them at once, signed by the unlock key and naming this proposal (`RemoteReply.call`).

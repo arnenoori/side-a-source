@@ -29,8 +29,6 @@ struct CallLevels: Hashable, Sendable {
 
     /// The voice wins a tie: it talks over you only when you interrupt it, and then it stops.
     var speaker: CallSpeaker? { voice >= Self.speaking ? .voice : you >= Self.speaking ? .you : nil }
-
-    var loudest: Float { max(you, voice) }
 }
 
 enum CallEnd: Error, Hashable, Sendable {

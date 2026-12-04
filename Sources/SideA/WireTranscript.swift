@@ -26,6 +26,11 @@ struct WireWindow: Sendable {
     /// Where the page before this one ends; nil at the start of the conversation.
     var before: Cursor?
     var generation: String
+    private(set) var revision = 0
+    var after: Cursor
+    private(set) var layout: WireRows
+    private(set) var starts: Set<Int> = []
+    private(set) var lastByUUID: [String: Int] = [:]
 
     static let page = 200
 
@@ -34,19 +39,56 @@ struct WireWindow: Sendable {
         prepared = Self.prepare(page.messages)
         before = page.before
         generation = page.generation
+        after = page.after
+        layout = WireRows(page.messages)
+        indexMessages()
     }
 
     /// An earlier page joins the front. One from another generation (the transcript was rebuilt meanwhile) is left out:
     /// the next load brings a whole window of the new one.
     @discardableResult
     mutating func prepend(_ page: TranscriptPage) -> Bool {
-        guard page.generation == generation else { return false }
+        guard !page.reset, page.generation == generation else { return false }
         let have = Set(messages.map(\.seq))
         let new = page.messages.filter { !have.contains($0.seq) }
         messages = new + messages
         prepared.merge(Self.prepare(new)) { old, _ in old }
         before = page.before
+        rebuildLayout()
         return true
+    }
+
+    /// Deltas carry both new rows and revisions to rows already shown; untouched Markdown stays prepared.
+    @discardableResult
+    mutating func append(_ page: TranscriptPage) -> Bool {
+        guard !page.reset, page.generation == generation else { return false }
+        let changes = page.replaced + page.messages
+        var bySeq = Dictionary(messages.map { ($0.seq, $0) }, uniquingKeysWith: { _, new in new })
+        let changed = changes.filter { bySeq[$0.seq] != $0 }
+        for message in changed { bySeq[message.seq] = message; prepared[message.seq] = nil }
+        messages = bySeq.values.sorted { $0.seq < $1.seq }
+        prepared.merge(Self.prepare(changed)) { _, new in new }
+        after = page.after
+        revision += 1
+        if !changed.isEmpty { rebuildLayout() }
+        return true
+    }
+
+    private mutating func rebuildLayout() {
+        revision += 1
+        layout = WireRows(messages)
+        indexMessages()
+    }
+
+    private mutating func indexMessages() {
+        starts = []
+        lastByUUID = [:]
+        var previous: TranscriptRole?
+        for message in messages {
+            lastByUUID[message.uuid] = message.seq
+            if message.role == .assistant, previous != .assistant { starts.insert(message.seq) }
+            if message.role == .user || message.role == .assistant { previous = message.role }
+        }
     }
 
     static func prepare(_ messages: [TranscriptMessage]) -> [Int: SessionMessage] {
@@ -88,49 +130,6 @@ extension SessionPrefs {
 }
 
 extension SessionStore {
-    /// Reads the newest page of a conversation as the phone would get it. A failure leaves what was read before in
-    /// place, and of two reads under way the later one asked for is the one kept.
-    func loadWire(_ id: String) async {
-        guard !store.isDemo else { return }
-        desk.wireAsked[id, default: 0] += 1
-        let asked = desk.wireAsked[id]
-        do {
-            let page = try RemoteTranscript.page(try await remoteReply(["show", "--format", "remote", "--limit", String(WireWindow.page), "--", id]))
-            let window = await Task.detached { WireWindow(page) }.value
-            guard desk.wireAsked[id] == asked else { return }
-            // Earlier pages the reader loaded stay, while the transcript is the one they were read from.
-            if let held = desk.wire[id], held.generation == window.generation, let first = window.messages.first?.seq,
-               held.messages.contains(where: { $0.seq < first }) {
-                var joined = window
-                let older = held.messages.filter { $0.seq < first }
-                joined.messages = older + window.messages
-                joined.prepared.merge(held.prepared) { new, _ in new }
-                joined.before = held.before
-                desk.wire[id] = joined
-            } else {
-                desk.wire[id] = window
-            }
-            desk.keepWire(id)
-            desk.settle(id, said: page.messages.filter { $0.role == .user }.map { ($0.shownText ?? "", $0.at) })
-        } catch {
-            SessionStore.wireLog.error("transcript not read: \(error.localizedDescription, privacy: .public)")
-        }
-    }
-
-    func loadWireEarlier(_ id: String) {
-        guard let cursor = desk.wire[id]?.before, !desk.wireLoading.contains(id) else { return }
-        desk.wireLoading.insert(id)
-        Task {
-            defer { desk.wireLoading.remove(id) }
-            guard let reply = try? await remoteReply(["show", "--format", "remote", "--limit", String(WireWindow.page), "--before", cursor.raw, "--", id]),
-                  let page = try? RemoteTranscript.page(reply) else { return }
-            // The transcript was rebuilt since this window was read, so the whole window is read again.
-            if desk.wire[id]?.prepend(page) == false { await loadWire(id) }
-        }
-    }
-}
-
-extension SessionStore {
     nonisolated static let wireLog = Logger(subsystem: Perf.subsystem, category: "sessions")
 }
 
@@ -142,22 +141,6 @@ extension SessionDesk {
         wireOrder.removeAll { $0 == id }
         wireOrder.append(id)
         while wireOrder.count > Self.wireKept { wire[wireOrder.removeFirst()] = nil }
-    }
-}
-
-/// What changes when the open conversation does: a new message, or more of the reply that is arriving.
-struct WireStamp: Hashable {
-    let id: String?
-    let count: Int
-    let last: String?
-    let length: Int
-
-    @MainActor init(_ model: SessionStore) {
-        let detail = model.detail.flatMap { $0.session.id == model.selectedID ? $0 : nil }
-        id = model.selectedID
-        count = detail?.messages.count ?? 0
-        last = detail?.messages.last?.key
-        length = (detail?.messages.last?.text.count ?? 0) + (detail?.messages.last?.tools.count ?? 0)
     }
 }
 
@@ -174,8 +157,7 @@ struct WireConversation: View {
     @State private var open: Set<String> = []
 
     var body: some View {
-        let items = MacLayout.folded(MacLayout.items(messages: window.messages, earlier: 0, working: working), working: working, since: nil)
-        let rows = MacLayout.rows(items)
+        let rows = working ? window.layout.working : window.layout.finished
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
                 if window.before != nil {
@@ -213,12 +195,12 @@ struct WireConversation: View {
         case .user(let message), .assistant(let message), .notice(let message):
             guard let prepared = window.prepared[message.seq] else { return AnyView(EmptyView()) }
             return AnyView(VStack(alignment: .leading, spacing: 8) {
-                if case .assistant = item, startsTurn(message) { AgentHeader(codex: session.isCodex).padding(.top, 4) }
+                if case .assistant = item, window.starts.contains(message.seq) { AgentHeader(codex: session.isCodex).padding(.top, 4) }
                 MessageView(message: prepared, flashing: false, onResend: onResend,
                             onRewind: model.canRewind(session, prepared) ? { model.rewind(session, at: prepared) } : nil)
                     .opacity(message.inherited ? 0.6 : 1)
                 // A reply read as several messages shares one id: the branch hangs under the last of them.
-                if let branched = forks[prepared.uuid], window.messages.last(where: { $0.uuid == message.uuid })?.seq == message.seq {
+                if let branched = forks[prepared.uuid], window.lastByUUID[message.uuid] == message.seq {
                     ForEach(branched) { fork in BranchMarker(text: "Branched into", name: fork.name) { model.open(fork.id) } }
                 }
             })
@@ -261,12 +243,6 @@ struct WireConversation: View {
         case .earlier, .answered, .request, .question, .outgoing, .mail, .unloaded:
             return AnyView(EmptyView())
         }
-    }
-
-    /// The first reply after the user spoke names the agent, as the old view does.
-    private func startsTurn(_ message: TranscriptMessage) -> Bool {
-        guard let index = window.messages.firstIndex(where: { $0.seq == message.seq }) else { return false }
-        return window.messages[..<index].last { $0.role == .user || $0.role == .assistant }?.role != .assistant
     }
 
     static func day(_ date: Date) -> String {
@@ -366,6 +342,7 @@ struct WireFile: View {
     let tool: TranscriptTool
     let path: String
     let bytes: Int
+    @State private var exists = false
     var body: some View {
         Button { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) } label: {
             HStack(spacing: 7) {
@@ -378,7 +355,12 @@ struct WireFile: View {
         }
         .buttonStyle(.plain)
         .help("Show in Finder")
-        .disabled(!FileManager.default.fileExists(atPath: path))
+        .disabled(!exists)
+        .task(id: path + " " + tool.status.rawValue) {
+            let file = path
+            let found = await Task.detached { FileManager.default.fileExists(atPath: file) }.value
+            if !Task.isCancelled { exists = found }
+        }
     }
 }
 
@@ -432,5 +414,34 @@ struct WireDiff: View {
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Ink.line))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Changes to \((diff.path as NSString).lastPathComponent), \(diff.additions) added, \(diff.deletions) removed")
+    }
+}
+
+/// The shared layout predates Sendable. These immutable rows contain only wire values and MacAnswer/MacSent values.
+struct WireRows: @unchecked Sendable {
+    let working: [TranscriptRow<MacAnswer, MacSent>]
+    let finished: [TranscriptRow<MacAnswer, MacSent>]
+
+    init(_ messages: [TranscriptMessage]) {
+        working = MacLayout.rows(MacLayout.folded(MacLayout.items(messages: messages, earlier: 0, working: true), working: true, since: nil))
+        finished = MacLayout.rows(MacLayout.folded(MacLayout.items(messages: messages, earlier: 0, working: false), working: false, since: nil))
+    }
+}
+
+struct ClassicMarkers {
+    var starts: Set<Int> = []
+    var days: [Int: String] = [:]
+
+    init(_ messages: [SessionMessage]) {
+        var role: String?
+        var at: Double?
+        for (index, message) in messages.enumerated() {
+            if ["assistant", "tool", "error"].contains(message.role), role == nil || role == "user" { starts.insert(index) }
+            if message.role != "compact" { role = message.role }
+            if let ts = message.ts {
+                if at.map({ ts - $0 > 3600 }) ?? true { days[index] = WireConversation.day(Date(timeIntervalSince1970: ts)) }
+                at = ts
+            }
+        }
     }
 }

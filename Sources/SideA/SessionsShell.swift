@@ -1,3 +1,4 @@
+import SideASessionKit
 import AppKit
 import SwiftUI
 
@@ -27,7 +28,6 @@ struct SessionsShell: View {
                 if id != nil, id == desk.steppedTo { desk.composerTaken = desk.composerFocus }
                 if id != desk.steppedTo { desk.steppedTo = nil }
             }
-            .task(id: WireStamp(model)) { if let id = model.selectedID { await model.loadWire(id) } }
             .task(id: model.openSession?.cwd) { await model.loadProjectActions(model.openSession?.cwd) }
             .task(id: model.error) {
                 guard let shown = model.error else { return }
@@ -104,13 +104,12 @@ private struct KeyWindow: NSViewRepresentable {
 
     final class Watcher: NSView {
         var changed: (@MainActor (Bool, Bool) -> Void)?
-        private var observers: [NSObjectProtocol] = []
+        private let observers = NotificationBag()
         private var last: [Bool] = []
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            observers.forEach(NotificationCenter.default.removeObserver)
-            observers = []
+            observers.clear()
             guard window != nil else { return report() }
             for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
                 observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in

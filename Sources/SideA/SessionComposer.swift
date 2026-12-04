@@ -284,11 +284,11 @@ struct SessionComposer: View {
         }
     }
 
-    private func waitingMail(_ live: LiveSession, kind: String) -> some View {
+    private func waitingMail(_ live: LiveSession, kind: SessionMailKind) -> some View {
         HStack(spacing: 5) {
-            Image(systemName: kind == "note" ? "envelope" : "pause.circle").foregroundStyle(.secondary)
-            Text(kind == "note" ? "Note waiting" : "Stopping before its next step").foregroundStyle(.secondary)
-            if kind == "note" {
+            Image(systemName: kind == .note ? "envelope" : "pause.circle").foregroundStyle(.secondary)
+            Text(kind == .note ? "Note waiting" : "Stopping before its next step").foregroundStyle(.secondary)
+            if kind == .note {
                 Menu {
                     Button("Edit") { model.editNote(live) }
                     Button("Copy") { model.noteText(live).map(SessionStore.copy) }
@@ -302,7 +302,7 @@ struct SessionComposer: View {
             }
         }
         .contextMenu {
-            if kind == "note" {
+            if kind == .note {
                 Button("Edit") { model.editNote(live) }
                 Button("Copy") { model.noteText(live).map(SessionStore.copy) }
                 Button("Delete", role: .destructive) { model.deleteMail(live) }

@@ -53,7 +53,13 @@ struct MoveSheet: View {
         .interactiveDismissDisabled(sending)
         .sensoryFeedback(.success, trigger: record?.state) { _, new in new == .away }
         .sensoryFeedback(.error, trigger: error) { _, new in new != nil }
-        .task { await loadComputers() }
+        .task {
+            if computers == nil, let cached = model.tools.moves.computers {
+                computers = cached
+                chosen = computers?.first?.id
+            }
+            await loadComputers()
+        }
         .task(id: chosen.map { MoveRequest(computer: $0, when: asked) }) { await loadPreview() }
         .task(id: record?.state) { await settled() }
         .onChange(of: landed?.id) { _, id in if id != nil { open() } }

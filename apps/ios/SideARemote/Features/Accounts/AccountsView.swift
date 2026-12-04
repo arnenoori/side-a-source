@@ -32,7 +32,9 @@ struct AccountsView: View {
             withAnimation(.smooth(duration: 1).delay(0.15)) { revealed = true }
         }
         .task(id: macs.map { $0.accounts.updated }) {
-            for mac in macs { await mac.tools.loadOutlook() }
+            await withTaskGroup(of: Void.self) { group in
+                for mac in macs { group.addTask { await mac.tools.loadOutlook() } }
+            }
         }
         .navigationTitle("Accounts")
         .toolbar {
@@ -105,6 +107,7 @@ extension MacConnection {
 }
 
 private struct MacAccounts: View {
+    @State private var using: Set<String> = []
     let now: Date
     let header: Bool
     @Environment(AppModel.self) private var model
@@ -167,12 +170,16 @@ private struct MacAccounts: View {
     private func usable(_ account: RemoteAccount) -> Bool { model.tools.can(.accountsUse) && !account.active && account.ready }
 
     private func useButton(_ account: RemoteAccount) -> some View {
-        Button("Use", systemImage: "arrow.left.arrow.right") { use(account) }.needsLiveMac()
+        Button(using.contains(account.id) ? "Switching…" : "Use", systemImage: "arrow.left.arrow.right") { use(account) }
+            .disabled(!using.isEmpty).needsLiveMac()
     }
 
     private func use(_ account: RemoteAccount) {
+        guard using.isEmpty else { return }
+        using.insert(account.id)
         let model = model
         Task {
+            defer { using.remove(account.id) }
             do {
                 try await model.use(account)
             } catch ToolError.cancelled {} catch {

@@ -86,8 +86,8 @@ struct ClaudeCallDelegate: CallDelegate {
     /// One `claude -p` for this decision alone.
     func once(_ ask: CallDelegateAsk) async throws(CallDelegateFailure) -> CallDecision {
         let files = FileManager.default
-        let folder = files.temporaryDirectory.appendingPathComponent("SideA-call-\(UUID().uuidString)", isDirectory: true)
-        do { try files.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]) } catch {
+        let folder: URL
+        do { folder = try PrivateFiles.makeScratchDirectory(prefix: "SideA-call-") } catch {
             throw .failed("no folder to run in")
         }
         defer { try? files.removeItem(at: folder) }

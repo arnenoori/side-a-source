@@ -9,16 +9,22 @@ extension SessionCommands {
 
     /// Never the reason a handoff fails: a slow or broken git gives nil.
     nonisolated static func changes(_ cwd: String) async -> String? {
-        func git(_ args: [String]) async -> String? {
+        @Sendable func git(_ args: [String]) async -> String? {
             let run = await HostedSessions.process("/usr/bin/git", ["-C", cwd] + args, environment: ["GIT_OPTIONAL_LOCKS": "0"], timeout: 3)
             return run.status == 0 ? run.output.trimmingCharacters(in: .newlines) : nil
         }
-        guard let status = await git(["status", "--short", "--untracked-files=normal"]) else { return nil }
-        var base: String?
-        for upstream in ["@{upstream}", "origin/HEAD", "main", "master"] {
-            if let found = await git(["merge-base", "HEAD", upstream]), !found.isEmpty { base = found; break }
+        async let statusValue = git(["status", "--short", "--untracked-files=normal"])
+        let base = await withTaskGroup(of: (Int, String?).self) { group in
+            for (index, upstream) in ["@{upstream}", "origin/HEAD", "main", "master"].enumerated() {
+                group.addTask { (index, await git(["merge-base", "HEAD", upstream])) }
+            }
+            var bases: [Int: String] = [:]
+            for await (index, value) in group { if let value, !value.isEmpty { bases[index] = value } }
+            return bases.keys.min().flatMap { bases[$0] }
         }
-        let stat = await git(["diff", "--stat=100", base ?? "HEAD"]) ?? ""
+        async let statValue = git(["diff", "--stat=100", base ?? "HEAD"])
+        guard let status = await statusValue else { return nil }
+        let stat = await statValue ?? ""
         let (shownStatus, hiddenStatus) = withoutSecrets(status) { String($0.dropFirst(3)).components(separatedBy: " -> ") }
         let (shownStat, hiddenStat) = withoutSecrets(stat) { [$0.components(separatedBy: " | ").first ?? ""] }
         let hidden = max(hiddenStatus, hiddenStat)
@@ -41,22 +47,16 @@ extension SessionCommands {
         return (kept.joined(separator: "\n"), hidden)
     }
 
-    func transcriptPath(_ conversation: String, agent: AgentProvider) async -> String? {
+    func transcriptPath(_ conversation: String, agent: AgentProvider, known: String? = nil) async -> String? {
+        if let known { return known }
         let homes = RemoteOptions.homes(store)
-        if agent == .claude { return RemoteRoutes.claudeTranscript(conversation, home: homes.home)?.path }
         let sessions = homes.codex.appendingPathComponent("sessions")
         return await Task.detached {
+            if agent == .claude { return RemoteRoutes.claudeTranscript(conversation, home: homes.home)?.path }
             let found = FileManager.default.enumerator(at: sessions, includingPropertiesForKeys: nil)?.lazy
                 .compactMap { $0 as? URL }.first { $0.lastPathComponent.hasPrefix("rollout-") && $0.lastPathComponent.hasSuffix("\(conversation).jsonl") }
             return found?.path
         }.value
-    }
-
-    func addHandoffFacts(_ draft: inout Handoff, live: LiveSession) async {
-        draft.plan = store.remote.codex.row(live)?.plan ?? live.plan
-        draft.fromAgent = live.provider
-        if let cwd = live.cwd { draft.changes = await Self.changes(cwd) }
-        if let conversation = live.sessionID { draft.transcriptPath = await transcriptPath(conversation, agent: live.provider) }
     }
 
     nonisolated static func turns(_ messages: [TranscriptMessage]) -> [HandoffText.Turn] {

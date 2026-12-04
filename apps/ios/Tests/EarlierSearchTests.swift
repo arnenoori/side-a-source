@@ -112,3 +112,17 @@ final class EarlierSearchTests: XCTestCase {
         XCTAssertEqual(search.landing(mac: "m1"), LinkLanding(tab: .sessions, sessions: [], searching: true), "search is the list's")
     }
 }
+
+@MainActor
+extension EarlierSearchTests {
+    func testGroupsLinesByFile() {
+        let groups = GroupedMatches.group("a.swift:3\nb.swift:9\na.swift:12")
+        XCTAssertEqual(groups.map(\.file), ["a.swift", "b.swift"])
+        XCTAssertEqual(groups.first?.lines, ["3", "12"])
+    }
+
+    func testABareColonIsSkipped() {
+        let groups = GroupedMatches.group(":\na.swift:1\n:")
+        XCTAssertEqual(groups.map(\.file), ["a.swift"])
+    }
+}

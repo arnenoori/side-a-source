@@ -29,9 +29,8 @@ public enum LiveCall {
     public static let acknowledgementDelay = 800
     /// Each append takes at most 500 tokens; a character budget well under that keeps a long quote from being refused.
     public static let appendLimit = 1_600
-    /// What OpenAI charges for the call itself, in dollars a minute: while it talks, and on standby after `idleTimeout`.
+    /// What OpenAI charges for the call itself, in dollars a minute.
     public static let pricePerMinute = 0.05
-    public static let standbyPerMinute = 0.02
 
     /// Who answers when the voice hands work over.
     public enum Delegation: String, Sendable {
@@ -222,8 +221,7 @@ public enum LiveCall {
     }
 
     static let encoder: JSONEncoder = {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let encoder = JSONEncoder.sideACanonical()
         return encoder
     }()
 }

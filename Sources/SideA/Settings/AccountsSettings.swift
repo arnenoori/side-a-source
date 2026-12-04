@@ -28,7 +28,7 @@ struct AccountsSettings: View {
             ForEach(groups, id: \.0) { provider, accounts in
                 Section {
                     ForEach(accounts) { account in
-                        AccountSettingsRow(store: store, account: account, extraMeters: extraMeters) { details = AccountDetails(id: account.id) }
+                        AccountSettingsRow(store: store, account: account, extraMeters: extraMeters(provider)) { details = AccountDetails(id: account.id) }
                     }
                 } header: {
                     Text(provider.title)
@@ -38,7 +38,7 @@ struct AccountsSettings: View {
                 }
             }
             if let elsewhere = store.report?.elsewhere, !elsewhere.isEmpty {
-                Section("On Your Other Macs") {
+                Section {
                     ForEach(elsewhere, id: \.self) { remote in
                         LabeledContent {
                             Button("Sign In Here") {
@@ -49,8 +49,7 @@ struct AccountsSettings: View {
                             Text("\(remote.provider.title) · \(remote.email) · on \(remote.machine)")
                         }
                     }
-                }
-                .settingsRow(.otherMacs)
+                } header: { Text("On Your Other Macs").settingsRow(.otherMacs) }
             }
             if let error = store.error {
                 Section { Text(error).foregroundStyle(.red).onTapGesture { store.error = nil } }
@@ -63,8 +62,8 @@ struct AccountsSettings: View {
         .sheet(item: $details) { AccountSheet(store: store, id: $0.id) }
     }
 
-    private var extraMeters: Int {
-        store.config.accounts.filter(\.ready).compactMap { store.usage[$0.id]?.modelLimits.count }.max() ?? 0
+    private func extraMeters(_ provider: AgentProvider) -> Int {
+        store.config.accounts.filter { $0.ready && $0.provider == provider }.compactMap { store.usage[$0.id]?.modelLimits.count }.max() ?? 0
     }
 
     private var addButton: some View {
@@ -104,17 +103,16 @@ struct AddAccountSheet: View {
                     }.pickerStyle(.segmented)
                     TextField("Name", text: $name, prompt: Text("Optional"))
                         .focused($naming)
-                    TextField("Email", text: $email, prompt: Text("Optional, prefills sign-in"))
+                    TextField("Email", text: $email, prompt: Text("Optional"))
                         .autocorrectionDisabled()
                     DependencyStatusView(store: store, provider: provider, compact: true)
                 } header: {
                     Text("Add an account")
-                } footer: {
-                    Text("Opens \(provider.title)'s sign-in in your browser.")
                 }
             }
             .formStyle(.grouped)
             .scrollDisabled(true)
+            .fixedSize(horizontal: false, vertical: true)
             if let error = store.error {
                 Text(error).font(.caption).foregroundStyle(.red).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20)
             }
@@ -213,8 +211,8 @@ struct AccountSettingsRow: View {
         guard account.ready else { return store.signingIn.contains(account.id) ? account.email : (store.remote.moves.away(account.id) ?? "Not signed in") }
         let identity = [inUse ? "In use" : nil, account.email.isEmpty ? (inUse ? nil : "Connected") : account.email].compactMap { $0 }.joined(separator: " · ")
         if let issue = store.issueText(account.id) { return "\(identity) · \(issue)" }
-        guard account.allowAuto else { return "\(identity) · Autopilot skips it" }
-        return account.priority.flatMap { $0 == .normal ? nil : "\(identity) · Autopilot uses it \($0.title.lowercased())" } ?? identity
+        guard account.allowAuto else { return "\(identity) · Skipped" }
+        return account.priority.flatMap { $0 == .normal ? nil : "\(identity) · \($0.title)" } ?? identity
     }
 }
 
@@ -311,7 +309,7 @@ struct AccountSheet: View {
             // What this account can do: one that needs signing in offers it above, and the one in use can't be signed in
             // again, signed out or removed (AccountStore refuses), so those wait, with why, until another is in use.
             if isActive {
-                Text("In use. Use another account first to sign out of or remove this one.")
+                Text("Switch accounts to sign out or remove.")
                     .font(.callout).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 20).padding(.bottom, 8)
@@ -371,5 +369,24 @@ private struct LimitRow: View {
             if let reset = window.resetsAt, reset > now { Text("Resets \(UsageBar.format(reset))") }
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+enum LimitText {
+    static func name(_ window: UsageWindow) -> String {
+        window.label.hasPrefix("Weekly ") ? String(window.label.dropFirst("Weekly ".count)) : window.label
+    }
+    static func resets(_ usage: AccountUsage) -> String {
+        let now = Date().timeIntervalSince1970
+        let live = { (window: UsageWindow?) in window.flatMap { ($0.resetsAt ?? 0) > now ? $0 : nil } }
+        var parts: [String] = []
+        if let five = live(usage.fiveHour), let reset = five.resetsAt { parts.append("5-hour \(five.text(at: now)), resets \(UsageBar.format(reset))") }
+        else if usage.fiveHour != nil { parts.append("5-hour idle") }
+        let weekly = live(usage.weekly)?.resetsAt.map { "week resets \(UsageBar.format($0))" }
+        if let weekly { parts.append(weekly) }
+        for limit in usage.modelLimits {
+            parts.append("\(name(limit)) \(limit.text(at: now))\(live(limit)?.resetsAt.map { ", resets \(UsageBar.format($0))" } ?? "")")
+        }
+        return parts.joined(separator: " · ")
     }
 }

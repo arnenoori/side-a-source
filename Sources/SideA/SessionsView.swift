@@ -608,13 +608,13 @@ struct RunningRow: View {
                 if noting { Button("Send a Note…") { model.noting = session } }
                 if escape { Button("Stop Now") { model.stop(session, now: true) } }
                 if stopping { Button("Stop Before Its Next Step") { model.stop(session, now: false) } }
-                if waiting == "note" {
+                if waiting == .note {
                     Section("Waiting Note") {
                         Button("Edit…") { model.editNote(session) }
                         Button("Copy") { model.noteText(session).map(SessionStore.copy) }
                         Button("Delete", role: .destructive) { model.deleteMail(session) }
                     }
-                } else if waiting == "stop" {
+                } else if waiting == .stop {
                     Button("Don't Stop") { model.deleteMail(session) }
                 }
                 Divider()
@@ -673,8 +673,8 @@ struct RunningRow: View {
 
     @ViewBuilder private var detail: some View {
         switch model.mail[session.pid] {
-        case "note": Text("Note waits for its next step").foregroundStyle(Color.accentColor)
-        case "stop": Text("Stops before its next step").foregroundStyle(Color.accentColor)
+        case .note: Text("Note waits for its next step").foregroundStyle(Color.accentColor)
+        case .stop: Text("Stops before its next step").foregroundStyle(Color.accentColor)
         default:
             if let flag = session.flag, flag.kind != .bloated {
                 Label(flag.text, systemImage: Self.symbol(flag.kind)).labelStyle(.titleAndIcon).foregroundStyle(Self.tint(flag.kind))

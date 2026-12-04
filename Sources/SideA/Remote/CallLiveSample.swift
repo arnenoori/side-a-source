@@ -1,3 +1,4 @@
+import SideASessionKit
 import AppKit
 import AVFoundation
 import Foundation
@@ -147,15 +148,16 @@ enum LiveVoiceSample {
     @MainActor static func observeSleepAndQuit() {
         guard !observing else { return }
         observing = true
-        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { _ in
+        observers.observe(NSWorkspace.willSleepNotification, center: NSWorkspace.shared.notificationCenter, queue: .main) { _ in
             Task { await sessions.endAll() }
         }
-        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
+        observers.observe(NSApplication.willTerminateNotification, queue: .main) { _ in
             sessions.endAll(waitingUpTo: 1)
         }
     }
 
     @MainActor private static var observing = false
+    @MainActor private static let observers = NotificationBag()
 
     /// PCM16 at the session's rate, as AAC in MP4: a sentence is about 40 KB (32 of them room AVAudioFile leaves for the
     /// header) rather than 200.

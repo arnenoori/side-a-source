@@ -284,11 +284,9 @@ import SideAProtocol
     }
 
     private func keep(_ data: Data, _ name: String) {
-        guard let folder, let file = file(name) else { return }
+        guard let file = file(name) else { return }
         do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            try data.write(to: file, options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            try PrivateFiles.writePrivate(data, to: file)
         } catch {
             RemoteLog.shared("sample of \(name) not kept: \(error.localizedDescription)")
         }

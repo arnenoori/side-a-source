@@ -226,3 +226,86 @@ final class AnswerHoldTests: XCTestCase {
         XCTAssertNil(model.sessions.held["a"])
     }
 }
+
+@MainActor
+extension AnswerHoldTests {
+    private func answered(_ outcome: RequestOutcome, then delivery: TranscriptStore.Delivery? = nil, macLine: String? = nil) -> TranscriptStore.AnsweredRequest {
+        let request = DemoData(now: .now).requests[0]
+        let store = TranscriptStore([:])
+        store.onRetry = { _ in }
+        store.record(outcome, for: request, in: "s")
+        if let delivery { store.deliver(request.id, in: "s", delivery, macLine: macLine) }
+        return store.answered["s"]?.first ?? TranscriptStore.AnsweredRequest(request: request, outcome: outcome)
+    }
+
+    func testADeniedAnswerTheMacAllowedReadsAsTheMacSaysNotDenied() {
+        let row = answered(.denied, then: .answeredElsewhere, macLine: "Allowed on Mac")
+        XCTAssertTrue(row.line.hasPrefix("Allowed on Mac"), row.line)
+        XCTAssertFalse(row.line.contains("Denied"))
+    }
+
+    func testAnAnswerThatDidntWinNeverClaimsTheOutcomeTheUserChose() {
+        XCTAssertTrue(answered(.denied, then: .answeredElsewhere).line.hasPrefix("Answered elsewhere"))
+        XCTAssertTrue(answered(.denied, then: .gone).line.hasPrefix("Answered elsewhere"))
+        XCTAssertTrue(answered(.denied, then: .failed("offline")).line.hasPrefix("Not sent"))
+        XCTAssertTrue(answered(.denied, then: .delivered).line.hasPrefix("Denied"))
+        XCTAssertTrue(answered(.denied, then: .unknown).line.hasPrefix("Denied"))
+    }
+
+    func testARequestThisDevicesOwnAnswerResolvedIsDeliveredNotAnsweredElsewhere() {
+        let own = RequestResolution(requestID: "r", by: .device, deviceID: "phone", deviceName: "iPhone", answer: .allow, at: 1)
+        let other = RequestResolution(requestID: "r", by: .device, deviceID: "ipad", deviceName: "iPad", answer: .allow, at: 1)
+        let mac = RequestResolution(requestID: "r", by: .mac, answer: .allow, at: 1)
+        XCTAssertEqual(TranscriptStore.Delivery.afterDoubt(own, thisDevice: "phone"), .delivered)
+        XCTAssertEqual(TranscriptStore.Delivery.afterDoubt(other, thisDevice: "phone"), .answeredElsewhere)
+        XCTAssertEqual(TranscriptStore.Delivery.afterDoubt(mac, thisDevice: "phone"), .answeredElsewhere)
+        XCTAssertEqual(TranscriptStore.Delivery.afterDoubt(nil, thisDevice: "phone"), .answeredElsewhere)
+    }
+}
+
+@MainActor
+extension AnswerHoldTests {
+    func testOnlyAnAnswerTheMacTakesSettlesTheActivity() {
+        XCTAssertTrue(NotificationAnswer.Result.sent.settles)
+        XCTAssertTrue(NotificationAnswer.Result.answeredElsewhere.settles)
+        XCTAssertTrue(NotificationAnswer.Result.queued(mac: "MacBook Pro").settles)
+        XCTAssertFalse(NotificationAnswer.Result.failed("Unlock your iPhone to allow this.").settles)
+        XCTAssertFalse(NotificationAnswer.Result.noMac.settles)
+    }
+
+    private func note(_ id: String, _ category: String, t: String? = "request", mac: String? = "m1", at seconds: Double = 10) -> DeliveredRequests.Delivered {
+        let payload = t.map { PushPayload(t: $0, mac: mac ?? "", sent: 0, rid: id) }
+        return .init(id: id, category: category, payload: mac == nil ? nil : payload, date: Date(timeIntervalSince1970: seconds))
+    }
+
+    func testRequestNotificationsTheMacNoLongerHasOpenAreCleared() {
+        let asked = Date(timeIntervalSince1970: 100)
+        let delivered = [
+            note("open", "REQUEST"),
+            note("gone", "REQUEST_SAFE"),
+            note("question", "QUESTION", t: "question"),
+            note("plan", "PLAN", t: "plan"),
+            note("new", "REQUEST", at: 200),
+            note("other", "REQUEST", mac: "m2"),
+            note("done", "FINISHED", t: "finished"),
+            note("answered", "ANSWERED", t: nil),
+            note("blind", "OPEN", mac: nil),
+        ]
+        XCTAssertEqual(DeliveredRequests.stale(delivered, mac: "m1", open: ["open"], asked: asked, onlyMac: true),
+                       ["gone", "question", "plan", "blind"])
+        XCTAssertEqual(DeliveredRequests.stale(delivered, mac: "m1", open: ["open"], asked: asked, onlyMac: false),
+                       ["gone", "question", "plan"])
+    }
+
+    func testTheApprovalSheetNeverSwapsInAnotherRequest() {
+        let requests = (1...3).map { n in
+            RemoteRequest(id: "r\(n)", agent: .claude, tool: "Bash", action: .command("echo \(n)"), risk: .normal, answers: [.allow, .deny],
+                          title: "side-a", arrivedAt: Double(n))
+        }
+        XCTAssertNil(ApprovalSheet.shown(requests[0].id, in: Array(requests.dropFirst())))
+        XCTAssertEqual(ApprovalSheet.shown(requests[1].id, in: requests)?.id, requests[1].id)
+        XCTAssertEqual(ApprovalSheet.next(after: requests[0].id, in: requests), requests[1].id)
+        XCTAssertEqual(ApprovalSheet.next(after: requests[2].id, in: requests), requests[1].id)
+        XCTAssertNil(ApprovalSheet.next(after: requests[0].id, in: [requests[0]]))
+    }
+}

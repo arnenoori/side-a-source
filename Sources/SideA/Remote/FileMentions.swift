@@ -5,35 +5,40 @@ actor FileMentions {
     static let shared = FileMentions()
     static let most = 50_000
 
-    private var listings: [String: (paths: [String], at: Date)] = [:]
+    struct Listing: Sendable { let paths: [String]; let git: Bool }
+    private let cache = RemoteCache()
+    private let listing: @Sendable (String) async -> Listing
+
+    init(listing: @escaping @Sendable (String) async -> Listing = { await FileMentions.listing($0) }) { self.listing = listing }
 
     func matches(_ query: String, in folder: String) async -> [String] {
         FileRank.matches(query, in: await paths(in: folder))
     }
 
-    private func paths(in folder: String) async -> [String] {
-        if let found = listings[folder], Date().timeIntervalSince(found.at) < 30 { return found.paths }
-        let paths = await Self.list(folder)
-        listings = listings.filter { Date().timeIntervalSince($0.value.at) < 300 }
-        listings[folder] = (paths, Date())
-        return paths
+    func paths(in folder: String, gitOnly: Bool = false) async -> [String] {
+        let make = listing
+        guard let found = try? await cache.value(folder, ttl: 30, staleTTL: 120, { await make(folder) }) else { return [] }
+        return gitOnly && !found.git ? [] : found.paths
     }
 
-    /// Names the file route would refuse are left out too, so the phone never sees what it couldn't open. A hard-linked
-    /// file isn't: that takes a stat of every file, and the route still refuses it.
-    static func list(_ folder: String) async -> [String] {
-        guard let root = FileReads.real(folder) else { return [] }
+    static func list(_ folder: String) async -> [String] { await listing(folder).paths }
+
+    /// The source stays with the cached names: dictation must never send names from a filesystem walk.
+    private static func listing(_ folder: String) async -> Listing {
+        guard let root = FileReads.real(folder) else { return Listing(paths: [], git: false) }
         let home = FileReads.real(NSHomeDirectory())
         let found: [String]
+        let git: Bool
         if let listed = await gitListed(folder, timeout: 10) {
             found = listed
+            git = true
         } else if FileReads.wide(root, home: home) {
-            // Walking the home folder reads every personal file name, and trips macOS's privacy prompts on the way.
-            return []
+            return Listing(paths: [], git: false)
         } else {
             found = await Task.detached { walk(folder) }.value
+            git = false
         }
-        return found.filter { FileReads.listable($0, root: root, home: home) }
+        return Listing(paths: found.filter { FileReads.listable($0, root: root, home: home) }, git: git)
     }
 
     static func gitListed(_ folder: String, timeout: TimeInterval) async -> [String]? {

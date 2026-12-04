@@ -49,11 +49,11 @@ struct ClaudeSetupSections: View {
     private static let inventoryKey = "setupInventoryShown"
 
     var body: some View {
-        Section("Tools") {
+        Section {
             ToolRows(store: store, overview: overview)
-        }
-        .settingsRow(.tools)
-        .task { await load() }
+        } header: { Text("Tools").settingsRow(.tools) }
+        .task(id: HookInventory(live: store.liveLimits, limit: store.limitHook, claude: store.island.installed[.claude] == true,
+                                codex: store.island.installed[.codex] == true, inbox: store.remote.inbox.installed)) { await load() }
         if let failure { Section { Text(failure).foregroundStyle(.secondary) } }
         if let overview {
             Section {
@@ -103,8 +103,7 @@ struct ClaudeSetupSections: View {
                     .help("Runs claude mcp list, which starts each server once.")
             }
         } footer: {
-            Text("Values of env and headers are never shown. Connections are checked from your home folder, so project servers elsewhere may not report.")
-                .font(.caption).foregroundStyle(.secondary)
+            if !health.isEmpty { Text("Project servers outside ~ may not report.").font(.caption).foregroundStyle(.secondary) }
         }
     }
 
@@ -156,14 +155,20 @@ struct ClaudeSetupSections: View {
         }
     }
 
+    private struct HookInventory: Equatable { let live, limit, claude, codex, inbox: Bool }
+
     private func load() async {
-        guard overview == nil else { return }
+        failure = nil
         if store.isDemo { overview = .demo; return }
-        do { overview = try JSONDecoder().decode(SetupOverview.self, from: try await store.bridgeOutput(["setup", "overview"], timeout: 30, priority: .utility)) }
-        catch { failure = error.localizedDescription }
+        do {
+            let data = try await store.bridgeOutput(["setup", "overview"], timeout: 30, priority: .utility)
+            guard !Task.isCancelled else { return }
+            overview = try JSONDecoder().decode(SetupOverview.self, from: data)
+        } catch { if !Task.isCancelled { failure = error.localizedDescription } }
     }
 
     private func checkHealth() async {
+        failure = nil
         if store.isDemo { health = SetupOverview.demoHealth; return }
         struct Health: Decodable { let servers: [String: String] }
         checking = true

@@ -1,3 +1,4 @@
+import SideASessionKit
 import AppKit
 import Foundation
 import os
@@ -19,6 +20,7 @@ final class SessionDrafts {
         var at: Double
     }
 
+    let observers = NotificationBag()
     private let url: URL
     private var pending: Task<Void, Never>?
     private var last: [String: String] = [:]
@@ -73,8 +75,8 @@ extension SessionStore {
         let saved = SessionDrafts(root: store.root)
         desk.saved = saved
         // Typing stops being written a moment after it stops, so what was typed last is written as the app goes.
-        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { if let self { saved.write(SessionDrafts.worthKeeping(self.drafts)) } }
+        saved.observers.observe(NSApplication.willTerminateNotification, queue: .main) { [weak self, weak saved] _ in
+            MainActor.assumeIsolated { if let self { saved?.write(SessionDrafts.worthKeeping(self.drafts)) } }
         }
         for (id, text) in saved.load() where (drafts[id] ?? "").isEmpty { drafts[id] = text }
     }

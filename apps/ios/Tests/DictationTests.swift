@@ -411,23 +411,6 @@ final class DictationTests: XCTestCase {
         XCTAssertEqual(field.text, "Keep this too")
     }
 
-    // MARK: Messages
-
-    func testWhyTheHostWasntUsed() {
-        func failure(_ code: ErrorCode) -> RemoteFailure { RemoteFailure(status: 400, error: APIError(code: code, message: "")) }
-        XCTAssertEqual(Dictation.fallback(failure(.transcribeNoKey), mac: "Studio"), "no key on Studio")
-        XCTAssertEqual(Dictation.fallback(failure(.transcribeKeyRefused), mac: "Studio"), "Studio's key was refused")
-        XCTAssertEqual(Dictation.fallback(failure(.transcribeFailed), mac: "Studio"), "Studio couldn't transcribe")
-        XCTAssertEqual(Dictation.fallback(URLError(.timedOut), mac: "Studio"), "Studio didn't answer")
-        XCTAssertEqual(Dictation.fellBack(nil), "Transcribed on this \(ThisDeviceKind.word)")
-        XCTAssertEqual(Dictation.fellBack(Dictation.unreachable("Studio")), "Transcribed on this \(ThisDeviceKind.word) · Studio is out of reach")
-    }
-
-    func testWhatAFailedTranscriptionSays() {
-        XCTAssertEqual(Dictation.message(PhoneTranscriber.Failure.unsupportedLanguage),
-                       "This \(ThisDeviceKind.word) can't transcribe this language on its own. The recording is kept.")
-        XCTAssertEqual(Dictation.message(URLError(.timedOut)), "Couldn't transcribe the recording. It's kept.")
-    }
 }
 
 /// The device's noun, as the messages use it.

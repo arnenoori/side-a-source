@@ -63,8 +63,10 @@ extension SessionStore {
     }
 
     /// Conversations that have ended, newest first.
-    var switcherPast: [Switcher.Entry] {
-        groups.flatMap(\.rows).map(\.session).sorted { ($0.lastTs ?? 0) > ($1.lastTs ?? 0) }.map { session in
+    var switcherPast: [Switcher.Entry] { switcherHistory }
+
+    func updateSwitcherHistory() {
+        switcherHistory = groups.flatMap(\.rows).map(\.session).sorted { ($0.lastTs ?? 0) > ($1.lastTs ?? 0) }.map { session in
             Switcher.Entry(id: session.id, kind: .past, title: session.name,
                            detail: [session.project, When.compact(session.lastTs)].filter { !$0.isEmpty }.joined(separator: "  ·  "),
                            fields: [session.project, session.branch, session.model, session.agent])
@@ -89,7 +91,6 @@ struct SwitcherPanel: View {
     @State private var query = ""
     @State private var index = 0
     @FocusState private var focused: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var entries: [Switcher.Entry] {
         Switcher.entries(query, running: model.switcherRunning, past: model.switcherPast,
@@ -132,7 +133,7 @@ struct SwitcherPanel: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Ink.line))
         .shadow(color: .black.opacity(0.22), radius: 28, y: 10)
-        .onAppear { focused = true }
+        .onAppear { model.updateSwitcherHistory(); focused = true }
         .onChange(of: query) { index = 0 }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Go to a session")

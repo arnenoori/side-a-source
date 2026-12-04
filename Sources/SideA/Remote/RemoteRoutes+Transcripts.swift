@@ -66,7 +66,17 @@ extension RemoteRoutes {
             options += ["--context", String(min(prompts, 4))]
         }
         do {
-            let page = try RemoteTranscript.page(try await bridge(context, "show", conversation, options))
+            let page: TranscriptPage
+            if let before = query["before"] {
+                let key = "transcript " + conversation + " " + (query["agent"] ?? "") + " " + before + " " + options.joined(separator: "\u{1F}")
+                let args = options
+                page = try await context.controller.cache.value(key, ttl: 3600) {
+                    let page = try RemoteTranscript.page(try await bridge(context, "show", conversation, args))
+                    return page
+                }
+            } else {
+                page = try RemoteTranscript.page(try await bridge(context, "show", conversation, options))
+            }
             return json(200, query["agent"] == nil ? SentReplies.shared.annotate(page, conversation: conversation) : page)
         } catch { return failed(error) }
     }
@@ -90,11 +100,26 @@ extension RemoteRoutes {
     }
 
     static func imageBytes(_ context: Context, _ id: String) async -> (Data, String)? {
+        let scope = await MainActor.run { context.controller.store?.root.path ?? "" }
+        if let location = await RemoteImages.locations.peek(scope + id, as: RemoteImages.Location.self) {
+            if let data = await Task.detached(operation: { RemoteImages.read(location, id: id) }).value {
+                return (data, location.mime ?? "application/octet-stream")
+            }
+            await RemoteImages.locations.remove(scope + id)
+        }
         for recheck in [false, true] {
-            guard let reply = try? await bridge(context, "image", id, recheck ? ["--recheck"] : []),
-                  let location = try? SessionBridge.decode(reply, as: RemoteImages.Location.self), location.error == nil else { return nil }
-            let read = await Task.detached { RemoteImages.read(location, id: id) }.value
-            if let read { return (read, location.mime ?? "application/octet-stream") }
+            do {
+                let location = try await RemoteImages.locations.value(scope + id, ttl: 86_400) {
+                    let reply = try await bridge(context, "image", id, recheck ? ["--recheck"] : [])
+                    let location = try SessionBridge.decode(reply, as: RemoteImages.Location.self)
+                    guard location.error == nil else { throw BridgeFailure(message: "Image not found.") }
+                    return location
+                }
+                if let data = await Task.detached(operation: { RemoteImages.read(location, id: id) }).value {
+                    return (data, location.mime ?? "application/octet-stream")
+                }
+                await RemoteImages.locations.remove(scope + id)
+            } catch { return nil }
         }
         return nil
     }

@@ -1,3 +1,4 @@
+import SideASessionKit
 import AppKit
 import SideACore
 
@@ -71,7 +72,7 @@ final class PreferencesMirror {
     private var effectsAllowed = false
     private var runningEffects = false
     private var exported: Data?
-    private var observers: [any NSObjectProtocol] = []
+    private let observers = NotificationBag()
     private var watcher: FolderWatcher?
     private var saving: Task<Void, Never>?
     private var syncing: Task<Void, Never>?
@@ -151,8 +152,7 @@ final class PreferencesMirror {
 
     func stop() {
         stopped = true
-        observers.forEach(NotificationCenter.default.removeObserver)
-        observers = []
+        observers.clear()
         watcher = nil
         saving?.cancel()
         syncing?.cancel()

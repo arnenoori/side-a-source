@@ -12,10 +12,13 @@ Tokens are never logged or printed.
 from __future__ import annotations
 import argparse
 import contextlib
+from collections import deque
 import datetime
 import fcntl
 import functools
 import hashlib
+import hostos
+from hostos import atomic_write_text as atomic_text, read_json
 import json
 import math
 import os
@@ -26,7 +29,6 @@ import shlex
 import signal
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import unicodedata
@@ -45,28 +47,7 @@ WINDOW_LABELS = {"five_hour": "5-hour", "seven_day": "Weekly", "seven_day_opus":
 
 
 def atomic_json(path: Path, value):
-    atomic_text(path, json.dumps(value, separators=(",", ":")))
-
-
-def atomic_text(path: Path, text):
-    """Swapped in whole, so a reader never sees it half written. The temporary file's name starts with a dot."""
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".write-")
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w") as stream:
-            stream.write(text)
-        os.replace(temp, path)
-    finally:
-        if os.path.exists(temp):
-            os.unlink(temp)
-
-
-def read_json(path: Path, default=None):
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return default
+    hostos.atomic_write_json(path, value, separators=(",", ":"))
 
 
 def account_by_id(config, identifier):
@@ -228,8 +209,6 @@ _identities = {}
 
 
 def token_email(root, blob):
-    """Who a stored login belongs to, from the profile endpoint. Cached on disk per token;
-    a failed lookup is retried after ten minutes, never on every poll."""
     token = ((blob or {}).get("claudeAiOauth") or {}).get("accessToken")
     if not token:
         return ""
@@ -258,7 +237,6 @@ def token_email(root, blob):
 
 
 def mac_email(root):
-    """The account the Mac's default login belongs to."""
     return token_email(root, read_secret(GLOBAL_SERVICE))
 
 
@@ -280,7 +258,7 @@ def home_slot(root, account):
     homes = read_json(homes_path(root), {}) or {}
     slot = homes.get(account["id"])
     if slot and slot != "mac":
-        profile_dir(root, slot)  # validates the id
+        profile_dir(root, slot)
         return slot
     slot, seen = account["id"], set()
     while slot not in seen:
@@ -301,7 +279,6 @@ def slot_selector(root, slot):
 
 
 def home_service(root, account):
-    """The one Keychain item that holds this account's login."""
     return slot_service(root, home_slot(root, account))
 
 
@@ -326,16 +303,11 @@ def selection_path(root):
 
 
 def selector_for(root, account):
-    """CLAUDE_SECURESTORAGE_CONFIG_DIR for an account: empty selects the Mac login."""
     return slot_selector(root, home_slot(root, account))
 
 
 def write_selector(root, value):
-    path = selection_path(root)
-    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".selector-")
-    with os.fdopen(fd, "w") as stream:
-        stream.write(value + "\n")
-    os.replace(temp, path)
+    atomic_text(selection_path(root), value + "\n")
 
 
 def global_account(config, root):
@@ -355,7 +327,6 @@ def global_account(config, root):
 
 
 def repair_selection(root, config):
-    """Points the selector at what global_account reports, e.g. after the Mac login changed."""
     with selection_lock(root):
         # Fresh reads: a trade may have just moved logins.
         read_secret.cache_clear()
@@ -420,7 +391,6 @@ def claude_usage(root, config, account):
 
 
 def extra_usage(data):
-    """Paid usage past the plan limits: whether it is on and what this month has cost, in dollars."""
     spend = data.get("spend") if isinstance(data.get("spend"), dict) else {}
     money = lambda value: (value.get("amount_minor") or 0) / 10 ** (value.get("exponent") or 0) if isinstance(value, dict) else None
     legacy = data.get("extra_usage") if isinstance(data.get("extra_usage"), dict) else {}
@@ -477,8 +447,6 @@ SHELL_MARK = "# side-a shell integration"
 
 
 def login_stamps(root, config):
-    """When each Claude account's stored login expires. A new value means a sign-in or refresh
-    happened, so the app re-reads that account at once instead of waiting out a back-off."""
     stamps = {}
     for account in config.get("accounts", []):
         if provider_of(account) == "claude" and account.get("ready"):
@@ -487,8 +455,6 @@ def login_stamps(root, config):
 
 
 def login_ends(root, config):
-    """When each Claude sign-in stops renewing (ms). Refreshes do not move it, so a new sign-in
-    is needed about monthly; the app warns ahead of it."""
     ends = {}
     for account in config.get("accounts", []):
         if provider_of(account) == "claude" and account.get("ready"):
@@ -499,12 +465,10 @@ def login_ends(root, config):
 
 
 def pool_path(root):
-    """Written by the app while pool mode runs: its URL, the key Claude Code sends and the app's pid."""
     return root / "runtime" / "pool"
 
 
 def remote_pool_path(root):
-    """Another Mac's shared pool (`sidea pool join`): its URL and key, used while this Mac runs none."""
     return root / "runtime" / "pool-remote"
 
 
@@ -513,7 +477,6 @@ def pins_path(root):
 
 
 def pin_name(name):
-    """What `sidea use <name>` accepts for an account: its name, lowercased, dashes for the rest."""
     return re.sub(r"[^a-z0-9]+", "-", name.casefold()).strip("-") or "account"
 
 
@@ -530,7 +493,6 @@ def write_pins(root, config):
         if token_email(root, read_secret(home_service(root, account))) in ("", account.get("email", "").casefold()):
             wanted[pin_name(account["name"])] = selector_for(root, account)
     for path in folder.iterdir():
-        # A dot name is another write's pin on its way in.
         if path.name not in wanted and not path.name.startswith("."):
             path.unlink(missing_ok=True)
     for name, value in wanted.items():
@@ -607,8 +569,6 @@ def host_snippet(root):
 
 
 def rewrite_zshrc(root, shell=None, host=None):
-    """Side A's marked ~/.zshrc lines, each one marker plus one line; None keeps a line as it is.
-    The hosting line goes after the switching line, and both after the user's own aliases."""
     path = Path.home() / ".zshrc"
     text = path.read_text() if path.exists() else ""
     shell = SHELL_MARK in text if shell is None else shell
@@ -638,7 +598,6 @@ def rewrite_zshrc(root, shell=None, host=None):
 
 
 def set_shell(root, enabled):
-    """Adds or removes the ~/.zshrc line that points each command at Side A's choice."""
     if not enabled:
         # Shells already open keep the hook; with no selector it leaves their commands alone.
         with selection_lock(root):
@@ -647,8 +606,6 @@ def set_shell(root, enabled):
 
 
 def set_host_terminal(root, enabled):
-    """Adds or removes the claude and codex wrappers that host terminal sessions. The flag goes
-    first when turning off, so shells already open stop hosting at their next command."""
     flag = host_flag(root)
     if enabled:
         flag.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -667,7 +624,6 @@ def host_terminal_installed(root):
 
 
 def shell_installed(root):
-    """Whether switching is on; an older snippet is upgraded in place."""
     path = Path.home() / ".zshrc"
     text = path.read_text() if path.exists() else ""
     if SHELL_MARK in text and shell_snippet(root) not in text:
@@ -754,7 +710,7 @@ WATCH_SECONDS = 3600
 
 
 class TradeStuck(ValueError):
-    """A trade between two running logins that could neither finish nor be undone."""
+    pass
 
 
 def swapped_path(root):
@@ -788,7 +744,6 @@ def swap_locks(root, slots):
 
 
 def slot_owner(root, config, slot):
-    """The library account whose verified login is in `slot`, if any."""
     return account_for_email(config, token_email(root, read_secret(slot_service(root, slot))))
 
 
@@ -801,7 +756,7 @@ def swap(root, config, slot, other, share=False):
     if provider_of(other) != "claude":
         raise ValueError("Only Claude accounts trade logins.")
     if slot != "mac":
-        profile_dir(root, slot)  # validates the id
+        profile_dir(root, slot)
     with selection_lock(root), selection_lock(root, "renew.lock"):
         read_secret.cache_clear()
         finish_swap(root)
@@ -840,7 +795,6 @@ def swap(root, config, slot, other, share=False):
             if both:
                 for service, login in zip((slot_service(root, slot), slot_service(root, target)), logins):
                     write_secret(service, read_secret(service) or login)
-            # Each account back in the slot it left, should a session undo the trade (heal_trades).
             undo = {other["id"]: target, **({account["id"]: slot} if moves.get(account["id"]) else {})}
             write_secret(SWAP_JOURNAL, {"slots": slots, "moves": moves, "undo": undo,
                                         "logins": [trade(login, None) for login in logins]})
@@ -922,7 +876,6 @@ def finish_swap(root, locked=False):
         for slot in slots:
             (live_dir(root) / f"{slot}.json").unlink(missing_ok=True)
         if "undo" in journal:
-            # Optional: a trade that can't be watched still finished.
             with contextlib.suppress(ValueError, OSError, subprocess.TimeoutExpired):
                 watch_trade(root, slots, [wanted[1], wanted[0]], journal["undo"])
         deleted = subprocess.run(["security", "delete-generic-password", "-a", keychain_user(), "-s", SWAP_JOURNAL],
@@ -951,7 +904,6 @@ def forget_trade(root, entry):
 
 
 def watch_trade(root, slots, logins, homes):
-    """Keeps the two logins a trade moved, `logins[k]` being the one that left `slots[k]`, for heal_trades."""
     with selection_lock(root, "watch.lock"):
         index = read_json(watch_path(root), {}) or {}
         old = [e for e in index.get("trades", []) if set(e["slots"]) & set(slots) or time.time() - e["at"] >= WATCH_SECONDS]
@@ -1063,7 +1015,6 @@ def rehome(root, config):
         if any(signing_in(root, slot) for slot in slots):
             return []
         items = {slot: read_secret(slot_service(root, slot)) for slot in slots}
-        # "" for an empty slot, None for a login whose owner can't be looked up now (expired or offline).
         owners = {slot: (token_email(root, blob) or None) if oauth(blob) else "" for slot, blob in items.items()}
         final, taken = {}, set()
         def claim(account, slot):
@@ -1200,17 +1151,14 @@ def busy_slots(root, config):
     return None if processes is None else set(processes.values())
 
 
-# Why slot_processes() last answered None, in words safe for the log.
 listing_problem = ""
 pool_processes = {}
-# The first limit suits a calm Mac; under a load of hundreds `ps` needs more.
 PS_LIMITS = (10, 40)
 # Waits before reading an unreadable process again: most are exiting or between fork and exec.
 ENVIRONMENT_RETRIES = (0.2, 1.0)
 
 
 def listed_processes():
-    """`ps` output for this user's processes, or None with listing_problem set."""
     global listing_problem  # noqa: PLW0603 -- the listing problem is one process-wide note, set by whichever listing fails
     for limit in PS_LIMITS:
         try:
@@ -1297,7 +1245,6 @@ def slot_processes(root, config):
 # checked in this order: a monthly spend cap reply names the plan limit after it.
 LIMIT_PHRASES = (("model:fable", "fable limit"), ("seven_day", "weekly limit"), ("five_hour", "session limit"),
                  ("five_hour", "5-hour limit"))
-# The errors a turn can end on that another try gets past: a limit, and a response cut off by sleep or the network.
 STALL_ERRORS = ("rate_limit", "server_error")
 
 
@@ -1314,7 +1261,7 @@ def last_reply(session_id):
             try:
                 entry = json.loads(line)
             except ValueError:
-                continue  # the first, partial line of the tail
+                continue
             if entry.get("type") == "assistant" and not entry.get("isSidechain"):
                 return entry
     return None
@@ -1329,8 +1276,6 @@ def named_limit(entry):
 
 
 def session_limit(session_id):
-    """The limit a session's latest main-thread reply says it hit, and when, or None: direct proof the
-    account is out, even while the usage endpoint answers 429 for it."""
     entry = last_reply(session_id)
     if not (entry and entry.get("isApiErrorMessage") and entry.get("error") == "rate_limit"):
         return None
@@ -1339,8 +1284,6 @@ def session_limit(session_id):
 
 
 def session_stall(session_id):
-    """The error a session's latest main-thread reply stopped on, and when, when another try could get past it and
-    it isn't an account's own limit (session_limit's): a response cut off, or a 429 that names no limit."""
     entry = last_reply(session_id)
     if not (entry and entry.get("isApiErrorMessage") and entry.get("error") in STALL_ERRORS and entry.get("timestamp")):
         return None
@@ -1350,7 +1293,6 @@ def session_stall(session_id):
 
 
 def stalled_sessions(processes):
-    """Each running session whose last reply is such an error, by session id."""
     found = {}
     for pid in processes or {}:
         with contextlib.suppress(OSError, ValueError, AttributeError, KeyError, TypeError):
@@ -1362,8 +1304,7 @@ def stalled_sessions(processes):
 
 
 def session_model(session_id):
-    """Model of the session's latest main-thread reply. Long tool output can fill the usual tail,
-    so a wider one is read only when needed (from brandedDaniel's fork)."""
+    """Long tool output can push the latest response out of the tail (from brandedDaniel's fork)."""
     for path in (Path.home() / ".claude" / "projects").glob(f"*/{session_id}.jsonl"):
         for size in (262144, 8 << 20):
             with open(path, "rb") as stream:
@@ -1387,7 +1328,6 @@ def session_model(session_id):
 
 
 def slot_models(processes):
-    """For each slot running sessions read, the model each session last answered with (None when unknown)."""
     found = {}
     for pid, slot in (processes or {}).items():
         model = None
@@ -1400,7 +1340,6 @@ def slot_models(processes):
 
 
 def slot_quiet(processes):
-    """For each slot running sessions read, seconds since any of its sessions last wrote to its transcript."""
     quiet = {}
     now = time.time()
     for pid, slot in (processes or {}).items():
@@ -1468,7 +1407,6 @@ def signing_in_path(root, slot):
 
 
 def signing_in(root, slot):
-    """A sign-in child is writing this slot; its pid is in the marker."""
     try:
         os.kill(int(signing_in_path(root, slot).read_text()), 0)
         return True
@@ -1477,7 +1415,6 @@ def signing_in(root, slot):
 
 
 def busy_logins(root, config, processes):
-    """Each slot a running claude reads, with the library account whose login is in it."""
     if processes is None:
         return None
     return [{"slot": slot, "account": (slot_owner(root, config, slot) or {}).get("id")} for slot in sorted(set(processes.values()))]
@@ -1706,7 +1643,6 @@ def retry_generation(root, config, account, service, slot, due, blob, spent, ref
 
 
 def request_renewal(login, note):
-    """One spend of `login`'s refresh token. Raises RenewalRefused on a 400, 401 or 403."""
     oauth = login["claudeAiOauth"]
     body = {"grant_type": "refresh_token", "refresh_token": oauth["refreshToken"], "client_id": CLIENT_ID}
     if oauth.get("scopes"):
@@ -1768,7 +1704,6 @@ def pool_token(root, config, account, refused=None):
 
 
 def prime(root, config, account):
-    """Send one tiny message so the account's 5-hour window starts now instead of at first real use."""
     if provider_of(account) == "codex":
         from codex_bridge import prime as codex_prime
         return codex_prime(root, account)
@@ -1792,9 +1727,6 @@ def call_delegate(root, config):
 
 
 def scan_transcript(path, previous=None):
-    """Token totals per (local day, project, model) for one transcript, plus responses per
-    local hour of each day. Transcripts are append-only, so a grown file is read from where
-    the previous scan stopped; only complete lines are counted."""
     previous = previous if previous and previous.get("offset", 0) <= path.stat().st_size else None
     totals = {key: list(values) for key, values in (previous or {}).get("totals", {}).items()}
     hours = {day: list(counts) for day, counts in (previous or {}).get("hours", {}).items()}
@@ -1886,8 +1818,6 @@ def scan_codex(path, previous=None):
 
 
 def recent_model(within=1800):
-    """Model of the newest Claude Code response in the last half hour, so Autopilot can plan
-    around a model-specific cap. Only the newest session counts."""
     cutoff, newest = time.time() - within, None
     folder = Path.home() / ".claude" / "projects"
     for path in folder.glob("*/*.jsonl") if folder.is_dir() else []:
@@ -1899,7 +1829,6 @@ def recent_model(within=1800):
             newest = (stat.st_mtime, path, stat.st_size)
     if not newest:
         return None
-    # Read backwards in chunks: a large tool result can follow the last response.
     end, carry = newest[2], b""
     with open(newest[1], "rb") as stream:
         while end > 0 and newest[2] - end < 8 * 262144:
@@ -1922,7 +1851,6 @@ def recent_model(within=1800):
 
 
 def machine_identity(root):
-    """A stable id per Mac, so reinstalling never leaves an old copy of this Mac's totals counted twice."""
     try:
         hardware = subprocess.run(["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"], capture_output=True, text=True, timeout=5, check=False).stdout
         hardware = next(line.split('"')[-2] for line in hardware.splitlines() if "IOPlatformUUID" in line)
@@ -1949,7 +1877,6 @@ def sync_machines(root, folder, merged, hours, since, days):
     accounts = [{"name": a["name"], "email": a.get("email", ""), "provider": provider_of(a)} for a in config.get("accounts", [])]
     mine = {"name": name, "totals": merged, "hours": hours, "accounts": accounts}
     previous = read_json(folder / f"{own}.json", None) if (folder / f"{own}.json").exists() else None
-    # Unchanged totals are not rewritten, so iCloud uploads only real changes plus a daily heartbeat.
     if not isinstance(previous, dict) or time.time() - float(previous.get("updated") or 0) > 86400 \
             or {k: v for k, v in previous.items() if k != "updated"} != mine:
         atomic_json(folder / f"{own}.json", {**mine, "updated": time.time()})
@@ -1995,8 +1922,6 @@ def sync_machines(root, folder, merged, hours, since, days):
 
 
 def report(root, days=30, sync=None):
-    """Per-day and per-project token use from local Claude Code and Codex logs, plus other Macs'
-    totals when a sync folder is set."""
     cutoff = time.time() - days * 86400
     cache_path = root / "runtime" / "report-cache.json"
     cache = read_json(cache_path, {}) or {}
@@ -2063,7 +1988,6 @@ def hook_command(root):
 
 
 def set_limit_hook(root, enabled):
-    """Opt-in StopFailure hook (matcher rate_limit) in ~/.claude/settings.json for instant switching."""
     with selection_lock(root, "settings.lock"):
         _set_limit_hook(root, enabled)
 
@@ -2090,7 +2014,6 @@ def claude_settings_path():
 
 
 def load_settings(path):
-    """A user's settings file as a dict to edit; a file that holds something else is left alone."""
     settings = read_json(path, {})
     if settings is None:
         return {}
@@ -2100,7 +2023,6 @@ def load_settings(path):
 
 
 def peek_settings(path):
-    """A settings file for reading only: None when it's unreadable or not an object."""
     try:
         settings = read_json(path, {})
     except (ValueError, OSError):
@@ -2119,7 +2041,6 @@ def hook_groups(settings, event):
 
 
 def has_hook(settings, event, mark):
-    """Whether one of Side A's handlers, told by its mark, is installed for an event."""
     return any(is_handler(h, mark) for g in hook_groups(settings, event) if isinstance(g, dict)
                for h in (g.get("hooks") if isinstance(g.get("hooks"), list) else ()))
 
@@ -2185,7 +2106,6 @@ def live_dir(root):
 
 
 def live_wrapped(command):
-    """The user's command inside Side A's wrapper, or None when the command is not the wrapper."""
     if not (isinstance(command, str) and command.startswith("/bin/sh ") and command.endswith(f" # {LIVE_MARK}")):
         return None
     words = shlex.split(command, comments=True)
@@ -2195,7 +2115,6 @@ def live_wrapped(command):
 
 
 def set_live(root, enabled):
-    """Wraps the statusLine command; the user's own command is kept as the wrapper's argument."""
     with selection_lock(root, "settings.lock"):
         _set_live(root, enabled)
 
@@ -2203,7 +2122,6 @@ def set_live(root, enabled):
 def _set_live(root, enabled):
     settings = load_settings(claude_settings_path())
     line = settings.get("statusLine")
-    # Only a command statusline (or none) is wrapped; anything else is left exactly as it is.
     if line is not None and not (isinstance(line, dict) and line.get("type", "command") == "command"):
         return
     line = line or {}
@@ -2233,7 +2151,6 @@ def live_installed():
 
 
 def live_limits(root, config):
-    """Each Claude account's limits as its newest session last saw them, by account id."""
     found = {}
     mac = mac_email(root)
     # A file from Mac-login sessions belongs to whoever held the Mac login then; a sign-in
@@ -2429,12 +2346,8 @@ def write_json_file(path, value):
         pass
     path.parent.mkdir(parents=True, exist_ok=True)
     path = path.resolve()
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False, prefix=".side-a-") as stream:
-        json.dump(value, stream, indent=2, ensure_ascii=False)
-        stream.write("\n")
-    if path.exists():
-        os.chmod(stream.name, path.stat().st_mode & 0o777)
-    os.replace(stream.name, path)
+    mode = path.stat().st_mode & 0o777 if path.exists() else 0o600
+    atomic_text(path, json.dumps(value, indent=2, ensure_ascii=False) + "\n", mode)
 
 
 def mail_events(agent):
@@ -2443,7 +2356,6 @@ def mail_events(agent):
 
 
 def island_current(agent):
-    """Installed with every hook this version adds, so an update only rewrites settings when one is missing."""
     settings = peek_settings(island_settings(agent))
     if settings is None:
         return True
@@ -2458,7 +2370,6 @@ def island_installed(agent):
 
 
 def set_inbox(root, enabled):
-    """Claude Code's SessionStart and Stop handlers that wait for runtime/inbox/<pid>.json (island_hook.inbox)."""
     with selection_lock(root, "settings.lock"):
         if enabled:
             write_island_launcher(root)
@@ -2478,7 +2389,6 @@ def inbox_installed():
 
 
 def island_state(root, agents, state, permission_only=False):
-    """Turns the hook on or off, or with "sync" rewrites the launcher so it follows Python and app updates."""
     for agent in agents:
         if state == "sync":
             if island_installed(agent):
@@ -2487,7 +2397,6 @@ def island_state(root, agents, state, permission_only=False):
                     set_island(root, agent, True)
         elif state != "status":
             set_island(root, agent, state == "on", permission_only)
-            # The inbox runs through the island's launcher, so it goes with it.
             if agent == "claude" and state == "off" and inbox_installed():
                 set_inbox(root, False)
     return {agent: island_installed(agent) for agent in ISLAND_AGENTS}
@@ -2531,26 +2440,81 @@ def run_sessions(root, args):
 
 
 def serve_sessions(root, parser):
-    """Answers one JSON request per stdin line, so the viewer skips starting Python for every keystroke
-    and reopening a conversation reuses its parsed transcript. Indexing stays in its own process."""
-    for line in sys.stdin:
-        # A line that isn't JSON must not answer with the request before it.
-        request = None
+    import sessions
+    import sqlite3
+    pending, condition, output = deque(), threading.Condition(), threading.Lock()
+    current, ended = None, False
+    previous = sessions.PERSIST_DB
+    sessions.PERSIST_DB = True
+
+    def reply(value):
+        with output:
+            sys.stdout.write(json.dumps(value) + "\n")
+            sys.stdout.flush()
+
+    def is_search(request):
+        args = request.get("args") if isinstance(request, dict) else None
+        return isinstance(args, list) and bool(args) and args[0] == "search"
+
+    def read():
+        nonlocal ended
         try:
-            request = json.loads(line)
-            # Python 3.9 gives `text` an empty value at the first option, leaving `show --limit 1 -- <id>`
-            # unrecognized; intermixed parsing reads the options first in every version.
-            args = parser.parse_intermixed_args(request["args"])
-            if args.action in ("index", "serve"):
-                raise ValueError("Not available here")
-            reply = {"id": request["id"], "result": run_sessions(root, args)}
-        except SystemExit:
-            reply = {"id": request.get("id") if isinstance(request, dict) else None, "error": "Invalid request"}
-        except Exception as error:
-            # One odd transcript or request must not end the server every viewer shares.
-            reply = {"id": request.get("id") if isinstance(request, dict) else None, "error": str(error) or type(error).__name__}
-        sys.stdout.write(json.dumps(reply) + "\n")
-        sys.stdout.flush()
+            for line in sys.stdin:
+                try:
+                    request = json.loads(line)
+                except ValueError:
+                    request = None
+                with condition:
+                    if is_search(request):
+                        older = [item for item in pending if is_search(item)]
+                        for item in older:
+                            pending.remove(item)
+                            reply({"id": item.get("id"), "cancelled": True})
+                        if current is not None and is_search(current["request"]):
+                            current["cancelled"] = True
+                            sessions.interrupt_search()
+                    pending.append(request)
+                    condition.notify()
+        finally:
+            with condition:
+                ended = True
+                condition.notify()
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    try:
+        while True:
+            with condition:
+                condition.wait_for(lambda: pending or ended)
+                if not pending:
+                    break
+                request = pending.popleft()
+                current = {"request": request, "cancelled": False}
+                if is_search(request):
+                    sessions.reset_search()
+            ident = request.get("id") if isinstance(request, dict) else None
+            try:
+                # Intermixed parsing also accepts `show --limit 1 -- <id>` on Python 3.9.
+                args = parser.parse_intermixed_args(request["args"])
+                if args.action in ("index", "serve"):
+                    raise ValueError("Not available here")
+                answer = {"id": ident, "result": run_sessions(root, args)}
+            except SystemExit:
+                answer = {"id": ident, "error": "Invalid request"}
+            except sqlite3.OperationalError as error:
+                answer = {"id": ident, "cancelled": True} if "interrupted" in str(error).lower() else {"id": ident, "error": str(error)}
+            except Exception as error:
+                answer = {"id": ident, "error": str(error) or type(error).__name__}
+            with condition:
+                if current["cancelled"]:
+                    answer = {"id": ident, "cancelled": True}
+                current = None
+            reply(answer)
+    finally:
+        sessions.close_databases()
+        sessions.reset_search()
+        sessions.PERSIST_DB = previous
+
 
 
 def build_parser():
@@ -2622,6 +2586,7 @@ def build_parser():
     cleanup_command.add_argument("path", nargs="?")
     cleanup_command.add_argument("--days", type=float, default=90)
     cleanup_command.add_argument("--keep", action="append", default=[])
+    cleanup_command.add_argument("--days-list", type=lambda text: [int(value) for value in text.split(",")])
     commands.add_parser("move")
     parser.sessions = sessions_command
     return parser
@@ -2631,7 +2596,6 @@ def main():
     # The app's watchdog sends SIGTERM; exiting normally runs the finally blocks that release
     # Claude Code's refresh lock, instead of leaving every session on that login waiting a minute.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
-    # Own process group, so the app's watchdog can stop any claude or codex child with us.
     with contextlib.suppress(OSError):
         os.setpgid(0, 0)
     parser = build_parser()
@@ -2687,7 +2651,7 @@ def main():
     if args.command == "cleanup":
         import cleanup
         if args.action == "disk":
-            result = cleanup.disk(root, args.days, args.keep)
+            result = cleanup.disk(root, args.days, args.keep, args.days_list)
         elif args.action == "archive":
             result = cleanup.archive(root, args.days, args.keep)
         elif args.action == "restore":
@@ -2701,7 +2665,6 @@ def main():
         print(json.dumps(result))
         return
     if args.command == "move":
-        # One JSON request on stdin: paths and manifests are too long and too awkward for arguments.
         import move
         request = json.loads(sys.stdin.read())
         if str(request.get("action", "")).startswith("login-"):
@@ -2736,7 +2699,7 @@ def main():
         try:
             healed = heal_trades(root, config)
         except (ValueError, OSError, KeyError, subprocess.TimeoutExpired):
-            healed = []  # never at the cost of Autopilot's view of the logins; retried next tick
+            healed = []
         with contextlib.suppress(ValueError, OSError, KeyError, subprocess.TimeoutExpired):
             healed += rehome(root, config)
         with contextlib.suppress(ValueError, OSError):
@@ -2823,7 +2786,6 @@ def failure_line(error):
     """What the app reads on stderr; a bracketed code is what it acts on, so an account's name never decides."""
     code = getattr(error, "code", None)
     line = f"Side A[{code}]: {error}" if isinstance(code, str) else f"Side A: {error}"
-    # Who replaced the login travels apart from the words, as a JSON string on a line of its own.
     # Not getattr: on Python 3.9 an HTTPError without a body raises KeyError for any attribute it lacks.
     owner = vars(error).get("replaced_by")
     return f"{line}\nSide A[replaced-by]: {json.dumps(owner)}" if isinstance(owner, str) and owner else line

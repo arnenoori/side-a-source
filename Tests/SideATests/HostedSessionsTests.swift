@@ -373,7 +373,7 @@ func worktreeSessionsCleanUpAfterThemselvesAndAmbiguityIsRaisedNotPressed() asyn
 
         try await hosted.reply(name, text: "STICKY: hold on to this message for a while")
         _ = await HostedSessions.process(fixture.tmux, ["-S", fixture.socket, "send-keys", "-t", "=\(name):", "-l", " and more"], timeout: 5)
-        #expect(await eventually(5) { attention.contains { $0.0 == name && $0.1.kind == "unsent" } })
+        #expect(await eventually(5) { attention.contains { $0.0 == name && $0.1.kind == .unsent } })
         #expect(fixture.lines().isEmpty)
         _ = await HostedSessions.process(fixture.tmux, ["-S", fixture.socket, "send-keys", "-t", "=\(name):", "C-u"], timeout: 5)
 
@@ -607,14 +607,14 @@ func settingsGoThroughClaudesPickersForThisSessionOnly() async throws {
         #expect(await eventually(5) { fixture.lines().last == "'/compact'" }, "\(fixture.lines())")
         await #expect(throws: HostedError.self) { try await hosted.command(name, "/clear") }
 
-        var raised: [String] = []
+        var raised: [HostedSessions.Attention.Kind] = []
         hosted.onAttention = { _, attention in raised.append(attention.kind) }
         hosted.expectCompaction(name, within: 0.3, every: .milliseconds(50)) { true }
         hosted.expectCompaction(name, within: 0.3, every: .milliseconds(50)) { false }
-        #expect(await eventually(3) { raised == ["screen"] })
+        #expect(await eventually(3) { raised == [.screen] })
         // swiftlint:disable:next sleep_as_sync_in_tests sleep_literal_in_tests -- proving the compaction that did show raises nothing: the check window is 0.3 s
         try await Task.sleep(for: .milliseconds(400))
-        #expect(raised == ["screen"])
+        #expect(raised == [.screen])
     } catch { Issue.record(error) }
     await fixture.cleanUp()
 }
@@ -649,12 +649,12 @@ func trustAnswersOnlyThisFoldersQuestion() async throws {
     let fixture = try HostedFixture()
     let hosted = HostedSessions(root: fixture.root, environment: fixture.environment, bridge: fixture.bridge)
     await hosted.install()
-    var raised: [(String, String)] = []
+    var raised: [(HostedSessions.Attention.Kind, String)] = []
     hosted.onAttention = { _, attention in raised.append((attention.kind, attention.text)) }
     do {
         try #require(hosted.available)
         let name = try await hosted.start(.init(agent: .claude, cwd: fixture.project.path, mode: .new(model: "untrusted")))
-        #expect(await eventually(5) { raised.first?.0 == "trust" })
+        #expect(await eventually(5) { raised.first?.0 == .trust })
         #expect(raised.first?.1 == "Quick safety check: Is this a project you created or one you trust?")
         try await hosted.trust(name)
         #expect(fixture.lines() == ["TRUSTED"])

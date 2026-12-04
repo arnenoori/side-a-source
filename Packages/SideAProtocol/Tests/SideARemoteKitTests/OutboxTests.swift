@@ -310,3 +310,127 @@ private final class Counter: @unchecked Sendable {
     #expect(mac.calls.last?.value(forHTTPHeaderField: ConfirmSignature.header) == "v1.1791559300.u.CCCC")
     await sync.stop()
 }
+
+private let latestAnswerRequestID = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
+
+@Test func aLaterAnswerReplacesOneStillWaiting() async throws {
+    let (outbox, _) = try temporaryOutbox()
+    let allow = Outbox.Item.answer(latestAnswerRequestID, .allow(confirmDestructive: false), macID: "mac1", now: 10)
+    let elsewhere = Outbox.Item.answer("other", .allow(confirmDestructive: false), macID: "mac1", now: 11)
+    let reply = Outbox.Item.reply("s", RemoteReply(text: "go on"), id: "reply", macID: "mac1", now: 12)
+    for item in [allow, elsewhere, reply] { try await outbox.enqueue(item) }
+
+    let deny = Outbox.Item.answer(latestAnswerRequestID, .deny(message: nil), macID: "mac1", now: 20)
+    #expect(await outbox.withdrawOtherAnswers(like: deny, now: 20))
+    try await outbox.enqueue(deny)
+
+    #expect(await outbox.items(for: "mac1").map(\.id) == [elsewhere.id, reply.id, deny.id])
+    var sent: [String] = []
+    while let next = await outbox.claim(for: "mac1", by: "app", now: 21) {
+        sent.append(next.id)
+        await outbox.remove(next.id)
+    }
+    #expect(sent.contains(deny.id) && !sent.contains(allow.id))
+}
+
+@Test func theSameAnswerAgainIsAReplayNotAReplacement() async throws {
+    let (outbox, _) = try temporaryOutbox()
+    let allow = Outbox.Item.answer(latestAnswerRequestID, .allow(confirmDestructive: false), macID: "mac1", now: 10)
+    try await outbox.enqueue(allow)
+    #expect(await outbox.withdrawOtherAnswers(like: allow, now: 20))
+    #expect(await outbox.items(for: "mac1") == [allow])
+}
+
+@Test func anAnswerBeingSentIsNotWithdrawn() async throws {
+    let (outbox, _) = try temporaryOutbox()
+    let allow = Outbox.Item.answer(latestAnswerRequestID, .allow(confirmDestructive: false), macID: "mac1", now: 10)
+    try await outbox.enqueue(allow)
+    #expect(await outbox.claim(for: "mac1", by: "app", now: 10)?.id == allow.id)
+
+    let deny = Outbox.Item.answer(latestAnswerRequestID, .deny(message: nil), macID: "mac1", now: 11)
+    #expect(await outbox.withdrawOtherAnswers(like: deny, now: 11) == false)
+    #expect(await outbox.items(for: "mac1") == [allow])
+
+    // A claim whose process died lapses, and then it can go.
+    #expect(await outbox.withdrawOtherAnswers(like: deny, now: 10 + Outbox.claimLifetime + 1))
+    #expect(await outbox.items(for: "mac1").isEmpty)
+}
+
+private final class HeldWriteLock: @unchecked Sendable {
+    private var db: OpaquePointer?
+    init(_ file: URL) {
+        precondition(sqlite3_open(file.path, &db) == SQLITE_OK)
+        precondition(sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK)
+    }
+    func release() {
+        sqlite3_exec(db, "ROLLBACK", nil, nil, nil)
+        sqlite3_close(db)
+        db = nil
+    }
+}
+
+private func shortTimeoutOutbox() throws -> (Outbox, URL) {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("outbox-\(UUID().uuidString).sqlite")
+    return (try Outbox(file: file, busyTimeout: 50), file)
+}
+
+@Test func anEnqueueTheDatabaseRefusesThrowsAndLeavesNothingQueued() async throws {
+    let (outbox, file) = try shortTimeoutOutbox()
+    let lock = HeldWriteLock(file)
+    let item = Outbox.Item(id: "a", macID: "mac1", path: "/v1/sessions/s/reply", createdAt: 1, expiresAt: 99)
+    await #expect(throws: Outbox.Failure.self) { try await outbox.enqueue(item) }
+    lock.release()
+    #expect(await outbox.items(for: "mac1").isEmpty)
+    try await outbox.enqueue(item)
+    #expect(await outbox.items(for: "mac1") == [item])
+}
+
+@Test func aReplyThatNeverReachedTheQueueSettlesAsNotSentAndRetries() async throws {
+    let mac = FakeMac()
+    let (outbox, file) = try shortTimeoutOutbox()
+    mac.respond { _ in .init(body: Data("{}".utf8)) }
+    let sync = try engine(mac, outbox: outbox)
+    await sync.start()
+    let socket = try await mac.socket(0)
+    try socket.push(fixture: "ServerEvent.welcome")
+    try socket.push(fixture: "ServerEvent.snapshot")
+    try await until("snapshot") { await sync.state.seq == 41 }
+
+    let lock = HeldWriteLock(file)
+    let item = await sync.reply("s", RemoteReply(text: "go on"))
+    let state = await sync.state
+    #expect(state.outcomes[item.id] == .notDelivered)
+    #expect(state.pending.isEmpty)
+    #expect(mac.calls.isEmpty)
+    lock.release()
+
+    let again = try #require(await sync.retry(itemID: item.id))
+    try await until("delivered") { if case .delivered = await sync.state.outcomes[again.id] { true } else { false } }
+    #expect(again.id != item.id && mac.calls.compactMap { $0.value(forHTTPHeaderField: "Idempotency-Key") } == [item.id])
+    await sync.stop()
+}
+
+@Test func evictingAnOutcomeAlsoForgetsItsRetriesAndSettledItem() async throws {
+    let sync = try engine(FakeMac())
+    let first = Outbox.Item.reply("s", RemoteReply(text: "hello"), id: "original", macID: endpoint.macID, now: 0)
+    await sync.rememberForEvictionTest(first)
+    let retry = try #require(await sync.retry(itemID: first.id))
+    #expect(await sync.state.retries[first.id] == [retry.id])
+    for index in 0..<50 {
+        await sync.record("settled-\(index)", .delivered(Data()))
+    }
+    #expect(await sync.state.outcomes.count == 50)
+    #expect(await sync.state.outcomes[first.id] == nil)
+    #expect(await sync.state.retries[first.id] == nil)
+    #expect(await sync.hasSettledForEvictionTest(first.id) == false)
+    #expect(await sync.retry(itemID: first.id) == nil)
+    await sync.stop()
+}
+
+private extension SyncEngine {
+    func rememberForEvictionTest(_ item: Outbox.Item) {
+        settled[item.id] = item
+        record(item.id, .unknown)
+    }
+    func hasSettledForEvictionTest(_ id: String) -> Bool { settled[id] != nil }
+}

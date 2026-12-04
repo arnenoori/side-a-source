@@ -39,7 +39,7 @@ struct TurnDiffPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .hidesTabBar()
         .refreshable { await load() }
-        .task(id: session?.statusAt) { await load() }
+        .task(id: turnID == session?.turnID ? session?.statusAt : nil) { await load() }
     }
 
     private var subtitle: String {

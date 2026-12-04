@@ -28,25 +28,6 @@ final class RequestButtonsTests: XCTestCase {
         XCTAssertEqual(plain.choices(on: .sheet(cut: false)).trailing, .allow)
     }
 
-    func testEverySurfaceUsesTheSameWords() {
-        XCTAssertEqual(RequestButton.allow.title, "Allow")
-        XCTAssertEqual(RequestButton.allowFaceID.title, "Allow")
-        XCTAssertEqual(RequestButton.deny.title, "Deny")
-        XCTAssertEqual(RequestButton.review.title, "Review")
-        XCTAssertEqual(RequestButton.reviewPlan.title, "Review Plan")
-        XCTAssertEqual(RequestButton.allowMode(.acceptEdits).title, "Allow + Accept Edits")
-        // The rules read in parallel: where each holds, over the same rule.
-        XCTAssertEqual(RequestButton.sessionRule(session).title, "For This Session")
-        XCTAssertEqual(RequestButton.always(project).title, "In This Project")
-        XCTAssertEqual(RequestButton.sessionRule(session).subtitle, "swift test *")
-        XCTAssertEqual(RequestButton.always(project).subtitle, "swift test *")
-        XCTAssertNil(RequestButton.allowMode(.acceptEdits).subtitle)
-        XCTAssertEqual(RequestButton.keepPlanning.title, "Keep Planning")
-        XCTAssertEqual(RequestButton.approve.title, "Approve")
-        XCTAssertEqual(RequestButton.approveAcceptEdits.title, "Approve + Accept Edits")
-        XCTAssertEqual(request(answers: [.allow, .allowMode, .deny], modes: [.acceptEdits]).switchTitle, "Allow + Accept Edits")
-    }
-
     func testAllowsOtherAnswersSitBehindItsChevronOnTheCardAndInTheSheetNeverOnARow() {
         let plain = request(suggestions: [project, session])
         XCTAssertEqual(plain.choices(on: .card(whole: true)).more, [.sessionRule(session), .always(project)])

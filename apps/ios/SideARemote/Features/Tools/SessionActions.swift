@@ -115,9 +115,13 @@ final class SessionActions {
     func quit(_ session: RemoteSession) {
         let model = model
         run(session.id) { tools in
-            try await tools.quit(session.id)
-            self.successes += 1
+            let wasEnded = model?.sessions.ended.contains(session.id) ?? false
             model?.sessions.markEnded([session.id])
+            do { try await tools.quit(session.id) } catch {
+                model?.sessions.restoreEnded(session.id, wasEnded: wasEnded)
+                throw error
+            }
+            self.successes += 1
             Pill.show("Session quit")
         }
     }
@@ -150,7 +154,7 @@ final class SessionActions {
         guard let conversation = session.conversationID else { return }
         let model = model
         run("pin-\(session.id)") { tools in
-            _ = try await tools.change(conversation, HistoryChange(pinned: pinned))
+            _ = try await tools.change(conversation, HistoryChange(pinned: pinned), seed: session.historySeed)
             guard undoable, let model else { return }
             Pill.undoable(pinned ? "Pinned" : "Unpinned") { self.on(model).setPinned(session, !pinned, undoable: false) }
         }
@@ -177,10 +181,10 @@ final class SessionActions {
         guard let conversation = session.conversationID, let model, let tools else { return }
         let wasPinned = tools.isPinned(session)
         run("archive-\(session.id)", failed: "Couldn't Archive It") { tools in
-            _ = try await tools.change(conversation, HistoryChange(archived: true))
+            _ = try await tools.change(conversation, HistoryChange(archived: true), seed: session.historySeed)
             Pill.undoable("Archived") {
                 self.on(model).run("archive-\(session.id)") { tools in
-                    _ = try await tools.change(conversation, wasPinned ? HistoryChange(pinned: true) : HistoryChange(archived: false))
+                    _ = try await tools.change(conversation, wasPinned ? HistoryChange(pinned: true) : HistoryChange(archived: false), seed: session.historySeed)
                 }
             }
         }
@@ -213,7 +217,7 @@ final class SessionActions {
     func rename(_ session: RemoteSession, to title: String) {
         guard let conversation = session.conversationID else { return }
         run("rename-\(session.id)") { tools in
-            _ = try await tools.change(conversation, HistoryChange(title: title.trimmingCharacters(in: .whitespacesAndNewlines)))
+            _ = try await tools.change(conversation, HistoryChange(title: title.trimmingCharacters(in: .whitespacesAndNewlines)), seed: session.historySeed)
             self.successes += 1
         }
     }

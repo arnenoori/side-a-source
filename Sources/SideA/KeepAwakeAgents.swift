@@ -1,3 +1,4 @@
+import SideAProtocol
 import Foundation
 import SideACore
 
@@ -51,11 +52,10 @@ extension SessionStore {
     /// run of its own when neither does.
     func reconciledLive() async -> [LiveSession]? {
         if let live = await freshLive() { return live }
-        struct Live: Decodable { let sessions: [LiveSession] }
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
+
+        let decoder = JSONDecoder.sideASnakeCase()
         do {
-            return try decoder.decode(Live.self, from: try await store.bridgeOutput(["sessions", "live"], timeout: 30, priority: .utility)).sessions
+            return try decoder.decode(LiveSessionsEnvelope.self, from: try await store.bridgeOutput(["sessions", "live"], timeout: 30, priority: .utility)).sessions
         } catch {
             return nil
         }

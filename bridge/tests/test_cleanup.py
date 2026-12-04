@@ -44,6 +44,43 @@ class CleanupTests(unittest.TestCase):
         os.utime(path, (age, age))
         return path
 
+    def test_disk_buckets_match_archive_candidates_in_one_walk(self):
+        now = time.time()
+        for sid, days in [('young', 10), ('month', 45), ('quarter', 100), ('pinned', 200), ('running', 200)]:
+            self.transcript(sid, age=now - days * 86400, companion=True)
+        codex = self.home / '.codex/sessions/2026/01/01'
+        codex.mkdir(parents=True)
+        rollout = codex / 'rollout-2026-01-01-thread.jsonl'
+        rollout.write_text('{}\n'); os.utime(rollout, (OLD, OLD))
+        (codex / 'other.txt').write_text('extra bytes')
+        expected = {}
+        with patch.object(cleanup, 'running_ids', return_value={'running'}):
+            for days in (30, 60, 90):
+                old = list(cleanup.old_conversations(self.root, days, ['pinned']))
+                expected[str(days)] = {'days': days, 'count': len(old), 'bytes': sum(item[3] for item in old)}
+            scandir = os.scandir
+            with patch.object(cleanup.os, 'scandir', wraps=scandir) as scans, \
+                 patch.object(cleanup, 'transcripts', side_effect=AssertionError('second traversal')), \
+                 patch.object(cleanup, 'size_of', side_effect=AssertionError('second traversal')):
+                report = cleanup.disk(self.root, keep=['pinned'], days_list=[30, 60, 90])
+            walked = [str(call.args[0]) for call in scans.call_args_list]
+        self.assertEqual(len(walked), len(set(walked)))
+        self.assertEqual(report['buckets'], expected)
+        self.assertEqual(report['old'], expected['90'])
+        self.assertEqual(report['conversations'], 6)
+        self.assertEqual(report['projects'][0]['conversations'], 5)
+        self.assertEqual(report['total'], cleanup.size_of(self.home / '.claude/projects') + cleanup.size_of(self.home / '.codex/sessions'))
+        self.assertNotIn('buckets', cleanup.disk(self.root))
+
+    def test_disk_keeps_linked_project_totals_without_following_nested_directory_links(self):
+        self.transcript('old', companion=True)
+        (self.project / 'nested-link').symlink_to(self.project, target_is_directory=True)
+        (self.project.parent / 'linked-project').symlink_to(self.project, target_is_directory=True)
+        report = cleanup.disk(self.root, days_list=[90])
+        self.assertEqual(report['conversations'], 2)
+        self.assertEqual(report['claude'], cleanup.size_of(self.project) * 2)
+        self.assertEqual(report['buckets']['90']['bytes'], sum(item[3] for item in cleanup.old_conversations(self.root)))
+
     def test_archive_moves_old_skips_pinned_and_running_then_restores(self):
         old = self.transcript("old", companion=True)
         self.transcript("pinned")
@@ -167,6 +204,25 @@ class WorktreeTests(unittest.TestCase):
 
     def listing(self):
         return {Path(w["path"]).name: w for w in cleanup.worktrees(self.root)["worktrees"]}
+
+    def test_ignored_files_are_queried_once_even_when_the_query_fails(self):
+        with patch.object(cleanup, 'cwds_in_use', return_value=set()), patch.object(cleanup, 'ignored', wraps=cleanup.ignored) as ignored:
+            first = cleanup.worktrees(self.root)['worktrees']
+        self.assertEqual(len(ignored.call_args_list), len(first))
+        self.assertEqual(len({call.args[0] for call in ignored.call_args_list}), len(first))
+        with patch.object(cleanup, 'cwds_in_use', return_value=set()), patch.object(cleanup, 'ignored', return_value=None) as ignored:
+            second = cleanup.worktrees(self.root)['worktrees']
+        self.assertEqual(len(ignored.call_args_list), len(second))
+        self.assertTrue(all(row['refused'] == 'Could not list its ignored files.' for row in second))
+        self.assertEqual([row['path'] for row in first], [row['path'] for row in second])
+
+    def test_repo_discovery_uses_one_rev_parse_and_skips_non_repositories(self):
+        outside = self.base / 'outside'; outside.mkdir()
+        with patch.object(cleanup, 'git', wraps=cleanup.git) as calls:
+            found = cleanup.repos([str(self.repo), str(self.ahead), str(outside), str(self.base / 'missing')])
+        self.assertEqual(found, [str(self.repo)])
+        self.assertEqual(calls.call_count, 2)
+        self.assertTrue(all(call.args == ('rev-parse', '--path-format=absolute', '--git-common-dir', '--show-toplevel') for call in calls.call_args_list))
 
     def test_lists_each_worktrees_state_and_what_counts_as_in_use(self):
         found = self.listing()

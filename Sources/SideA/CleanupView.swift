@@ -11,6 +11,7 @@ struct DiskReport: Decodable, Sendable {
     /// Every conversation, not only the 30 largest projects'.
     var conversations: Int? = nil
     let old: Old
+    var buckets: [String: Old]? = nil
     let archived: Archived
 }
 
@@ -45,6 +46,8 @@ final class CleanupModel {
     let sessions: SessionStore
     var store: AccountStore { sessions.store }
     var disk: DiskReport?
+    var diskError: String?
+    var worktreeError: String?
     var worktrees: [Worktree]?
     var busy = false
     var message: String?
@@ -57,10 +60,25 @@ final class CleanupModel {
             disk = Self.demoDisk; worktrees = Self.demoWorktrees
             return
         }
-        async let diskData = try? store.bridgeOutput(["cleanup", "disk", "--days", String(days)] + keep, timeout: 180, priority: .userInitiated)
-        async let treeData = try? store.bridgeOutput(["cleanup", "worktrees"], timeout: 300, priority: .userInitiated)
-        disk = (await diskData).flatMap { try? JSONDecoder().decode(DiskReport.self, from: $0) }
-        worktrees = (await treeData).flatMap { try? JSONDecoder().decode([String: [Worktree]].self, from: $0)["worktrees"] } ?? []
+        diskError = nil
+        worktreeError = nil
+        async let diskLoad: Void = loadDisk()
+        async let treeLoad: Void = loadWorktrees()
+        _ = await (diskLoad, treeLoad)
+    }
+
+    private func loadDisk() async {
+        do {
+            disk = try JSONDecoder().decode(DiskReport.self, from: try await store.bridgeOutput(
+                ["cleanup", "disk", "--days", String(days)] + keep, timeout: 180, priority: .userInitiated))
+        } catch { diskError = error.localizedDescription }
+    }
+
+    private func loadWorktrees() async {
+        do {
+            worktrees = try JSONDecoder().decode([String: [Worktree]].self, from: try await store.bridgeOutput(
+                ["cleanup", "worktrees"], timeout: 300, priority: .userInitiated))["worktrees"] ?? []
+        } catch { worktreeError = error.localizedDescription }
     }
 
     private var keep: [String] { sessions.pins.flatMap { ["--keep", $0] } }
@@ -92,11 +110,11 @@ final class CleanupModel {
     }
 
     func remove(_ tree: Worktree) async {
-        struct Result: Decodable { let removed: Bool; let error: String? }
+
         guard !store.isDemo else { worktrees?.removeAll { $0.id == tree.id }; return }
         busy = true; defer { busy = false }
         do {
-            let result = try JSONDecoder().decode(Result.self, from: try await store.bridgeOutput(["cleanup", "remove-worktree", tree.path], timeout: 60))
+            let result = try JSONDecoder().decode(WorktreeRemoved.self, from: try await store.bridgeOutput(["cleanup", "remove-worktree", tree.path], timeout: 60))
             if result.removed { worktrees?.removeAll { $0.id == tree.id } } else { message = result.error ?? "git refused to remove it." }
         } catch { message = (error as? BridgeFailure)?.message ?? error.localizedDescription }
     }
@@ -145,7 +163,7 @@ struct CleanupView: View {
         .confirmationDialog("Archive old conversations?", isPresented: $archiving) {
             Button("Archive Conversations") { Task { await model.archive() } }
         } message: {
-            Text("Conversations untouched for \(Int(model.days)) days move to Side A's archive folder. Pinned and running sessions stay. Nothing is deleted, and Restore puts them back.")
+            Text("Moves conversations untouched for 90 days to Side A's archive. Pinned and running sessions stay; restore anytime.")
         }
         .confirmationDialog("Remove this worktree?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { tree in
             Button("Remove Worktree", role: .destructive) { Task { await model.remove(tree) } }
@@ -190,6 +208,9 @@ struct CleanupView: View {
                     Text("\(disk.archived.count) archived, \(disk.archived.bytes.formatted(.byteCount(style: .file)))").foregroundStyle(.secondary)
                 }
             }
+        } else if let error = model.diskError {
+            Text(error).foregroundStyle(.red)
+            Button("Try Again") { Task { await model.load() } }
         } else {
             ProgressView().controlSize(.small)
         }
@@ -199,7 +220,7 @@ struct CleanupView: View {
         Text("Git worktrees").font(.headline)
         if let trees = model.worktrees {
             if trees.isEmpty {
-                Text("No extra worktrees in the repositories your sessions ran in.").foregroundStyle(.secondary)
+                Text("No extra worktrees.").foregroundStyle(.secondary)
             }
             let groups = [("Merged or untouched for a week", trees.filter(\.stale)), ("Active", trees.filter { !$0.stale })]
             ForEach(groups, id: \.0) { title, items in
@@ -208,6 +229,9 @@ struct CleanupView: View {
                     ForEach(items) { tree in row(tree) }
                 }
             }
+        } else if let error = model.worktreeError {
+            Text(error).foregroundStyle(.red)
+            Button("Try Again") { Task { await model.load() } }
         } else {
             ProgressView().controlSize(.small)
         }

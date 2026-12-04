@@ -1,5 +1,6 @@
 import Observation
 import Photos
+import SideASessionKit
 import SwiftUI
 import UIKit
 
@@ -114,10 +115,7 @@ final class RecentPhotos: NSObject, PHPhotoLibraryChangeObserver {
             return nil
         }
         #endif
-        await FetchGate.shared.acquire()
-        let data = await fetch(asset, stall: stall)
-        await FetchGate.shared.release()
-        return data
+        return await fetchGate.withPermit { await fetch(asset, stall: stall) }
     }
 
     private static func fetch(_ asset: PHAsset, stall: Duration) async -> Data? {
@@ -152,18 +150,7 @@ final class RecentPhotos: NSObject, PHPhotoLibraryChangeObserver {
         var idle: TimeInterval { lock.lock(); defer { lock.unlock() }; return Date().timeIntervalSince(last) }
     }
 
-    private actor FetchGate {
-        static let shared = FetchGate()
-        private var free = 3
-        private var waiting: [CheckedContinuation<Void, Never>] = []
-        func acquire() async {
-            if free > 0 { free -= 1; return }
-            await withCheckedContinuation { waiting.append($0) }
-        }
-        func release() {
-            if waiting.isEmpty { free += 1 } else { waiting.removeFirst().resume() }
-        }
-    }
+    private static let fetchGate = AsyncSemaphore(limit: 3)
 
     /// Resumes a continuation exactly once, from whichever of the library's answer and the clock comes first.
     private final class Once: @unchecked Sendable {

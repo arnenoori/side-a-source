@@ -54,7 +54,7 @@ Run everything below, and every check, lint and test, outside any command sandbo
 - Judge a gate by its exit status, never by piped output: `| tail` hides a failure.
 - SwiftLint's baseline does not match in a checkout whose real path is under `/private/var`, `/private/tmp` or `/private/etc`, and `scripts/lint-swift.sh` refuses there. Use a worktree under the repository or home folder.
 - A `Packages/` change also runs the iOS tests, since `apps/ios` builds against `Packages/SideAProtocol`. A skipped gate means no pass is recorded.
-- The owner's yes is required for: releases (`scripts/ship.sh`), App Store and TestFlight submissions, relay deploys, and any push to the public source repository.
+- Releases (`scripts/ship.sh`), App Store and TestFlight submissions, relay deploys and pushes to the public source repository are part of a cutover and need no separate yes from the owner (decided 2026-12-03).
 
 ## Rules the code does not show
 

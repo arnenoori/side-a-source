@@ -1,3 +1,4 @@
+import SideAProtocol
 #if canImport(CryptoKit)
 import CryptoKit
 #else
@@ -127,8 +128,7 @@ public enum Secret {
     }
 
     public static func base64url(_ data: Data) -> String {
-        data.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
+        data.base64URL
     }
 
     public static func base64url(_ text: String) -> Data? {

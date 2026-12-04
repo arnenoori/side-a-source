@@ -97,6 +97,7 @@ final class Moves {
     /// How long a stopped session gets to leave the process list, and a started one to appear in it.
     @ObservationIgnored var patience = Duration.seconds(20)
     private(set) var journal = MoveJournal()
+    private(set) var unreadable = false
     /// Incoming moves: what was offered and where it was put, by move id.
     @ObservationIgnored var incoming: [String: Incoming] = [:]
     @ObservationIgnored var received: [String: [String: Int]] = [:]
@@ -128,8 +129,11 @@ final class Moves {
     init(root: URL, hosted: HostedSessions, places: Places, me: @escaping @MainActor () -> MacInfo,
          bridge: @escaping @MainActor (Data) async throws -> Data, live: @escaping @MainActor () async -> [LiveSession]?) {
         self.root = root; self.hosted = hosted; self.places = places; self.me = me; self.bridge = bridge; self.live = live
-        if let data = FileManager.default.contents(atPath: journalURL.path), let saved = try? JSONDecoder().decode(MoveJournal.self, from: data) {
-            journal = saved
+        do {
+            journal = try JSONDecoder().decode(MoveJournal.self, from: Data(contentsOf: journalURL))
+        } catch CocoaError.fileReadNoSuchFile {
+        } catch {
+            unreadable = true
         }
         loadIncoming()
         loadKept()
@@ -139,8 +143,11 @@ final class Moves {
     /// Changes the journal and writes it down. A step is not taken until its record is on disk.
     @discardableResult
     func record<T>(_ change: (inout MoveJournal) -> T) throws -> T {
-        let result = change(&journal)
-        try PrivateFile.write(journal, to: journalURL)
+        guard !unreadable else { throw MoveFailure.refused("Side A couldn't read its record of moves. Check the state folder's permissions.") }
+        var next = journal
+        let result = change(&next)
+        try PrivateFile.write(next, to: journalURL)
+        journal = next
         return result
     }
 

@@ -129,7 +129,7 @@ private func temporaryRoot() -> URL { FileManager.default.temporaryDirectory.app
 
 @MainActor @Test func testPoolDoesntCallARevokedLoginNamedLike429Ready() async {
     let (store, id) = await testingPool("dev429") { _ in throw BridgeFailure(stderr: "Side A[signin]: Sign in to dev429 again.") }
-    #expect(store.poolTest?[id] == "Sign in to dev429 again.")
+    #expect(store.poolTest?[id] == .failed("Sign in to dev429 again."))
     #expect(store.health[id] == .signIn())
 }
 
@@ -139,7 +139,7 @@ private func temporaryRoot() -> URL { FileManager.default.temporaryDirectory.app
             if args.first == "pool-token" { return Data(#"{"accessToken":"t","accountId":null,"expiresAt":4102444800000,"hash":"h"}"#.utf8) }
             throw BridgeFailure(stderr: "Side A[\(code)]: No reading now.")
         }
-        #expect(store.poolTest?[id] == "Ready")
+        #expect(store.poolTest?[id] == .ready)
     }
 }
 

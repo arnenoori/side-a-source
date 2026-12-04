@@ -199,9 +199,9 @@ extension SessionStore {
     private func listenForAttention() {
         guard store.hosted.attentionListeners[Self.attentionListener] == nil else { return }
         store.hosted.attentionListeners[Self.attentionListener] = { [weak self] name, attention in
-            guard let self, attention.kind == "trust" || attention.kind == "screen",
+            guard let self, attention.kind == .trust || attention.kind == .screen,
                   let launch = self.desk.launches.first(where: { $0.hosted == name && !$0.settled }) else { return }
-            self.desk.update(launch.id) { $0.state = .attention(kind: attention.kind, text: attention.text) }
+            self.desk.update(launch.id) { $0.state = .attention(kind: attention.kind.rawValue, text: attention.text) }
         }
     }
 }

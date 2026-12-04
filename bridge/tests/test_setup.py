@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -171,6 +172,27 @@ class SetupTests(unittest.TestCase):
             tools = {t['name']: t for t in setup.overview(self.root)['tools']}
         self.assertEqual(tools['claude']['version'], '2.1.300')
         self.assertEqual(tools['codex'], {'name': 'codex', 'path': None, 'version': None})
+
+    def test_installer_symlink_reports_version_without_starting_claude(self):
+        real = self.home / '.local/share/claude/versions/2.1.303'
+        binary = self.home / '.local/bin/claude'
+        self.write(real, '#!/bin/sh\nexit 1\n'); real.chmod(0o755)
+        binary.parent.mkdir(parents=True); binary.symlink_to(real)
+        with patch.object(setup.subprocess, 'run', side_effect=AssertionError('started claude')):
+            self.assertEqual(setup.tool('claude'), {'name': 'claude', 'path': str(binary), 'version': '2.1.303'})
+
+    def test_version_subprocesses_run_concurrently_in_stable_order(self):
+        barrier = threading.Barrier(2)
+
+        def run(command, **_kwargs):
+            barrier.wait(timeout=5)
+            return subprocess.CompletedProcess(command, 0, '2.1.303' if command[0].endswith('claude') else '0.169.0', '')
+
+        with patch.object(setup, 'find_binary', side_effect=lambda name: '/fake/bin/' + name), \
+             patch.object(setup.subprocess, 'run', side_effect=run):
+            tools = setup.overview(self.root)['tools']
+        self.assertEqual([tool['name'] for tool in tools], ['claude', 'codex'])
+        self.assertEqual([tool['version'] for tool in tools], ['2.1.303', '0.169.0'])
 
     def test_mcp_health_parses_claude_mcp_list(self):
         output = ('Checking MCP server health…\n\n'

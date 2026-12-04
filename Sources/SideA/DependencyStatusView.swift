@@ -11,10 +11,6 @@ struct DependencyStatusView: View {
                 Label("\(provider.cliName) is ready", systemImage: "checkmark.circle.fill")
                     .font(.system(size: 12)).foregroundStyle(.secondary)
             } else {
-                if !store.checkingDependencies && !store.dependencies.ready(for: provider) {
-                    Text("Install once:")
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
-                }
                 row(store.dependencies.python, url: URL(string: "https://www.python.org/downloads/macos/")!)
                 if let url = provider.setupURL { row(store.dependencies.agent(provider), url: url) }
                 if !compact && store.dependencies.tmux.state == .ready { tmuxRow(store.dependencies.tmux) }

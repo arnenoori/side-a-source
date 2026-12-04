@@ -312,3 +312,31 @@ final class PushOpenerTests: XCTestCase {
         XCTAssertNil(verified(UNNotificationRequest(identifier: "forged", content: content, trigger: nil)))
     }
 }
+
+@MainActor
+extension PushOpenerTests {
+    func testTheAppsOwnNoticesStackWithTheNotificationTheyFollow() {
+        let request = PushPayload(t: "request", mac: "m1", sent: 0, rid: "r1", sid: "s1", subtitle: "side-a · Work")
+        XCTAssertEqual(PushOpener.thread(request), "side-a")
+        XCTAssertEqual(PushOpener.thread(PushPayload(t: "finished", mac: "m1", sent: 0, sid: "s1")), "finished")
+        let content = UNMutableNotificationContent()
+        let data = (try? JSONEncoder().encode(request)) ?? Data()
+        PushOpener.fill(content, with: request, data: data, category: .request, identifier: "r1")
+        XCTAssertEqual(content.threadIdentifier, PushOpener.thread(request))
+    }
+
+    func testTheExpandedNotificationSaysWhyARequestIsRisky() {
+        func card(_ category: String, risk: IslandRisk? = nil, reason: String? = nil, gate: AllowGate? = nil, kind: String = "request") -> NotificationCardModel {
+            NotificationCardModel(category: category, payload: PushPayload(t: kind, mac: NotificationAnswer.demoMac, sent: 0, rid: "r1", title: "Allow Bash",
+                                                                         body: "rm -rf build", gate: gate, risk: risk, riskReason: reason))
+        }
+        XCTAssertEqual(card("REQUEST_DESTRUCTIVE", risk: .destructive, reason: "Deletes files outside the project", gate: .biometric).riskText,
+                       "Deletes files outside the project")
+        XCTAssertEqual(card("REQUEST", risk: .destructive).riskText, "Destructive")
+        XCTAssertNotNil(card("REQUEST_DESTRUCTIVE", gate: .biometric).riskText)
+        XCTAssertNil(card("REQUEST_SAFE", gate: .lockScreen).riskText)
+        XCTAssertNil(card("REQUEST", gate: .unlock).riskText)
+        XCTAssertNil(card("QUESTION", risk: .destructive, kind: "question").riskText)
+        XCTAssertNil(NotificationCardModel(category: "REQUEST_DESTRUCTIVE", payload: nil).riskText)
+    }
+}

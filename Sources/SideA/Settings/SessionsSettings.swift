@@ -2,7 +2,8 @@ import SwiftUI
 
 struct SessionsSettings: View {
     @Bindable var store: AccountStore
-    @State private var indexBytes: Int64 = 0
+    @Environment(\.settingsPaneActive) private var paneActive
+    @State private var indexBytes: Int64?
     @State private var rebuilding = false
     @State private var cleaning = false
 
@@ -18,7 +19,7 @@ struct SessionsSettings: View {
             Section {
                 Toggle(isOn: Binding(get: { store.hostTerminal }, set: { value in Task { await store.setHostTerminal(value) } })) {
                     Text("Host terminal sessions")
-                    Text(needsTmux ? "Needs tmux 3.4 or later: brew install tmux, then reopen Side A." : "Adds a line to ~/.zshrc.")
+                    if needsTmux { Text("Needs tmux 3.4 or later: brew install tmux, then reopen Side A.") }
                 }
                 .disabled(needsTmux)
                 .settingsRow(.hostTerminal)
@@ -29,12 +30,13 @@ struct SessionsSettings: View {
                     else {
                         Button("Rebuild") {
                             rebuilding = true
-                            Task { await store.sessions.rebuildIndex(); indexBytes = store.sessions.indexBytes; rebuilding = false }
+                            Task { await store.sessions.rebuildIndex(); await refreshIndexBytes(); rebuilding = false }
                         }
                     }
                 } label: {
                     Text("Search index")
-                    Text(rebuilding ? "Reading your conversations again…" : "\(indexBytes.formatted(.byteCount(style: .file))) on this Mac")
+                    if rebuilding { Text("Rebuilding…") }
+                    else if let indexBytes { Text(indexBytes.formatted(.byteCount(style: .file))) }
                 }
                 .settingsRow(.searchIndex)
             }
@@ -46,7 +48,18 @@ struct SessionsSettings: View {
             }
         }
         .formStyle(.grouped)
-        .onAppear { indexBytes = store.sessions.indexBytes }
+        .task(id: paneActive) { if paneActive { await refreshIndexBytes() } }
         .sheet(isPresented: $cleaning, onDismiss: { Task { await store.sessions.refresh() } }) { CleanupView(sessions: store.sessions) }
+    }
+
+    private func refreshIndexBytes() async {
+        let root = store.root
+        let bytes = await Task.detached(priority: .utility) {
+            ["sessions.db", "sessions.db-wal", "sessions.db-shm", "sessions-snapshot.json"].reduce(Int64(0)) { total, name in
+                let url = root.appendingPathComponent("runtime/" + name)
+                return total + ((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0)
+            }
+        }.value
+        if !Task.isCancelled { indexBytes = bytes }
     }
 }

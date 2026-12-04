@@ -2,6 +2,7 @@ import Foundation
 @testable import SideARemoteKit
 import SideAProtocol
 import Testing
+import SideAProtocolFixtures
 
 private func message(_ seq: Int, _ text: String = "m") -> TranscriptMessage {
     TranscriptMessage(seq: seq, uuid: "u\(seq)", role: .assistant, text: "\(text)\(seq)")
@@ -247,4 +248,108 @@ private actor PageGate {
         try await loading.value
         #expect(await pages.subscribed.isEmpty, "rows held before: \(held)")
     }
+}
+
+@Test func returningToAScrolledTranscriptKeepsItsRowsAndResumeCursor() async throws {
+    let mac = FakeMac()
+    let rows = (0..<80).map { TranscriptMessage(seq: $0, uuid: "m\($0)", role: .assistant, at: 0, text: "Message") }
+    let saved = TranscriptWindow(generation: "generation", messages: rows, hasEarlier: true, before: Cursor("before"), after: Cursor("after"))
+    let sync = try engine(mac)
+    let first = await sync.watch("session")
+    await first.seed(saved)
+    await sync.unwatch("session")
+    let other = await sync.watch("other")
+    await other.seed(saved)
+    await sync.unwatch("other")
+    let returned = await sync.watch("session")
+    #expect(await returned.window == saved)
+    #expect(await returned.cursor == Cursor("after"))
+    await sync.unwatch("session")
+    await sync.stop()
+}
+
+private let sid = "8c1d2f3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
+
+@Test(arguments: [false, true])
+func theOpeningPageAsksForContextOnlyOfAMacThatGivesIt(_ gives: Bool) async throws {
+    let mac = FakeMac()
+    var said = hello
+    if gives { said.capabilities.insert(.transcriptContext) }
+    mac.hello(.init(body: json(said)))
+    let body = try Fixtures.data("TranscriptPage.context")
+    mac.respond { request in request.url?.path.hasSuffix("/transcript") == true ? .init(body: body) : .init(status: 404) }
+    let sync = try engine(mac)
+    await sync.start()
+    let socket = try await mac.socket(0)
+    socket.push(nil, .welcome(Welcome(epoch: "e5b0c7d2a1f3", seq: 41, replay: false, snapshotOverREST: false, hello: said)))
+    try await until("live") { await sync.state.connection.isLive }
+    let feed = await sync.transcript(sid)
+    try await feed.loadLatest()
+    let opened = try #require(mac.calls.first { $0.url?.path.hasSuffix("/transcript") == true }?.url)
+    let query = URLComponents(url: opened, resolvingAgainstBaseURL: false)?.queryItems ?? []
+    #expect(query == (gives ? [URLQueryItem(name: "context", value: "2")] : []))
+    #expect(await feed.window.messages.map(\.seq) == [120, 161, 162, 163, 301, 448])
+    await sync.stop()
+}
+
+private func snapshotEvent(epoch: String, seq: Int) throws -> ServerEvent {
+    var event = try #require(JSONSerialization.jsonObject(with: Fixtures.data("ServerEvent.snapshot")) as? [String: Any])
+    var data = try #require(event["data"] as? [String: Any])
+    data["epoch"] = epoch
+    data["seq"] = seq
+    event["data"] = data
+    return try JSONDecoder().decode(ServerEvent.self, from: JSONSerialization.data(withJSONObject: event))
+}
+
+@Test func aSliceAnsweredAfterANewEpochsSnapshotIsLeftOut() async throws {
+    let mac = FakeMac()
+    let sync = try engine(mac)
+    await sync.start()
+    let first = try await mac.socket(0)
+    try first.push(fixture: "ServerEvent.welcome")
+    try first.push(fixture: "ServerEvent.snapshot")
+    try await until("snapshot") { await sync.state.seq == 41 }
+
+    let paths = ["/v1/requests", "/v1/accounts"]
+    let gates = paths.map { mac.hold($0) }
+    let old: [String: Data] = ["/v1/requests": json(RequestList(requests: [], seq: 60)),
+                               "/v1/accounts": json(AccountList(accounts: [], seq: 60))]
+    mac.respond { request in old[request.url?.path ?? ""].map { .init(body: $0) } ?? .init(status: 404) }
+    let refreshes = [Task { try await sync.refreshRequests() }, Task { try await sync.refreshAccounts() }]
+    try await until("all asked") { gates.allSatisfy { $0.arrived == 1 } }
+
+    first.serverClose(1001)
+    let second = try await mac.socket(1)
+    second.push(nil, welcome("f00d", seq: 2, replay: false))
+    second.push(nil, try snapshotEvent(epoch: "f00d", seq: 2))
+    try await until("new epoch") { await sync.state.epoch == "f00d" }
+    let before = await sync.state
+    #expect(before.accounts.count == 1 && before.requests.count == 1)
+
+    for gate in gates { gate.open() }
+    for refresh in refreshes { try await refresh.value }
+    let after = await sync.state
+    #expect(after.requests == before.requests && after.accounts == before.accounts)
+    #expect(after.sliceSeq.isEmpty && after.seq == 2)
+    await sync.stop()
+}
+
+@Test func aSliceAnsweredInTheSameEpochStillRefreshes() async throws {
+    let mac = FakeMac()
+    let sync = try engine(mac)
+    await sync.start()
+    let socket = try await mac.socket(0)
+    try socket.push(fixture: "ServerEvent.welcome")
+    try socket.push(fixture: "ServerEvent.snapshot")
+    try await until("snapshot") { await sync.state.seq == 41 }
+    let gate = mac.hold("/v1/requests")
+    let list = json(RequestList(requests: [], seq: 60))
+    mac.respond { _ in .init(body: list) }
+    let refresh = Task { try await sync.refreshRequests() }
+    try await until("asked") { gate.arrived == 1 }
+    gate.open()
+    try await refresh.value
+    let state = await sync.state
+    #expect(state.requests.isEmpty && state.sliceSeq[.requests] == 60 && state.seq == 41)
+    await sync.stop()
 }

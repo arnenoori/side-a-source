@@ -23,7 +23,6 @@ extension ReplyFlights {
 
     func mark(_ session: SessionKey) -> String? {
         if state.epoch != nil { return ReplyMark.marks(state.sessions[session], state.finished[session]).first }
-        if cachedFinished == nil { cachedFinished = StateCache.load(mac.endpoint.macID)?.finished ?? [:] }
         return ReplyMark.marks(model?.sessions.session(session), cachedFinished?[session]).first
     }
 

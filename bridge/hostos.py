@@ -1,15 +1,56 @@
-"""The places the bridge's behaviour depends on the operating system, in one module so the rest stays the same on every
-host (docs/ports/windows-linux-prd.md). It is not called `platform.py`: a module of that name next to the scripts would
-shadow the standard library's `platform` for every import that follows.
-
-Only what hosting needs so far is here. The Keychain, `~/.zshrc` and process-table calls are still in their own files and
-move in here as the Linux daemon needs them."""
+"""Shared filesystem helpers and operating-system boundaries for the bridge."""
+from __future__ import annotations
+import contextlib
+import json
 import os
+from pathlib import Path
 import shutil
 import sys
+import tempfile
 
 DARWIN = sys.platform == "darwin"
 LINUX = sys.platform.startswith("linux")
+
+
+@contextlib.contextmanager
+def atomic_writer(path, mode=0o600):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".write-")
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            # Credentials must be private before any bytes reach disk.
+            os.fchmod(stream.fileno(), mode)
+            yield stream
+        os.replace(temporary, path)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temporary)
+
+
+def atomic_write_bytes(path, data, mode=0o600):
+    with atomic_writer(path, mode) as stream:
+        stream.write(data)
+
+
+def atomic_write_text(path, text, mode=0o600):
+    atomic_write_bytes(path, text.encode("utf-8"), mode)
+
+
+def atomic_write_json(path, value, mode=0o600, **kwargs):
+    atomic_write_text(path, json.dumps(value, **kwargs), mode)
+
+
+def read_json(path, default=None):
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return default
+
+
+def codex_home(*, use_environment=True):
+    home = os.environ.get("CODEX_HOME") if use_environment else None
+    return Path(home or Path.home() / ".codex")
 
 
 def login_shell():
@@ -27,11 +68,6 @@ def tmux_candidates():
     if DARWIN:
         return ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/opt/local/bin/tmux"]
     return [path for path in (os.environ.get("SIDEAD_TMUX"), shutil.which("tmux"), "/usr/bin/tmux", "/usr/local/bin/tmux") if path]
-
-
-def copy_command():
-    """What tmux pipes a selection to; a Linux host has no one clipboard command, so none is set."""
-    return "pbcopy" if DARWIN else None
 
 
 def has_launcher():
@@ -62,8 +98,6 @@ def claude_dirs():
     """Every folder a Claude Code process may keep its sessions and transcripts in. A Mac has one, `~/.claude` (its other
     accounts move only the login). The Linux daemon runs each account with its own `CLAUDE_CONFIG_DIR`, so it lists those in
     the JSON file `SIDEAD_CLAUDE_DIRS_FILE` names, and they are read as well."""
-    import json
-    from pathlib import Path
     folders = [Path.home() / ".claude"]
     path = os.environ.get("SIDEAD_CLAUDE_DIRS_FILE")
     if path:

@@ -82,7 +82,6 @@ public struct HostOS: OpenEnum {
     public static let macos = Self(rawValue: "macos")
     public static let linux = Self(rawValue: "linux")
     public static let windows = Self(rawValue: "windows")
-    /// Windows Subsystem for Linux: a Linux daemon on a Windows machine.
     public static let wsl = Self(rawValue: "wsl")
 }
 
@@ -106,7 +105,6 @@ public struct Hello: Codable, Hashable, Sendable {
     public let protocolVersion: Int
     public let minProtocol: Int
     public let maxProtocol: Int
-    /// "0.6.0"
     public let app: String
     public let build: Int
     public let mac: MacInfo
@@ -118,7 +116,6 @@ public struct Hello: Codable, Hashable, Sendable {
     public let serverTime: Timestamp
     /// Set only when a valid token was sent.
     public let paired: Bool?
-    /// The Remote switch.
     public let remoteOn: Bool
     public let endpoints: Endpoints
     /// First 8 bytes of the SPKI SHA-256, hex: which TLS key is in use.
@@ -140,19 +137,14 @@ public struct Hello: Codable, Hashable, Sendable {
     }
     public enum NeedsUpdate: Sendable, Equatable { case mac, client }
 
-    /// "1.0 (12) · protocol 1", for the version lines at the foot of Settings on both sides.
     public var versionLine: String { "\(Self.version(app, build: build)) · protocol \(protocolVersion)" }
 
-    /// "1.0 (12)".
     public static func version(_ app: String, build: Int) -> String { "\(app) (\(build))" }
 }
 
 public struct DeviceInfo: Codable, Hashable, Sendable {
-    /// "Arne's iPhone"
     public let name: String
-    /// "iPhone18,1"
     public let model: String
-    /// "iOS 27.0"
     public let system: String
     public let app: String
     public let build: Int
@@ -205,9 +197,7 @@ public struct PairPending: Codable, Hashable, Sendable {
 }
 
 public struct RelayInfo: Codable, Hashable, Sendable {
-    /// "https://push.getsidea.com"
     public let url: String
-    /// The Mac's relay install id.
     public let installID: String
     /// 4 bytes, base64url: names the push key both sides derived.
     public let keyID: String
@@ -245,7 +235,6 @@ public struct NotificationPrefs: Codable, Hashable, Sendable {
     public let requests: Bool, questions: Bool, plans: Bool, finished: Bool, limits: Bool
     public let timeSensitiveRequests: Bool
     public let liveActivity: Bool
-    /// "Don't notify while I'm watching the session".
     public let suppressWhileWatching: Bool
     /// HEALTH pushes: a session stuck or stalled. True when a phone that predates it sends none.
     public let health: Bool
@@ -301,7 +290,6 @@ public struct PushRegistration: Codable, Hashable, Sendable {
     public let bundleID: String
     /// Fixed at build time (Debug sandbox, Release production), never read from the provisioning profile.
     public let apnsEnvironment: Environment
-    /// Live Activity push-to-start.
     public let pushToStartToken: String?
     /// Activity id → update token.
     public let activityTokens: [String: String]
@@ -393,7 +381,6 @@ public struct PairingTranscript: Codable, Hashable, Sendable {
         code.uppercased().filter { $0 != "-" && !$0.isWhitespace }
     }
 
-    /// "482 913", as both sides show it.
     public static func display(_ comparisonCode: String) -> String {
         "\(comparisonCode.prefix(3)) \(comparisonCode.dropFirst(3))"
     }

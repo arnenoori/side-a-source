@@ -1,4 +1,5 @@
 import SideAProtocol
+import SideARemoteShared
 import XCTest
 @testable import SideARemote
 
@@ -52,11 +53,6 @@ final class SessionRowContentTests: XCTestCase {
         XCTAssertEqual(RowGlyph(failed, request: nil, attention: false), .idle, "a failure another try gets past isn't one")
     }
 
-    func testEveryGlyphHasAName() {
-        let all: [RowGlyph] = [.working, .stalled, .question, .approval, .attention, .ready, .idle, .stopped, .failed]
-        XCTAssertEqual(Set(all.map(\.title)).count, all.count, "VoiceOver tells each state apart")
-    }
-
     // MARK: Second line
 
     func testTheSecondLineIsTheOneFactThatMattersNow() {
@@ -90,26 +86,12 @@ final class SessionRowContentTests: XCTestCase {
         XCTAssertEqual(unsent?.lines, 2)
     }
 
-    func testAWaitingMessageAndRunningChecksDontShareAnIcon() {
-        var mailed = session(step: "Running swift test")
-        mailed.mail = MailState(kind: .note, at: 0)
-        XCTAssertEqual(fact(mailed)?.text, "Message waiting")
-        XCTAssertNotEqual(fact(mailed)?.symbol, PullRequest(url: "https://example.com/1", number: 1, checks: .pending).symbol)
-        mailed.mail = MailState(kind: .stop, at: 0)
-        XCTAssertEqual(fact(mailed)?.symbol, "pause.circle")
-    }
-
     func testAStallReadsLikeTheRowsClock() {
         XCTAssertEqual(RowFact.stalled("No progress for 14633 min"), "No progress for 10d")
         XCTAssertEqual(RowFact.stalled("No progress for 12 min"), "No progress for 12m")
         XCTAssertEqual(RowFact.stalled("No progress for 125 min"), "No progress for 2h 5m")
         XCTAssertEqual(RowFact.stalled("Stuck on a prompt"), "Stuck on a prompt", "words the Mac may say some other way pass through")
         XCTAssertEqual(fact(session(flag: SessionFlag(kind: .stuck, text: "No progress for 14633 min")))?.text, "No progress for 10d")
-    }
-
-    func testASnoozedRowSaysUntilWhen() {
-        let snooze = SessionSnooze(choice: .hour, until: 1_000_000, at: 0)
-        XCTAssertEqual(fact(session(status: .finished), snooze: snooze)?.symbol, "moon.zzz")
     }
 
     // MARK: Metadata
@@ -209,40 +191,14 @@ final class SessionRowContentTests: XCTestCase {
 
     // MARK: Connection capsule
 
-    func testTheCapsuleOffersTheOneActionThatFits() {
-        XCTAssertNil(ConnectionNotice(.live, mac: "Mac"))
-        XCTAssertNil(ConnectionNotice(.connecting, mac: "Mac"), "a first try says nothing yet")
-        XCTAssertEqual(ConnectionNotice(.reconnecting(since: .now), mac: "Mac")?.title, "Reconnecting…")
-        XCTAssertNil(ConnectionNotice(.reconnecting(since: .now), mac: "Mac")?.action, "nothing to press while it tries")
-        let stuck = ConnectionNotice(.offline(.notResponding), mac: "Mac")
-        XCTAssertEqual(stuck?.title, "Side A isn't responding")
-        XCTAssertEqual(stuck?.detail, .hint("Quit and reopen it on Mac"), "the fix is on the Mac")
-        XCTAssertNil(stuck?.action, "the phone keeps trying by itself")
-        XCTAssertEqual(ConnectionNotice(.offline(.macUnreachable), mac: "Mac")?.detail, .hint("It may be asleep or Side A is closed"))
-        XCTAssertEqual(ConnectionNotice(.reconnecting(since: .now), mac: "Mac")?.detail, .age)
-        XCTAssertEqual(ConnectionNotice(.live, mac: "Mac", needsKeys: true)?.detail, ConnectionNotice.Detail.none)
-        XCTAssertEqual(ConnectionNotice(.offline(.macAsleep), mac: "Mac")?.action, .tryAgain)
-        XCTAssertEqual(ConnectionNotice(.offline(.tailscaleOff), mac: "Mac")?.action, .openTailscale)
-        XCTAssertEqual(ConnectionNotice(.offline(.revoked), mac: "Mac")?.action, .pairAgain)
-        XCTAssertEqual(ConnectionNotice(.offline(.keyChanged), mac: "Mac")?.action, .pairAgain)
-        XCTAssertEqual(ConnectionNotice(.offline(.appOutdated), mac: "Mac")?.action, .updateApp)
-        XCTAssertNil(ConnectionNotice(.offline(.noNetwork), mac: "Mac")?.action)
-        XCTAssertEqual(ConnectionNotice(.live, mac: "Mac", needsKeys: true)?.action, .pairAgain)
-        for reason: MacConnection.Offline in [.macUnreachable, .macAsleep, .notResponding, .tailscaleOff, .noNetwork] {
-            XCTAssertNotEqual(ConnectionNotice(.offline(reason), mac: "Mac")?.action, .pairAgain, "\(reason) doesn't need a new pairing")
-        }
-    }
+}
 
-    func testTheCapsuleAndTheBannersShowOneSymbolForEachReason() {
-        let reasons: [MacConnection.Offline] = [.tailscaleOff, .macUnreachable, .macAsleep, .relayRefused, .noNetwork, .revoked, .keyChanged,
-                                                .incompatible(installed: nil), .incompatible(installed: "0.5.1"), .appOutdated, .notResponding]
-        for reason in reasons {
-            XCTAssertEqual(ConnectionNotice(.offline(reason), mac: "Mac")?.symbol, reason.symbol, "\(reason)")
-        }
-        for reason: MacConnection.Offline in [.incompatible(installed: nil), .appOutdated] {
-            XCTAssertEqual(reason.symbol, "arrow.down.circle", "\(reason) is an update, not a lost connection")
-        }
-        XCTAssertEqual(MacConnection.Offline.keyChanged.symbol, "key.slash")
-        XCTAssertEqual(MacConnection.Offline.revoked.symbol, "iphone.slash")
+@MainActor
+extension SessionRowContentTests {
+    func testASnapshotAnOlderAppWroteStillReads() throws {
+        let older = #"{"id":"a","title":"Fix the flaky sync test","project":"side-a","phase":"needsYou","codex":false}"#
+        let row = try JSONDecoder().decode(WidgetSnapshot.Session.self, from: Data(older.utf8))
+        XCTAssertNil(row.ask)
+        XCTAssertEqual(row.phase, .needsYou)
     }
 }

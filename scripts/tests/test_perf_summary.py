@@ -1,6 +1,9 @@
 import importlib.util
+import json
 from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 
 SPEC = importlib.util.spec_from_file_location('perf_summary', Path(__file__).resolve().parents[1] / 'perf-summary.py')
 perf = importlib.util.module_from_spec(SPEC)
@@ -12,6 +15,19 @@ def line(message, **more):
 
 
 class PerfSummaryTests(unittest.TestCase):
+    def test_log_reader_filters_test_processes_unless_requested(self):
+        entries = [line('slow: bridge live 1500 ms', processImagePath='/Applications/SideA.app/Contents/MacOS/SideA'),
+                   line('slow: bridge live 9000 ms', processImagePath='/build/swiftpm-testing-helper'),
+                   line('slow: bridge live 8000 ms'), line('slow: bridge live 7000 ms', processImagePath='/bin/SideA-helper')]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'log.ndjson'
+            path.write_text('\n'.join(json.dumps(entry) for entry in entries) + '\nnot json\n[]\n')
+            self.assertEqual(list(perf.read(24, path)), entries[:1])
+            self.assertEqual(list(perf.read(24, path, all_processes=True)), entries)
+            with patch('sys.argv', ['perf-summary.py', '--input', str(path), '--all-processes']), patch('builtins.print') as output:
+                perf.main()
+            self.assertTrue(any('9000ms' in str(call) for call in output.call_args_list))
+
     def test_start_steps_are_counted_every_time_not_only_when_slow(self):
         times, stalls = perf.gather([
             line('took: start launcher 412 ms'), line('took: start launcher 2630 ms'), line('took: start listed 3100 ms'),

@@ -27,11 +27,16 @@ struct AppIconChoice: Identifiable, Hashable {
     }
 
     /// nil for the default: the Dock then goes back to the bundle's own icon.
-    var image: NSImage? {
+    @MainActor private static var images: [String: NSImage] = [:]
+
+    @MainActor var image: NSImage? {
         guard self != Self.defaultChoice else { return nil }
+        if let image = Self.images[id] { return image }
         let url = AppResources.resource("AppIcons/\(id).png") ?? AppResources.resource("\(id).png")
             ?? Bundle.module.url(forResource: id, withExtension: "png", subdirectory: "AppIcons")
-        return url.flatMap { NSImage(contentsOf: $0) }
+        let image = url.flatMap { NSImage(contentsOf: $0) }
+        Self.images[id] = image
+        return image
     }
 
     @MainActor var preview: NSImage? { image ?? Self.bundleIcon }

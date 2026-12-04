@@ -116,11 +116,7 @@ public struct RemoteClient: Sendable {
         RemoteClient(endpoint: endpoint, credentials: credentials, transport: transport, info: info, address: address, cache: cache, stalls: stalls)
     }
 
-    static let encoder: JSONEncoder = {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return encoder
-    }()
+    static let encoder = JSONEncoder.sideACanonical()
 
     /// One path segment, escaped.
     public static func segment(_ value: String) -> String {
@@ -262,10 +258,6 @@ public struct RemoteClient: Sendable {
     public func registerPush(_ registration: PushRegistration) async throws {
         _ = try await send(try await request("POST", "/v1/devices/push", body: try Self.encoder.encode(registration),
                                              idempotencyKey: UUID().uuidString.lowercased()))
-    }
-    /// `confirm` signs `ConfirmAction.rekey` with the unlock key: a new key decides who can read this phone's notifications.
-    public func rekey(_ rekey: RekeyRequest, confirm: String?) async throws -> RekeyResponse {
-        try await post("/v1/devices/rekey", json: rekey, confirm: confirm)
     }
     /// Unpairs this phone on the Mac.
     public func forget() async throws {

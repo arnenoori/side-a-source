@@ -13,14 +13,8 @@ public enum BridgeErrorKind: String, Sendable {
         self = (error as? any BridgeError)?.kind ?? .other
     }
 
-    /// The kind, and the stderr with its code taken out, as people read it.
-    public static func parse(_ stderr: String) -> (kind: BridgeErrorKind, message: String) {
-        let parsed = details(stderr)
-        return (parsed.kind, parsed.message)
-    }
-
-    /// `parse`, and whose login replaced the account's when the bridge says so on a line of its own,
-    /// `Side A[replaced-by]: "owner@example.com"`. That line isn't part of the message.
+    /// The kind, the stderr with its code taken out, and whose login replaced the account's when the bridge says so on a
+    /// line of its own, `Side A[replaced-by]: "owner@example.com"`. That line isn't part of the message.
     public static func details(_ stderr: String) -> (kind: BridgeErrorKind, message: String, replacedBy: String?) {
         var text = stderr
         var owner: String?

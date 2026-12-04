@@ -19,14 +19,14 @@ struct HistoryView: View {
             }
         }
         .navigationTitle("History")
-        .historyDestinations()
+        .historyDestinations(lists: lists)
         .sessionActions()
         .task(id: macs.map { "\($0.macID):\($0.tools.can(.history))" }) {
             for mac in macs where lists[mac.macID] == nil {
                 lists[mac.macID] = HistoryList(tools: mac.tools, archived: false, demo: mac.isDemo ? mac.history.past : nil)
             }
             await withTaskGroup { group in
-                for mac in macs where mac.tools.can(.history) && lists[mac.macID]?.loaded == false {
+                for mac in macs where mac.tools.can(.history) {
                     let list = lists[mac.macID]
                     group.addTask { await list?.refresh() }
                 }
@@ -60,6 +60,7 @@ enum HistoryRoute: Hashable {
 }
 
 private struct HistoryDestinations: ViewModifier {
+    var lists: [String: HistoryList] = [:]
     @Environment(AppRoot.self) private var root
     @Environment(AppModel.self) private var model
 
@@ -68,7 +69,7 @@ private struct HistoryDestinations: ViewModifier {
             Group {
                 switch route {
                 case .archive: ArchiveView()
-                case .mac: MacHistoryPage()
+                case .mac: MacHistoryPage(list: lists[route.mac])
                 }
             }
             .environment(root.model(for: route.mac) ?? model)
@@ -77,7 +78,7 @@ private struct HistoryDestinations: ViewModifier {
 }
 
 extension View {
-    fileprivate func historyDestinations() -> some View { modifier(HistoryDestinations()) }
+    fileprivate func historyDestinations(lists: [String: HistoryList] = [:]) -> some View { modifier(HistoryDestinations(lists: lists)) }
 }
 
 extension HistoryList {
@@ -170,6 +171,8 @@ private struct MacHistoryPage: View {
     @Environment(AppModel.self) private var model
     @State private var list: HistoryList?
 
+    init(list: HistoryList? = nil) { _list = State(initialValue: list) }
+
     var body: some View {
         Group {
             if let list { HistoryBrowse(list: list) }
@@ -230,8 +233,7 @@ private struct HistoryBrowse: View {
         }
         .overlay {
             if list.loaded && list.sessions.isEmpty && list.error == nil {
-                ContentUnavailableView("No Past Sessions", systemImage: "clock",
-                                       description: Text("Conversations on \(model.mac.name) show here once they end."))
+                ContentUnavailableView("No Past Sessions", systemImage: "clock")
             } else if !list.loaded && list.loading {
                 ProgressView()
             }
@@ -440,9 +442,11 @@ struct HistoryRow: View {
     private func change(_ change: HistoryChange) {
         guard let list else { return }
         let wasPinned = past.isPinned
+        let original = past
+        search?.apply(past.applying(change))
         Task {
             do {
-                let updated = try await list.change(past, change)
+                let updated = try await list.change(original, change)
                 search?.apply(updated)
                 if change.title != nil { renamed += 1 }
                 if let archived = change.archived {
@@ -450,6 +454,7 @@ struct HistoryRow: View {
                 }
                 if let pinned = change.pinned { Pill.undoable(pinned ? "Pinned" : "Unpinned") { undo(updated, HistoryChange(pinned: !pinned)) } }
             } catch {
+                search?.apply(original)
                 failure = MacTools.message(error)
                 failed += 1
             }
@@ -461,7 +466,6 @@ struct HistoryRow: View {
         Task {
             do {
                 _ = try await list.change(session, change)
-                await list.refresh()
             } catch {
                 failure = MacTools.message(error)
                 failed += 1

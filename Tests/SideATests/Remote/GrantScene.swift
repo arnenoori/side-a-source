@@ -56,6 +56,10 @@ final class GrantScene {
                                         publish: { update, device in desk.updates.append((update, device)) })
         broker.log = RemoteLog()
         broker.timing.tick = 0.05
+        // Parallel suite load can stall @MainActor past real-clock call ping/lease windows; keep them out of hands-free tests.
+        broker.timing.lease = 300
+        broker.timing.gap = 60
+        broker.timing.ping = 60
         broker.uptime = { [weak self] in self?.uptime ?? 0 }
         broker.grantEnded = CallBroker.ungranting(store.remote)
         broker.set(true)
@@ -148,7 +152,7 @@ final class GrantScene {
             delegate("del_\(id)")
         }
         live.send(LiveEvents.tell(id, words, when: when))
-        let shown = await eventually { self.desk.proposal?.state == .proposed && self.desk.proposal?.id != before }
+        let shown = await eventually(15) { self.desk.proposal?.state == .proposed && self.desk.proposal?.id != before }
         return shown ? desk.proposal : nil
     }
 

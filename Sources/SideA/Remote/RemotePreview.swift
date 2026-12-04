@@ -1,3 +1,4 @@
+import SideASessionKit
 import Foundation
 import SideACore
 import SideAProtocol
@@ -198,19 +199,7 @@ enum PreviewProxy {
 
     struct TooLarge: Error {}
 
-    private actor Slots {
-        private var free = PreviewProxy.concurrent
-        private var waiting: [CheckedContinuation<Void, Never>] = []
-        func take() async {
-            if free > 0 { free -= 1; return }
-            await withCheckedContinuation { waiting.append($0) }
-        }
-        func give() {
-            if waiting.isEmpty { free += 1 } else { waiting.removeFirst().resume() }
-        }
-    }
-
-    private static let slots = Slots()
+    private static let slots = AsyncSemaphore(limit: concurrent)
     private static let collector = Collector()
 
     private static let session: URLSession = {
@@ -224,14 +213,14 @@ enum PreviewProxy {
     }()
 
     private static func fetch(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        await slots.take()
-        defer { Task { await slots.give() } }
-        let task = session.dataTask(with: request)
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                collector.start(task) { continuation.resume(with: $0) }
-            }
-        } onCancel: { task.cancel() }
+        try await slots.withPermit {
+            let task = session.dataTask(with: request)
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    collector.start(task) { continuation.resume(with: $0) }
+                }
+            } onCancel: { task.cancel() }
+        }
     }
 
     static let dropped: Set<String> = ["host", "connection", "keep-alive", "upgrade", "te", "trailer", "transfer-encoding", "proxy-authorization",

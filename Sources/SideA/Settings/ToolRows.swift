@@ -8,6 +8,8 @@ struct ToolRows: View {
     /// What the bridge found, which is the install Side A runs. The demo's is made up, so it isn't compared.
     let overview: SetupOverview?
 
+    @Environment(\.settingsPaneActive) private var paneActive
+
     var body: some View {
         let dependencies = store.dependencies
         let used = Set(store.config.accounts.map(\.provider))
@@ -27,6 +29,7 @@ struct ToolRows: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            guard paneActive, [dependencies.python, dependencies.claude, dependencies.codex, dependencies.tmux].contains(where: { $0.state != .ready }) else { return }
             Task { await store.refreshDependencies() }
         }
     }

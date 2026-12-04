@@ -68,3 +68,33 @@ private func titles(_ query: String) -> [String] { SettingsEntry.matching(query)
     // A setting alone matches no pane.
     #expect(SettingsHit.matching("caffeinate") == [.entry(SettingsEntry(title: "Keep awake while agents work", row: .keepAwake, words: "sleep caffeinate lid battery"))])
 }
+
+@Test func settingsSearchIncludesEveryRowAndNewControls() {
+    let added: Set<SettingsRow> = [.clearFinished, .volume, .screenControl, .openAIKey, .wifi, .remoteDiagnostics,
+                                    .includeEnv, .standby, .lidClosed, .onBattery, .totals]
+    #expect(added.isSubset(of: Set(SettingsEntry.all.map(\.row))))
+    for entry in SettingsEntry.all where added.contains(entry.row) {
+        #expect(SettingsEntry.matching(entry.title).contains { $0.row == entry.row })
+    }
+    #expect(Set(SettingsEntry.all.map(\.row)) == Set(SettingsRow.all))
+}
+
+@Test func settingsSearchRoutesNetworkAndDictationToTheirOwnRows() {
+    #expect(SettingsEntry.matching("wifi").first?.row == .wifi)
+    #expect(SettingsEntry.matching("transcribe").first?.row == .openAIKey)
+    #expect(SettingsEntry.matching("dictation").first?.row == .openAIKey)
+    #expect(SettingsEntry.matching("openai").first?.row == .openAIKey)
+}
+
+@Test func settingsSearchHighlightsEachWordPrefixesTyposAndJoinedWords() {
+    func bold(_ title: String, _ query: String) -> [String] {
+        let text = SettingsEntry.highlighted(title, query)
+        return text.runs.filter { $0.inlinePresentationIntent == .stronglyEmphasized }.map { String(text[$0.range].characters) }
+    }
+    #expect(bold("Dynamic Island", "dyn isl") == ["Dyn", "Isl"])
+    #expect(bold("Privacy", "privcy") == ["Privacy"])
+    #expect(bold("Show only in the menu bar", "menubar") == ["menu bar"])
+    #expect(bold("Dynamic Island", "island") == ["Island"])
+    #expect(bold("OpenAI key", "dictation").isEmpty)
+    #expect(bold("Sync with your other Macs", "sync mac") == ["Sync", "Mac"])
+}

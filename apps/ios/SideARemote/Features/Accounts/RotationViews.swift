@@ -78,20 +78,22 @@ struct PlanBadge: View {
 struct RotationControls: View {
     @Environment(AppModel.self) private var model
     let account: RemoteAccount
+    @State private var pending: RemoteAccount?
     @State private var changing = false
     @State private var failure: String?
     @State private var changed = 0
 
     var body: some View {
-        if model.tools.can(.rotation), let priority = account.priority, let auto = account.allowAuto {
+        let current = pending ?? model.accounts.accounts.first { $0.id == account.id } ?? account
+        if model.tools.can(.rotation), let priority = current.priority, let auto = current.allowAuto {
             Section("Rotation") {
                 Toggle("Autopilot", isOn: Binding(get: { auto }, set: { enabled in
-                    change {
+                    change(optimistic: current.copy(allowAuto: enabled)) {
                         if model.isDemo { demo { $0.copy(allowAuto: enabled) } } else { try await model.tools.setAuto(account, enabled) }
                     }
                 }))
                 Picker("Priority", selection: Binding(get: { priority }, set: { level in
-                    change {
+                    change(optimistic: current.copy(priority: level)) {
                         if model.isDemo { demo { $0.copy(priority: level) } } else { try await model.tools.setPriority(account, level) }
                     }
                 })) {
@@ -112,12 +114,15 @@ struct RotationControls: View {
         model.accounts.replace(model.accounts.accounts.map { $0.id == account.id ? edit($0) : $0 })
     }
 
-    private func change(_ call: @escaping () async throws -> Void) {
+    private func change(optimistic: RemoteAccount, _ call: @escaping () async throws -> Void) {
+        guard !changing else { return }
+        pending = optimistic
         changing = true
         Task {
-            defer { changing = false }
+            defer { changing = false; pending = nil }
             do {
                 try await call()
+                demo { $0.copy(priority: optimistic.priority, allowAuto: optimistic.allowAuto) }
                 changed += 1
             } catch ToolError.cancelled {
             } catch {

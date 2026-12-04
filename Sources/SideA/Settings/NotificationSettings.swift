@@ -44,5 +44,6 @@ struct NotificationSections: View {
                 .settingsRow(.volume)
             }
         }
+        .settingsAnimation(value: sounds)
     }
 }

@@ -34,7 +34,6 @@ public struct SessionFlag: Codable, Hashable, Sendable {
     public init(kind: Kind, text: String) { self.kind = kind; self.text = text }
 }
 
-/// What the phone may do with a session right now, decided on the Mac.
 public struct SessionAbility: OpenEnum {
     public let rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
@@ -114,7 +113,6 @@ public struct RemoteSession: Codable, Hashable, Sendable, Identifiable {
     /// Claude session id or Codex thread id; transcripts are keyed by it.
     public var conversationID: String?
     public var agent: AgentProvider
-    /// The same title the Mac shows.
     public var title: String
     public var cwd: String?
     /// A worktree names its main repo.
@@ -128,13 +126,10 @@ public struct RemoteSession: Codable, Hashable, Sendable, Identifiable {
     /// The same as `settings.effort`, for phones that predate `settings`.
     public var effort: String?
     public var status: SessionStatus
-    /// Claude Code's own words, e.g. "permission".
     public var waitingFor: String?
     public var statusAt: Timestamp?
     public var lastReplyAt: Timestamp?
-    /// The current step line.
     public var step: String?
-    /// Tokens.
     public var context: Int?
     /// How full the context window is, 0–100: Claude's statusline `used_percentage`, Codex's last tokens over the window.
     public var contextPercent: Double?
@@ -143,18 +138,14 @@ public struct RemoteSession: Codable, Hashable, Sendable, Identifiable {
     public var cost: Double?
     /// In arrival order.
     public var openRequests: [RequestID]
-    /// A note or stop not yet taken.
     public var mail: MailState?
-    /// The tmux session name when hosted.
     public var hosted: String?
     @Sorted public var abilities: Set<SessionAbility>
     /// Why an ability the phone shows is missing, keyed by its raw value: "Claude is working. Try when it's idle."
     public var abilityReasons: [String: String]?
-    /// Model, effort, mode and fast as the session runs now.
     public var settings: SessionSettings?
     /// The running turn, else the last one: what `turnDiff` reads.
     public var turnID: String?
-    /// The turn's live plan list.
     public var plan: TurnPlan?
     /// Subagents and background shells still running (Claude's `background_tasks`, Codex subagents).
     public var backgroundTasks: Int?
@@ -162,9 +153,7 @@ public struct RemoteSession: Codable, Hashable, Sendable, Identifiable {
     public var limit: SessionLimit?
     /// `claude -p` and SDK runs: listed, never offered Reply.
     public var headless: Bool
-    /// What its process tree listens on.
     public var ports: [ListeningPort]?
-    /// Its process tree's memory.
     public var memoryBytes: Int?
     /// Capability `restart.agent`: the conversation this one was handed off from by the other agent.
     public var handoffFrom: HandoffLink?
@@ -188,14 +177,11 @@ public struct RemoteSession: Codable, Hashable, Sendable, Identifiable {
         self.plan = plan; self.backgroundTasks = backgroundTasks
     }
 
-    /// Why `ability` is off, when the Mac said.
     public func reason(_ ability: SessionAbility) -> String? { abilityReasons?[ability.rawValue] }
 
-    /// Its model or its effort can change from the phone.
     public var takesModelSettings: Bool { abilities.contains(.settingsModel) || abilities.contains(.settingsEffort) }
 }
 
-/// The twin of `Island.Ready`: a turn that ended with nothing left running.
 public struct FinishedSession: Codable, Hashable, Sendable, Identifiable {
     public var id: SessionKey { sessionID }
     public let sessionID: SessionKey
@@ -227,11 +213,9 @@ public struct HostedSession: Codable, Hashable, Sendable, Identifiable {
     public let cwd: String
     public let project: String
     public let worktree: Worktree?
-    /// The `RemoteSession` running in it, once known.
     public let sessionID: SessionKey?
     public let createdAt: Timestamp
     public let macAttached: Bool
-    /// Phone terminal viewers.
     public let viewers: Int
     /// The pane is still running (remain-on-exit keeps dead panes).
     public let alive: Bool
@@ -254,33 +238,27 @@ public struct HostedAttention: Codable, Hashable, Sendable {
         public init(rawValue: String) { self.rawValue = rawValue }
         /// A folder-trust dialog. With capability `hosted.trust`, Trust and Start is `POST /v1/hosted/{name}/trust`.
         public static let trust = Self(rawValue: "trust")
-        /// The screen stopped changing in a state Side A doesn't recognise.
         public static let screen = Self(rawValue: "screen")
-        /// A typed prompt that may not have been submitted.
         public static let unsent = Self(rawValue: "unsent")
     }
     public let name: String
     public let kind: Kind
-    /// The last screen lines, or the trust dialog's question.
     public let text: String
     public init(name: String, kind: Kind, text: String) { self.name = name; self.kind = kind; self.text = text }
 }
 
 public struct StartHosted: Codable, Hashable, Sendable {
-    /// A `RemoteProject.path`.
     public let cwd: String
     public let agent: AgentProvider
     public let model: String?
     public let effort: String?
     /// `--permission-mode` (Claude) or `-a`/`-s` (Codex). A mode that `raises` needs the confirm key after Face ID.
     public let permissionMode: PermissionMode?
-    /// A new worktree on `sidea/<name>`.
     public let worktree: Bool
     /// Nil: whatever the shell line picks.
     public let accountID: String?
     public let prompt: String?
     public let attachments: [String]
-    /// Conversation id to resume.
     public let resume: String?
     public let fork: Bool
     /// Also open a terminal tab on the Mac attached to it, as a start from the Mac does. Sent only to a Mac that lists
@@ -323,7 +301,6 @@ public struct PastSession: Codable, Hashable, Sendable, Identifiable {
     public let lastAt: Timestamp?
     public let snippet: String?
     public let snippetUUID: String?
-    /// The conversation this one was forked from.
     public let parentID: String?
     public let pinned: Bool?
     public let archived: Bool?

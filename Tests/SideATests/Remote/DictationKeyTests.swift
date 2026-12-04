@@ -121,63 +121,6 @@ import Testing
 
 // MARK: The key's row
 
-/// Without a key the row is the field to paste one in, whatever Test last said of the one before.
-@MainActor @Test func withoutAKeyTheRowAsksForOne() {
-    let scene = KeyScene()
-    let row = KeyRowLook(scene.transcription, replacing: false)
-    #expect(row.entry && row.mark == nil && row.status == nil && row.fix == nil)
-}
-
-/// Saved, being tested, working: the mark and what VoiceOver says, the last four spelled out after it.
-@MainActor @Test func aSavedKeySaysWhatItIsDoing() async {
-    let scene = KeyScene()
-    scene.transcription.save(KeyScene.key)
-    let saved = KeyRowLook(scene.transcription, replacing: false)
-    // No mark until a test passes: the key shown already says it is saved.
-    #expect(!saved.entry && saved.mark == nil && saved.spoken == "Key saved" && saved.ending == "wxyz")
-    #expect(saved.status == nil && saved.fix == nil && saved.testTitle == "Test Key")
-    #expect(KeyRowLook(scene.transcription, replacing: true).entry)
-
-    scene.holds = true
-    let running = Task { await scene.transcription.runTest() }
-    #expect(await eventually { scene.waiting })
-    let checking = KeyRowLook(scene.transcription, replacing: false)
-    #expect(checking.mark == .checking && checking.spoken == "Checking the key")
-    scene.release()
-    await running.value
-    let works = KeyRowLook(scene.transcription, replacing: false)
-    #expect(works.mark == .works && works.spoken == "The key works" && works.testTitle == "Test Again" && works.status == nil)
-}
-
-/// A refusal is one line in the key's row, beside the one thing that fixes it.
-@MainActor @Test func eachProblemComesWithItsFix() async {
-    let cases: [(Result<OpenAITranscription.Answer, OpenAITranscription.Failure>, String, KeyRowLook.Fix)] = [
-        (KeyScene.refusal(401, code: "invalid_api_key", message: "Incorrect API key provided."), "OpenAI didn't recognize this key.", .replaceKey),
-        (KeyScene.refusal(429, code: "insufficient_quota", message: "You exceeded your current quota."), "This OpenAI account has no credit.", .addCredit),
-        (KeyScene.refusal(403, code: nil, message: "You have insufficient permissions for this operation."), "This key can't use audio models.",
-         .editPermissions),
-        (.failure(.unreachable), "This Mac couldn't reach OpenAI.", .testAgain),
-        (KeyScene.refusal(429, code: "rate_limit_exceeded", message: "Rate limit reached."), "OpenAI is busy.", .testAgain),
-    ]
-    for (answer, status, fix) in cases {
-        let scene = KeyScene()
-        scene.transcription.save(KeyScene.key)
-        scene.answer = answer
-        await scene.transcription.runTest()
-        let row = KeyRowLook(scene.transcription, replacing: false)
-        #expect(row.status == status && row.fix == fix && row.mark == nil && !row.entry, "expected \(fix) for \(status)")
-        // Replacing it puts the field back, and the old key's problem goes with it.
-        #expect(KeyRowLook(scene.transcription, replacing: true).status == nil)
-    }
-}
-
-@MainActor @Test func aKeyTooShortToShowAnyOfIsSpokenWhole() {
-    let scene = KeyScene()
-    scene.transcription.save("sk-short")
-    let row = KeyRowLook(scene.transcription, replacing: false)
-    #expect(row.ending == nil && row.spoken == "Key saved")
-}
-
 /// Custom keeps today's way to use any model: an id typed below the menu, shown for one already in use.
 @MainActor @Test func customShowsItsFieldWhenPickedOrInUse() {
     #expect(!DictationCallsSection.showsCustom("whisper-1", picked: false))

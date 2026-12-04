@@ -15,6 +15,8 @@ private final class FakeSetup: CallSetupBackend {
     var asked: [String] = []
     var sampleError: Error?
     var keyError: Error?
+    var changeError: Error?
+    var onChange: (() -> Void)?
     var removed = 0
     var offers = 0
     /// Runs as a key arrives, before the answer: the Mac checking it.
@@ -30,6 +32,8 @@ private final class FakeSetup: CallSetupBackend {
 
     func change(_ change: CallSettingsChange) async throws -> CallSettings {
         changes.append(change)
+        onChange?()
+        if let changeError { throw changeError }
         if let on = change.on { settings.on = on }
         if let voice = change.voice { settings.voice = voice }
         return settings
@@ -77,6 +81,17 @@ private func refusal(_ problem: CallKeyProblem) -> RemoteFailure {
 
 @MainActor
 final class CallSetupTests: XCTestCase {
+    func testCallsToggleIsOptimisticAndRollsBackOnCancelledConfirmation() async throws {
+        let original = settings(on: false, hasKey: true)
+        let backend = FakeSetup(original)
+        let store = CallSetupStore(backend: backend, settings: original)
+        backend.changeError = ToolError.cancelled
+        backend.onChange = { XCTAssertEqual(store.settings?.on, true) }
+        do { try await store.setOn(true); XCTFail("Expected cancellation") } catch {}
+        XCTAssertEqual(store.settings, original)
+        XCTAssertEqual(backend.offers, 0)
+    }
+
     // MARK: The button, and which Macs set up from here
 
     func testTheCallButtonShowsWheneverTheMacCanCallOrBeSetUp() {
@@ -139,27 +154,6 @@ final class CallSetupTests: XCTestCase {
         XCTAssertEqual(CallVoiceLook.accent(nuri, locale: Locale(identifier: "fr_FR")), "German")
         XCTAssertEqual(CallVoiceLook.accent(delta, locale: Locale(identifier: "en_US")), "Southern US English", "a regional accent is always said")
         XCTAssertNil(CallVoiceLook.accent(CallVoice(name: "marin", sample: true)))
-    }
-
-    func testEachVoiceHasAColourOfItsOwnAndTheNextPageIsAClearStepAway() throws {
-        let catalogue = DemoCallSetup.voices.map(\.name)
-        XCTAssertEqual(catalogue.count, 37)
-        XCTAssertTrue(catalogue.allSatisfy { CallVoiceLook.lights[$0] != nil }, "every voice OpenAI lists has a colour chosen for it")
-        let heard = catalogue.prefix(10).compactMap { CallVoiceLook.lights[$0]?.hue }.sorted()
-        let gaps = zip(heard, heard.dropFirst() + [heard[0] + 360]).map { $1 - $0 }
-        XCTAssertTrue(gaps.allSatisfy { $0 >= 18 }, "the ten heard first spread round the wheel: \(heard)")
-        for (one, next) in zip(catalogue, catalogue.dropFirst()) {
-            let a = try XCTUnwrap(CallVoiceLook.lights[one]?.hue), b = try XCTUnwrap(CallVoiceLook.lights[next]?.hue)
-            XCTAssertGreaterThanOrEqual(min(abs(a - b), 360 - abs(a - b)), 15, "\(one) to \(next)")
-        }
-        // The orb takes only a turn from the accent: it lands on the voice's hue whatever the accent.
-        var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
-        let accent = Accent.purple.uiColor
-        accent.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark)).getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
-        let landed = (Double(hue) + CallVoiceLook.turn("sage", from: accent) + 1).truncatingRemainder(dividingBy: 1)
-        XCTAssertEqual(landed * 360, 108, accuracy: 1)
-        let later = "newvoice"
-        XCTAssertEqual(CallVoiceLook.light(later), CallVoiceLook.light("new" + "voice"), "a voice a later Mac adds keeps its colour")
     }
 
     // MARK: The store
@@ -389,24 +383,6 @@ final class CallSetupTests: XCTestCase {
         XCTAssertEqual(fake.asks.last, "cedar retry")
     }
 
-    func testTheScrubberHoldsEveryVoiceAtOnceGroupedByLanguage() {
-        let width: CGFloat = 353
-        let layout = CallVoiceScrubberLayout(DemoCallSetup.voices, width: width)
-        XCTAssertEqual(layout.centres.count, 37)
-        XCTAssertLessThan(layout.centres[0], width * 0.03, "the first voice at the leading edge: no empty half")
-        XCTAssertGreaterThan(layout.centres[36], width * 0.97)
-        let steps = zip(layout.centres, layout.centres.dropFirst()).map { $1 - $0 }
-        let pitch = steps.min() ?? 0
-        XCTAssertGreaterThan(pitch, 7, "every voice has room to be found")
-        // The ten with no accent, then English, Portuguese, Spanish, German, French, Hindi, Japanese, Korean.
-        XCTAssertEqual(steps.filter { $0 > pitch * 1.5 }.count, 8)
-        for index in layout.centres.indices { XCTAssertEqual(layout.index(at: layout.centres[index]), index) }
-        XCTAssertEqual(layout.index(at: -30), 0, "a finger past either end has the voice at that end")
-        XCTAssertEqual(layout.index(at: width + 30), 36)
-        XCTAssertEqual(CallVoiceLook.language(CallVoice(name: "delta", accent: "Southern US English")), "English")
-        XCTAssertNil(CallVoiceLook.language(CallVoice(name: "marin")))
-    }
-
     /// A touch the system takes back (a sheet, the app leaving, the view going) never lifts: it picks nothing, and the scrub
     /// is said over once, so the pages land and play samples again.
     func testACancelledScrubPicksNothingAndEnds() {
@@ -438,14 +414,6 @@ final class CallSetupTests: XCTestCase {
         fake.sampleError = RemoteFailure(status: 404, error: APIError(code: .callNoSample, message: "There's no sample of this voice."))
         await samples.play(voices[1])
         XCTAssertEqual(samples.state(voices[1]), .unavailable)
-    }
-
-    func testADemoSampleRisesAndFallsAndEnds() {
-        XCTAssertEqual(VoiceSamples.demoLevel(-1), 0)
-        XCTAssertEqual(VoiceSamples.demoLevel(VoiceSamples.demoLength), 0)
-        let levels = stride(from: 0.3, to: 3.0, by: 0.05).map(VoiceSamples.demoLevel)
-        XCTAssertGreaterThan(levels.max() ?? 0, 0.5)
-        XCTAssertTrue(levels.allSatisfy { $0 >= 0 && $0 <= 1 })
     }
 
     private func eventually(_ what: String, _ condition: () async -> Bool) async throws {

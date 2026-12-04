@@ -22,6 +22,7 @@ import re
 import secrets
 import sqlite3
 import sys
+import threading
 import time
 from uuid import uuid4
 
@@ -30,6 +31,9 @@ CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, session TEXT, offset INT
 CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, agent TEXT, path TEXT, cwd TEXT, branch TEXT, title TEXT,
     title_source TEXT, first_prompt TEXT, model TEXT, first_ts REAL, last_ts REAL, cost REAL, tokens INTEGER,
     prompts INTEGER, messages INTEGER, forked_from TEXT, fork_point TEXT, pr_url TEXT, automated INTEGER DEFAULT 0);
+CREATE INDEX IF NOT EXISTS sessions_last_ts ON sessions(last_ts DESC);
+CREATE INDEX IF NOT EXISTS sessions_forked_from ON sessions(forked_from);
+CREATE INDEX IF NOT EXISTS sessions_cwd_last ON sessions(cwd, last_ts DESC);
 CREATE VIRTUAL TABLE IF NOT EXISTS msgs USING fts5(text, session UNINDEXED, uuid UNINDEXED, role UNINDEXED,
     ts UNINDEXED, tokenize='trigram');
 CREATE TABLE IF NOT EXISTS rows(id INTEGER PRIMARY KEY, session TEXT, role TEXT);
@@ -64,25 +68,100 @@ SKIP = (b'"toolUseResult"', b'"type":"attachment"', b'"type":"queue-operation"',
         b'"type":"atis-latch"', b'"type":"permission-mode"', b'"type":"mode"', b'"type":"last-prompt"',
         b'"type":"api-request-blob"')
 VIEW_SKIP = SKIP[2:]
+PERSIST_DB = False
+_INITIALIZED_DBS = set()
+_DB_POOL = {}
+_ACTIVE_SEARCH_DB = None
+_SEARCH_LOCK = threading.Lock()
+_SEARCH_CANCELLED = threading.Event()
+
+
+def db_identity(path):
+    stat = path.stat()
+    return str(path), stat.st_dev, stat.st_ino
+
+
+def discard_replaced(path):
+    identity = db_identity(path) if path.exists() else None
+    for key in list(_INITIALIZED_DBS | _DB_POOL.keys()):
+        if key[0] == str(path) and key != identity:
+            db = _DB_POOL.pop(key, None)
+            if db is not None:
+                db.close()
+            _INITIALIZED_DBS.discard(key)
+
+
+def close_databases():
+    for db in _DB_POOL.values():
+        db.close()
+    _DB_POOL.clear()
+
+
+@contextlib.contextmanager
+def open_db(root, readonly=False):
+    path = (Path(root) / "runtime" / "sessions.db").resolve()
+    discard_replaced(path)
+    key = db_identity(path) if path.exists() else None
+    db = _DB_POOL.get(key) if PERSIST_DB else None
+    if db is None:
+        db = connect(root)
+        if PERSIST_DB:
+            _DB_POOL[db_identity(path)] = db
+    try:
+        yield db
+        if not readonly:
+            db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+    finally:
+        if not PERSIST_DB:
+            db.close()
+
+
+def reset_search():
+    _SEARCH_CANCELLED.clear()
+
+
+def interrupt_search():
+    _SEARCH_CANCELLED.set()
+    with _SEARCH_LOCK:
+        if _ACTIVE_SEARCH_DB is not None:
+            _ACTIVE_SEARCH_DB.interrupt()
 
 
 def connect(root):
-    path = Path(root) / "runtime" / "sessions.db"
+    path = (Path(root) / "runtime" / "sessions.db").resolve()
+    discard_replaced(path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     db = sqlite3.connect(path, timeout=30)
-    os.chmod(path, 0o600)
-    db.execute("PRAGMA journal_mode=WAL")
-    version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version not in (3, 4, 5, 6, TAGGED, VERSION):
-        db.executescript("DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS sessions; DROP TABLE IF EXISTS msgs; DROP TABLE IF EXISTS rows; "
-                         "DROP TABLE IF EXISTS views; DROP TABLE IF EXISTS view_state; DROP TABLE IF EXISTS images;")
-        db.execute(f"PRAGMA user_version={VERSION}")
-    elif version < VERSION and "inherited" not in {row[1] for row in db.execute("PRAGMA table_info(views)")}:
-        db.executescript("DROP TABLE IF EXISTS views; DROP TABLE IF EXISTS view_state;")
-    db.executescript(SCHEMA)
-    if version in (4, 5, 6):
-        db.executescript(f"DELETE FROM views; DELETE FROM view_state; PRAGMA user_version={TAGGED};")
-    return db
+    try:
+        os.chmod(path, 0o600)
+        db.execute("PRAGMA cache_size=-32000")
+        db.execute("PRAGMA mmap_size=268435456")
+        db.execute("PRAGMA temp_store=MEMORY")
+        db.execute("PRAGMA synchronous=NORMAL")
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        identity = db_identity(path)
+        if version == VERSION and identity in _INITIALIZED_DBS:
+            return db
+        db.execute("PRAGMA journal_mode=WAL")
+        if version not in (3, 4, 5, 6, TAGGED, VERSION):
+            db.executescript("DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS sessions; DROP TABLE IF EXISTS msgs; DROP TABLE IF EXISTS rows; "
+                             "DROP TABLE IF EXISTS views; DROP TABLE IF EXISTS view_state; DROP TABLE IF EXISTS images;")
+            db.execute(f"PRAGMA user_version={VERSION}")
+        elif version < VERSION and "inherited" not in {row[1] for row in db.execute("PRAGMA table_info(views)")}:
+            db.executescript("DROP TABLE IF EXISTS views; DROP TABLE IF EXISTS view_state;")
+        db.executescript(SCHEMA)
+        if version in (4, 5, 6):
+            db.executescript(f"DELETE FROM views; DELETE FROM view_state; PRAGMA user_version={TAGGED};")
+        if db.execute("PRAGMA user_version").fetchone()[0] == VERSION:
+            _INITIALIZED_DBS.add(identity)
+        return db
+    except BaseException:
+        db.close()
+        raise
+
 
 
 def upgrade(db):
@@ -102,9 +181,6 @@ def upgrade(db):
 
 
 def unwrap_indexed(db):
-    """An index from before prompt_text took the paste tags off: the user's rows lose them where they stand, and so do
-    the first prompts and prompt titles taken from them; every view is read again when next opened. Nothing is read
-    from the transcripts, so no conversation leaves the list meanwhile."""
     for rowid, text in db.execute("SELECT rowid, text FROM msgs WHERE role='user' AND instr(text, ?) > 0", (PASTE_OPEN,)).fetchall():
         shown = unwrap_pastes(text, truncated=len(text) >= TEXT_LIMIT).strip()
         if shown != text:
@@ -125,7 +201,6 @@ def unwrap_indexed(db):
 
 
 def sources(db):
-    """The FROM clause and session column for matching, with or without the row map."""
     if db.execute("PRAGMA user_version").fetchone()[0] >= 4:
         return "msgs m CROSS JOIN rows r ON r.id = m.rowid", "r.session"
     return "msgs m", "m.session"
@@ -176,7 +251,6 @@ PASTE_ID = re.compile(r"[A-Za-z0-9]+")
 
 
 def paste_tag(line, prefix):
-    """The id of a line that is exactly one tag: `prefix`, ASCII letters and digits, `">`; else None."""
     if not line.startswith(prefix) or not line.endswith('">'):
         return None
     tag = line[len(prefix):-2]
@@ -251,8 +325,7 @@ def claude_files():
 
 
 def codex_homes(root=None):
-    """~/.codex and the folder every Side A Codex profile shares (its `sessions` is a link to it), each once."""
-    homes, seen = [Path.home() / ".codex"] + ([Path(root) / "codex-conversations"] if root else []), set()
+    homes, seen = [hostos.codex_home(use_environment=False)] + ([Path(root) / "codex-conversations"] if root else []), set()
     for home in homes:
         real = os.path.realpath(home)
         if real not in seen:
@@ -261,7 +334,6 @@ def codex_homes(root=None):
 
 
 def codex_session_folders(root=None):
-    """Each Codex home's `sessions` folder once, even when one links to another."""
     seen = set()
     for home in codex_homes(root):
         folder = home / "sessions"
@@ -281,7 +353,6 @@ def is_codex_path(path):
 
 
 def codex_threads(root=None, ids=None):
-    """Codex's own title, tokens and branch per thread id: every thread, or only `ids`."""
     threads = {}
     if ids is not None:
         ids = [i for i in dict.fromkeys(ids) if isinstance(i, str)]
@@ -357,7 +428,6 @@ FILE_LIMIT = 50 << 20
 
 
 def blank(line):
-    """The line with every base64 image span emptied, so a 3 MB screenshot line parses like a short one."""
     if not any(marker in line for marker in IMAGE_MARKERS):
         return line
     cuts = []
@@ -402,7 +472,6 @@ def sniff(data):
 
 
 def image_size(data):
-    """Width and height from the header of a PNG, JPEG, GIF or WebP; (None, None) for anything else."""
     import struct
     try:
         if data.startswith(b'\x89PNG') and data[12:16] == b"IHDR":
@@ -439,7 +508,6 @@ def image_size(data):
 
 
 def describe(data, mime=None):
-    """id, mime, bytes, width, height of decoded image bytes."""
     width, height = image_size(data)
     return {"id": hashlib.sha1(data).hexdigest(), "mime": sniff(data) or mime or "application/octet-stream",  # noqa: S324 -- an image id, not a security boundary
             "bytes": len(data), "width": width, "height": height}
@@ -453,7 +521,6 @@ def decode(text):
 
 
 def file_image(path):
-    """A Codex image that lives in its own file: hashed when it's still there and is an image."""
     try:
         target = Path(path)
         if target.stat().st_size <= FILE_LIMIT:
@@ -477,7 +544,6 @@ def image_source(name, result=None):
 
 
 def claude_blocks(entry, name_of):
-    """Each image block of a Claude line in file order: (source, call id, tool name, block)."""
     blocks = []
     if entry.get("type") == "attachment":
         prompt = (entry.get("attachment") or {}).get("prompt")
@@ -576,7 +642,6 @@ def codex_images(line, at, entry, name_of, state=None):
 
 
 def ref(image, name=None):
-    """An image as a transcript row names it: no location, no bytes."""
     return {"id": image["id"], "mime": image["mime"], "bytes": image["bytes"], "width": image["width"], "height": image["height"],
             "source": image["source"], "name": name or (os.path.basename(image["file"]) if image.get("file") else None)}
 
@@ -591,7 +656,6 @@ def add_images(db, rows):
 
 
 class Images:
-    """Collects the image rows of one transcript as its lines go by, for the indexer and its backfill."""
 
     def __init__(self, path, agent, session, agent_id, state):
         self.path, self.agent, self.session, self.agent_id, self.state = str(path), agent, session, agent_id, state
@@ -608,7 +672,6 @@ class Images:
                 self.names.pop(next(iter(self.names)))
 
     def feed(self, line, at, entry=None):
-        """Records the line's images; returns the line parsed when it had to be parsed for that."""
         if self.agent == "claude":
             # A tool call long enough to skip here (a big Write) is named from its result's shape instead.
             for match in TOOL_USE.finditer(line) if len(line) <= BIG_LINE and b'"type":"tool_use"' in line else ():
@@ -638,7 +701,6 @@ class Images:
 
 
 def image_owner(path, agent, session, state):
-    """The session and subagent an image is filed under: subagents' images belong to their parent."""
     path = Path(path)
     if agent == "claude" and path.parent.name == "subagents":
         return path.parent.parent.name, path.stem.removeprefix("agent-")
@@ -658,8 +720,6 @@ def queued_prompt(entry):
 
 
 def index_claude(db, path, offset, state):
-    """Reads one Claude transcript from `offset`. Subagent files are searchable under their parent.
-    Images are indexed in the same pass unless an older index is still being backfilled for this file."""
     sub = path.parent.name == "subagents"
     session_id = path.parent.parent.name if sub else path.stem
     session = load(db, session_id, "claude", path)
@@ -844,8 +904,6 @@ def index_codex(db, path, offset, state, threads):
 
 
 def index(root, seconds=20.0, paths=None):
-    """Indexes what changed, newest files first, for up to `seconds`. Returns how many files remain.
-    One indexer at a time: two would both append the same new lines."""
     lock = open(Path(root) / "runtime" / "sessions.lock", "a") if (Path(root) / "runtime").is_dir() else None  # noqa: SIM115 -- closed by the `with lock` below
     if lock is None:
         connect(root).close()
@@ -935,7 +993,6 @@ def _index(root, seconds, paths=None):
         try:
             update_view(db, session_id, Path(path), agent)
         except Exception as error:
-            # Skipped, and tried again on the next pass; stderr is where the app's log picks it up.
             print(f"sessions: couldn't rebuild the view of {session_id}: {error}", file=sys.stderr)
     result = {"remaining": len(found) - done, "indexed": done}
     if paths is None:
@@ -950,7 +1007,6 @@ VIEWS_KEPT = 300
 
 
 def tidy(root, db):
-    """Keeps the viewer's cache to the conversations opened most recently, and the file to what it holds."""
     for (session,) in db.execute("SELECT session FROM view_state ORDER BY used DESC LIMIT -1 OFFSET ?", (VIEWS_KEPT,)).fetchall():
         db.execute("DELETE FROM views WHERE session=?", (session,))
         db.execute("DELETE FROM view_state WHERE session=?", (session,))
@@ -963,9 +1019,6 @@ def tidy(root, db):
 
 
 def backfill(db, deadline, rows):
-    """Indexes the images of files read before the image index existed, newest first, in what's left of
-    this pass. `rows` is each file's (mtime, session, offset, state) as the index pass left it. Returns how
-    many files still have lines to scan."""
     pending = []
     for path, (_, session, offset, state) in sorted(rows.items(), key=lambda item: item[1][0] or 0, reverse=True):
         state = state or "{}"  # noqa: PLW2901 -- normalizes the loop value in place
@@ -993,7 +1046,7 @@ def backfill(db, deadline, rows):
         except OSError:
             continue
         except Exception:
-            start = offset  # a line the image scan can't read: this file's images stay as they are
+            start = offset
         add_images(db, [row for row in images.rows if row["session"]])
         state["img"] = start
         db.execute("UPDATE files SET state=? WHERE path=?", (json.dumps(state), path))
@@ -1003,8 +1056,6 @@ def backfill(db, deadline, rows):
 
 
 def sweep_thumbnails(root, db, cap=200 << 20):
-    """At most once an hour: drops thumbnails of images no transcript holds any more, then the least
-    recently served ones until the folder is under `cap`. The app touches a thumbnail when it serves it."""
     folder = Path(root) / "runtime" / "thumbs"
     stamp = folder / ".swept"
     try:
@@ -1041,7 +1092,6 @@ CONVERSATION_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 
 def with_handoffs(db, listed):
-    """Sets `handed_from` on each conversation another agent handed off to, so History nests it as it does a fork."""
     ids = [item["id"] for item in listed if item.get("id")]
     if not ids:
         return listed
@@ -1069,10 +1119,9 @@ def record_handoff(root, record):
 
 
 def handoffs(root, limit=500):
-    db = connect(root)
-    rows = db.execute(f"SELECT {','.join(HANDOFF_COLUMNS)} FROM handoffs ORDER BY at DESC LIMIT ?", (limit,)).fetchall()
-    db.close()
-    return {"handoffs": [dict(zip(HANDOFF_COLUMNS, row)) for row in rows]}
+    with open_db(root, readonly=True) as db:
+        rows = db.execute(f"SELECT {','.join(HANDOFF_COLUMNS)} FROM handoffs ORDER BY at DESC LIMIT ?", (limit,)).fetchall()
+        return {"handoffs": [dict(zip(HANDOFF_COLUMNS, row)) for row in rows]}
 
 
 SESSION_COLUMNS = ("id", "agent", "cwd", "branch", "title", "first_prompt", "model", "first_ts", "last_ts", "cost",
@@ -1095,20 +1144,19 @@ def filters(agent=None, project=None, days=None, automated=False):
 
 
 def recent(root, agent=None, project=None, days=None, automated=False, limit=300, pinned=(), only=None):
-    db = connect(root)
-    where, args = filters(agent, project, days, automated)
-    if only is not None:
-        where += f" AND s.id IN ({','.join('?' * len(only)) or 'NULL'})"
-        args += list(only)
-    rows = db.execute(f"SELECT {','.join('s.' + c for c in SESSION_COLUMNS)} FROM sessions s WHERE {where} "
-                      "ORDER BY s.last_ts DESC LIMIT ?", args + [limit]).fetchall()
-    projects = [row[0] for row in db.execute("SELECT cwd FROM sessions WHERE prompts > 0 AND cwd IS NOT NULL "
-                                              "GROUP BY cwd ORDER BY max(last_ts) DESC LIMIT 80")]
-    pins = {row[0]: session_dict(row) for row in db.execute(
-        f"SELECT {','.join(SESSION_COLUMNS)} FROM sessions WHERE id IN ({','.join('?' * len(pinned))})", list(pinned))} if pinned else {}
-    listed = with_handoffs(db, [session_dict(row) for row in rows] + list(pins.values()))
-    db.close()
-    return {"sessions": listed[:len(rows)], "projects": projects, "pinned": [pins[i] for i in pinned if i in pins]}
+    with open_db(root, readonly=True) as db:
+        where, args = filters(agent, project, days, automated)
+        if only is not None:
+            where += f" AND s.id IN ({','.join('?' * len(only)) or 'NULL'})"
+            args += list(only)
+        rows = db.execute(f"SELECT {','.join('s.' + c for c in SESSION_COLUMNS)} FROM sessions s WHERE {where} "
+                          "ORDER BY s.last_ts DESC LIMIT ?", args + [limit]).fetchall()
+        projects = [] if only is not None else [row[0] for row in db.execute("SELECT cwd FROM sessions WHERE prompts > 0 AND cwd IS NOT NULL "
+                                                  "GROUP BY cwd ORDER BY max(last_ts) DESC LIMIT 80")]
+        pins = {row[0]: session_dict(row) for row in db.execute(
+            f"SELECT {','.join(SESSION_COLUMNS)} FROM sessions WHERE id IN ({','.join('?' * len(pinned))})", list(pinned))} if pinned else {}
+        listed = with_handoffs(db, [session_dict(row) for row in rows] + list(pins.values()))
+        return {"sessions": listed[:len(rows)], "projects": projects, "pinned": [pins[i] for i in pinned if i in pins]}
 
 
 def fts_query(text):
@@ -1119,46 +1167,106 @@ def fts_query(text):
     return " ".join('"' + word.replace('"', '""') + '"' for word in long), [word for word in words if len(word) < 3]
 
 
+def search_snippet(text, pattern):
+    match = pattern.search(text) if pattern else None
+    start = max(match.start() - 60, 0) if match else 0
+    end = min(start + 220, len(text))
+    shown = text[start:end]
+    if pattern:
+        shown = pattern.sub(lambda hit: "\x02" + hit.group(0) + "\x03", shown)
+    return ("…" if start else "") + shown + ("…" if end < len(text) else "")
+
+
+def search_candidates(db, words, keep, source, column, limit):
+    scores, counts = {}, {}
+    match = " OR ".join('"' + word.replace('"', '""') + '"' for word in words if len(word) >= 3)
+    if not keep:
+        return scores
+    # Bound retained rows, not the whole cursor: project filters may exclude its first matches.
+    cursor = db.execute(
+        f"SELECT m.rowid, {column}, bm25(msgs) FROM {source} WHERE msgs MATCH ? ORDER BY bm25(msgs)", (match,))
+    try:
+        for rowid, session, score in cursor:
+            if session not in keep or counts.get(session, 0) >= 6:
+                continue
+            scores[rowid] = score
+            counts[session] = counts.get(session, 0) + 1
+            if (len(scores) >= max(limit * 6, 360) or len(counts) >= max(limit * 3, 180)
+                    or (len(counts) == len(keep) and all(count >= 6 for count in counts.values()))):
+                break
+    finally:
+        cursor.close()
+    return scores
+
+
+def short_search(db, where, args, words, pattern):
+    recent = db.execute(f"SELECT s.id, s.title, s.first_prompt, s.last_ts FROM sessions s WHERE {where} "
+                        "ORDER BY s.last_ts DESC LIMIT 200", args).fetchall()
+    matches = lambda text: all(word.casefold() in (text or "").casefold() for word in words)
+    preferred = [row[0] for row in recent if matches(row[1]) or matches(row[2])]
+    hits = [(sid, "", "title", ts, search_snippet(title, pattern), 0)
+            for sid, title, _, ts in recent if title and matches(title)]
+    source, column = sources(db)
+    if column == "r.session":
+        source = "rows r CROSS JOIN msgs m ON m.rowid = r.id"
+    like_clauses = " AND ".join("m.text LIKE ?" for _ in words)
+    like_sql = f" AND {like_clauses}" if like_clauses else ""
+    like_args = ["%" + word.replace("%", "").replace("_", "") + "%" for word in words]
+    found = 0
+    # Metadata matches go first; SQL LIKE filters in C with a tight cap on returned rows.
+    for ids in (preferred, [row[0] for row in recent if row[0] not in set(preferred)]):
+        if not ids or found >= 80:
+            continue
+        for session, uuid, role, ts, text in db.execute(
+                f"SELECT m.session, m.uuid, m.role, m.ts, m.text FROM {source} "
+                f"WHERE {column} IN ({','.join('?' * len(ids))}) AND m.role != 'title'{like_sql} LIMIT ?",
+                ids + like_args + [80 - found]):
+            if matches(text):
+                found += 1
+                hits.append((session, uuid, role, ts, search_snippet(text, pattern), 0))
+    return hits
+
+
 def search(root, text, agent=None, project=None, days=None, automated=False, limit=60):
-    """Sessions matching every word, best first, each with up to three highlighted snippets.
-    Snippet highlights are marked with \\x02 and \\x03."""
-    db = connect(root)
+    global _ACTIVE_SEARCH_DB  # noqa: PLW0603 -- SQLite interrupt is the only cross-thread connection operation.
+    with open_db(root, readonly=True) as db:
+        with _SEARCH_LOCK:
+            _ACTIVE_SEARCH_DB = db
+        db.set_progress_handler(lambda: int(_SEARCH_CANCELLED.is_set()), 1000)
+        try:
+            if _SEARCH_CANCELLED.is_set():
+                raise sqlite3.OperationalError("interrupted")
+            return search_db(db, text, agent, project, days, automated, limit)
+        finally:
+            with _SEARCH_LOCK:
+                _ACTIVE_SEARCH_DB = None
+            db.set_progress_handler(None, 0)
+
+
+def search_db(db, text, agent, project, days, automated, limit):
     query, short = fts_query(text)
+    words = text.split()
+    pattern = re.compile("|".join(re.escape(word) for word in sorted(words, key=len, reverse=True)), re.IGNORECASE) if words else None
     where, args = filters(agent, project, days, automated)
     if query:
-        words = query.split('" "')
-        # Joining sessions here makes SQLite run the full-text match once per session; filter in Python instead.
         allowed = {row[0] for row in db.execute(f"SELECT s.id FROM sessions s WHERE {where}", args)}
         source, column = sources(db)
-        sessions_with = None
+        keep = allowed
         for word in words:
-            word = '"' + word.strip('"') + '"'  # noqa: PLW2901 -- normalizes the loop value in place
-            # CROSS JOIN keeps the match as the outer loop, so it runs once.
-            found = {row[0] for row in db.execute(
-                f"SELECT DISTINCT {column} FROM {source} WHERE msgs MATCH ?", [word])} & allowed
-            sessions_with = found if sessions_with is None else sessions_with & found
-            if not sessions_with:
+            if len(word) < 3:
+                continue
+            quoted = '"' + word.replace('"', '""') + '"'
+            keep &= {row[0] for row in db.execute(f"SELECT DISTINCT {column} FROM {source} WHERE msgs MATCH ?", (quoted,))}
+            if not keep:
                 break
-        keep = sessions_with or set()
-        match = " OR ".join('"' + w.strip('"') + '"' for w in words)
-        ranked = [(rowid, score) for rowid, session, score in db.execute(
-            f"SELECT m.rowid, {column}, bm25(msgs) FROM {source} WHERE msgs MATCH ? ORDER BY bm25(msgs)",
-            [match]) if session in keep][:800] if keep else []
-        scores = dict(ranked)
-        details = db.execute(
-            "SELECT rowid, session, uuid, role, ts, snippet(msgs, 0, char(2), char(3), '…', 64) FROM msgs "
-            f"WHERE msgs MATCH ? AND rowid IN ({','.join('?' * len(scores))})", [match] + list(scores)).fetchall() if scores else []
-        hits = sorted(((r[1], r[2], r[3], r[4], r[5], scores[r[0]]) for r in details), key=lambda hit: hit[5])
+        scores = search_candidates(db, words, keep, source, column, limit)
+        # Primary-key lookups avoid running FTS again to retrieve the snippet text.
+        details = db.execute("SELECT rowid, session, uuid, role, ts, text FROM msgs "
+                             f"WHERE rowid IN ({','.join('?' * len(scores))})", list(scores)) if scores else ()
+        hits = sorted(((sid, uuid, role, ts, search_snippet(body, pattern), scores[rowid])
+                       for rowid, sid, uuid, role, ts, body in details), key=lambda hit: hit[5])
     else:
-        pattern = "%" + " ".join(short).replace("%", "").replace("_", "") + "%"
-        # One- and two-letter words can't use trigrams; scanning text is costly, so only the 200 newest conversations.
-        recent_ids = [row[0] for row in db.execute(f"SELECT s.id FROM sessions s WHERE {where} ORDER BY s.last_ts DESC LIMIT 200", args)]
-        source, column = sources(db)
-        source = "rows r CROSS JOIN msgs m ON m.rowid = r.id" if column == "r.session" else source
-        hits = db.execute(
-            "SELECT m.session, m.uuid, m.role, m.ts, substr(m.text, max(instr(lower(m.text), lower(?)) - 60, 1), 160), 0 "
-            f"FROM {source} WHERE {column} IN ({','.join('?' * len(recent_ids))}) AND m.text LIKE ? LIMIT 600",
-            [pattern.strip("%")] + recent_ids + [pattern]).fetchall() if recent_ids else []
+        hits = short_search(db, where, args, words, pattern)
     grouped = {}
     words = [word for word in text.split() if word] or [text]
     for session, uuid, role, ts, snippet, score in hits:
@@ -1177,13 +1285,11 @@ def search(root, text, agent=None, project=None, days=None, automated=False, lim
             found = {"uuid": uuid, "role": role, "ts": ts, "text": " ".join(snippet.split())}
             entry["snippets"] = ([found] + entry["snippets"] if best else entry["snippets"] + [found])[:3]
     if not grouped:
-        db.close()
         return {"sessions": []}
     marks = ",".join("?" * len(grouped))
     meta = {row[0]: session_dict(row) for row in db.execute(
         f"SELECT {','.join(SESSION_COLUMNS)} FROM sessions WHERE id IN ({marks})", list(grouped))}
     with_handoffs(db, list(meta.values()))
-    db.close()
     now = time.time()
     results = []
     for session, entry in grouped.items():
@@ -1196,10 +1302,11 @@ def search(root, text, agent=None, project=None, days=None, automated=False, lim
     return {"sessions": results[:limit]}
 
 
-def transcript_path(root, session_id):
-    db = connect(root)
+def transcript_path(root, session_id, db=None):
+    if db is None:
+        with open_db(root, readonly=True) as borrowed:
+            return transcript_path(root, session_id, borrowed)
     row = db.execute("SELECT path, agent FROM sessions WHERE id=?", (session_id,)).fetchone()
-    db.close()
     if row and Path(row[0]).exists():
         return Path(row[0]), row[1]
     if not AGENT_ID.fullmatch(session_id or ""):
@@ -1222,41 +1329,34 @@ def cut(root, session_id, at):
         raise ValueError("That message can't be continued from")
     new = str(uuid4())
     target = path.with_name(f"{new}.jsonl")
-    temporary = path.with_name(f".{new}.sidea-{os.getpid()}")
     found = False
-    try:
-        with open(path, "rb") as source, open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as copy:
-            for line in source:
-                try:
-                    entry = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(entry, dict):
-                    continue
-                if entry.get("uuid") == at:
-                    found = True
-                    break
-                for key in ("sessionId", "session_id"):
-                    if key in entry:
-                        entry[key] = new
-                # What Claude Code's own fork writes on each entry it copies; the index reads the lineage from it.
-                if isinstance(entry.get("uuid"), str):
-                    entry["forkedFrom"] = {"sessionId": session_id, "messageUuid": entry["uuid"]}
-                # The parent's running cost isn't the copy's: the index would count it twice.
-                if entry.get("type") == "cost-state":
-                    continue
-                copy.write(json.dumps(entry, separators=(",", ":")).encode() + b"\n")
+    with open(path, "rb") as source, hostos.atomic_writer(target) as copy:
+        for line in source:
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("uuid") == at:
+                found = True
+                break
+            for key in ("sessionId", "session_id"):
+                if key in entry:
+                    entry[key] = new
+            # What Claude Code's own fork writes on each entry it copies; the index reads the lineage from it.
+            if isinstance(entry.get("uuid"), str):
+                entry["forkedFrom"] = {"sessionId": session_id, "messageUuid": entry["uuid"]}
+            # The parent's running cost isn't the copy's: the index would count it twice.
+            if entry.get("type") == "cost-state":
+                continue
+            copy.write(json.dumps(entry, separators=(",", ":")).encode() + b"\n")
         if not found:
             raise ValueError("That message is no longer in the conversation")
-        os.replace(temporary, target)
-    finally:
-        with contextlib.suppress(OSError):
-            os.unlink(temporary)
     return {"id": new}
 
 
 def head_of(path):
-    """The opening bytes identify a transcript, so one rewritten in place is rebuilt rather than appended to."""
     with open(path, "rb") as stream:
         return stream.read(512).hex()
 
@@ -1266,8 +1366,6 @@ OUTPUT_CUT = 4000
 INPUT_CUT = 64 << 10
 DIFF_LINES = 2000
 WHOLE = 1 << 20
-# A row has to stay well under a megabyte on the wire: each tool is squeezed to TOOL_BUDGET and a run of
-# tool calls splits every TOOLS_PER_ROW.
 TOOL_BUDGET = 96 << 10
 TOOLS_PER_ROW = 8
 CALLS_KEPT = 200
@@ -1278,7 +1376,7 @@ HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
 class Changed(Exception):
-    """The transcript line a row points at isn't the one it was read from any more."""
+    pass
 
 
 def clip(value, limit=INPUT_CUT):
@@ -1311,7 +1409,6 @@ def result_text(content):
 
 
 def file_diff(path, change, hunks, old_path=None, cap=DIFF_LINES, deletions=None):
-    """protocol's FileDiff. Counts are taken before the cut."""
     lines = [line for hunk in hunks for line in hunk["lines"]]
     diff = {"path": path, "old_path": old_path, "change": change, "additions": sum(line.startswith("+") for line in lines),
             "deletions": sum(line.startswith("-") for line in lines) if deletions is None else deletions, "truncated": False, "hunks": hunks}
@@ -1364,7 +1461,6 @@ def diff_of(name, value, result, cap=DIFF_LINES):
 
 
 def unified(text):
-    """Hunks of a unified diff, each line kept with its prefix, `\\ No newline` included."""
     hunks, current, old_left, new_left = [], None, 0, 0
     for line in text.splitlines():
         match = HUNK.match(line)
@@ -1428,7 +1524,6 @@ def new_tool(call, name, value, ts, src, whole=False):
 
 
 def fit(tool):
-    """Squeezes a tool under TOOL_BUDGET: long input strings, then long diff lines, then diff lines from the end."""
     if len(json.dumps(tool)) <= TOOL_BUDGET:
         return tool
     tool["input"] = clip(tool["input"], 4096)
@@ -1445,7 +1540,6 @@ def fit(tool):
 
 
 def trim(result):
-    """A Claude toolUseResult without what a row never needs: the whole file before an edit, image bytes, huge output."""
     if not isinstance(result, dict):
         return result
     result = {key: value for key, value in result.items() if key != "originalFile"}
@@ -1533,7 +1627,6 @@ def mcp_text(result):
 
 
 def codex_item(item, payload, images, ts, src, whole=False):
-    """A finished Codex item (CommandExecution, McpToolCall, FileChange, ImageView, Extension) as a tool."""
     kind = item.get("type")
     started = payload.get("started_at_ms")
     ended = epoch(payload["completed_at_ms"]) if payload.get("completed_at_ms") else ts
@@ -1575,13 +1668,10 @@ def message_row(role, uuid, ts, text=None, inherited=False, model=None, images=(
 
 
 def thinking_time(start, end):
-    """Milliseconds between two timestamps in seconds, or None when either is missing or they're out of order."""
     return round((end - start) * 1000) if start and end and end >= start else None
 
 
 class Rows:
-    """What read_messages builds: rows appended from seq `start` on, and older rows loaded through
-    `fetch` when a tool result lands on them. `calls` maps each running tool call to its row's seq."""
 
     def __init__(self, start=0, seed=(), fetch=None, calls=None):
         self.start, self.new, self.old, self.fetch = start, list(seed), {}, fetch
@@ -1763,17 +1853,12 @@ def read_codex(rows, entry, line, at, refs_of):
 
 
 def view_skipped(line):
-    """Lines the viewer never shows, told apart before parsing. A long line is a screenshot or a big result,
-    where scanning megabytes for every marker costs more than parsing it blanked; read_claude drops the rest."""
     if len(line) > BIG_LINE:
         return b'"type":"api-request-blob"' in line[:4096]
     return any(marker in line for marker in VIEW_SKIP) or (b'"type":"attachment"' in line and b'"queued_command"' not in line)
 
 
 def read_messages(path, agent, offset=0, rows=None, refs=None, sub=False):
-    """Reads one transcript from `offset` into `rows`, one row per displayed message: prompts (queued ones
-    too), replies, runs of tool calls with their results, compactions and errors. `refs(line, at, entry,
-    name_of)` names each line's images by block; without it they're decoded here and not kept."""
     rows = Rows() if rows is None else rows
     marked = (b'"type":"base64"',) if agent == "claude" else IMAGE_MARKERS + FILE_MARKERS
     def images_of(line, at, entry):
@@ -1807,9 +1892,6 @@ USED_STALE = 60
 
 
 def update_view(db, session_id, path, agent, sub=False, owner=None):
-    """Keeps the viewer's rows for one conversation in the index, reading only lines added since last time.
-    Every row written gets the session's next revision; a rebuild from the start gets a new generation.
-    Returns how many rows it holds and the seqs of older rows it rewrote."""
     size = path.stat().st_size
     head = head_of(path)
     owner = owner or (session_id, None)
@@ -1868,8 +1950,6 @@ def update_view(db, session_id, path, agent, sub=False, owner=None):
 
 
 def image_refs(db, path, agent, session, agent_id):
-    """Names a line's images from the image index, scanning the line and filling the index when the
-    indexer hasn't reached it yet."""
     def refs(line, at, entry, name_of):
         found = db.execute("SELECT block, id, mime, bytes, width, height, source, file FROM images WHERE path=? AND line_offset=?",
                            (str(path), at)).fetchall()
@@ -1877,7 +1957,7 @@ def image_refs(db, path, agent, session, agent_id):
             return {row[0]: ref(dict(zip(("block", "id", "mime", "bytes", "width", "height", "source", "file"), row))) for row in found}
         images = claude_images(line, at, entry, name_of) if agent == "claude" else codex_images(line, at, entry, name_of)
         item = ((entry or {}).get("payload") or {}).get("item") or {}
-        if item.get("type") != "UserMessage":  # the indexer decides which pasted copies to keep
+        if item.get("type") != "UserMessage":
             add_images(db, [{**image, "session": session, "agent_id": agent_id, "path": str(path), "line_offset": at,
                              "line_length": len(line)} for image in images])
         return {image["block"]: ref(image) for image in images}
@@ -1885,7 +1965,6 @@ def image_refs(db, path, agent, session, agent_id):
 
 
 def merged(messages):
-    """Runs of tool rows as one, as the viewer has always shown them."""
     joined = []
     for message in messages:
         if joined and message["role"] == "tool" and joined[-1]["role"] == "tool" and joined[-1]["inherited"] == message["inherited"]:
@@ -1896,7 +1975,6 @@ def merged(messages):
 
 
 def viewer_row(data):
-    """A stored row in the viewer's own shape (SessionMessage): tool rows as one summary line per call."""
     row = json.loads(data)
     tools = [tool["summary"] for tool in row["tools"] if not tool.get("parent")]
     return {"role": "tool" if row["role"] == "tools" else row["role"], "text": "" if row["role"] == "tools" else row["text"] or "",
@@ -1904,7 +1982,6 @@ def viewer_row(data):
 
 
 def remote_row(seq, data):
-    """A stored row as Remote's bridge DTO: the transcript message with its seq, without source offsets."""
     row = json.loads(data)
     row.pop("src", None)
     row["tools"] = [{key: value for key, value in tool.items() if key != "src"} for tool in row["tools"]]
@@ -1932,10 +2009,7 @@ def subagent_ids(path, session_id):
 
 
 def name_subagents(db, key, path, agent, session_id, sub):
-    """Writes the ids `subagent_ids` finds into the stored Task/Agent rows that lack one, under a new rev, so a live tail
-    sends each row again once (as `replaced`) rather than at every page. Under the same lock as `update_view`, which
-    may be rewriting those rows from the transcript meanwhile."""
-    if agent != "claude" or sub:
+    if agent != "claude" or sub or not (Path(path).parent / session_id / "subagents").is_dir():
         return
     unnamed = lambda tool: tool.get("subagent") is not None and not tool.get("agent_id")
 
@@ -1944,7 +2018,6 @@ def name_subagents(db, key, path, agent, session_id, sub):
             "SELECT seq, data FROM views WHERE session=? AND instr(data, '\"subagent\": \"') > 0", (key,))]
         return [(seq, row) for seq, row in rows if any(unnamed(tool) for tool in row["tools"])]
 
-    # Looked at first without a write, so a conversation with nothing to name is served without one.
     rows = waiting()
     ids = subagent_ids(path, session_id) if rows else {}
     if not any(unnamed(tool) and tool.get("id") in ids for _, row in rows for tool in row["tools"]):
@@ -1972,7 +2045,6 @@ def name_subagents(db, key, path, agent, session_id, sub):
 
 
 def with_subagents(messages, path, agent, session_id, sub):
-    """Fills each Task/Agent row's `agent_id` that its result hasn't named yet."""
     if agent != "claude" or sub or not any(tool.get("subagent") is not None and not tool.get("agent_id")
                                            for message in messages for tool in message.get("tools", [])):
         return messages
@@ -1985,60 +2057,52 @@ def with_subagents(messages, path, agent, session_id, sub):
 
 
 def show(root, session_id, limit=4000, around=None):
-    """One session's conversation for the viewer: prompts, replies, tool calls as one line each,
-    compactions, and what it was forked from and into. Copied parent history is marked inherited.
-    `around` opens at a message instead of the newest ones: a page from shortly before it, with `later` counting
-    the newer messages left out."""
-    path, agent = transcript_path(root, session_id)
-    if not path:
-        raise ValueError("That session's transcript is gone; Claude Code removes transcripts after 30 days by default.")
-    db = connect(root)
-    count, _ = update_view(db, session_id, path, agent)
-    # Counts and pages are in messages as this format shows them: thinking rows left out, and a run of
-    # tool rows (split for Remote, or around a thinking row) one message. `starts` is each one's first seq.
-    starts, inherited_at, previous = [], [], None
-    for seq, role, from_parent in db.execute("SELECT seq, role, inherited FROM views WHERE session=? ORDER BY seq", (session_id,)):
-        if role == "thinking":
-            continue
-        if not (role == "tools" and previous == ("tools", from_parent)):
-            starts.append(seq)
-            inherited_at.append(bool(from_parent))
-        previous = (role, from_parent)
-    total = len(starts)
-    first, last, focus = max(total - limit, 0), total, None
-    if around:
-        hit = db.execute("SELECT seq, uuids FROM views WHERE session=? AND instr(uuids, ?) > 0 AND role != 'thinking' "
-                         "ORDER BY seq LIMIT 1", (session_id, around)).fetchone()
-        if hit:
-            focus = hit[1].split()[0]
-            index = bisect.bisect_right(starts, hit[0]) - 1
-            if index < first:
-                first = max(index - 40, 0)
-                last = first + limit if first + limit < total - 20 else total
-    start = starts[first] if first < total else count
-    end = starts[last] if last < total else count
-    messages = merged([message for message in (viewer_row(row[0]) for row in db.execute(
-        "SELECT data FROM views WHERE session=? AND seq>=? AND seq<? ORDER BY seq", (session_id, start, end))) if message["role"] != "thinking"])
-    meta = db.execute(f"SELECT {','.join(SESSION_COLUMNS)} FROM sessions WHERE id=?", (session_id,)).fetchone()
-    session = with_handoffs(db, [session_dict(meta) if meta else {"id": session_id, "agent": agent}])[0]
-    forks = [session_dict(row) for row in db.execute(
-        f"SELECT {','.join(SESSION_COLUMNS)} FROM sessions WHERE forked_from=? ORDER BY first_ts", (session_id,))]
-    parent = None
-    if session.get("forked_from"):
-        row = db.execute(f"SELECT {','.join(SESSION_COLUMNS)} FROM sessions WHERE id=?", (session["forked_from"],)).fetchone()
-        parent = session_dict(row) if row else {"id": session["forked_from"]}
-    inherited = sum(inherited_at[:first]) if parent else 0
-    db.close()
-    return {"session": session, "messages": messages, "truncated": first, "forks": forks, "parent": parent,
-            "focus": focus, "later": total - last, "inherited_before": inherited}
+    with open_db(root) as db:
+        path, agent = transcript_path(root, session_id, db)
+        if not path:
+            raise ValueError("That session's transcript is gone; Claude Code removes transcripts after 30 days by default.")
+        count, _ = update_view(db, session_id, path, agent)
+        starts, inherited_at, previous = [], [], None
+        for seq, role, from_parent in db.execute("SELECT seq, role, inherited FROM views WHERE session=? ORDER BY seq", (session_id,)):
+            if role == "thinking":
+                continue
+            if not (role == "tools" and previous == ("tools", from_parent)):
+                starts.append(seq)
+                inherited_at.append(bool(from_parent))
+            previous = (role, from_parent)
+        total = len(starts)
+        first, last, focus = max(total - limit, 0), total, None
+        if around:
+            hit = db.execute("SELECT seq, uuids FROM views WHERE session=? AND instr(uuids, ?) > 0 AND role != 'thinking' "
+                             "ORDER BY seq LIMIT 1", (session_id, around)).fetchone()
+            if hit:
+                focus = hit[1].split()[0]
+                index = bisect.bisect_right(starts, hit[0]) - 1
+                if index < first:
+                    first = max(index - 40, 0)
+                    last = first + limit if first + limit < total - 20 else total
+        start = starts[first] if first < total else count
+        end = starts[last] if last < total else count
+        messages = merged([message for message in (viewer_row(row[0]) for row in db.execute(
+            "SELECT data FROM views WHERE session=? AND seq>=? AND seq<? ORDER BY seq", (session_id, start, end))) if message["role"] != "thinking"])
+        meta = db.execute(f"SELECT {','.join(SESSION_COLUMNS)} FROM sessions WHERE id=?", (session_id,)).fetchone()
+        session = with_handoffs(db, [session_dict(meta) if meta else {"id": session_id, "agent": agent}])[0]
+        forks = [session_dict(row) for row in db.execute(
+            f"SELECT {','.join(SESSION_COLUMNS)} FROM sessions WHERE forked_from=? ORDER BY first_ts", (session_id,))]
+        parent = None
+        if session.get("forked_from"):
+            row = db.execute(f"SELECT {','.join(SESSION_COLUMNS)} FROM sessions WHERE id=?", (session["forked_from"],)).fetchone()
+            parent = session_dict(row) if row else {"id": session["forked_from"]}
+        inherited = sum(inherited_at[:first]) if parent else 0
+        return {"session": session, "messages": messages, "truncated": first, "forks": forks, "parent": parent,
+                "focus": focus, "later": total - last, "inherited_before": inherited}
 
 
 AGENT_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 
-def view_target(root, session_id, agent_id=None):
-    """The cache key, transcript and agent of a conversation, or of one of its subagents."""
-    path, agent = transcript_path(root, session_id)
+def view_target(root, session_id, agent_id=None, db=None):
+    path, agent = transcript_path(root, session_id, db)
     if not path:
         raise ValueError("That session's transcript is gone; Claude Code removes transcripts after 30 days by default.")
     if not agent_id:
@@ -2048,7 +2112,7 @@ def view_target(root, session_id, agent_id=None):
     if agent == "claude":
         path = path.parent / session_id / "subagents" / f"agent-{agent_id}.jsonl"
     else:
-        path, child = transcript_path(root, agent_id)
+        path, child = transcript_path(root, agent_id, db)
         if child != "codex":
             path = None
     if not path or not path.exists():
@@ -2068,8 +2132,6 @@ HANDOFF_TURNS = 2000
 
 
 def fit_bytes(rows, start, end, budget, newest):
-    """`rows` (seq, data) cut to about `budget` bytes of stored JSON, at least one row: the newest ones when the page ends
-    at its newest edge (latest, before), the oldest when it reads forward (after). Returns rows, start, end."""
     total, keep = 0, []
     for row in (reversed(rows) if newest else rows):
         if keep and total + len(row[1]) > budget:
@@ -2085,18 +2147,11 @@ def fit_bytes(rows, start, end, budget, newest):
 
 
 CONTEXT_PROMPTS = 4
-# What the context rows may take of a page without a byte budget.
 CONTEXT_BYTES = 48 << 10
-# The rows a phone folds behind a turn's one line ("Working for 4m"), which context leaves out.
 STEP_ROLES = ("tools", "thinking")
 
 
 def with_context(db, key, rows, end, prompts, budget):
-    """The newest page `rows` (seq, data) with the rows before them that a reader reads, back to the conversation's last
-    `prompts` user rows: prompts, replies and notices, oldest first, without the steps between them. The newest rows of a
-    long turn can be all steps; these say what the turn is for and what came before it. Within `budget` bytes of stored
-    JSON (None: the page as it is and CONTEXT_BYTES more) the page's oldest rows make way, its prompts and replies joining
-    the context, then the context's oldest go. Returns rows, start, context."""
     start = rows[0][0]
     held = db.execute("SELECT count(*) FROM views WHERE session=? AND role='user' AND seq>=? AND seq<?", (key, start, end)).fetchone()[0]
     if held >= prompts or start == 0:
@@ -2128,21 +2183,14 @@ def with_context(db, key, rows, end, prompts, budget):
 
 
 def page(root, session_id, limit=None, before=None, after=None, around=None, agent_id=None, turns=False, max_bytes=None, context=None):
-    """A page of one conversation as Remote's bridge DTO. Cursors are `<generation>.<seq>.<rev>`: `after`
-    returns the rows past it plus, in `replaced`, every row at or before it rewritten since. A cursor from
-    an older generation gets the newest page with `reset`. `turns` is for a handoff: only the user and assistant
-    rows, up to HANDOFF_TURNS of the newest, and always the conversation's first prompt. `context` asks the newest page
-    for the conversation's last `context` prompts (`with_context`); the answer then has `context`, empty when its own
-    rows hold them, and `before` still points before those rows."""
     if before and after:
         raise ValueError("Use one cursor")
     if turns:
         return handoff_turns(root, session_id, min(max(limit or HANDOFF_TURNS, 1), HANDOFF_TURNS))
     limit = min(max(limit or 50, 1), 200)
     cursor = parse_cursor(before or after) if before or after else None
-    key, path, agent, sub = view_target(root, session_id, agent_id)
-    db = connect(root)
-    try:
+    with open_db(root) as db:
+        key, path, agent, sub = view_target(root, session_id, agent_id, db)
         count, _ = update_view(db, key, path, agent, sub, (session_id, agent_id))
         name_subagents(db, key, path, agent, session_id, sub)
         generation, rev = db.execute("SELECT generation, rev FROM view_state WHERE session=?", (key,)).fetchone()
@@ -2172,36 +2220,30 @@ def page(root, session_id, limit=None, before=None, after=None, around=None, age
             rows, start, extra = with_context(db, key, rows, end, prompts, max_bytes)
         messages = [remote_row(seq, data) for seq, data in rows]
         inherited = db.execute("SELECT count(*) FROM views WHERE session=? AND inherited=1 AND seq<?", (key, start)).fetchone()[0] if start else 0
-    finally:
-        db.close()
-    answer = {"session_id": session_id, "agent_id": agent_id, "generation": generation, "messages": messages, "replaced": replaced,
-              "before": f"{generation}.{start}.{rev}" if start > 0 else None, "after": f"{generation}.{end - 1}.{rev}",
-              "has_more_after": end < count, "count": count, "inherited_before": inherited, "reset": reset}
-    if extra is not None:
-        answer["context"] = [remote_row(seq, data) for seq, data in extra]
-    return answer
+        answer = {"session_id": session_id, "agent_id": agent_id, "generation": generation, "messages": messages, "replaced": replaced,
+                  "before": f"{generation}.{start}.{rev}" if start > 0 else None, "after": f"{generation}.{end - 1}.{rev}",
+                  "has_more_after": end < count, "count": count, "inherited_before": inherited, "reset": reset}
+        if extra is not None:
+            answer["context"] = [remote_row(seq, data) for seq, data in extra]
+        return answer
 
 
 def handoff_turns(root, session_id, limit):
-    key, path, agent, sub = view_target(root, session_id, None)
-    db = connect(root)
-    try:
+    with open_db(root) as db:
+        key, path, agent, sub = view_target(root, session_id, None, db)
         count, _ = update_view(db, key, path, agent, sub, (session_id, None))
         generation, rev = db.execute("SELECT generation, rev FROM view_state WHERE session=?", (key,)).fetchone()
         rows = db.execute("SELECT seq, data FROM views WHERE session=? AND role IN ('user', 'assistant') ORDER BY seq DESC LIMIT ?",
                           (key, limit)).fetchall()[::-1]
         first = db.execute("SELECT seq, data FROM views WHERE session=? AND role='user' ORDER BY seq LIMIT 1", (key,)).fetchone()
-    finally:
-        db.close()
-    if first and (not rows or rows[0][0] > first[0]):
-        rows.insert(0, first)
-    return {"session_id": session_id, "agent_id": None, "generation": generation, "messages": [remote_row(seq, data) for seq, data in rows],
-            "replaced": [], "before": None, "after": f"{generation}.{count - 1}.{rev}", "has_more_after": False, "count": count,
-            "inherited_before": 0, "reset": False}
+        if first and (not rows or rows[0][0] > first[0]):
+            rows.insert(0, first)
+        return {"session_id": session_id, "agent_id": None, "generation": generation, "messages": [remote_row(seq, data) for seq, data in rows],
+                "replaced": [], "before": None, "after": f"{generation}.{count - 1}.{rev}", "has_more_after": False, "count": count,
+                "inherited_before": 0, "reset": False}
 
 
 def line_at(path, src, token):
-    """The parsed transcript line a row was read from, checked by the id it must still contain."""
     with open(path, "rb") as stream:
         stream.seek(src[0])
         line = stream.read(src[1])
@@ -2214,7 +2256,6 @@ def line_at(path, src, token):
 
 
 def whole_tool(tool, agent, path):
-    """A tool with nothing cut, re-read from its call and result lines."""
     tool = dict(tool)
     srcs = tool.get("src") or []
     if agent == "claude":
@@ -2269,26 +2310,21 @@ def whole_text(row, agent, path):
 
 
 def message(root, session_id, seq, generation, agent_id=None):
-    """One row with nothing cut: text whole, tool output up to 1 MiB, every diff line, Write's whole new file.
-    `{"error": "changed"}` when the generation moved on or the transcript no longer has the row's lines."""
-    key, path, agent, sub = view_target(root, session_id, agent_id)
-    db = connect(root)
-    try:
+    with open_db(root) as db:
+        key, path, agent, sub = view_target(root, session_id, agent_id, db)
         update_view(db, key, path, agent, sub, (session_id, agent_id))
         state = db.execute("SELECT generation FROM view_state WHERE session=?", (key,)).fetchone()
         found = db.execute("SELECT data FROM views WHERE session=? AND seq=?", (key, seq)).fetchone()
-    finally:
-        db.close()
-    if not state or state[0] != generation or not found:
-        return {"error": "changed"}
-    row = json.loads(found[0])
-    try:
-        row["text"] = whole_text(row, agent, path)
-        row["text_truncated"] = False
-        row["tools"] = [whole_tool(tool, agent, path) for tool in row["tools"]]
-    except (Changed, OSError):
-        return {"error": "changed"}
-    return with_subagents([remote_row(seq, json.dumps(row))], path, agent, session_id, sub)[0]
+        if not state or state[0] != generation or not found:
+            return {"error": "changed"}
+        row = json.loads(found[0])
+        try:
+            row["text"] = whole_text(row, agent, path)
+            row["text_truncated"] = False
+            row["tools"] = [whole_tool(tool, agent, path) for tool in row["tools"]]
+        except (Changed, OSError):
+            return {"error": "changed"}
+        return with_subagents([remote_row(seq, json.dumps(row))], path, agent, session_id, sub)[0]
 
 
 STUCK_AFTER = 600
@@ -2297,7 +2333,6 @@ TAIL = 262144
 
 
 def activity(name, value):
-    """The step a session is on, as a short phrase."""
     value = value if isinstance(value, dict) else {}
     target = next((value[key].strip() for key in ("file_path", "path", "notebook_path") if isinstance(value.get(key), str) and value[key].strip()), None)
     base = os.path.basename(target) if target else None
@@ -2319,8 +2354,6 @@ def activity(name, value):
 
 
 def prompt_uuid(entry):
-    """The uuid of a transcript line that starts a turn, by read_claude's rule for user rows: a prompt typed, queued
-    while Claude worked, or sent from Side A, with words or a pasted image; None for anything else."""
     kind = entry.get("type")
     if kind == "attachment":
         prompt = queued_prompt(entry)
@@ -2337,7 +2370,6 @@ TODO_STATUS = {"in_progress": "inProgress"}
 
 
 def todo_plan(todos):
-    """A TodoWrite list as the TurnPlan a Codex plan is; None for an empty one."""
     steps = []
     for todo in todos if isinstance(todos, list) else []:
         if not isinstance(todo, dict) or not isinstance(todo.get("content"), str):
@@ -2354,14 +2386,12 @@ TASK_LINE = re.compile(r"^#(\S+) \[(\w+)\] (.*?)(?: \[blocked by [^\]]*\])?$")
 
 
 def task_item(task, old=None):
-    """One task of Claude Code's task list, in the shape of a todo; an old copy lends the activeForm a listing lacks."""
     form = task.get("activeForm") if isinstance(task.get("activeForm"), str) else (old or {}).get("activeForm")
     status = task.get("status") if isinstance(task.get("status"), str) else (old or {}).get("status") or "pending"
     return {"content": task.get("subject") if isinstance(task.get("subject"), str) else (old or {}).get("content"), "status": status, "activeForm": form}
 
 
 def task_call(board, part):
-    """Notes a task tool's call until its result: a new task's id, and whether an update took, only show there."""
     if part.get("name") in TASK_TOOLS and isinstance(part.get("id"), str) and isinstance(part.get("input"), dict):
         if len(board["pending"]) >= 64:
             board["pending"].clear()
@@ -2430,7 +2460,6 @@ def tail_facts(lines, plan=None, board=None):
             mode = entry["permissionMode"]
         prompt = prompt_uuid(entry)
         turn = prompt or turn
-        # A finished list stays up through the turn that finished it, as a Codex plan does, and goes at the next prompt.
         if prompt and plan and all(item["status"] == "completed" for item in plan["steps"]):
             plan = None
             board["items"] = {key: item for key, item in board["items"].items() if item["status"] != "completed"}
@@ -2494,7 +2523,6 @@ ERROR_TEXT = 600
 
 
 def part_text(content):
-    """A message's or tool result's text, whether a string or a list of parts."""
     if isinstance(content, str):
         return content
     return " ".join(part.get("text", "") for part in content or [] if isinstance(part, dict) and isinstance(part.get("text"), str))
@@ -2505,9 +2533,6 @@ MODES = {}
 
 
 def read_before(path, end, markers, fold):
-    """`fold(state, entry)`, from None, over each whole line holding one of `markers` that a transcript recorded before
-    byte `end`, looking back at most MODE_REACH. A transcript only grows, so what an earlier look folded stands for the
-    lines it read, and only the lines after them are read; the bytes it read last tell a rewritten one apart."""
     key = (str(path), markers)
     known = MODES.get(key)
     try:
@@ -2517,7 +2542,6 @@ def read_before(path, end, markers, fold):
                 if stream.read(min(64, known[0])) != known[2]:
                     known = None
             done, state = (known[0], known[1]) if known else (max(0, end - MODE_REACH), None)
-            # A first look seeks into the middle of a line.
             cut = not known and done > 0
             stream.seek(done)
             for line in stream:
@@ -2546,20 +2570,16 @@ def read_before(path, end, markers, fold):
 
 
 def claude_mode(mode, entry):
-    """The permission mode after a Claude transcript entry: one recorded by the session itself, not a subagent's."""
     if not entry.get("isSidechain") and entry.get("type") in ("permission-mode", "user") and isinstance(entry.get("permissionMode"), str):
         return entry["permissionMode"]
     return mode
 
 
 def mode_before(path, end):
-    """The permission mode a Claude transcript last recorded before byte `end`; None when it recorded none there."""
     return read_before(path, end, (b'"permissionMode"',), claude_mode)
 
 
 def health(path, status):
-    """What a running session is doing from its transcript's tail, and the one thing most worth flagging:
-    no progress, the same step over and over, a run of failures, or a context that every step re-reads."""
     try:
         stamp = os.stat(path)
         key = (stamp.st_size, stamp.st_mtime_ns)
@@ -2628,7 +2648,6 @@ STARTS = {}
 
 
 def start_time(text):
-    """ps's lstart as epoch seconds, None when it isn't a date. Kept, since the same processes come back on every call."""
     if text not in STARTS:
         if len(STARTS) >= 8192:
             STARTS.clear()
@@ -2640,7 +2659,6 @@ def start_time(text):
 
 
 def descendants(pid, memory, children):
-    """A session's process and everything it started (tools, MCP servers, shells, dev servers)."""
     if pid <= 1:
         return set()  # pid 0 and launchd would be every process on the Mac
     seen, stack = set(), [pid]
@@ -2654,14 +2672,11 @@ def descendants(pid, memory, children):
 
 
 def footprint(pid, memory, children):
-    """Memory in MB of a session and everything it started, and how many processes."""
     seen = descendants(pid, memory, children)
     return round(sum(memory[p] for p in seen)), len(seen)
 
 
 def resources(pid, memory, children, started, ports):
-    """A live row's memory, processes and ports, from one walk of the session's process tree. The session's own
-    process listening (Claude Code does) is no server; only what it started counts."""
     if not memory:
         return {"memory": None, "processes": None, "ports": []}
     seen = descendants(pid, memory, children)
@@ -2670,7 +2685,6 @@ def resources(pid, memory, children, started, ports):
 
 
 def parse_listening(output):
-    """pid -> [{port, pid, command}] from `lsof -F pcn` output for listening TCP sockets."""
     ports, pid, command = {}, None, None
     for line in output.splitlines():
         field, value = line[:1], line[1:]
@@ -2692,7 +2706,6 @@ PORTS = {"at": 0.0, "found": {}}
 
 
 def listening():
-    """Listening TCP ports by pid from one lsof call, at most every PORTS_FRESH seconds; empty when lsof is missing or slow."""
     import subprocess
     if time.monotonic() - PORTS["at"] < PORTS_FRESH:
         return PORTS["found"]
@@ -2712,7 +2725,6 @@ TURN_EVENTS = (b'"task_started"', b'"task_complete"', b'"turn_aborted"')
 
 
 def is_codex_session(command):
-    """A `codex` process someone is talking to, not a one-shot command or Side A's own app server."""
     words = (command or "").split()
     return bool(words) and os.path.basename(words[0]) == "codex" and (len(words) < 2 or words[1] not in CODEX_NOT_SESSIONS)
 
@@ -2723,7 +2735,6 @@ OPENED = {}
 
 
 def codex_open(pids):
-    """pid -> {"rollouts": [...], "cwd": ...}, asking lsof once about every Codex process not asked in the last few seconds."""
     now = time.monotonic()
     stale = [pid for pid in pids if pid not in OPENED or now - OPENED[pid][0] >= OPEN_FRESH]
     if stale:
@@ -2737,7 +2748,6 @@ def codex_open(pids):
 
 
 def lsof_open(pids):
-    """codex_open's lsof call."""
     import subprocess
     if not pids:
         return {}
@@ -2763,7 +2773,6 @@ def lsof_open(pids):
 
 
 def rollouts_since(root, since):
-    """Rollouts in the dated folders (sessions/YYYY/MM/DD) from `since` to today, so live doesn't list them all."""
     days = []
     for offset in range(0, min(int((time.time() - since) // 86400) + 2, 32)):
         day = time.localtime(since + offset * 86400)
@@ -2788,7 +2797,6 @@ METAS = {}
 
 
 def rollout_meta(path):
-    """id, cwd and parent_thread_id from a rollout's session_meta."""
     try:
         inode = os.stat(path).st_ino
     except OSError:
@@ -2798,7 +2806,7 @@ def rollout_meta(path):
         payload = first_entry(path).get("payload")
         meta = {key: payload.get(key) for key in ("id", "cwd", "parent_thread_id")} if isinstance(payload, dict) else {}
         if not meta.get("id"):
-            return meta  # not written yet
+            return meta
         if len(METAS) >= 1024:
             METAS.clear()
         known = METAS[str(path)] = (inode, meta)
@@ -2809,7 +2817,6 @@ CODEX_TAILS = {}
 
 
 def codex_facts(path):
-    """A rollout's status (codex_status) and health readings (codex_health_facts) and its mtime; None when it can't be read."""
     try:
         stamp = os.stat(path)
     except OSError:
@@ -2831,9 +2838,6 @@ def codex_facts(path):
 
 
 def codex_tail(path):
-    """The parsed entries at the end of a rollout: the last 256 KB, or the last 4 MB when that has no turn event.
-    A turn that wrote more than 256 KB pushes out the message that started it, and once its task_complete is in the
-    tail the read stops there; so when the entries hold no typed message, the last one in the 4 MB leads them."""
     try:
         with open(path, "rb") as stream:
             for size in (TAIL, 16 * TAIL):
@@ -2845,7 +2849,6 @@ def codex_tail(path):
                     break
             entries = codex_entries(data, end)
             if size == TAIL and end > TAIL and not any(codex_typed(entry) for entry in entries):
-                # Only the lines naming one are parsed, newest first, so this costs a 4 MB read and a scan.
                 stream.seek(max(0, end - 16 * TAIL))
                 lines = reversed(codex_lines(stream.read(), end))
                 typed = next((entry for entry in (parse(line) for line in lines if CODEX_TYPED in line) if entry and codex_typed(entry)), None)
@@ -2860,13 +2863,12 @@ CODEX_TYPED = b'"user_message"'
 
 
 def codex_typed(entry):
-    """A message typed to the session, which is what wakes a snoozed one (promptAt)."""
     return entry.get("type") == "event_msg" and (entry.get("payload") or {}).get("type") == "user_message"
 
 
 def codex_lines(data, end):
     lines = data.split(b"\n")
-    return lines[1:] if len(data) < end else lines  # the first line was cut by the seek
+    return lines[1:] if len(data) < end else lines
 
 
 def codex_entries(data, end):
@@ -2967,8 +2969,6 @@ CODEX_SETTINGS = (b'"turn_context"', b'"thread_settings_applied"')
 
 
 def codex_status(entries, whole, mtime):
-    """busy, idle, waiting or unknown from a rollout's tail, with since, the open question, the pending call and the
-    settings the tail says the thread's next turn runs with (codex_context)."""
     turn, since, outputs, calls, policy, model, prompt, context = None, None, set(), [], None, None, None, None
     for entry in entries:
         payload = entry.get("payload") or {}
@@ -3001,12 +3001,10 @@ def codex_status(entries, whole, mtime):
 
 
 def codex_health(entries, status, quiet):
-    """health's step, context and flag, read from Codex items."""
     return codex_flagged(codex_health_facts(entries), status, quiet)
 
 
 def codex_health_facts(entries):
-    """The commands, failures, context and step in a rollout's tail; nothing here depends on the time."""
     commands, exits, context, step, error = [], [], None, None, None
     for entry in entries:
         payload = entry.get("payload") or {}
@@ -3066,13 +3064,11 @@ def codex_flagged(facts, status, quiet):
 
 
 def tmux_panes(root):
-    """pane pid -> tmux session name on Side A's own tmux server; empty when it isn't running."""
     import hosting
     return hosting.panes(root)
 
 
 def hosted_by(pid, parents, panes):
-    """The Side A tmux session a process runs under, walking up through its ancestors."""
     seen = set()
     while pid and pid > 1 and pid not in seen:
         if pid in panes:
@@ -3083,8 +3079,6 @@ def hosted_by(pid, parents, panes):
 
 
 def live_codex(root, memory, children, started, ports, parents, args, db):
-    """Running Codex sessions in the shape of live's Claude rows: each process mapped to the rollout it
-    has open, its status from the rollout's tail."""
     pids = [pid for pid, command in args.items() if is_codex_session(command)]
     pids = [pid for pid in pids if not any(hosted_by(parents.get(pid), parents, {other: True}) for other in pids if other != pid)]
     if not pids:
@@ -3138,7 +3132,6 @@ SAVED = {}
 
 
 def saved(path):
-    """A JSON object Side A's statusline or hooks wrote, and when; (None, 0) when it's missing or half-written."""
     try:
         stamp = os.stat(path)
         known = SAVED.get(str(path))
@@ -3159,7 +3152,6 @@ def saved(path):
 
 
 def newest(*readings):
-    """The value of the newest (value, time) reading that has one."""
     return max(((at, value) for value, at in readings if value is not None), default=(0, None), key=lambda r: r[0])[1]
 
 
@@ -3168,8 +3160,6 @@ PRUNED = {}
 
 
 def prune_settings(root, running):
-    """Drops what sessions long gone saved, copies a statusline or hook stopped mid-write, and the background work of
-    any session no longer running: nothing would end it in the count otherwise. At most once a minute."""
     now = time.time()
     if now - PRUNED.get(str(root), 0) < PRUNE_EVERY:
         return
@@ -3186,9 +3176,6 @@ def prune_settings(root, running):
 
 
 def claude_settings(root, session_id, mode=None, mode_at=0):
-    """What a running Claude session last reported about itself: model, effort, fast mode, context and cost from its
-    statusline (when Side A wraps it), mode and effort from any of Side A's hooks, a model switch from PostModelSwitch,
-    background work from its last Stop, and the mode in its transcript's tail. The newest reading of each wins."""
     if not session_id or not AGENT_ID.fullmatch(session_id):
         return {}
     line, line_at = saved(root / "runtime" / "live" / "s" / f"{session_id}.json")
@@ -3214,7 +3201,6 @@ def claude_settings(root, session_id, mode=None, mode_at=0):
 
 
 def claude_transcripts(session_id):
-    """Every transcript of a session, one per Claude folder that holds it."""
     for folder in hostos.claude_dirs():
         yield from (folder / "projects").glob(f"*/{session_id}.jsonl")
 
@@ -3236,7 +3222,7 @@ def running_claude():
                 continue
             os.kill(pid, 0)
         except (OSError, ValueError, KeyError, TypeError):
-            continue  # not running, or a half-written file
+            continue
         if hostos.exited(pid):
             continue
         yield data, pid
@@ -3246,7 +3232,6 @@ TRANSCRIPTS = {}
 
 
 def claude_transcript(session_id):
-    """A Claude session's transcript, found once: the search reads every project folder."""
     if not session_id:
         return None
     known = TRANSCRIPTS.get(session_id)
@@ -3260,8 +3245,6 @@ def claude_transcript(session_id):
 
 
 def live(root):
-    """Running Claude Code and Codex sessions, waiting on you first, then working, then idle, with each
-    one's memory, process count, the TCP ports its processes listen on and the Side A tmux session hosting it."""
     sessions = []
     memory, children, started, *rest = process_tree()
     args = rest[0] if rest else {}
@@ -3269,29 +3252,24 @@ def live(root):
     parents = {child: parent for parent, kids in children.items() for child in kids}
     ports = listening() if memory else {}
     panes = tmux_panes(root) if memory else {}
-    db = connect(root)
-    try:
+    with open_db(root) as db:
         sessions += live_claude(root, db, memory, children, started, ports, states)
         prune_settings(root, {session["id"] for session in sessions})
         for row in live_codex(root, memory, children, started, ports, parents, args, db) if args else []:
             row.pop("path")
             sessions.append(row)
-    finally:
-        db.close()
-    import hosting
-    hosting.match(sessions, parents, panes)
-    order = {"waiting": 0, "busy": 1}
-    sessions.sort(key=lambda s: (order.get(s["status"], 2), -(s["since"] or 0)))
-    return {"sessions": sessions}
+        import hosting
+        hosting.match(sessions, parents, panes)
+        order = {"waiting": 0, "busy": 1}
+        sessions.sort(key=lambda s: (order.get(s["status"], 2), -(s["since"] or 0)))
+        return {"sessions": sessions}
 
 
 def live_claude(root, db, memory, children, started, ports, states=None):
-    """live's rows for running Claude Code sessions, from its registry, put right where the process or the transcript
-    shows the record is behind."""
     sessions = []
     for data, pid in running_claude():
         if data.get("cwd") == str(root):
-            continue  # Side A's own window priming
+            continue
         state = (states or {}).get(pid, "")
         if state[:1] == "Z":
             continue
@@ -3302,7 +3280,6 @@ def live_claude(root, db, memory, children, started, ports, states=None):
         found = health(path, status) if path else {}
         ended = found.pop("turnEnded", None)
         if path and not found.get("turnID"):
-            # A turn longer than the tail started earlier: its prompt is the newest user row the viewer cached.
             newest = db.execute("SELECT data FROM views WHERE session=? AND role='user' ORDER BY seq DESC LIMIT 1",
                                 (data.get("sessionId"),)).fetchone()
             found["turnID"] = json.loads(newest[0]).get("uuid") if newest else None
@@ -3338,8 +3315,6 @@ def claude_status(status, state, since, ended, tasks, path):
 
 
 def subagent_working(path, since):
-    """Whether a subagent of the session at transcript `path` wrote after `since` and its own transcript hasn't ended
-    with its final reply."""
     folder = path.parent / path.stem / "subagents"
     try:
         recent = [entry.path for entry in os.scandir(folder) if entry.name.endswith(".jsonl") and entry.stat().st_mtime > since]
@@ -3349,7 +3324,6 @@ def subagent_working(path, since):
 
 
 def replied(path):
-    """Whether a transcript's last turn ended in the agent's final reply rather than mid-step."""
     try:
         with open(path, "rb") as stream:
             stream.seek(max(0, os.path.getsize(path) - 65536))
@@ -3370,7 +3344,6 @@ TURN_FILES = 500
 
 
 def claude_busy(session_id):
-    """Whether a running Claude session is mid-turn, by Claude Code's session registry."""
     return any(data.get("status") in ("busy", "waiting") for data, _ in running_claude() if data.get("sessionId") == session_id)
 
 
@@ -3423,16 +3396,11 @@ def rename_live(session_id, name, timeout=2.0):
 
 
 def turn_diff(root, session_id, turn=None):
-    """What one turn of a Claude session changed with its file tools: every edit that went through, in order, from the
-    turn's prompt to the next. Edits to one file stay separate, each hunk numbered as that edit saw the file, since
-    merging them would invent a diff. `turn` is the prompt's uuid, the newest turn when it's left out."""
-    key, path, agent, _ = view_target(root, session_id)
-    if agent != "claude":
-        raise ValueError("Codex reports its own turn diffs")
-    db = connect(root)
-    try:
+    with open_db(root) as db:
+        key, path, agent, _ = view_target(root, session_id, db=db)
+        if agent != "claude":
+            raise ValueError("Codex reports its own turn diffs")
         count, _ = update_view(db, key, path, agent, owner=(session_id, None))
-        # A user row's uuids is its own uuid alone: only tool rows gather others.
         prompts = [(seq, uuids) for seq, uuids in db.execute("SELECT seq, uuids FROM views WHERE session=? AND role='user' ORDER BY seq", (key,))]
         at = next((n for n, (_, uuid) in enumerate(prompts) if uuid == turn), None) if turn else len(prompts) - 1 if prompts else None
         if at is None:
@@ -3440,20 +3408,15 @@ def turn_diff(root, session_id, turn=None):
         start, end = prompts[at][0] + 1, prompts[at + 1][0] if at + 1 < len(prompts) else count
         files = [diff for (data,) in db.execute("SELECT data FROM views WHERE session=? AND seq>=? AND seq<? ORDER BY seq", (key, start, end))
                  for tool in json.loads(data)["tools"] if tool.get("status") == "ok" for diff in tool.get("diffs") or []]
-    finally:
-        db.close()
-    last = at == len(prompts) - 1
-    return {"session_id": session_id, "turn_id": prompts[at][1], "files": files[:TURN_FILES], "omitted": max(len(files) - TURN_FILES, 0),
-            "running": last and claude_busy(session_id), "note": TURN_NOTE}
+        last = at == len(prompts) - 1
+        return {"session_id": session_id, "turn_id": prompts[at][1], "files": files[:TURN_FILES], "omitted": max(len(files) - TURN_FILES, 0),
+                "running": last and claude_busy(session_id), "note": TURN_NOTE}
 
 
 def image(root, image_id, recheck=False):
-    """Where an image's bytes are, for the app to read; the bridge never sends them. `recheck` re-scans
-    the line of the newest locator after its bytes failed to match the id, fixing or dropping its rows."""
     if not re.fullmatch(r"[0-9a-f]{40}", image_id or ""):
         return {"error": "gone"}
-    db = connect(root)
-    try:
+    with open_db(root) as db:
         for _ in range(8):
             located = locate(db, image_id)
             if located is None or not recheck:
@@ -3461,8 +3424,6 @@ def image(root, image_id, recheck=False):
             if rescan(db, located, image_id):
                 return locate(db, image_id) or {"error": "gone"}
         return {"error": "gone"}
-    finally:
-        db.close()
 
 
 def locate(db, image_id):
@@ -3491,7 +3452,6 @@ def locate(db, image_id):
 
 
 def rescan(db, located, image_id):
-    """Re-reads the line a stale locator points at and replaces its rows. True when the id was found again there."""
     path = located["path"]
     rows = db.execute("SELECT line_offset, line_length, session, agent_id FROM images WHERE id=? AND path=?", (image_id, path)).fetchall()
     found = False
@@ -3514,9 +3474,7 @@ def rescan(db, located, image_id):
 
 
 def images(root, session_id, limit=200, before=None):
-    """A session's images, newest first, for a gallery: each with the transcript row it sits in when that's cached."""
-    db = connect(root)
-    try:
+    with open_db(root) as db:
         found = db.execute("SELECT id, mime, bytes, width, height, source, file, uuid, ts, agent_id FROM images WHERE session=?"
                            + (" AND ts < ?" if before is not None else "") + " ORDER BY ts DESC LIMIT ?",
                            (session_id, float(before), limit) if before is not None else (session_id, limit)).fetchall()
@@ -3530,6 +3488,4 @@ def images(root, session_id, limit=200, before=None):
                         rows[key].setdefault(name, seq)
             result.append({**ref({"id": id_, "mime": mime, "bytes": size, "width": width, "height": height, "source": source, "file": file}),
                            "seq": rows[key].get(uuid) if uuid else None, "uuid": uuid, "ts": ts, "agent_id": agent_id})
-    finally:
-        db.close()
-    return {"images": result}
+        return {"images": result}

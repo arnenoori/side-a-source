@@ -4,8 +4,6 @@ import SideAProtocol
 import SideARemoteKit
 import SideARemoteShared
 
-/// One call about one session: its state, what was said, and the instruction it proposed. What the session is doing and
-/// what it asks are read from the session's own stores, so the call screen and the transcript never disagree.
 @Observable
 final class CallModel: Identifiable {
     nonisolated deinit {}
@@ -21,18 +19,14 @@ final class CallModel: Identifiable {
     private(set) var handoff: CallHandoff?
     private(set) var connectedAt: Date?
     private(set) var endedAt: Date?
-    /// Take Back refused by the Mac, for the card's haptic.
     private(set) var takeBackFailures = 0
-    /// Taking the reply out of the Mac's queue, which its bubble doesn't show until the Mac has answered.
     private(set) var removing = false
     /// The host took this call's hands-free grant, given with Face ID at the start, and nothing has ended it since: only
     /// the start turns it on, and only for this call; the host's word, a tap on the notice or the call's end turns it off.
     private(set) var handsFree = false
-    /// Face ID is up for the grant, before the host has answered the start.
     private(set) var askingHandsFree = false
 
     @ObservationIgnored weak var model: AppModel?
-    /// Once, when it is over.
     @ObservationIgnored var onEnd: ((CallModel) -> Void)?
     @ObservationIgnored private var line: CallLine?
     /// The host said the grant is off before the start's answer arrived: that answer can't turn it on.
@@ -50,7 +44,6 @@ final class CallModel: Identifiable {
     @ObservationIgnored private var watchingFlight = false
     /// The host said its side is ending or over: nothing more goes hands-free.
     @ObservationIgnored private var hostEnding = false
-    /// The host's id for the call, which a reply sent under its grant names.
     @ObservationIgnored private var callID: String?
 
     static let captionsKept = 3
@@ -65,7 +58,6 @@ final class CallModel: Identifiable {
     /// permission mode is permissive or not known. Read for plain words, so a `!` command alone doesn't make it so.
     var confirmsEach: Bool { model?.replyAsksFaceID("Go on.", to: sessionID) == true }
 
-    /// The permission the session waits on, for Allow and Deny on the call screen. Questions stay in the transcript.
     var request: RemoteRequest? {
         guard let model, let session else { return nil }
         return session.openRequests.compactMap(model.requests.request).first { !$0.isQuestion }
@@ -83,18 +75,15 @@ final class CallModel: Identifiable {
             held = handoff.state(outgoing: [], shown: false, unsent: nil)
         }
         if removing, held == .queued { return .takingBack }
-        // Hands-free, one that needs no tap is on its way: it goes as it arrives, or once the last reply is answered.
         guard held == .proposed, !handoff.asks, handoff.proposal.state == .proposed, state.isLive, !hostEnding else { return held }
         return .sending
     }
 
-    /// From connecting to the end, or how long it lasted once over. Nil until it connects.
     func elapsed(at date: Date) -> TimeInterval? {
         guard let connectedAt else { return nil }
         return max(0, (endedAt ?? date).timeIntervalSince(connectedAt))
     }
 
-    /// `connect` brings the line up: asking for the microphone first on a live call.
     func dial(_ connect: @escaping () async -> Result<CallLine, CallEnd>) {
         guard state == .idle else { return }
         move(.dial)
@@ -169,8 +158,6 @@ final class CallModel: Identifiable {
         hungUp(update.ended.map { $0 == .hungUp ? .hungUp : .closed($0) } ?? .hungUp)
     }
 
-    /// One proposal on screen at a time. A new one takes the card, as do the same words shown again for a newer turn;
-    /// one already answered here only updates where it stands.
     private func show(_ said: CallProposal) {
         var proposal = said
         let waits = CallHandoff.waitsForSend(said)
@@ -189,7 +176,6 @@ final class CallModel: Identifiable {
             if waits { reopen(&fresh) }
             handoff = fresh
         } else if ![.withdrawn, .stale].contains(proposal.state), (handoff?.decision ?? .open) == .open {
-            // Settled while this phone wasn't listening (read back after a reconnect).
             handoff = CallHandoff(proposal: proposal, decision: answered[proposal.id] ?? .open)
         }
     }
@@ -216,18 +202,15 @@ final class CallModel: Identifiable {
             self.handoff = handoff
             return
         }
-        // `followFlight` comes back once it has been answered.
         guard !flightPending else { return }
         deliver(tapped: false)
     }
 
-    /// The reply route hasn't answered the reply this call sent last.
     private var flightPending: Bool {
         guard let flying else { return false }
         return model?.transcripts.outgoing[sessionID]?.contains { $0.id == flying && $0.state == .sending } == true
     }
 
-    /// Follows the reply this call sent last until the reply route has answered it, then lets the next proposal go.
     private func followFlight() {
         guard !watchingFlight, flightPending else { return }
         watchingFlight = true
@@ -249,7 +232,6 @@ final class CallModel: Identifiable {
         sendIfDue()
     }
 
-    /// Idempotent: a second End, or an end the line reports while hanging up, changes nothing.
     func end(_ reason: CallEnd = .hungUp) {
         guard !state.isOver, !state.isEnding else { return }
         move(.end(reason))
@@ -264,7 +246,6 @@ final class CallModel: Identifiable {
         }
     }
 
-    /// The line went down by itself; the host still hears that the call is over.
     private func hungUp(_ reason: CallEnd) {
         guard !state.isOver, !state.isEnding else { return }
         let line = line
@@ -282,26 +263,21 @@ final class CallModel: Identifiable {
         line?.transport.setMuted(muted)
     }
 
-    /// Tapped on the notice: from now on each instruction waits on its card for Send, as without the grant. The host hears
-    /// at once, so the voice says what really waits. It isn't turned back on during this call.
     func confirmEachFromNow() {
         guard handsFree, !state.isOver else { return }
         handsFree = false
         line?.host.stopHandsFree()
-        // One on the card that hasn't gone yet now waits for a tap like the rest.
         guard var handoff, handoff.decision == .open, !handoff.asks, handoff.proposal.state == .proposed,
               model?.replyAsksFaceID(handoff.proposal.text, to: sessionID) == true else { return }
         handoff.asks = true
         self.handoff = handoff
     }
 
-    /// What Send will do with the proposal in the session as it is now: the card shows this, not what was proposed.
     var sends: Delivery? {
         guard let model, let handoff else { return nil }
         return handoff.proposal.delivery.sends(offered: model.deliveries(sessionID))
     }
 
-    /// Send, tapped on a card that waits for it.
     func send() { deliver(tapped: true) }
 
     /// The proposal, word for word, through the same reply path as the composer: signed by this phone, under the same
@@ -313,7 +289,6 @@ final class CallModel: Identifiable {
         let text = handoff.proposal.text
         let grant = !tapped && goesUnderGrant(handoff.proposal) ? callID.map { CallReply(callID: $0, proposalID: handoff.proposal.id) } : nil
         let source = ReplySource.call(seen: handoff.proposal.seen, tapped: tapped, grant: grant)
-        // The same words back unsent for Face ID go now as this reply, not again from the composer.
         if model.transcripts.unsent[sessionID]?.text == text { model.letGoUnsent(sessionID) }
         let before = Bubbles(model.transcripts, sessionID)
         if let delivery = sends {
@@ -350,7 +325,6 @@ final class CallModel: Identifiable {
         return model?.transcripts.unsent[sessionID] != nil
     }
 
-    /// Not sent: the composer's Retry, followed here as the reply it sends again, which the host follows instead.
     func retry() {
         guard let model, var handoff, canRetry else { return }
         let before = Bubbles(model.transcripts, sessionID)
@@ -359,14 +333,10 @@ final class CallModel: Identifiable {
     }
 
     private enum TakeBack {
-        /// A note the agent reads at its next step.
         case note
-        /// In the Mac's queue for the end of the turn.
         case queued(QueuedReply)
     }
 
-    /// The session's own Take Back for the reply this call sent, while the agent hasn't read it: Delete on a waiting
-    /// note, or Remove from the Mac's queue.
     private var takeBackPath: TakeBack? {
         guard let model, !model.mac.isOffline, let turn = handoff?.turn,
               let bubble = model.transcripts.outgoing[sessionID]?.first(where: { $0.id == turn }) else { return nil }
@@ -401,8 +371,6 @@ final class CallModel: Identifiable {
         }
     }
 
-    /// Taken back, the host hears it, so the voice doesn't say it went. Not taken (refused, too late, or already gone),
-    /// the card follows the reply again.
     private func tookBack(_ taken: Bool, _ proposal: CallProposal) {
         if taken {
             line?.host.withdrawn(proposal)

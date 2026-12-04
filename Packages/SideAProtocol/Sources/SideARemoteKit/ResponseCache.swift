@@ -6,7 +6,9 @@ import Foundation
 public final class ResponseCache: @unchecked Sendable {
     public static let shared = ResponseCache()
 
-    static let paths: Set<String> = ["/v1/state", "/v1/sessions", "/v1/history", "/v1/projects", "/v1/options", "/v1/accounts", "/v1/requests", "/v1/hosted"]
+    static let paths: Set<String> = ["/v1/state", "/v1/sessions", "/v1/history", "/v1/projects", "/v1/options", "/v1/accounts", "/v1/requests", "/v1/hosted",
+                                      "/v1/models", "/v1/autopilot", "/v1/usage/outlook", "/v1/call/settings", "/v1/computers",
+                                      "/v1/moves", "/v1/standby", "/v1/search", "/v1/cleanup", "/v1/setup"]
 
     struct Entry { let etag: String; let body: Data }
 

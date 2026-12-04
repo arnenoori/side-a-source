@@ -4,13 +4,13 @@ import SQLite3
 
 /// `Idempotency-Key` records per device, on disk so they outlive a relaunch while tmux sessions may not. A record is
 /// written `started` before the effect and `done` with the response after; a `started` one left by an earlier process
-/// means nobody knows whether the effect happened, so it is never run again. Used only on the server's queue.
-final class IdempotencyStore {
+/// means nobody knows whether the effect happened, so it is never run again. Its database and running set belong to a dedicated serial queue.
+final class IdempotencyStore: @unchecked Sendable {
     static let maxAge: TimeInterval = 86_400
     static let perDevice = 1_000
     static let maxKey = 128
 
-    enum Lookup: Equatable {
+    enum Lookup: Equatable, Sendable {
         /// Run it, then `finish`.
         case run
         case replay(status: Int, contentType: String?, body: Data)
@@ -24,13 +24,16 @@ final class IdempotencyStore {
         case unavailable
     }
 
+    private let queue: DispatchQueue
+    private var finishes: [String: Int] = [:]
     private var db: OpaquePointer?
     private var running: Set<String> = []
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
     /// nil keeps the records in memory, for tests. A file that can't be opened leaves no database at all, so every
     /// request that needs a record is refused rather than run unrecorded.
-    init(url: URL?) {
+    init(url: URL?, queue: DispatchQueue = DispatchQueue(label: "com.sidea.idempotency", qos: .utility)) {
+        self.queue = queue
         if let url {
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
                                                      attributes: [.posixPermissions: 0o700])
@@ -42,22 +45,45 @@ final class IdempotencyStore {
         } else {
             sqlite3_open(":memory:", &db)
         }
+        // A previous connection can still be checkpointing as this one opens.
+        sqlite3_busy_timeout(db, 2_000)
         exec("PRAGMA journal_mode=WAL")
         exec("""
             CREATE TABLE IF NOT EXISTS records (device TEXT NOT NULL, key TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL,
               body_hash BLOB NOT NULL, state TEXT NOT NULL, status INTEGER, content_type TEXT, response BLOB, created REAL NOT NULL,
               PRIMARY KEY (device, key))
             """)
-        trim(now: Date().timeIntervalSince1970)
+        exec("CREATE INDEX IF NOT EXISTS records_device_created ON records(device, created DESC)")
+        trimRecords(now: Date().timeIntervalSince1970)
     }
 
     deinit { sqlite3_close(db) }
 
-    func begin(device: String, key: String, method: String, path: String, body: Data, now: TimeInterval) -> Lookup {
+    private func perform<T: Sendable>(_ body: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume(returning: body()) }
+        }
+    }
+
+    func begin(device: String, key: String, method: String, path: String, body: Data, now: TimeInterval) async -> Lookup {
+        await perform { self.beginRecord(device: device, key: key, method: method, path: path, body: body, now: now) }
+    }
+
+    func finish(device: String, key: String, status: Int, contentType: String?, body: Data) async {
+        await perform { self.finishRecord(device: device, key: key, status: status, contentType: contentType, body: body) }
+    }
+
+    func forget(device: String) async { await perform { self.forgetRecords(device: device); self.finishes[device] = nil } }
+    func trim(now: TimeInterval) async { await perform { self.trimRecords(now: now) } }
+    func count(_ device: String) async -> Int { await perform { self.countRecords(device) } }
+
+    private func beginRecord(device: String, key: String, method: String, path: String, body: Data, now: TimeInterval) -> Lookup {
         let hash = Data(SHA256.hash(data: body))
-        if let row = row(device, key), now - row.created <= Self.maxAge {
+        let lookup = row(device, key)
+        guard lookup.readable else { return .unavailable }
+        if let row = lookup.value, now - row.created <= Self.maxAge {
             guard row.method == method, row.path == path, row.hash == hash else { return .mismatch }
-            if row.state == "done" { return .replay(status: row.status, contentType: row.contentType, body: row.response) }
+            if row.state == .done { return .replay(status: row.status, contentType: row.contentType, body: row.response) }
             return running.contains(device + "\n" + key) ? .running : .unknown
         }
         // Durable before the effect: a crash after this line leaves `started`, never a second run.
@@ -74,7 +100,7 @@ final class IdempotencyStore {
     /// refused signature (401), or a call that has only the token would spoil the key for the phone's signed one. So is
     /// any other refusal a stronger proof would change: the proof is in a header, outside the record's hash, so a stored
     /// refusal would answer the Face ID retry too.
-    func finish(device: String, key: String, status: Int, contentType: String?, body: Data) {
+    private func finishRecord(device: String, key: String, status: Int, contentType: String?, body: Data) {
         running.remove(device + "\n" + key)
         if status == 401 || status == 429 || status >= 500 || Self.wantsProof(status: status, body: body) {
             run("DELETE FROM records WHERE device = ? AND key = ?", [.text(device), .text(key)])
@@ -82,6 +108,8 @@ final class IdempotencyStore {
         }
         run("UPDATE records SET state = 'done', status = ?, content_type = ?, response = ? WHERE device = ? AND key = ?",
             [.int(status), contentType.map(Value.text) ?? .null, .blob(body), .text(device), .text(key)])
+        finishes[device, default: 0] += 1
+        guard finishes[device, default: 0].isMultiple(of: 32) else { return }
         run("""
             DELETE FROM records WHERE device = ? AND rowid NOT IN
               (SELECT rowid FROM records WHERE device = ? ORDER BY created DESC LIMIT \(Self.perDevice))
@@ -98,9 +126,9 @@ final class IdempotencyStore {
         }
     }
 
-    func forget(device: String) { run("DELETE FROM records WHERE device = ?", [.text(device)]) }
+    private func forgetRecords(device: String) { run("DELETE FROM records WHERE device = ?", [.text(device)]) }
 
-    func trim(now: TimeInterval) {
+    private func trimRecords(now: TimeInterval) {
         run("DELETE FROM records WHERE created < ?", [.real(now - Self.maxAge)])
         run("""
             DELETE FROM records WHERE rowid IN (SELECT rowid FROM
@@ -108,7 +136,7 @@ final class IdempotencyStore {
             """, [])
     }
 
-    func count(_ device: String) -> Int {
+    private func countRecords(_ device: String) -> Int {
         var count = 0
         query("SELECT COUNT(*) FROM records WHERE device = ?", [.text(device)]) { count = Int(sqlite3_column_int64($0, 0)) }
         return count
@@ -116,17 +144,19 @@ final class IdempotencyStore {
 
     private enum Value { case text(String), blob(Data), int(Int), real(Double), null }
 
-    private struct Row { let method, path: String; let hash: Data; let state: String; let status: Int; let contentType: String?; let response: Data; let created: Double }
+    enum RowState: String { case started, done }
 
-    private func row(_ device: String, _ key: String) -> Row? {
+    private struct Row { let method, path: String; let hash: Data; let state: RowState; let status: Int; let contentType: String?; let response: Data; let created: Double }
+
+    private func row(_ device: String, _ key: String) -> (value: Row?, readable: Bool) {
         var found: Row?
-        query("SELECT method, path, body_hash, state, status, content_type, response, created FROM records WHERE device = ? AND key = ?",
+        let readable = query("SELECT method, path, body_hash, state, status, content_type, response, created FROM records WHERE device = ? AND key = ?",
               [.text(device), .text(key)]) { statement in
             found = Row(method: Self.text(statement, 0) ?? "", path: Self.text(statement, 1) ?? "", hash: Self.blob(statement, 2),
-                        state: Self.text(statement, 3) ?? "", status: Int(sqlite3_column_int64(statement, 4)),
+                        state: Self.text(statement, 3).flatMap(RowState.init(rawValue:)) ?? .started, status: Int(sqlite3_column_int64(statement, 4)),
                         contentType: Self.text(statement, 5), response: Self.blob(statement, 6), created: sqlite3_column_double(statement, 7))
         }
-        return found
+        return (found, readable)
     }
 
     private func exec(_ sql: String) { sqlite3_exec(db, sql, nil, nil, nil) }

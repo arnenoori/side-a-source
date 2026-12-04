@@ -79,7 +79,6 @@ struct HandoffHeader: View {
                     Button("Load earlier") { Task { await load() } }
                         .font(.footnote.weight(.medium))
                         .frame(maxWidth: .infinity)
-                        .onAppear { Task { await load() } }
                 }
                 ForEach(earlier.filter { ($0.role == .user || $0.role == .assistant) && !($0.text ?? "").isEmpty }) { message in
                     if message.role == .user {
@@ -111,7 +110,6 @@ struct HandoffHeader: View {
             if loading { ProgressView().frame(maxWidth: .infinity) }
             divider
         }
-        .task(id: "\(link.conversationID) \(model.tools.isLive)") { await peek() }
         .sheet(item: $prompt) { state in HandoffPromptSheet(title: dividerText, text: state.text, error: state.error) }
     }
 
@@ -140,14 +138,6 @@ struct HandoffHeader: View {
             .accessibilityHint(link.prompt ? "Shows the prompt \(session.agent.title) was given" : "")
             Rectangle().fill(.separator).frame(height: 1)
         }
-    }
-
-    private func peek() async {
-        guard count == nil, model.tools.isLive else { return }
-        guard let page = try? await model.tools.earlierPage(link.conversationID, before: nil) else { return }
-        earlier = page.messages
-        before = page.before
-        count = page.count
     }
 
     private func load() async {

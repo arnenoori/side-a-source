@@ -117,7 +117,7 @@ enum WireBuilders {
                              step: live.activity, context: live.context,
                              flag: commands.flag(live), cost: daemon?.cost ?? live.cost,
                              openRequests: open.map { $0.id.uuidString.lowercased() },
-                             mail: sessions.mail[live.pid].map { MailState(kind: .init(rawValue: $0), at: sessions.mailAt[live.pid] ?? Date().timeIntervalSince1970) },
+                             mail: sessions.mail[live.pid].map { MailState(kind: .init(rawValue: $0.rawValue), at: sessions.mailAt[live.pid] ?? Date().timeIntervalSince1970) },
                              hosted: live.hosted, abilities: commands.abilities(live, status: status),
                              ports: live.ports.map { $0.map { ListeningPort(port: $0.port, process: $0.command ?? "", previewURL: store.remote.previews.url(session: WireBuilders.key(live), port: $0.port)) } },
                              memoryBytes: live.memory.map { MemorySize.bytes(mebibytes: $0) }, contextPercent: daemon?.contextPercent ?? live.contextPercent,

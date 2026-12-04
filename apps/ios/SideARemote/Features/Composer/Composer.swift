@@ -86,7 +86,6 @@ struct Composer: View {
     private var editing: QueuedReply? { session.flatMap { model.transcripts.editing[$0.id]?.reply } }
     @State private var dictation = Dictation()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(AppModel.self) private var model
 
     private var caret: Int { min(selection.location + selection.length, text.utf16.count) }

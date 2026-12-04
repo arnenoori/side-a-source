@@ -78,8 +78,7 @@ struct SessionComposer: View {
     private var standingNotice: String? {
         if handingOff, let draft = model.handoffs[sessionID] { return "Handing off to \(draft.agent.title) on \(model.mac.name)…" }
         if bringingBack { return session == nil ? "Resuming it on \(model.mac.name)…" : "Moving it into Side A on \(model.mac.name)…" }
-        if model.needsContinue(sessionID) { return "It's idle in a terminal Side A can't type into. Sending moves it into Side A first." }
-        return model.outsideSharedServer(sessionID) ? "Started outside Codex's shared server: replies arrive only after it finishes." : nil
+        return nil
     }
 
     private var resumable: Bool {

@@ -8,7 +8,8 @@ struct RemoteSettings: View {
     @State private var renewingKey = false
     @AppStorage(RemoteController.lanKey) private var lan = false
     @AppStorage(RemoteController.anywhereKey) private var anywhere = true
-    @State private var keyFocus = false
+
+    @Environment(\.settingsPaneActive) private var paneActive
 
     private var remote: RemoteController { store.remote }
 
@@ -21,14 +22,15 @@ struct RemoteSettings: View {
                 phones
                 onPhone
                 ScreenShareSection(share: remote.screen)
-                TranscriptionSection(transcription: remote.transcription, keyFocus: $keyFocus)
                 CallsSection(calls: remote.calls, transcription: remote.transcription)
                 connection
                 tools
             }
         }
         .formStyle(.grouped)
-        .task {
+        .settingsAnimation(value: remote.on)
+        .task(id: paneActive) {
+            guard paneActive else { return }
             while !Task.isCancelled {
                 remote.refresh()
                 try? await Task.sleep(for: .seconds(30))
@@ -37,10 +39,10 @@ struct RemoteSettings: View {
         .sheet(isPresented: Binding(get: { remote.pairing != nil }, set: { if !$0 { remote.endPairing() } })) {
             PairingSheet(remote: remote)
         }
-        .confirmationDialog(revoking.map { "Revoke \($0.name)?" } ?? "", isPresented: Binding(get: { revoking != nil }, set: { if !$0 { revoking = nil } })) {
-            Button("Revoke", role: .destructive) { if let device = revoking { remote.revoke(device.id) }; revoking = nil }
-        } message: {
-            Text("It disconnects now and has to pair again.")
+        .confirmationDialog("Revoke device?", isPresented: Binding(get: { revoking != nil }, set: { if !$0 { revoking = nil } }), presenting: revoking) { device in
+            Button("Revoke \(device.name)", role: .destructive) { remote.revoke(device.id) }
+        } message: { device in
+            Text("\(device.name) disconnects now and has to pair again.")
         }
         .confirmationDialog("Make a new security key?", isPresented: $renewingKey) {
             Button("Make New Key", role: .destructive) { remote.makeNewKey() }
@@ -99,15 +101,14 @@ struct RemoteSettings: View {
             }
             // Pair iPhone… stands for pairing once Remote is ready; until then the row saying why it can't yet.
             if remote.pairReadiness == .ready { pairRow } else { pairRow.settingsRow(.pairIPhone) }
-        } header: {
-            Text("Paired Devices")
-        } footer: {
             if remote.pairReadiness == .ready {
                 HStack {
                     Spacer()
-                    Button("Pair iPhone…") { remote.beginPairing() }.settingsRow(.pairIPhone)
-                }
+                    Button("Pair iPhone…") { remote.beginPairing() }
+                }.settingsRow(.pairIPhone)
             }
+        } header: {
+            Text("Paired Devices")
         }
     }
 
@@ -176,7 +177,6 @@ struct RemoteSettings: View {
             if remote.relayURL != nil {
                 Toggle(isOn: Binding(get: { anywhere }, set: { remote.setAnywhere($0) })) {
                     Text("Reach this Mac from anywhere")
-                    Text("Through Side A's relay, end to end encrypted.")
                 }
                 .settingsRow(.reachAnywhere)
                 if anywhere, remote.on { tunnelRow }
@@ -442,6 +442,7 @@ private struct QRCard: View {
     let link: String?
     let icon: NSImage?
     @Environment(\.displayScale) private var scale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let side: CGFloat = 292
     static let most: CGFloat = 252
@@ -474,7 +475,7 @@ private struct QRCard: View {
             }
         }
         .frame(width: Self.side, height: Self.side)
-        .animation(.easeInOut(duration: 0.3), value: link)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: link)
         .accessibilityElement()
         .accessibilityLabel("Pairing QR code")
     }
@@ -566,7 +567,7 @@ struct RemoteToggle: View {
     var body: some View {
         Toggle(isOn: Binding(get: { store.remote.on }, set: { store.remote.setEnabled($0) })) {
             Text("Side A Remote")
-            if !store.remote.available { Text(store.isDemo ? "The demo doesn't serve Remote." : "Only Side A in Applications can serve Remote.") }
+            if !store.remote.available { Text(store.isDemo ? "The demo doesn't serve Remote." : "Move Side A to Applications.") }
         }
         .disabled(!store.remote.available)
     }

@@ -1,3 +1,5 @@
+import SideACore
+import SideAProtocol
 import SwiftUI
 
 struct PoolSettings: View {
@@ -27,11 +29,11 @@ struct PoolSettings: View {
                 if store.config.pool == true {
                     Toggle(isOn: Binding(get: { store.config.poolShare == true }, set: { value in Task { await store.setPoolShare(value) } })) {
                         Text("Share with my other Macs")
-                        Text(store.poolShareProblem ?? "Over Tailscale, only to devices signed in as you.")
+                        if let problem = store.poolShareProblem { Text(problem) }
                     }
                     .settingsRow(.poolShare)
                     if let command = store.poolShareCommand {
-                        Text("On each other Mac, run in Terminal:").font(.callout).foregroundStyle(.secondary)
+                        Text("Run in Terminal on another Mac:").font(.callout).foregroundStyle(.secondary)
                         HStack {
                             Text(command).font(.caption.monospaced()).textSelection(.enabled).lineLimit(2).truncationMode(.middle)
                             Spacer()
@@ -47,12 +49,13 @@ struct PoolSettings: View {
             }
         }
         .formStyle(.grouped)
+        .settingsAnimation(value: store.config.pool == true)
+        .settingsAnimation(value: store.config.poolShare == true)
         .alert("Turn on Pool mode?", isPresented: $confirming) {
             Button("Turn On") { Task { await store.setPool(true) } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Claude Code and Codex in Terminal send their requests through Side A, which keeps each conversation on one account "
-                 + "and moves it when that one is full; logins stay on this Mac.\(store.shellSwitching ? "" : " Switch in Terminal turns on too.")")
+            Text("Routes Terminal sessions through Side A to move conversations when an account fills. Logins stay on this Mac.\(store.shellSwitching ? "" : " Turns on Switch in Terminal.")")
         }
     }
 
@@ -67,5 +70,62 @@ struct PoolSettings: View {
         }
         let conversations = store.poolConversations.values.reduce(0, +)
         return "\(conversations) conversation\(conversations == 1 ? "" : "s") in the last hour, on \(store.poolConversations.count) account\(store.poolConversations.count == 1 ? "" : "s")."
+    }
+}
+
+struct PoolHealthRows: View {
+    @Bindable var store: AccountStore
+
+    var body: some View {
+        let now = Date().timeIntervalSince1970
+        if store.config.pool == true {
+            ForEach(AgentProvider.allCases) { provider in
+                let members = store.poolMembers(provider)
+                if let room = PoolRoom(members, usage: provider == .claude ? store.planning(store.usage) : store.usage, full: store.config.moveAt, now: now) {
+                    LabeledContent(provider.title) {
+                        Text(Self.summary(room)).multilineTextAlignment(.trailing)
+                    }
+                }
+                if let activity = store.poolHealth[provider], let line = Self.line(activity, now: now) {
+                    Text(line).font(.caption).foregroundStyle(activity.failing ? .red : .secondary)
+                }
+            }
+        }
+        if let remote = store.remotePool {
+            LabeledContent("Another Mac's pool") {
+                Text(remote.detail).multilineTextAlignment(.trailing).foregroundStyle(remote.answered == false ? .red : .secondary)
+            }
+        }
+        LabeledContent("Check logins") {
+            if store.poolTesting { ProgressView().controlSize(.small) } else {
+                Button("Test Pool") { Task { await store.testPool() } }
+                    .help("Checks each account's login the way a request would. No model runs and no quota is used.")
+            }
+        }
+        .settingsRow(.testPool)
+        if let results = store.poolTest {
+            ForEach(store.config.accounts.filter { results[$0.id] != nil }) { account in
+                if let result = results[account.id] {
+                    LabeledContent("\(account.name) · \(account.provider.title)") {
+                        Text(result.label).foregroundStyle(result.isReady ? .green : .red)
+                    }
+                }
+            }
+        }
+    }
+
+    private static func summary(_ room: PoolRoom) -> String {
+        var parts = room.fiveHourLeft.map { ["5-hour \(Int($0))% left"] } ?? []
+        parts += ["week \(Int(room.weeklyLeft))% left", "\(room.accounts) account\(room.accounts == 1 ? "" : "s")"]
+        if room.limited > 0 { parts.append("\(room.limited) full") }
+        if let refill = room.refill { parts.append("\(refill.name) back \(UsageBar.format(refill.at))") }
+        return parts.joined(separator: " · ")
+    }
+
+    private static func line(_ activity: PoolActivity, now: Double) -> String? {
+        if activity.failing, let failure = activity.failure { return "Last request refused: \(failure)" }
+        guard let at = activity.servedAt, let name = activity.servedBy else { return nil }
+        let minutes = Int((now - at) / 60)
+        return "Last answer \(minutes < 1 ? "just now" : "\(minutes) min ago") from \(name)."
     }
 }

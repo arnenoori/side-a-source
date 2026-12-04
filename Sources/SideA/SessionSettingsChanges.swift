@@ -1,3 +1,4 @@
+import SideASessionKit
 import Foundation
 import Observation
 import SideACore
@@ -132,23 +133,12 @@ enum SessionOptions {
 }
 
 extension SessionCommands {
-    /// Sessions with a settings change under way, and the changes waiting behind each.
-    @MainActor private static var settling: [SessionKey: [CheckedContinuation<Void, Never>]] = [:]
+    @MainActor static let settling = KeyedAsyncLock<SessionKey>()
 
-    /// Waits for the session's settings change under way, if any. Codex fills what a change leaves out from the
-    /// settings it last reported, so a phone's change and this Mac's at the same moment could each undo the other.
-    @MainActor static func settle(_ key: SessionKey) async {
-        if settling[key] == nil { settling[key] = []; return }
-        await withCheckedContinuation { settling[key, default: []].append($0) }
-    }
+    // Codex fills omitted settings from its last report; interleaved changes could undo each other.
+    @MainActor static func settle(_ key: SessionKey) async { await settling.acquire(for: key) }
 
-    @MainActor static func settled(_ key: SessionKey) {
-        guard var waiting = settling[key], !waiting.isEmpty else { settling[key] = nil; return }
-        let next = waiting.removeFirst()
-        settling[key] = waiting
-        next.resume()
-    }
+    @MainActor static func settled(_ key: SessionKey) { settling.release(for: key) }
 
-    /// How many changes wait behind the one under way; nil when none is.
-    @MainActor static func waiting(_ key: SessionKey) -> Int? { settling[key]?.count }
+    @MainActor static func waiting(_ key: SessionKey) -> Int? { settling.waitingCount(for: key) }
 }

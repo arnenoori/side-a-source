@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import time
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
 
 DAYS = 90
 MAX_REPOS = 50
@@ -22,10 +23,10 @@ GIT_TIMEOUT = 10
 STALE_AFTER = 7 * 86400
 REGENERABLE = {"node_modules", ".build", "build", "dist", ".venv", "__pycache__", ".next", "target", "DerivedData",
                ".cache", ".DS_Store"}
+_IGNORED_FAILED = object()
 
 
 def stores(root=None):
-    """Where transcripts live: Claude's projects, and every Codex sessions folder the session index reads."""
     import sessions
     return (("claude", Path.home() / ".claude" / "projects"),) + tuple(("codex", folder) for folder in sessions.codex_session_folders(root))
 
@@ -63,13 +64,11 @@ def size_of(path):
 
 
 def running_ids():
-    """Session ids of Claude Code processes still alive, from its registry."""
     import sessions
     return {data["sessionId"] for data, _ in sessions.running_claude() if isinstance(data.get("sessionId"), str)}
 
 
 def transcripts(root=None):
-    """Each conversation as (agent, transcript, companion folder or None, session id)."""
     for agent, folder in stores(root):
         if not folder.is_dir():
             continue
@@ -101,7 +100,6 @@ def old_conversations(root, days=DAYS, keep=()):
 
 
 def project_paths(root):
-    """Claude's project folder name to the cwd its sessions ran in, from the sessions index."""
     import sessions
     try:
         db = sessions.connect(root)
@@ -112,35 +110,78 @@ def project_paths(root):
     return {Path(path).parent.name: cwd for path, cwd in rows if path}
 
 
-def disk(root, days=DAYS, keep=()):
+def scan_disk(folder, project_links=False):
+    sizes, files = {}, []
+
+    def walk(path):
+        total = 0
+        try:
+            with os.scandir(path) as entries:
+                for entry in entries:
+                    try:
+                        item = Path(entry.path)
+                        if entry.is_dir(follow_symlinks=project_links and path == folder):
+                            total += walk(item)
+                        elif entry.is_file():
+                            stat = entry.stat()
+                            total += stat.st_size
+                            if entry.name.endswith(".jsonl"):
+                                files.append((item, stat.st_size, stat.st_mtime))
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+        sizes[path] = total
+        return total
+
+    walk(folder)
+    return sizes, files
+
+
+def disk(root, days=DAYS, keep=(), days_list=None):
     names = project_paths(root)
-    projects = []
+    projects, conversations = [], 0
     totals = {"claude": 0, "codex": 0}
+    buckets = {str(d): {"days": d, "count": 0, "bytes": 0} for d in [days, *(days_list or [])]}
+    skip, now = set(keep) | running_ids(), time.time()
     for agent, folder in stores(root):
-        if not folder.is_dir():
-            continue
-        if agent == "codex":
-            totals[agent] += size_of(folder)
-            continue
-        for project in folder.iterdir():
-            if not project.is_dir():
+        sizes, files = scan_disk(folder, project_links=agent == "claude")
+        counts = {}
+        for path, bytes_, mtime in files:
+            relative = path.relative_to(folder)
+            if agent == "claude" and len(relative.parts) != 2:
                 continue
-            bytes_ = size_of(project)
-            totals[agent] += bytes_
-            projects.append({"folder": project.name, "path": names.get(project.name), "bytes": bytes_,
-                             "conversations": sum(1 for _ in project.glob("*.jsonl"))})
+            if agent == "codex" and not path.name.startswith("rollout-"):
+                continue
+            conversations += 1
+            counts[path.parent] = counts.get(path.parent, 0) + 1
+            if kept(path.stem, skip):
+                continue
+            conversation_bytes = bytes_ + (sizes.get(path.with_suffix(""), 0) if agent == "claude" else 0)
+            for bucket in buckets.values():
+                if mtime < now - float(bucket["days"]) * 86400:
+                    bucket["count"] += 1
+                    bucket["bytes"] += conversation_bytes
+        if agent == "codex":
+            totals[agent] += sizes[folder]
+        else:
+            for project, bytes_ in sizes.items():
+                if project.parent == folder:
+                    totals[agent] += bytes_
+                    projects.append({"folder": project.name, "path": names.get(project.name), "bytes": bytes_,
+                                     "conversations": counts.get(project, 0)})
     projects.sort(key=lambda item: -item["bytes"])
-    old = list(old_conversations(root, days, keep))
-    archived = [p for p in archive_dir(root).rglob("*.jsonl") if "subagents" not in p.parts] if archive_dir(root).is_dir() else []
-    conversations = sum(item["conversations"] for item in projects) + sum(1 for agent, *_ in transcripts(root) if agent == "codex")
-    return {"total": sum(totals.values()), "claude": totals["claude"], "codex": totals["codex"], "projects": projects[:30],
-            "conversations": conversations,
-            "old": {"days": days, "count": len(old), "bytes": sum(item[3] for item in old)},
-            "archived": {"count": len(archived), "bytes": size_of(archive_dir(root))}}
+    archived_sizes, archived = scan_disk(archive_dir(root))
+    result = {"total": sum(totals.values()), "claude": totals["claude"], "codex": totals["codex"], "projects": projects[:30],
+              "conversations": conversations, "old": buckets[str(days)],
+              "archived": {"count": sum(1 for path, *_ in archived if "subagents" not in path.parts),
+                           "bytes": archived_sizes[archive_dir(root)]}}
+    if days_list is not None:
+        result["buckets"] = {str(d): buckets[str(d)] for d in days_list}
+    return result
 
 
 def reindex(root, paths):
-    """Points the sessions index at moved files: missing ones drop out, returned ones are read again."""
     import sessions
     for _ in range(10):
         result = sessions.index(root, 20, [str(p) for p in paths])
@@ -155,8 +196,6 @@ def jsonl_in(path):
 
 
 def archive(root, days=DAYS, keep=()):
-    """Moves each old transcript, then its companion folder; only what actually moved is counted.
-    A destination that already exists is left alone, and the index is updated even when a move fails."""
     moved, freed, gone, errors = [], 0, [], []
 
     def move(item):
@@ -243,24 +282,23 @@ def session_cwds(root):
 
 
 def repos(cwds):
-    """Each repository's main worktree once, however many of its folders and worktrees sessions ran in."""
     found, seen = [], set()
-    for cwd in cwds:
-        if len(found) >= MAX_REPOS:
-            break
-        if not os.path.isdir(cwd) or any(cwd == s or cwd.startswith(s + "/") for s in seen):
-            continue
-        code, common, _ = git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=cwd)
-        if code != 0 or not common:
-            continue
-        code, top, _ = git("rev-parse", "--show-toplevel", cwd=cwd)
-        if code == 0:
-            seen.add(top)
-        if common in seen:
-            continue
-        seen.add(common)
-        main = str(Path(common).parent) if Path(common).name == ".git" else common
-        found.append(main)
+
+    def discover(cwd):
+        path = Path(cwd)
+        if not path.is_dir() or not any((parent / ".git").exists() for parent in (path, *path.parents)):
+            return None
+        code, output, _ = git("rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel", cwd=cwd)
+        lines = output.splitlines()
+        return lines[0] if code == 0 and len(lines) == 2 else None
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for common in pool.map(discover, dict.fromkeys(cwds)):
+            if common and common not in seen:
+                seen.add(common)
+                found.append(str(Path(common).parent) if Path(common).name == ".git" else common)
+                if len(found) >= MAX_REPOS:
+                    break
     return found
 
 
@@ -318,7 +356,6 @@ def in_use(path, cwds):
 
 
 def reachable(path):
-    """Whether HEAD is on a branch, tag or remote ref; a detached commit nothing points at goes with the worktree."""
     code, refs, _ = git("for-each-ref", "--count=1", "--contains", "HEAD", "--format=%(refname)",
                         "refs/heads", "refs/tags", "refs/remotes", cwd=path)
     return bool(refs) if code == 0 else None
@@ -342,8 +379,7 @@ def ignored(path):
     return kept, regenerable
 
 
-def refusal(path, cwds):
-    """Why Side A won't remove this worktree although git would, or None."""
+def refusal(path, cwds, found=None):
     busy = in_use(path, cwds)
     if busy is None:
         return "Could not check whether a session is working here."
@@ -354,8 +390,8 @@ def refusal(path, cwds):
         return "Could not check whether its commit is on a branch."
     if not on_ref:
         return "Its commit is on no branch or tag, so removing it would lose that work."
-    found = ignored(path)
-    if found is None:
+    found = ignored(path) if found is None else found
+    if found is None or found is _IGNORED_FAILED:
         return "Could not list its ignored files."
     if found[0]:
         names = ", ".join(found[0][:3]) + (f" and {len(found[0]) - 3} more" if len(found[0]) > 3 else "")
@@ -364,7 +400,6 @@ def refusal(path, cwds):
 
 
 def touched(path):
-    """When the worktree was last used: a checkout, a staged change or the folder itself changing."""
     code, gitdir, _ = git("rev-parse", "--path-format=absolute", "--git-dir", cwd=path)
     stamps = []
     for candidate in [Path(path)] + ([Path(gitdir) / name for name in ("index", "HEAD", "logs/HEAD")] if code == 0 else []):
@@ -376,7 +411,6 @@ def touched(path):
 
 
 def own_commits(repo, branch, head):
-    """Commits on the branch since it was created, from its reflog; None without one."""
     if not branch or not head:
         return None
     code, log, _ = git("reflog", "show", "--format=%H", f"refs/heads/{branch}", cwd=repo)
@@ -406,8 +440,8 @@ def worktree_info(repo, entry, base, now, cwds=None):
             fresh = (own_commits(repo, info["branch"], info["head"]) or 0) < 1
             info["merged"] = code == 0 and (not fresh or (info["age"] or 0) >= STALE_AFTER)
     info["inUse"] = in_use(path, cwds)
-    info["refused"] = refusal(path, cwds)
     found = ignored(path)
+    info["refused"] = refusal(path, cwds, found if found is not None else _IGNORED_FAILED)
     info["regenerable"] = found[1] if found else []
     return info
 
@@ -416,15 +450,20 @@ def worktrees(root):
     now = time.time()
     found = []
     busy = cwds_in_use()
-    for repo in repos(session_cwds(root)):
+    def entries_in(repo):
         code, listing, _ = git("worktree", "list", "--porcelain", cwd=repo)
         if code != 0:
-            continue
+            return []
         entries = [e for e in parse_worktrees(listing) if "worktree" in e and "bare" not in e]
         if len(entries) < 2:
-            continue
+            return []
         base = default_branch(repo)
-        found += [worktree_info(repo, entry, base, now, busy) for entry in entries[1:]]
+        return [(repo, entry, base, now, busy) for entry in entries[1:]]
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        groups = pool.map(entries_in, repos(session_cwds(root)))
+        tasks = [task for group in groups for task in group]
+        found = list(pool.map(lambda task: worktree_info(*task), tasks))
     return {"worktrees": found}
 
 

@@ -84,13 +84,15 @@ final class PairAgainTests: XCTestCase {
 
         root.paired(mac("pair-again-a"))
         let after = try model("pair-again-a", in: root)
+        try await eventually("the replacement reads its cache") { after.transcripts.messages["s"] != nil }
         XCTAssertFalse(after === before, "pairing again builds a new model")
         XCTAssertEqual(after.transcripts.drafts["s"], "half a thought")
         XCTAssertEqual(after.transcripts.messages["s"]?.map(\.text), ["kept"])
 
         // Nothing deletes the file behind the new model, so a relaunch before its next save still has them.
         try await drainCache()
-        let file = try XCTUnwrap(StateCache.load("pair-again-a"))
+        let cached = await StateCache.load("pair-again-a")
+        let file = try XCTUnwrap(cached)
         XCTAssertEqual(file.drafts, ["s": "half a thought"])
         XCTAssertEqual(file.transcripts["s"]?.map(\.text), ["kept"])
     }

@@ -15,8 +15,8 @@ struct DictationCallsSection: View {
     /// Custom was picked while the model is still one of the list's: the field below waits for an id.
     @State private var customPicked = false
     @State private var typed = ""
-    /// A bordered button's laid-out height, measured: every state of the key's row is at least that tall.
-    @State private var controlHeight: CGFloat?
+    @Environment(\.settingsPaneActive) private var paneActive
+    @State private var loaded = false
     @FocusState private var typing: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
@@ -65,10 +65,11 @@ struct DictationCallsSection: View {
         .pickerStyle(.menu)
         .animation(motion, value: look)
         .onAppear {
-            transcription.load()
+            if !loaded { transcription.load(); loaded = true }
             if showsCustom { typed = transcription.model }
         }
         .onDisappear(perform: commitTyped)
+        .onChange(of: paneActive) { if !paneActive { commitTyped() } }
         .onChange(of: transcription.hasKey) {
             replacing = false
             entered = ""
@@ -96,14 +97,7 @@ struct DictationCallsSection: View {
                 if row.entry { entry } else { saved(row) }
             }
             // No key, checking and saved are all one height, so the rows below stay put as the state changes.
-            .frame(minHeight: controlHeight)
-            .background(alignment: .trailing) {
-                Button("Add") {}
-                    .disabled(true)
-                    .hidden()
-                    .accessibilityHidden(true)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { controlHeight = $0 }
-            }
+            .frame(minHeight: KeyField.buttonHeight)
             // The row's full width, so a problem reads as one line; one that wraps hangs under its words.
             if let status = row.status {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
@@ -160,7 +154,7 @@ struct DictationCallsSection: View {
     @ViewBuilder private var spinner: some View {
         if #available(macOS 15, *) {
             Image(systemName: "progress.indicator")
-                .symbolEffect(.variableColor.iterative.dimInactiveLayers.nonReversing, options: .repeating)
+                .symbolEffect(.variableColor.iterative.dimInactiveLayers.nonReversing, options: .repeating, isActive: !reduceMotion)
                 .foregroundStyle(.primary)
         } else {
             ProgressView().controlSize(.small)

@@ -1,24 +1,29 @@
+import SideASessionKit
 import ServiceManagement
 import SwiftUI
 
 struct GeneralSettings: View {
     @Bindable var store: AccountStore
     @ObservedObject var updates: Updates
-    @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
+    @Environment(\.settingsPaneActive) private var paneActive
+    @State private var launchError: String?
+    @State private var launchAtLogin = false
     var body: some View {
+        let syncFolder = store.syncFolder
         Form {
             Section {
-                Toggle("Open at login", isOn: Binding(get: { launchAtLogin }, set: { store.setLaunchAtLogin($0); launchAtLogin = SMAppService.mainApp.status == .enabled }))
+                Toggle("Open at login", isOn: Binding(get: { launchAtLogin }, set: setLaunchAtLogin))
                     .settingsRow(.openAtLogin)
                 Toggle("Show only in the menu bar", isOn: Binding(get: { store.config.menuBarOnly }, set: { store.setMenuBarOnly($0) }))
                     .settingsRow(.menuBarOnly)
                 KeepAwakeSettings(keepAwake: store.keepAwake)
                 Toggle(isOn: Binding(get: { store.config.sync == true }, set: { store.setSync($0) })) {
                     Text("Sync with your other Macs")
-                    Text(store.syncFolder == nil ? "Needs iCloud Drive." : "Through iCloud Drive; logins stay on each Mac.")
-                }.disabled(store.syncFolder == nil && store.config.sync != true)
+                    if syncFolder == nil { Text("Needs iCloud Drive.") }
+                }.disabled(syncFolder == nil && store.config.sync != true)
                     .settingsRow(.sync)
             } footer: {
+                if let launchError { Text(launchError).foregroundStyle(.red) }
                 if let error = store.keepAwake.error { Text(error).foregroundStyle(.red) }
             }
             Section("Appearance") {
@@ -39,5 +44,32 @@ struct GeneralSettings: View {
             }
         }
         .formStyle(.grouped)
+        .onChange(of: paneActive, initial: true) { if paneActive { refreshLaunchAtLogin() } }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if paneActive { refreshLaunchAtLogin() }
+        }
+    }
+
+    private func refreshLaunchAtLogin() { launchAtLogin = SMAppService.mainApp.status == .enabled }
+
+    private func setLaunchAtLogin(_ enabled: Bool) {
+        launchError = nil
+        do { enabled ? try SMAppService.mainApp.register() : try SMAppService.mainApp.unregister() }
+        catch { launchError = "Open at login could not be changed: \(error.localizedDescription)" }
+        refreshLaunchAtLogin()
+    }
+}
+
+@MainActor final class AccountSettingsState {
+    let observers = NotificationBag()
+    private var checkedAt = Date.distantPast
+    private var folder: URL?
+
+    func syncFolder() -> URL? {
+        guard Date().timeIntervalSince(checkedAt) >= 30 else { return folder }
+        let drive = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs")
+        folder = FileManager.default.fileExists(atPath: drive.path) ? drive.appendingPathComponent("Side A") : nil
+        checkedAt = Date()
+        return folder
     }
 }

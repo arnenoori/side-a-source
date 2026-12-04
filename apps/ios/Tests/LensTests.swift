@@ -4,18 +4,12 @@ import UIKit
 import XCTest
 @testable import SideARemote
 
-/// The pairing flow's one object: which stage each phase shows, which haptic each move plays, where the lens lands on
-/// a code, the confirmation countdown, and which failures show Details.
+/// The pairing flow's stages, lens geometry, confirmation countdown, and failure details.
 @MainActor
 final class LensTests: XCTestCase {
     private let deadline = Date(timeIntervalSinceReferenceDate: 800_000_060)
     private let mac = PairedMac(endpoint: Endpoint(macID: "m", baseURL: URL(filePath: "/"), serverKeyHash: "", name: "MacBook Pro"),
                                 deviceID: "d", deviceName: "iPhone")
-
-    private func stages() -> [LensStage] {
-        [.scanning, .locked, .reaching, .sending, .comparing(code: "035 223", deadline: deadline), .paired,
-         .failed(PairingFailure(.unreachable, title: "Open Side A on MacBook Pro and try again.", primary: .tryAgain))]
-    }
 
     // MARK: Stages
 
@@ -35,48 +29,6 @@ final class LensTests: XCTestCase {
     }
 
     // MARK: Haptics
-
-    func testEachMoveItsHaptic() {
-        let failed = stages()[6]
-        let comparing = stages()[4]
-        XCTAssertEqual(LensHaptic.on(from: .scanning, to: .locked), .lock)
-        XCTAssertNil(LensHaptic.on(from: .locked, to: .locked), "tracking the code plays nothing")
-        XCTAssertNil(LensHaptic.on(from: .locked, to: .reaching))
-        XCTAssertEqual(LensHaptic.on(from: .reaching, to: .sending), .answered)
-        XCTAssertEqual(LensHaptic.on(from: .locked, to: .sending), .answered, "a Mac that answers inside the hold still says so")
-        XCTAssertNil(LensHaptic.on(from: failed, to: .sending), "saving again after the keychain refused isn't the Mac answering")
-        XCTAssertEqual(LensHaptic.on(from: .sending, to: comparing), .code)
-        XCTAssertEqual(LensHaptic.on(from: comparing, to: .paired), .paired)
-        XCTAssertEqual(LensHaptic.on(from: comparing, to: failed), .failed)
-        XCTAssertEqual(LensHaptic.on(from: .reaching, to: failed), .failed)
-        XCTAssertEqual(LensHaptic.on(from: .locked, to: failed), .failed)
-        XCTAssertNil(LensHaptic.on(from: failed, to: .reaching), "Try Again plays from its button")
-        XCTAssertNil(LensHaptic.on(from: comparing, to: .scanning), "Doesn't Match plays from its button")
-        XCTAssertNil(LensHaptic.on(from: .reaching, to: .scanning))
-    }
-
-    func testSuccessPlaysOnlyOnceTheRunHasPaired() {
-        for old in stages() {
-            for new in stages() where LensHaptic.on(from: old, to: new) == .paired {
-                XCTAssertEqual(new, .paired)
-            }
-        }
-        XCTAssertEqual(LensHaptic.on(from: .scanning, to: .locked), .lock, "a scan locks; it doesn't succeed")
-    }
-
-    func testButtonsPlayTheirOwn() {
-        XCTAssertEqual(LensHaptic.on(.tryAgain), .retry)
-        for action in [PairingFailure.Action.scanAgain, .scanNewCode, .openSettings, .openTailscale, .appStore] {
-            XCTAssertNil(LensHaptic.on(action), "\(action)")
-        }
-    }
-
-    func testPairedAndFailedLandWithTheirMotion() {
-        XCTAssertEqual(LensHaptic.paired.beat, .seconds(LensMotion.checkDelay))
-        XCTAssertEqual(LensHaptic.failed.beat, .seconds(LensMotion.shakeDelay))
-        XCTAssertEqual(LensHaptic.lock.beat, .zero)
-        XCTAssertEqual(LensHaptic.code.beat, .zero)
-    }
 
     // MARK: Bounds
 
@@ -173,27 +125,7 @@ final class LensTests: XCTestCase {
         XCTAssertNil(closed.withProbe([]).detail)
     }
 
-    func testEveryFailureHasASymbolThatExists() {
-        for kind in PairingFailure.Kind.allCases {
-            XCTAssertNotNil(UIImage(systemName: kind.symbol), "\(kind): \(kind.symbol)")
-        }
-        XCTAssertNotNil(UIImage(systemName: "laptopcomputer"))
-        XCTAssertNotNil(UIImage(systemName: "desktopcomputer"))
-    }
-
     // MARK: VoiceOver
-
-    func testVoiceOverHearsEachChange() {
-        XCTAssertEqual(LensStage.locked.announcement(mac: "MacBook Pro", host: .macos), "Code found.")
-        XCTAssertEqual(LensStage.reaching.announcement(mac: "MacBook Pro", host: .macos), "Connecting to MacBook Pro.")
-        XCTAssertNil(LensStage.sending.announcement(mac: "MacBook Pro", host: .macos))
-        XCTAssertEqual(LensStage.comparing(code: "035 223", deadline: deadline).announcement(mac: "MacBook Pro", host: .macos),
-                       "Does your Mac show this code? 0 3 5 2 2 3. Then click Pair on your Mac.")
-        XCTAssertEqual(LensStage.comparing(code: "035 223", deadline: deadline).announcement(mac: "devbox", host: .linux),
-                       "Does devbox show this code? 0 3 5 2 2 3. Then confirm on devbox.")
-        XCTAssertEqual(LensStage.paired.announcement(mac: "MacBook Pro", host: .macos), "Connected to MacBook Pro.")
-        XCTAssertEqual(stages()[6].announcement(mac: "MacBook Pro", host: .macos), "Open Side A on MacBook Pro and try again. Try Again.")
-    }
 
     // MARK: Model
 

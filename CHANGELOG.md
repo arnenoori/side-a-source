@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.5.72 — 2026-12-04
+
+Search is much faster on both Mac and Side A Remote, cancels an older search as soon as you type a new one, and caches recent results.
+Opening a conversation, switching between sessions and reading new messages while a session works are faster on both Mac and Side A Remote: Side A no longer reloads a transcript several times when a session opens or streams, reads only new entries as a turn runs, and keeps recent conversations warm on your iPhone.
+Starting a new hosted session and opening Clean Up or History are much faster: Clean Up now scans disk usage in one pass for all time windows and checks worktrees in parallel, and Side A caches recent project, model and cleanup lookups instead of rescanning on every open.
+Switching panes in Settings is immediate, with no one-frame flash when changing tabs, no background polling in panes you aren't looking at, and shorter, clearer descriptions.
+Settings search now opens the setting you click directly, keeps your search history working, finds the eleven settings that were missing from search, routes Wi-Fi queries to iPhone, and no longer leaves stray highlight boxes or flashes dialogs when closing.
+On Side A Remote, pinning, archiving, renaming, switching models, quitting sessions, managing queued messages and toggling Calls, Autopilot or Rotation update immediately instead of waiting for your Mac to answer, and roll back if the Mac refuses.
+On Side A Remote, Settings no longer stutters while a session is streaming, and the Calls settings row no longer jumps or retries continuously while your Mac is offline.
+Forking a Codex session from your iPhone or Mac now keeps the session's account instead of failing with a missing-account error, and signing out of an account clears its stale usage state cleanly.
+
 ## 0.5.71 — 2026-12-01
 
 Settings has a sidebar, as System Settings does, with eleven panes in four groups: Accounts, Autopilot, Pool and Usage; Sessions, Terminal, Notch and Notifications; iPhone and Computers; General. Each setting has one home; where another pane needs it, the same switch is there too. Search in the sidebar shows each result's pane as you move through the results and points to the setting, and a red count marks a pane that needs you, such as an account to sign in to again. The notch's switch is now called Notch, after its pane. An account's details, renaming it, its place in Autopilot, and signing out or removing it are now in a sheet from the ⓘ on its row.

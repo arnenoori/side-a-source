@@ -14,7 +14,10 @@ final class EarlierSearch {
     /// Searches after the debounce; the next keystroke cancels it.
     func run(_ query: String, macs: [AppModel]) async {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !text.isEmpty { try? await Task.sleep(for: Self.debounce) }
+        let cached = macs.filter(Self.asks).allSatisfy { search(for: $0).hasCached(text) }
+        if !text.isEmpty, !cached {
+            do { try await Task.sleep(for: Self.debounce) } catch { return }
+        }
         guard !Task.isCancelled else { return }
         await search(text, macs: macs)
     }
@@ -61,7 +64,9 @@ final class EarlierSearch {
     func rows(_ query: String, macs: [AppModel]) -> [Row] {
         Self.rows(macs.map { mac in
             let matched = mac.sessions.sessions.filter { mac.sessions.matches($0, query) }
-            return (mac.macID, searches[mac.macID]?.results ?? [], Set(matched.flatMap { [$0.id, $0.conversationID].compactMap(\.self) }))
+            let search = searches[mac.macID]
+            let results = search?.query == query.trimmingCharacters(in: .whitespacesAndNewlines) ? search?.results ?? [] : []
+            return (mac.macID, results, Set(matched.flatMap { [$0.id, $0.conversationID].compactMap(\.self) }))
         })
     }
 }

@@ -3,18 +3,14 @@ import SideAProtocol
 
 public enum Connection: Sendable, Equatable {
     case idle, connecting, live(since: Timestamp)
-    /// Waiting to try again. `cause` says what is known about why, until the Mac next answers.
     case offline(retryAt: Timestamp, reason: String, cause: Cause = .unknown)
     case unpaired, needsUpdate(mac: Bool)
     /// Every address answered with a TLS key other than the pinned one: pair again. Nothing more is sent.
     case keyChanged
 
-    /// What is known about why the Mac can't be reached; one at a time, and only while the connection is down.
     public enum Cause: Sendable, Equatable {
         case unknown
-        /// The Mac said goodbye because it is going to sleep.
         case macAsleep
-        /// Round after round no direct path answered and the relay turned this phone away.
         case relayRefused
         /// The phone itself has no network: the loop waits for the path monitor rather than its backoff.
         case noNetwork
@@ -25,10 +21,8 @@ public enum Connection: Sendable, Equatable {
 
     public var isLive: Bool { if case .live = self { true } else { false } }
 
-    /// Why it is down, when the Mac or the relay said so; `unknown` in every other state.
     public var cause: Cause { if case .offline(_, _, let cause) = self { cause } else { .unknown } }
 
-    /// What only the Mac's next answer can change: shown until that answer comes, through any retry on the way to it.
     var isTerminal: Bool {
         switch self {
         case .unpaired, .needsUpdate, .keyChanged: true
@@ -37,27 +31,19 @@ public enum Connection: Sendable, Equatable {
     }
 }
 
-/// What became of an outbox item once it left the queue.
 public enum OutboxOutcome: Sendable, Equatable {
-    /// 2xx, or a replay of one: the response body.
     case delivered(Data)
-    /// Someone else answered first: on the Mac, in the terminal, or on another device.
     case answeredElsewhere(RequestResolution?)
     /// 409 `outcome_unknown`: it may or may not have reached the Mac. Never retried; the row offers a Retry with a new key.
     case unknown
-    /// The Mac refused it; shown on the row it came from.
     case failed(APIError)
-    /// The Mac couldn't be reached before the item expired, or the item never made it into the queue.
     case notDelivered
 }
 
-/// A part of the state that a REST list can refresh on its own.
 public enum Slice: String, Sendable, Codable { case requests, accounts }
 
-/// Everything the UI shows for one Mac, value-typed so it crosses actors freely.
 public struct RemoteState: Sendable, Equatable {
     public var hello: Hello?
-    /// By the latest hello, so code that moves on this state reads it here rather than from `MacTools.can`.
     public func macCan(_ capability: Capability) -> Bool { hello?.capabilities.contains(capability) == true }
     public var connection: Connection = .idle
     public var epoch: String?
@@ -67,46 +53,33 @@ public struct RemoteState: Sendable, Equatable {
     public var caughtUp = false
     public var sessions: [SessionKey: RemoteSession] = [:]
     public var finished: [SessionKey: FinishedSession] = [:]
-    /// How many times the Mac gave up on each session's queued follow-ups.
     public var queueDrops: [SessionKey: Int] = [:]
-    /// From the snapshot: what the Mac still remembers giving up on. Announced live by `queueDrops`.
     public var droppedReplies: [DroppedReply] = []
-    /// Open only, less those with an answer pending in the outbox.
     public var requests: [RequestID: RemoteRequest] = [:]
-    /// The last 50, for "Answered on Mac".
     public var resolved: [RequestID: RequestResolution] = [:]
     public var hosted: [String: HostedSession] = [:]
     public var accounts: [String: RemoteAccount] = [:]
     public var mac: MacState?
-    /// Open incidents on the providers' status pages.
     public var incidents: [Incident] = []
     /// From the snapshot and `autopilot.update`; nil from a Mac without `rotation`.
     public var autopilot: AutopilotState?
-    /// The latest attention notice per hosted session, until the session changes.
     public var attention: [String: HostedAttention] = [:]
     /// Sessions whose key changed (`session.remove{replacedBy}`: `/clear`, a resume, a Codex thread starting), from the
     /// old key to the latest one, so a page open on the old key can follow the session. The last 50.
     public var replaced: [SessionKey: SessionKey] = [:]
     /// How fresh each slice refreshed over REST is; never moves `seq`.
     public var sliceSeq: [Slice: Int] = [:]
-    /// Optimistic: answers and replies not yet confirmed.
     public var pending: [Outbox.Item] = []
-    /// Outbox items that left the queue, by item id; the last 50.
     public var outcomes: [String: OutboxOutcome] = [:]
-    /// The retries the user tapped, by the first attempt's id, oldest first.
     public var retries: [String: [String]] = [:]
-    /// Where the engine's rotation through the endpoint's addresses stood at the last hello. The routed transport picks
-    /// the path each request takes, so the one that answered may be another address or the relay.
+    // This is the engine's rotation address; routed requests may use another path.
     public var address: URL?
-    /// The Mac is up but stuck, by its own `busy` answer or `ping`: what stopped, and for how long. Nil once a ping comes
-    /// back without one or the Mac answers anything else, and always for a Mac without `ping`.
     public var stall: Stall?
     /// The latest `call.update` this device's events socket carried. The Mac sends it to the calling device alone, with no
     /// `seq`, and never replays it: after a reconnect the call is read back (`RemoteClient.call(_:)`), not waited for.
     public var call: CallUpdate?
     public init() {}
 
-    /// What a row shows for an item: the outcome of its latest retry, or its own; nil while one is in flight.
     public func latestOutcome(of id: String) -> OutboxOutcome? {
         outcomes[retries[id]?.last ?? id]
     }
@@ -116,7 +89,6 @@ public struct SyncTiming: Sendable {
     public var backoffBase: Double = 0.5
     public var backoffCap: Double = 30
     public var jitter: Double = 0.2
-    /// Connected this long, the next drop starts the backoff over.
     public var resetAfter: Double = 30
     public var firstLoss: Double = 0.25
     public var ping: Double = 10
@@ -136,7 +108,6 @@ public struct SyncTiming: Sendable {
     /// The Mac answers a hello on a connection it took at once; one this late is stuck, and the attempt says so rather
     /// than wait out a request's 30 s.
     public var hello: Double = 10
-    /// How long a ping may take, and how often a stuck Mac is pinged when its `busy` named no `Retry-After`.
     public var pingWithin: Double = 3
     public var stallRecheck: Double = 5
     public var presence: Double = 30
@@ -156,12 +127,9 @@ public struct SyncTiming: Sendable {
     }
 }
 
-/// One paired Mac: its events socket, state, transcript feeds and outbox.
 public actor SyncEngine {
-    /// As paired, then with the addresses each trusted hello reports.
     public private(set) var endpoint: Endpoint
     public nonisolated let updates: AsyncStream<RemoteState>
-    /// The REST client on the address in use, for the calls the engine doesn't wrap.
     public private(set) var client: RemoteClient
 
     private let outbox: Outbox
@@ -169,22 +137,23 @@ public actor SyncEngine {
     let timing: SyncTiming
     let now: @Sendable () -> Timestamp
     private let owner = UUID().uuidString.lowercased()
+    var observers: [UUID: AsyncStream<RemoteState>.Continuation] = [:]
     private let continuation: AsyncStream<RemoteState>.Continuation
 
-    /// What the Mac has said, merged; `stored` is its state, with the connection and the outbox's items kept beside it.
     var recon = Reconciler()
     var stored: RemoteState {
         get { recon.state }
         _modify { yield &recon.state }
     }
-    private var outcomeOrder: [String] = []
-    /// The items behind `outcomes`, so a tapped Retry can send one again.
-    private var settled: [String: Outbox.Item] = [:]
+    var outcomeOrder: [String] = []
+    var settled: [String: Outbox.Item] = [:]
     private var lastClockKey: Int64 = 0
-    private var feeds: [SessionKey: TranscriptFeed] = [:]
+    var feeds: [SessionKey: TranscriptFeed] = [:]
     private var foreground = true
-    private var viewing: SessionKey?
-    private var watcherCount: [SessionKey: Int] = [:]
+    var viewing: SessionKey?
+    var recentWindows: [SessionKey: TranscriptWindow] = [:]
+    var recentWindowOrder: [SessionKey] = []
+    var watcherCount: [SessionKey: Int] = [:]
     private var run: Task<Void, Never>?
     var socket: (any SocketConnection)?
     private var waiting: Task<Void, Never>?
@@ -193,9 +162,7 @@ public actor SyncEngine {
     private var draining = false
     /// Something asked for a drain while one ran, so the empty claim that ends it may have missed that item.
     private var drainAgain = false
-    /// Runs between a claim that found nothing and what the drain does about it.
     private var afterEmptyClaim: (@Sendable () async -> Void)?
-    /// Runs after the drain read the queue following an empty claim, before it decides it is done.
     private var afterQueueRead: (@Sendable () async -> Void)?
     private var drainAttempt = 0
     private var drainRetry: Task<Void, Never>?
@@ -211,7 +178,6 @@ public actor SyncEngine {
     /// What the Mac or the relay last said about why it can't be reached, until the Mac next answers. It is shown by the
     /// `offline` connection, which keeps it through the attempts in between instead of reading `connecting`.
     var cause: Connection.Cause = .unknown
-    /// A frame or a pong: the last proof that the Mac is there, and how many there have been.
     var heardAt: Timestamp = 0
     var heard = 0
     private var welcomed = false
@@ -257,13 +223,11 @@ public actor SyncEngine {
         set(.idle)
     }
 
-    /// Skips the wait before the next attempt and starts the backoff over: the app came forward or the network changed.
     public func reconnectNow() {
         resetLadder = true
         if run == nil { if started { start() } } else { waiting?.cancel() }
     }
 
-    /// From the path monitor. With no network the loop waits for one instead of spending its backoff on it.
     public func setNetwork(_ up: Bool) {
         guard up != networkUp else { return }
         networkUp = up
@@ -290,24 +254,6 @@ public actor SyncEngine {
     public func setViewing(_ session: SessionKey?) async {
         viewing = session
         await sendPresence()
-    }
-
-    /// A transcript on screen: its feed, and presence saying it's the one being read. Each call needs its own `unwatch`.
-    public func watch(_ session: SessionKey) async -> TranscriptFeed {
-        watcherCount[session, default: 0] += 1
-        let feed = transcript(session)
-        await setViewing(session)
-        return feed
-    }
-
-    /// The screen that called `watch` went away. The feed closes with the last screen on its session, and presence
-    /// clears only if no other session took over in the meantime.
-    public func unwatch(_ session: SessionKey) async {
-        let left = (watcherCount[session] ?? 1) - 1
-        watcherCount[session] = left > 0 ? left : nil
-        guard left <= 0 else { return }
-        await feeds.removeValue(forKey: session)?.close()
-        if viewing == session, watcherCount[session] == nil { await setViewing(nil) }
     }
 
     public func transcript(_ session: SessionKey) -> TranscriptFeed {
@@ -413,12 +359,6 @@ public actor SyncEngine {
         return await enqueue(again)
     }
 
-    /// Not queued: it needs the Mac now. `confirm` signs `ConfirmMessage.subject(start:)`, with the confirm key for what
-    /// `ConfirmPolicy.start` says takes Face ID.
-    public func startHosted(_ start: StartHosted, confirm: String? = nil) async throws -> HostedSession {
-        try await client.post("/v1/hosted", json: start, confirm: confirm)
-    }
-
     public func upload(_ data: Data, mime: String) async throws -> Upload {
         let request = try await client.request("POST", "/v1/uploads", body: data, contentType: mime, idempotencyKey: UUID().uuidString.lowercased())
         return try JSONDecoder().decode(Upload.self, from: try await client.send(request).0)
@@ -444,19 +384,16 @@ public actor SyncEngine {
         apply(try await client.accounts(), asked: asked)
     }
 
-    /// Switches the active account and applies the list the Mac answers with.
     public func useAccount(_ id: String, confirm: String) async throws {
         let asked = stored.epoch
         apply(try await client.useAccount(id, confirm: confirm), asked: asked, own: true)
     }
 
-    /// Changes an account's priority and applies the list the Mac answers with.
     public func setPriority(_ id: String, _ priority: PriorityLevel, confirm: String) async throws {
         let asked = stored.epoch
         apply(try await client.setPriority(id, priority, confirm: confirm), asked: asked, own: true)
     }
 
-    /// Changes an account's Auto and applies the list the Mac answers with.
     public func setAuto(_ id: String, _ enabled: Bool, confirm: String) async throws {
         let asked = stored.epoch
         apply(try await client.setAuto(id, enabled, confirm: confirm), asked: asked, own: true)
@@ -471,8 +408,6 @@ public actor SyncEngine {
         do {
             try await outbox.enqueue(item)
         } catch {
-            // In no queue: it can't be sent or expire, so it settles now, the way an expired one does, and the screen that
-            // showed it as sending shows "Not sent" with Retry.
             KitLog.log(.sync, "outbox enqueue failed: \(error)")
             settled[item.id] = item
             record(item.id, .notDelivered)
@@ -499,8 +434,8 @@ public actor SyncEngine {
             guard token != nil else { run = nil; return set(.unpaired) }
             if !stored.connection.isLive, !stored.connection.isTerminal, stored.connection.cause == .unknown { set(.connecting) }
             let opened = now()
-            var next = await greet()
-            if next == nil {
+            let next: Next
+            if let greeted = await greet() { next = greeted } else {
                 keyChanged = 0
                 next = await connect()
             }
@@ -514,7 +449,7 @@ public actor SyncEngine {
             let dropped = welcomed && attempt == 0 && bye == nil && cause == .unknown
             welcomed = false
             let delay: Double
-            switch next! {
+            switch next {
             case .stop(.needsUpdate(mac: true)):
                 set(.needsUpdate(mac: true))
                 delay = timing.updateCheck
@@ -563,7 +498,6 @@ public actor SyncEngine {
         }
     }
 
-    /// Rounds of the Mac's addresses before a relay's refusal is worth offering Pair Again for.
     static let refusalsToOfferPairing = 3
 
     static let immediateReconnects = 3
@@ -665,7 +599,6 @@ public actor SyncEngine {
         }
     }
 
-    /// Applies one frame; returns what to do when the socket must be dropped.
     private func handle(_ envelope: EventEnvelope, _ text: String) async -> Next? {
         let event = envelope.event
         switch event {
@@ -825,16 +758,6 @@ public actor SyncEngine {
         await reloadPending()
     }
 
-    private func record(_ id: String, _ outcome: OutboxOutcome) {
-        stored.outcomes[id] = outcome
-        outcomeOrder.append(id)
-        while outcomeOrder.count > 50 {
-            let old = outcomeOrder.removeFirst()
-            stored.outcomes[old] = nil
-            settled[old] = nil
-        }
-    }
-
     private func reloadPending() async {
         await loadPending()
         publish()
@@ -850,7 +773,6 @@ public actor SyncEngine {
         stored.pending = rows
     }
 
-    /// `loadPending`, publishing only when the list changed: what another process finished leaves it.
     private func syncPending() async {
         let before = stored.pending
         await loadPending()
@@ -887,16 +809,6 @@ public actor SyncEngine {
         await send(.presence(foreground: foreground, viewing: viewing))
     }
 
-    private func send(_ message: ClientMessage) async {
-        do { try await socket?.send(.text(Self.text(message))) } catch {
-            KitLog.log(.sync, "send failed: \(error)")
-        }
-    }
-
-    static func text(_ message: ClientMessage) -> String {
-        String(decoding: (try? RemoteClient.encoder.encode(message)) ?? Data(), as: UTF8.self)
-    }
-
     func set(_ connection: Connection) {
         guard stored.connection != connection else { return }
         stored.connection = connection
@@ -916,5 +828,6 @@ public actor SyncEngine {
     private func flush() {
         flushing = false
         continuation.yield(stored)
+        for observer in observers.values { observer.yield(stored) }
     }
 }

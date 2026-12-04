@@ -1,3 +1,4 @@
+import SideASessionKit
 import SideACore
 import SideAProtocol
 import SwiftUI
@@ -15,11 +16,11 @@ struct UsageSettings: View {
                         if let usage = store.usage[account.id], usage.weekly != nil { PaceRow(account: account, usage: usage, rhythm: rhythm) }
                     }
                 } header: {
-                    Text("This Week")
+                    Text("This Week").settingsRow(.thisWeek)
                 } footer: {
-                    Text(outlook(weekly, rhythm: rhythm))
+                    let outlook = outlook(weekly, rhythm: rhythm)
+                    if !outlook.isEmpty { Text(outlook) }
                 }
-                .settingsRow(.thisWeek)
             }
             let paying = store.config.accounts.filter { ($0.provider == .claude) && (store.usage[$0.id]?.extra.map { $0.enabled || $0.used > 0 } ?? false) }
             if !paying.isEmpty {
@@ -32,17 +33,16 @@ struct UsageSettings: View {
                         }
                     }
                 } header: {
-                    Text("Paid Usage")
+                    Text("Paid Usage").settingsRow(.paidUsage)
                 }
-                .settingsRow(.paidUsage)
             }
             if let report = store.report {
                 Section {
-                    HStack(spacing: 10) {
+                    HStack(alignment: .top, spacing: 10) {
                         let days = Dictionary(report.days.map { ($0.date ?? "", $0.total) }, uniquingKeysWith: +)
                         let sum = { (range: ClosedRange<Int>) in range.reduce(0) { $0 + (days[MenuPlayer.day(-$1)] ?? 0) } }
                         StatTile(title: "Today", value: sum(0...0), baseline: Double(sum(1...29)) / 29 * Self.shareOfDayByNow(report.activity),
-                                 comparison: "usual by \(Date().formatted(.dateTime.hour()))")
+                                 comparison: "usual")
                         StatTile(title: "7 days", value: sum(0...6), baseline: Double(sum(7...13)), comparison: "the week before")
                         StatTile(title: "30 days", value: sum(0...29))
                     }
@@ -69,7 +69,7 @@ struct UsageSettings: View {
                 }
                 let rows = report.dayModels ?? []
                 Section {
-                    DisclosureGroup("Projects") { shares(report.projects.prefix(6).map { (URL(fileURLWithPath: $0.project ?? "").lastPathComponent, $0.total) }) }
+                    DisclosureGroup("Projects") { shares(report.projects.prefix(6).map { ($0.project ?? "", $0.total) }, projects: true) }
                     ForEach(AgentProvider.allCases) { provider in
                         let models = report.models.filter { ModelName.provider($0.model) == provider }
                         if !models.isEmpty {
@@ -111,9 +111,7 @@ struct UsageSettings: View {
         let capacity = claude.reduce(0) { $0 + $1.1 }
         guard capacity > 0 else { return "" }
         let share = claude.reduce(0) { $0 + $1.0 * $1.1 } / capacity
-        let basis = rhythm == nil ? "at this week's pace" : "at your usual weekly rhythm"
-        let pace = share >= 99.5 ? "on pace to use all of your combined Claude limits before they reset" : "on pace to use \(Int(share))% of your combined Claude limits"
-        return "Week ahead: \(pace), \(basis)."
+        return "Combined Claude pace: \(share >= 99.5 ? "100" : String(Int(share)))% before reset."
     }
     /// Share of a typical day's activity that happens before this moment, from past days' hourly counts.
     static func shareOfDayByNow(_ activity: [ActivitySpan]) -> Double {
@@ -127,17 +125,19 @@ struct UsageSettings: View {
         }
         return max(done / total, 0.02)
     }
+    private static let dayStyle = Date.ISO8601FormatStyle(timeZone: .current).year().month().day()
+
     static func day(_ text: String?) -> Date {
         // The report's days are local ones: read as UTC, each bar would land on the day before west of Greenwich.
-        (try? Date(text ?? "", strategy: Date.ISO8601FormatStyle(timeZone: .current).year().month().day())) ?? .distantPast
+        (try? Date(text ?? "", strategy: dayStyle)) ?? .distantPast
     }
-    private func shares(_ items: [(String, Int)]) -> some View {
+    private func shares(_ items: [(String, Int)], projects: Bool = false) -> some View {
         let all = Double(max(items.map(\.1).reduce(0, +), 1))
         return ForEach(items, id: \.0) { name, total in
             LabeledContent {
                 Text("\(TokenCount.short(total))  \(Int((Double(total) / all * 100).rounded()))%").monospacedDigit()
             } label: {
-                Text(name).lineLimit(1).truncationMode(.middle)
+                Text(projects ? URL(fileURLWithPath: name).lastPathComponent : name).lineLimit(1).truncationMode(.middle)
                 ProgressView(value: Double(total), total: all).progressViewStyle(.linear)
             }
         }
@@ -177,16 +177,69 @@ struct HourStrip: View {
                         .frame(height: 22).help("\(TokenCount.clock(hour * 60)): \(hours[hour]) responses")
                 }
             }
-            HStack {
-                ForEach([0, 6, 12, 18], id: \.self) { hour in
-                    Text(TokenCount.clock(hour * 60)).font(.caption2).foregroundStyle(.secondary)
-                    if hour != 18 { Spacer() }
-                }
-                Spacer()
-            }
+            SettingsHourLabels()
             if let busiest = hours.indices.max(by: { hours[$0] < hours[$1] }), hours[busiest] > 0 {
                 Text("Busiest around \(TokenCount.clock(busiest * 60))").font(.caption).foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+struct PaceRow: View {
+    let account: Account
+    let usage: AccountUsage
+    let rhythm: WeekRhythm?
+    var body: some View {
+        if let window = usage.weekly {
+            let used = min(max(window.used(at: Date().timeIntervalSince1970), 0), 100)
+            let forecast = WeekForecast(window, rhythm: rhythm, now: Date().timeIntervalSince1970)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text(account.name).font(.body.weight(.medium)).lineLimit(1)
+                    Text(account.provider.title).font(.caption).foregroundStyle(.secondary).fixedSize()
+                    Spacer()
+                    Text(verdict(window: window, used: used, forecast: forecast)).font(.caption).foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
+                }
+                GeometryReader { proxy in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(.quaternary)
+                        Capsule().fill(used >= Planner.limited ? Color.red : .accentColor).frame(width: proxy.size.width * used / 100)
+                        if let forecast {
+                            Rectangle().fill(.primary.opacity(0.55)).frame(width: 1.5, height: 10).offset(x: proxy.size.width * forecast.expectedNow - 0.75)
+                        }
+                    }
+                }
+                .frame(height: 6)
+                .help(forecast.map { "The tick is where you'd usually be by now: \(Int(($0.expectedNow * 100).rounded()))%" } ?? "")
+                .accessibilityElement()
+                .accessibilityLabel(forecast.map { "Usually \(Int(($0.expectedNow * 100).rounded()))% by now" } ?? "")
+                Text(LimitText.resets(usage)).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.vertical, 2)
+            .accessibilityElement(children: .combine)
+        }
+    }
+    private func verdict(window: UsageWindow, used: Double, forecast: WeekForecast?) -> String {
+        guard let reset = window.resetsAt, reset > Date().timeIntervalSince1970 else { return "\(Int(used.rounded()))% used" }
+        if used >= Planner.limited { return "Limited, back \(UsageBar.format(reset))" }
+        guard let forecast, forecast.projected > used else { return "\(Int(used.rounded()))% used, resets \(UsageBar.format(reset))" }
+        if let out = forecast.runsOut { return "Runs out \(UsageBar.format(out))" }
+        return "On pace for \(Int(forecast.projected))% by \(UsageBar.format(reset))"
+    }
+}
+
+
+struct SettingsHourLabels: View {
+    var body: some View {
+        GeometryReader { proxy in
+            ForEach([0, 6, 12, 18], id: \.self) { hour in
+                Text(TokenCount.clock(hour * 60)).font(.caption2).foregroundStyle(.secondary)
+                    .fixedSize()
+                    .frame(width: 0, alignment: .leading)
+                    .offset(x: proxy.size.width * CGFloat(hour) / 24)
+            }
+        }
+        .frame(height: 14)
     }
 }

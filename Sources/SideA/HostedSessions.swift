@@ -1,3 +1,4 @@
+import SideASessionKit
 import Foundation
 import os
 import SideACore
@@ -81,8 +82,9 @@ final class HostedSessions {
     }
 
     struct Attention: Sendable, Equatable {
+        enum Kind: String, Sendable, Equatable { case unsent, trust, screen }
         /// "unsent": a reply may not have gone in.
-        let kind: String
+        let kind: Kind
         let text: String
         /// "unsent": the idempotency key of the reply it is about, so only that one's receipt changes.
         var reply: String? = nil
@@ -125,7 +127,7 @@ final class HostedSessions {
     @ObservationIgnored private var buffers = 0
     @ObservationIgnored private var refreshes = 0
     @ObservationIgnored private var applied = 0
-    @ObservationIgnored private var conversations: [String: [CheckedContinuation<Void, Never>]] = [:]
+    @ObservationIgnored private let conversations = KeyedAsyncLock<String>()
     /// Conversations Continue on phone is moving; one at a time each.
     @ObservationIgnored private var continuing: Set<String> = []
     @ObservationIgnored let log = Logger(subsystem: "com.arnenoori.sidea", category: "hosted")
@@ -265,17 +267,9 @@ final class HostedSessions {
         return name
     }
 
-    func lock(_ conversation: String) async {
-        if conversations[conversation] == nil { conversations[conversation] = []; return }
-        await withCheckedContinuation { conversations[conversation, default: []].append($0) }
-    }
+    func lock(_ conversation: String) async { await conversations.acquire(for: conversation) }
 
-    func unlock(_ conversation: String) {
-        guard var waiting = conversations[conversation], !waiting.isEmpty else { conversations[conversation] = nil; return }
-        let next = waiting.removeFirst()
-        conversations[conversation] = waiting
-        next.resume()
-    }
+    func unlock(_ conversation: String) { conversations.release(for: conversation) }
 
 
     /// Why a live session can't move into tmux now, or nil when it can (hosting.md, Continue on phone).
@@ -361,9 +355,9 @@ final class HostedSessions {
     /// otherwise both find it empty and paste into each other.
     func reply(_ name: String, text raw: String, images: [String] = [], submit: Submit = .queue, working: Bool = false,
                waitForComposer: Duration = .seconds(5), key: String? = nil) async throws {
-        await lock(Self.composer(name))
-        defer { unlock(Self.composer(name)) }
-        try await type(name, text: raw, images: images, submit: submit, working: working, waitForComposer: waitForComposer, key: key)
+        try await conversations.withLock(for: Self.composer(name)) {
+            try await type(name, text: raw, images: images, submit: submit, working: working, waitForComposer: waitForComposer, key: key)
+        }
     }
 
     /// A pane's composer lock shares the conversation locks' table; conversation ids never start with "composer ".
@@ -417,7 +411,7 @@ final class HostedSessions {
         guard let expected = await ComposerWay.owned(text, photos: !images.isEmpty, agent: agent, pasted: way != .leftover, screen: { await self.capture(name) }) else {
             // Its own text isn't what the composer shows, so neither Enter nor Tab: either could submit someone else's
             // words or answer a dialog that just opened.
-            onAttention?(name, Attention(kind: "unsent", text: "It's typed in but wasn't sent.", reply: reply))
+            onAttention?(name, Attention(kind: .unsent, text: "It's typed in but wasn't sent.", reply: reply))
             return
         }
         // Tab only queues during a turn; on an idle Codex composer Enter is what submits.
@@ -513,7 +507,7 @@ final class HostedSessions {
                 let screen = await self.capture(name)
                 if Hosting.ready(agent, screen: screen) { return }
                 if Hosting.trust(agent, screen: screen) != nil {
-                    if !trust { self.onAttention?(name, Attention(kind: "trust", text: Self.trustQuestion(screen))) }
+                    if !trust { self.onAttention?(name, Attention(kind: .trust, text: Self.trustQuestion(screen))) }
                     trust = true
                     continue
                 }
@@ -521,7 +515,7 @@ final class HostedSessions {
                 if !stuck, Date().timeIntervalSince(since) >= 20 {
                     stuck = true
                     let lines = Hosting.plainLines(screen).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-                    self.onAttention?(name, Attention(kind: "screen", text: lines.suffix(6).joined(separator: "\n")))
+                    self.onAttention?(name, Attention(kind: .screen, text: lines.suffix(6).joined(separator: "\n")))
                 }
             }
         }
@@ -582,7 +576,7 @@ final class HostedSessions {
                 guard let self, self.sessions.contains(where: { $0.name == name }) else { return }
                 if compacted() { return }
             }
-            self?.onAttention?(name, Attention(kind: "screen", text: "It may not have compacted. Look at the session."))
+            self?.onAttention?(name, Attention(kind: .screen, text: "It may not have compacted. Look at the session."))
         }
     }
 
@@ -612,12 +606,12 @@ final class HostedSessions {
                 case .taken, .stop:
                     return
                 case .unsent:
-                    self.onAttention?(name, Attention(kind: "unsent", text: "It may not have been sent.", reply: reply))
+                    self.onAttention?(name, Attention(kind: .unsent, text: "It may not have been sent.", reply: reply))
                     return
                 }
             }
             guard !Task.isCancelled, let self else { return }
-            self.onAttention?(name, Attention(kind: "unsent", text: "It may not have been sent.", reply: reply))
+            self.onAttention?(name, Attention(kind: .unsent, text: "It may not have been sent.", reply: reply))
         }, expected)
     }
 
@@ -720,9 +714,9 @@ final class HostedSessions {
         if !session.worktree.isEmpty {
             removeUnchangedCopies(session)
             // Never forced: a worktree with changes, untracked files or a process in it stays for Cleanup.
-            struct Removed: Decodable { let removed: Bool }
+
             if let data = try? await bridge(["cleanup", "remove-worktree", session.worktree]),
-               (try? JSONDecoder().decode(Removed.self, from: data))?.removed == true, let repo = Self.repository(of: session.worktree) {
+               (try? JSONDecoder().decode(WorktreeRemoved.self, from: data))?.removed == true, let repo = Self.repository(of: session.worktree) {
                 _ = await Self.process("/usr/bin/git", ["-C", repo, "branch", "-d", "sidea/\(session.name)"], timeout: 10)
             }
         }

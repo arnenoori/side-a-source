@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SideAProtocol
 
 @Observable
 final class DictationShelf {
@@ -43,16 +44,13 @@ final class DictationShelf {
     }
 
     private static func url(_ key: String) -> URL {
-        let name = Data(key.utf8).base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        let name = Data(key.utf8).base64URL
         return folder.appendingPathComponent(name).appendingPathExtension("m4a")
     }
 
     private static func key(named name: String) -> String? {
         guard name.hasSuffix(".m4a") else { return nil }
-        var base = String(name.dropLast(4)).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-        base += String(repeating: "=", count: (4 - base.count % 4) % 4)
-        return Data(base64Encoded: base).flatMap { String(data: $0, encoding: .utf8) }
+        return Data(base64URL: String(name.dropLast(4))).flatMap { String(data: $0, encoding: .utf8) }
     }
 
     private static func sweep() {

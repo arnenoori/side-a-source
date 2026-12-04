@@ -9,6 +9,7 @@ import UserNotifications
 struct NotificationsPage: View {
     /// Nil: every paired computer, from Settings. A computer's id: its page, from that list.
     let macID: String?
+    @State private var dirty = false
     @Environment(AppRoot.self) private var root
     @Environment(\.scenePhase) private var scenePhase
 
@@ -24,7 +25,7 @@ struct NotificationsPage: View {
                 Section { BadgeToggle() }
             }
             if let mac {
-                NotificationGroups(macID: mac.macID, host: mac.mac.kind)
+                NotificationGroups(macID: mac.macID, host: mac.mac.kind) { dirty = true }
             } else {
                 Section(root.macs.map(\.mac.kind).shared.titlePlural) {
                     ForEach(root.macs, id: \.macID) { mac in
@@ -43,6 +44,8 @@ struct NotificationsPage: View {
 
     /// The Mac sends only what its switches say, so it hears them once they're set.
     private func report() {
+        guard dirty else { return }
+        dirty = false
         mac?.link?.reportPush()
     }
 }
@@ -50,10 +53,11 @@ struct NotificationsPage: View {
 /// A computer's switches where its own page shows them: how to turn notifications on when they're off, then the groups.
 struct MacNotificationSections: View {
     let macID: String, host: HostOS
+    var changed: () -> Void = {}
 
     var body: some View {
         NotificationAccess()
-        NotificationGroups(macID: macID, host: host)
+        NotificationGroups(macID: macID, host: host, changed: changed)
     }
 }
 
@@ -105,30 +109,32 @@ struct BadgeToggle: View {
 /// goes), and the computer itself.
 struct NotificationGroups: View {
     let macID: String, host: HostOS
+    let changed: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage private var requests: Bool
 
-    init(macID: String, host: HostOS) {
+    init(macID: String, host: HostOS, changed: @escaping () -> Void = {}) {
         self.macID = macID
         self.host = host
+        self.changed = changed
         _requests = AppStorage(wrappedValue: NotificationPrefs.Key.requests.value(mac: macID), NotificationPrefs.Key.requests.key(mac: macID))
     }
 
     var body: some View {
         Section("Asks") {
-            PrefToggle(.requests, host: host, mac: macID)
+            PrefToggle(.requests, host: host, mac: macID, changed: changed)
             // Only requests can be Time Sensitive: it goes with them, and its name says so.
-            if requests { PrefToggle(.timeSensitive, host: host, mac: macID) }
-            PrefToggle(.questions, host: host, mac: macID)
-            PrefToggle(.plans, host: host, mac: macID)
+            if requests { PrefToggle(.timeSensitive, host: host, mac: macID, changed: changed) }
+            PrefToggle(.questions, host: host, mac: macID, changed: changed)
+            PrefToggle(.plans, host: host, mac: macID, changed: changed)
         }
         .animation(Motion.smooth(reduceMotion), value: requests)
         Section("Progress") {
-            ForEach(NotificationSummary.progress, id: \.self) { PrefToggle($0, host: host, mac: macID) }
-            PrefToggle(.liveActivity, host: host, mac: macID) { PushRegistrar.shared.endActivitiesIfOff() }
+            ForEach(NotificationSummary.progress, id: \.self) { PrefToggle($0, host: host, mac: macID, changed: changed) }
+            PrefToggle(.liveActivity, host: host, mac: macID) { changed(); PushRegistrar.shared.endActivitiesIfOff() }
         }
         Section(host.titleNoun) {
-            PrefToggle(.macQuiet, host: host, mac: macID)
+            PrefToggle(.macQuiet, host: host, mac: macID, changed: changed)
         }
     }
 }
@@ -140,7 +146,11 @@ struct NotificationsSummaryRow: View {
     /// The computer's own, as Settings lists it.
     var symbol: String?
     @Environment(\.scenePhase) private var scenePhase
-    @State private var summary: NotificationSummary?
+    @State private var storedSummary: NotificationSummary?
+
+    private var summary: NotificationSummary {
+        storedSummary ?? NotificationSummary(macs: macs.map(\.macID), host: macs.map(\.mac.kind).shared, status: NotificationAuthorization.shared.status)
+    }
 
     var body: some View {
         HStack(spacing: Space.s) {
@@ -151,22 +161,25 @@ struct NotificationsSummaryRow: View {
                 Text(title)
                 // The count where "All but Autopilot Moves" won't fit, so the line never ends in "…".
                 ViewThatFits(in: .horizontal) {
-                    Text(summary?.line ?? " ")
-                    Text(summary?.count ?? " ")
+                    Text(summary.line)
+                    Text(summary.count)
                 }
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             }
         }
-        .task(id: scenePhase) { await refresh() }
-        .onAppear { Task { await refresh() } }
-        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in Task { await refresh() } }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            await NotificationAuthorization.shared.refresh()
+            refreshSummary()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in refreshSummary() }
     }
 
-    private func refresh() async {
-        let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
-        summary = NotificationSummary(macs: macs.map(\.macID), host: macs.map(\.mac.kind).shared, status: status)
+    private func refreshSummary() {
+        let latest = NotificationSummary(macs: macs.map(\.macID), host: macs.map(\.mac.kind).shared, status: NotificationAuthorization.shared.status)
+        if storedSummary != latest { storedSummary = latest }
     }
 }
 
