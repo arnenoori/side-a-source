@@ -4,6 +4,17 @@ Side A has two halves: a native SwiftUI app, and a stdlib-only Python bridge the
 anything that touches logins, the CLIs' files or transcripts. A third small script,
 `island_hook.py`, runs inside Claude Code and Codex as a hook and talks to the app over a socket.
 
+
+## Providers
+
+Settings › Providers edits the Mac’s provider instances through `ProviderRegistryStore`. The Mac resolves
+environment references through Keychain and publishes a presentation descriptor for each instance in `/v1/options`.
+A name or color edit preserves the last connection result. A runtime edit invalidates it for the next test.
+
+The ACP layer in `SideACore` handles registry lookup, the stdio handshake, and session transport. The Settings
+connection test closes its child after the handshake. Claude Code and Codex keep their existing tmux paths.
+Antigravity uses the bridge for account usage and Notch hooks, and Side A can launch `agy` in tmux.
+
 ## Native application
 
 `SideA` is SwiftUI on macOS 14+. One observable `AccountStore` backs the `MenuBarExtra`, the

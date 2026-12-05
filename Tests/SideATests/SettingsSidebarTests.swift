@@ -255,3 +255,15 @@ enum SettingsFixtures {
     for center in centers { center.post(name: name, object: nil) }
     #expect(received.count == 2)
 }
+
+@Test func providerSettingsFollowAccountsAndSearchLandsOnProviderRows() {
+    #expect(SettingsTab.groups.first?.prefix(2).elementsEqual([.accounts, .providers]) == true)
+    #expect(SettingsTab(rawValue: "providers") == .providers)
+    #expect(SettingsHit.matching("providers").first == .pane(.providers))
+    for query in ["acp", "custom agent", "registry"] {
+        #expect(SettingsEntry.matching(query).first?.row == .addProvider, "\(query)")
+    }
+    #expect(SettingsEntry.matching("antigravity").first?.row == .antigravityProvider)
+    #expect(SettingsEntry.matching("env").contains { $0.row == .addProvider })
+    #expect(SettingsEntry.matching("antigravity cli requests").first?.row == .antigravityRequests)
+}

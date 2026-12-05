@@ -16,7 +16,8 @@ struct NewSessionSheet: View {
     private var macID: String? { get { form.macID } nonmutating set { form.macID = newValue } }
     private var prompt: String { get { form.prompt } nonmutating set { form.prompt = newValue } }
     private var project: RemoteProject? { get { form.project } nonmutating set { form.project = newValue } }
-    private var agent: AgentProvider { get { form.agent } nonmutating set { form.agent = newValue } }
+    private var agent: AgentProvider { form.provider.agent }
+    private var providerName: String { tools.providerName(form.provider) }
     private var modelID: String? { form.modelID }
     private var effort: Effort? { form.effort }
     private var worktree: Bool { form.worktree }
@@ -79,18 +80,19 @@ struct NewSessionSheet: View {
         if case .offline(let reason) = model.mac.shown { !reason.comesBack } else { false }
     }
     private var canStart: Bool {
-        project != nil && hasPrompt && launch == nil && !uploading && !dictation.isBusy && !unreachable
+        project != nil && hasPrompt && launch == nil && !uploading && !dictation.isBusy && !unreachable && tools.launchProviders.contains { $0.id == form.provider && $0.installed }
     }
     private var attachments: ComposerAttachments { tools.attachments }
-    private var canAttach: Bool { tools.can(.uploads) }
+    private var canAttach: Bool { tools.canAttach(to: agent) }
+    private var photoKey: SessionKey? { canAttach ? draft : nil }
     private var uploading: Bool { attachments.isUploading(draft) }
     private var hasDraft: Bool {
         hasPrompt || !attachments.items(draft).isEmpty || dictation.holdsRecording
     }
-    private var photoRoom: Int { attach.room(draft, tools: tools) }
-    private var models: [ModelOption] { tools.models(for: agent) }
+    private var photoRoom: Int { attach.room(photoKey, tools: tools) }
+    private var models: [ModelOption] { tools.models(for: agent, providerID: form.provider.instanceID) }
     private var chosenModel: ModelOption? { models.first { $0.id == modelID } }
-    private var accounts: [RemoteAccount] { model.accounts.accounts.filter { $0.provider == agent && $0.ready } }
+    private var accounts: [RemoteAccount] { form.provider.accounts(in: model.accounts.accounts).filter(\.ready) }
     private var pinned: RemoteAccount? { accounts.first { $0.id == accountID } }
     private var inUse: RemoteAccount? { accounts.first(where: \.active) }
     private var canOpenTab: Bool { tools.can(.hostedShow) }
@@ -110,13 +112,13 @@ struct NewSessionSheet: View {
                 }
                 .toolbar { toolbar }
                 .sensoryFeedback(.selection, trigger: project?.id)
-                .sensoryFeedback(.selection, trigger: agent)
+                .sensoryFeedback(.selection, trigger: form.provider)
                 .navigationDestination(isPresented: $picking) { ProjectPicker(selection: Bindable(form).project).environment(model) }
         }
         .frame(idealHeight: wide ? 540 : nil)
         .interactiveDismissDisabled(launch != nil || dictation.isBusy || attach.strip.holdsTouch)
         .presentationSizing(.form.fitted(horizontal: false, vertical: true))
-        .attachments(attach, key: draft, tools: tools)
+        .attachments(attach, key: photoKey, tools: tools)
         .onChange(of: ObjectIdentifier(tools.attachments), initial: true) {
             if let held, held !== tools.attachments { held.rehome(draft, to: tools.attachments) }
             held = tools.attachments
@@ -125,7 +127,8 @@ struct NewSessionSheet: View {
         .sensoryFeedback(.error, trigger: error) { _, new in new != nil }
         .task(id: model.macID) { await load() }
         .onChange(of: model.macID) { project = nil; loading = true }
-        .onChange(of: agent) { keepOffered() }
+        .onChange(of: form.provider) { keepOffered() }
+        .onChange(of: tools.options) { chooseAvailableProvider(); keepOffered() }
         .onChange(of: modelID) { keepOffered() }
         .onChange(of: prompt) { newDraftStarted() }
         .onAppear { focused = true }
@@ -138,7 +141,7 @@ struct NewSessionSheet: View {
     private var title: String {
         if let launch { return launch.title }
         let fits = NewSessionStart.fits(pageWidth - 176, .headline, size: UIContentSizeCategory(typeSize))
-        return noFolders ? "New Session" : NewSessionContext.title(form, loading: loading, fits: fits)
+        return noFolders ? "New Session" : NewSessionContext.title(form, providerName: providerName, loading: loading, fits: fits)
     }
 
     private var subtitle: String {
@@ -253,7 +256,7 @@ struct NewSessionSheet: View {
                         .padding(.top, Space.xs)
                         .transition(.opacity.animation(Motion.smooth(reduceMotion).delay(0.15)))
                 }
-                ComposerField(text: Bindable(form).prompt, selection: $promptSelection, isFocused: $focused, placeholder: "What should \(agent.title) do?",
+                ComposerField(text: Bindable(form).prompt, selection: $promptSelection, isFocused: $focused, placeholder: "What should \(providerName) do?",
                               label: "Prompt", minLines: 3, maxLines: maxLines, insets: UIEdgeInsets(top: 12, left: Space.m, bottom: 2, right: Space.m),
                               field: attach.field, paste: attach.target, landing: dictation.landing)
                     .heldWhileDictating(dictation)
@@ -294,7 +297,7 @@ struct NewSessionSheet: View {
 
     private var chip: NewSessionStart.Chip {
         guard let model = chosenModel ?? models.first(where: { $0.isDefault == true }) else {
-            return NewSessionStart.Chip(title: agent.title, effort: nil)
+            return NewSessionStart.Chip(title: providerName, effort: nil)
         }
         return NewSessionStart.Chip(title: ModelName.brief(model.title), effort: effort ?? model.defaultEffort)
     }
@@ -308,7 +311,14 @@ struct NewSessionSheet: View {
         .accessibilityValue(ModelOption.chipText(chosenModel, effort: effort))
         .accessibilityHint("Changes the model and effort")
         .sheet(isPresented: $choosingModel) {
-            ModelEffortSheet(models: models, offersDefault: true, modelID: Bindable(form).modelID, effort: Bindable(form).effort)
+            if agent == .antigravity {
+                let mode = form.choices.current.permissionMode ?? .default
+                ModelEffortSheet(models: models, offersDefault: true, modelID: Bindable(form).modelID, effort: Bindable(form).effort,
+                                 mode: .init(offered: PermissionMode.offered(agent, current: mode), current: mode, busy: false),
+                                 apply: { if let mode = $0.mode { form.choices.current.permissionMode = mode } })
+            } else {
+                ModelEffortSheet(models: models, offersDefault: true, modelID: Bindable(form).modelID, effort: Bindable(form).effort)
+            }
         }
     }
 
@@ -444,7 +454,7 @@ extension NewSessionSheet {
         // Before anything is awaited, so what is picked while the computer answers isn't overwritten when it does.
         seed()
         loading = tools.recentProjects.isEmpty || tools.options == nil
-        async let options: Void = tools.loadOptions()
+        async let options: Void = tools.loadOptions(force: true)
         loadError = nil
         do { try await tools.loadProjects() } catch { if !Task.isCancelled { loadError = MacTools.message(error) } }
         await options
@@ -453,8 +463,7 @@ extension NewSessionSheet {
         loading = false
         if project == nil { project = recent.first }
         if noFolders { focused = false }
-        let available = NewSessionChoices.available(agent, among: tools.options?.agents ?? [])
-        if available != agent { agent = available }
+        chooseAvailableProvider()
         keepOffered()
     }
 
@@ -464,8 +473,17 @@ extension NewSessionSheet {
         if project == nil || !opening { project = tools.recentProjects.first }
         form.seeded = model.macID
         form.choices = NewSessionChoices.seeded(ListPrefsStore.newSession(mac: model.macID), opening: opening, agent: agent,
-                                                agents: tools.options?.agents ?? [])
+                                                agents: tools.options?.agents ?? [], providerID: form.provider.instanceID)
+        chooseAvailableProvider()
         keepOffered()
+    }
+
+    private func chooseAvailableProvider() {
+        guard form.provider.instanceID == nil, tools.options != nil || !tools.can(.providers) else { return }
+        let providers = tools.launchProviders
+        guard !providers.contains(where: { $0.id == form.provider && $0.installed }),
+              let first = providers.first(where: \.installed) else { return }
+        form.provider = first.id
     }
 
     private func keepOffered() {
@@ -507,6 +525,10 @@ extension NewSessionSheet {
 
     private func start() {
         guard let project, canStart else { return }
+        if !agent.supportsLegacyActions, !attachments.items(draft).isEmpty {
+            error = agent.photosUnavailable + " Remove the photos to start."
+            return
+        }
         let photos: [String]
         switch attachments.gate(draft) {
         case .uploading: return
@@ -549,7 +571,7 @@ extension NewSessionSheet {
                 NewSessionStart.chips[hosted.name] = shown.chip
                 dictation.cancel()
                 ListPrefsStore.recordNewSession(agent: request.agent, modelID: choice.modelID, effort: choice.effort, worktree: worktree,
-                                                mac: model.macID)
+                                                mac: model.macID, providerID: request.providerID)
                 ListPrefsStore.setLastHost(model.macID)
                 onStarted(hosted, model)
                 root.newSession = NewSessionForm()
@@ -612,7 +634,7 @@ extension NewSessionSheet {
             prompt = text
             promptSelection = NSRange(location: text.utf16.count, length: 0)
         }
-        if value("--demo-agent") == "codex" { agent = .codex }
+        if value("--demo-agent") == "codex" { form.provider = RemoteProvider(.codex) }
         if arguments.contains("--attach-failed"), let id = attachments.reserve(preview: NewSessionDebug.picture(0), in: draft, refetch: { nil }) {
             attachments.fail(id, "The photo couldn't be loaded.", in: draft)
         }
@@ -653,7 +675,7 @@ final class NewSessionForm {
     var prompt = ""
     var project: RemoteProject?
     var choices = NewSessionChoices()
-    var agent: AgentProvider { get { choices.agent } set { choices.agent = newValue } }
+    var provider: RemoteProvider { get { choices.provider } set { choices.provider = newValue } }
     var modelID: String? { get { choices.current.modelID } set { choices.current.modelID = newValue } }
     var effort: Effort? { get { choices.current.effort } set { choices.current.effort = newValue } }
     var worktree: Bool { get { choices.worktree } set { choices.worktree = newValue } }

@@ -79,6 +79,7 @@ enum LiveBuilder {
         var abilities: Set<SessionAbility> = row.id == nil ? [] : [.transcript]
         guard row.hosted != nil else { return abilities }
         abilities.insert(.end)
+        guard row.agent.tmuxAgent != nil else { return abilities }
         if status == .idle || status == .working || status == .waiting { abilities.insert(.type) }
         if status == .working { abilities.insert(.interrupt) }
         return abilities
@@ -106,12 +107,12 @@ enum LiveBuilder {
 
     /// A hosted pane whose agent hasn't registered yet: a row of its own, `tmux-<name>`, so the phone sees the start.
     static func starting(_ pane: HostedTmux.Pane) -> RemoteSession {
-        RemoteSession(id: "tmux-\(pane.name)", agent: AgentProvider(rawValue: pane.agent) ?? .claude, title: LiveBuilder.project(pane.cwd), cwd: pane.cwd,
+        RemoteSession(id: "tmux-\(pane.name)", agent: AgentProvider(rawValue: pane.agent) ?? .unknown, title: LiveBuilder.project(pane.cwd), cwd: pane.cwd,
                       project: project(pane.cwd), status: pane.dead ? .exited : .starting, hosted: pane.name, abilities: pane.dead ? [] : [.end])
     }
 
     static func hosted(_ pane: HostedTmux.Pane, session: SessionKey?) -> HostedSession {
-        HostedSession(name: pane.name, agent: AgentProvider(rawValue: pane.agent) ?? .claude, cwd: pane.cwd, project: project(pane.cwd),
+        HostedSession(name: pane.name, agent: AgentProvider(rawValue: pane.agent) ?? .unknown, cwd: pane.cwd, project: project(pane.cwd),
                       worktree: pane.worktree.isEmpty ? nil : Worktree(path: pane.worktree, branch: pane.branch), sessionID: session,
                       createdAt: pane.created, macAttached: false, viewers: 0, alive: !pane.dead, exitStatus: pane.exitStatus)
     }

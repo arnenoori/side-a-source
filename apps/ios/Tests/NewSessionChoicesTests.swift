@@ -23,17 +23,17 @@ final class NewSessionChoicesTests: XCTestCase {
         form.modelID = "claude-opus"
         form.effort = .high
         form.accountID = "work"
-        form.agent = .codex
+        form.provider = RemoteProvider(.codex)
         XCTAssertNil(form.modelID)
         XCTAssertNil(form.effort)
         XCTAssertNil(form.accountID)
         form.modelID = "gpt-5"
         form.choices = form.choices.offered(models: [gpt], accounts: [])
-        form.agent = .claude
+        form.provider = RemoteProvider(.claude)
         XCTAssertEqual(form.modelID, "claude-opus")
         XCTAssertEqual(form.effort, .high)
         XCTAssertEqual(form.accountID, "work", "a pin made in this sheet survives the round trip")
-        form.agent = .codex
+        form.provider = RemoteProvider(.codex)
         XCTAssertEqual(form.modelID, "gpt-5")
     }
 
@@ -59,7 +59,7 @@ final class NewSessionChoicesTests: XCTestCase {
         choices.current = AgentChoice(modelID: "claude-opus", effort: .high, accountID: "work")
         choices.agent = .codex
         choices = choices.offered(models: [gpt], accounts: [])
-        XCTAssertEqual(choices.perAgent[.claude], AgentChoice(modelID: "claude-opus", effort: .high, accountID: "work"))
+        XCTAssertEqual(choices.perAgent[RemoteProvider(.claude)], AgentChoice(modelID: "claude-opus", effort: .high, accountID: "work"))
     }
 
     func testOpeningBringsBackTheAgentAndEachAgentsModelButNeverAnAccount() throws {
@@ -79,7 +79,7 @@ final class NewSessionChoicesTests: XCTestCase {
         let choices = NewSessionChoices.seeded(saved, opening: false, agent: .codex, agents: bothInstalled)
         XCTAssertEqual(choices.agent, .codex, "the agent tapped before switching stays")
         XCTAssertEqual(choices.current, AgentChoice(modelID: "gpt-5"), "no account from the other computer comes along")
-        XCTAssertEqual(choices.perAgent[.claude], AgentChoice(modelID: "claude-sonnet"))
+        XCTAssertEqual(choices.perAgent[RemoteProvider(.claude)], AgentChoice(modelID: "claude-sonnet"))
         XCTAssertTrue(choices.worktree)
         XCTAssertEqual(NewSessionChoices.seeded(nil, opening: false, agent: .codex, agents: bothInstalled), NewSessionChoices(agent: .codex))
     }

@@ -567,8 +567,8 @@ final class SessionStore {
     private func mailFile(_ session: LiveSession) -> URL? {
         switch session.provider {
         case .claude: return mailFolder.appendingPathComponent("\(session.pid).json")
-        case .codex, .unknown:
-            guard session.provider == .codex, let thread = session.sessionID, !thread.isEmpty, thread.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }) else { return nil }
+        case .antigravity, .custom, .unknown: return nil
+        case .codex: guard let thread = session.sessionID, !thread.isEmpty, thread.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }) else { return nil }
             return mailFolder.appendingPathComponent("codex/\(thread).json")
         }
     }
@@ -580,7 +580,7 @@ final class SessionStore {
         let agent = agent ?? session.provider
         switch agent {
         case .claude: return identity.slot.flatMap(store.accountID(inSlot:))
-        case .codex, .unknown: return agent == .codex ? identity.codexHome.flatMap(store.accountID(codexHome:)) : nil
+        case .codex: return identity.codexHome.flatMap(store.accountID(codexHome:)); case .antigravity: return store.antigravityAccountID(session); case .custom, .unknown: return nil
         }
     }
 
@@ -663,7 +663,7 @@ final class SessionStore {
     func leaveMail(_ kind: SessionMailKind, text: String? = nil, to session: LiveSession) throws(MailError) {
         // Codex takes notes only: it runs the tool a stop's hook answer would hold back.
         guard session.provider == .claude || kind == .note, let file = mailFile(session) else { throw .notClaude }
-        guard store.isDemo || store.island.installed[session.provider == .codex ? .codex : .claude] == true else { throw .hooksOff }
+        guard store.isDemo || IslandAgent(rawValue: session.provider.rawValue).map { store.island.installed[$0] == true } == true else { throw .hooksOff }
         var note = try Self.mail(kind, over: file)
         if let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty { note["text"] = text } else if kind == .note { throw .empty }
         do {

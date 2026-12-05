@@ -187,3 +187,31 @@ private func call(_ connection: TestConnection, _ method: String, _ path: String
         await connection.close()
     }
 }
+
+@Test(.enabled(if: Rig.available)) func aPhoneGetsExplicitRefusalsForUnsupportedProviderStarts() async throws {
+    let rig = try Rig()
+    defer { rig.cleanUp() }
+    try await withDaemon(services: try rig.services()) { daemon, _ in
+        let phone = FakePhone(), pin = daemon.identity.spkiHash
+        let token = try await phone.pair(with: daemon, pin: pin).token
+        let connection = try await TestConnection.open(port: daemon.port, pin: pin)
+        let cases: [(StartHosted, String)] = [
+            (StartHosted(cwd: rig.work.path, agent: .antigravity, resume: "conversation", fork: true), "Antigravity doesn't support forking."),
+            (StartHosted(cwd: rig.work.path, agent: .custom, providerID: "custom-work"), "Custom providers require ACP"),
+            (StartHosted(cwd: rig.work.path, agent: .unknown), "doesn't recognize that agent"),
+            (StartHosted(cwd: rig.work.path, agent: .antigravity, accountID: "work"), "can't select an Antigravity account"),
+            (StartHosted(cwd: rig.work.path, agent: .claude, providerID: "isolated"), "only starts its built-in provider instances"),
+        ]
+        for (index, item) in cases.enumerated() {
+            let (request, message) = item
+            let answer = try await call(connection, "POST", "/v1/hosted", token: token, body: JSONEncoder().encode(request), key: "refusal-\(index)")
+            #expect(answer.status == 422 && answer.errorCode == "bad_request")
+            #expect(try answer.json(ErrorBody.self).error.message.contains(message))
+        }
+        let options = try await call(connection, "GET", "/v1/options", token: token).json(OptionsList.self)
+        #expect(options.agents.contains { $0.agent == .antigravity })
+        #expect(options.providers == nil)
+        let hosted = try await call(connection, "GET", "/v1/hosted", token: token).json(HostedList.self)
+        #expect(hosted.hosted.isEmpty)
+    }
+}

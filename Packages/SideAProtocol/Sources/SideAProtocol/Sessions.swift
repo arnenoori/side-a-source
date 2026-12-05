@@ -113,6 +113,7 @@ public struct RemoteSession: Codable, Hashable, Sendable, Identifiable {
     /// Claude session id or Codex thread id; transcripts are keyed by it.
     public var conversationID: String?
     public var agent: AgentProvider
+    public var providerID: String?
     public var title: String
     public var cwd: String?
     /// A worktree names its main repo.
@@ -165,8 +166,8 @@ public struct RemoteSession: Codable, Hashable, Sendable, Identifiable {
                 openRequests: [RequestID] = [], mail: MailState? = nil, hosted: String? = nil, abilities: Set<SessionAbility> = [],
                 headless: Bool = false, ports: [ListeningPort]? = nil, memoryBytes: Int? = nil, contextPercent: Double? = nil,
                 abilityReasons: [String: String]? = nil, settings: SessionSettings? = nil, turnID: String? = nil, plan: TurnPlan? = nil,
-                backgroundTasks: Int? = nil, limit: SessionLimit? = nil) {
-        self.limit = limit
+                backgroundTasks: Int? = nil, limit: SessionLimit? = nil, providerID: String? = nil) {
+        self.limit = limit; self.providerID = providerID
         self.id = id; self.conversationID = conversationID; self.agent = agent; self.title = title; self.cwd = cwd
         self.project = project; self.branch = branch; self.worktree = worktree; self.accountID = accountID
         self.accountName = accountName; self.model = model; self.effort = effort; self.status = status
@@ -198,18 +199,17 @@ public struct FinishedSession: Codable, Hashable, Sendable, Identifiable {
         self.canFollowUp = canFollowUp
     }
 }
-
 public struct Worktree: Codable, Hashable, Sendable {
     public let path: String
     public let branch: String
     public init(path: String, branch: String) { self.path = path; self.branch = branch }
 }
-
 public struct HostedSession: Codable, Hashable, Sendable, Identifiable {
     public var id: String { name }
     /// `sa-<project>-<4hex>`.
     public let name: String
     public let agent: AgentProvider
+    public let providerID: String?
     public let cwd: String
     public let project: String
     public let worktree: Worktree?
@@ -224,13 +224,12 @@ public struct HostedSession: Codable, Hashable, Sendable, Identifiable {
     public var handoffFrom: HandoffLink?
     public init(name: String, agent: AgentProvider, cwd: String, project: String, worktree: Worktree? = nil, sessionID: SessionKey? = nil,
                 createdAt: Timestamp, macAttached: Bool = false, viewers: Int = 0, alive: Bool = true, exitStatus: Int? = nil,
-                handoffFrom: HandoffLink? = nil) {
-        self.name = name; self.agent = agent; self.cwd = cwd; self.project = project; self.worktree = worktree
+                handoffFrom: HandoffLink? = nil, providerID: String? = nil) {
+        self.name = name; self.agent = agent; self.providerID = providerID; self.cwd = cwd; self.project = project; self.worktree = worktree
         self.sessionID = sessionID; self.createdAt = createdAt; self.macAttached = macAttached; self.viewers = viewers
         self.alive = alive; self.exitStatus = exitStatus; self.handoffFrom = handoffFrom
     }
 }
-
 /// Event `hosted.attention`: a hosted session needs someone at its screen.
 public struct HostedAttention: Codable, Hashable, Sendable {
     public struct Kind: OpenEnum {
@@ -246,10 +245,10 @@ public struct HostedAttention: Codable, Hashable, Sendable {
     public let text: String
     public init(name: String, kind: Kind, text: String) { self.name = name; self.kind = kind; self.text = text }
 }
-
 public struct StartHosted: Codable, Hashable, Sendable {
     public let cwd: String
     public let agent: AgentProvider
+    public let providerID: String?
     public let model: String?
     public let effort: String?
     /// `--permission-mode` (Claude) or `-a`/`-s` (Codex). A mode that `raises` needs the confirm key after Face ID.
@@ -266,8 +265,9 @@ public struct StartHosted: Codable, Hashable, Sendable {
     public let openOnMac: Bool?
     public init(cwd: String, agent: AgentProvider, model: String? = nil, effort: String? = nil, worktree: Bool = false,
                 accountID: String? = nil, prompt: String? = nil, attachments: [String] = [], resume: String? = nil, fork: Bool = false,
+                providerID: String? = nil,
                 permissionMode: PermissionMode? = nil, openOnMac: Bool? = nil) {
-        self.cwd = cwd; self.agent = agent; self.model = model; self.effort = effort; self.worktree = worktree
+        self.cwd = cwd; self.agent = agent; self.providerID = providerID; self.model = model; self.effort = effort; self.worktree = worktree
         self.permissionMode = permissionMode; self.openOnMac = openOnMac
         self.accountID = accountID; self.prompt = prompt; self.attachments = attachments; self.resume = resume; self.fork = fork
     }

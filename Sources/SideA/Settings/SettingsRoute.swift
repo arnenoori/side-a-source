@@ -1,16 +1,18 @@
 import Foundation
 import SwiftUI
+import SideAProtocol
 
 /// A row Settings can land on, from search, a row in another pane, or a link from the menu bar. Every setting has one
 /// home: the row's pane, `tab`.
 enum SettingsRow: Hashable {
     case addAccount, accountList, otherMacs, account(String)
+    case builtInProviders(AgentProvider), antigravityProvider, addProvider
     case autopilot, moveAt, followFable, answerRecommended, continueStopped, upNext, yourDay
     case poolMode, testPool, poolShare
     case totals, thisWeek, paidUsage, tokensPerDay, whenYouWork
     case hostTerminal, searchIndex, storage
     case tools, switchInTerminal, liveLimits, limitHook, terminalMessages, claudeSetup
-    case island, claudeRequests, codexRequests, sessionsFinish, automatedRuns, clearFinished, islandEvents, islandWaiting, showOn,
+    case island, claudeRequests, codexRequests, antigravityRequests, sessionsFinish, automatedRuns, clearFinished, islandEvents, islandWaiting, showOn,
          islandShortcuts, islandSample
     case sessionNeedsYou, weeklyAlert, soundEffects, volume
     case remote, pairIPhone, screenShare, screenControl, openAIKey, calls, wifi, reachAnywhere, remoteDiagnostics
@@ -20,12 +22,13 @@ enum SettingsRow: Hashable {
     /// Every row but the per-account ones.
     static let all: [SettingsRow] = [
         .addAccount, .accountList, .otherMacs,
+        .builtInProviders(.claude), .builtInProviders(.codex), .antigravityProvider, .addProvider,
         .autopilot, .moveAt, .followFable, .answerRecommended, .continueStopped, .upNext, .yourDay,
         .poolMode, .testPool, .poolShare,
         .totals, .thisWeek, .paidUsage, .tokensPerDay, .whenYouWork,
         .hostTerminal, .searchIndex, .storage,
         .tools, .switchInTerminal, .liveLimits, .limitHook, .terminalMessages, .claudeSetup,
-        .island, .claudeRequests, .codexRequests, .sessionsFinish, .automatedRuns, .clearFinished, .islandEvents, .islandWaiting, .showOn,
+        .island, .claudeRequests, .codexRequests, .antigravityRequests, .sessionsFinish, .automatedRuns, .clearFinished, .islandEvents, .islandWaiting, .showOn,
         .islandShortcuts, .islandSample,
         .sessionNeedsYou, .weeklyAlert, .soundEffects, .volume,
         .remote, .pairIPhone, .screenShare, .screenControl, .openAIKey, .calls, .wifi, .reachAnywhere, .remoteDiagnostics,
@@ -43,12 +46,13 @@ enum SettingsRow: Hashable {
     var tab: SettingsTab {
         switch self {
         case .addAccount, .accountList, .otherMacs, .account: .accounts
+        case .builtInProviders, .antigravityProvider, .addProvider: .providers
         case .autopilot, .moveAt, .followFable, .answerRecommended, .continueStopped, .upNext, .yourDay: .autopilot
         case .poolMode, .testPool, .poolShare: .pool
         case .totals, .thisWeek, .paidUsage, .tokensPerDay, .whenYouWork: .usage
         case .hostTerminal, .searchIndex, .storage: .sessions
         case .tools, .switchInTerminal, .liveLimits, .limitHook, .terminalMessages, .claudeSetup: .terminal
-        case .island, .claudeRequests, .codexRequests, .sessionsFinish, .automatedRuns, .clearFinished, .islandEvents, .islandWaiting, .showOn,
+        case .island, .claudeRequests, .codexRequests, .antigravityRequests, .sessionsFinish, .automatedRuns, .clearFinished, .islandEvents, .islandWaiting, .showOn,
              .islandShortcuts, .islandSample: .notch
         case .sessionNeedsYou, .weeklyAlert, .soundEffects, .volume: .notifications
         case .remote, .pairIPhone, .screenShare, .screenControl, .openAIKey, .calls, .wifi, .reachAnywhere, .remoteDiagnostics: .iphone

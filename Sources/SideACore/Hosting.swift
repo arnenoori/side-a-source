@@ -3,29 +3,26 @@ import Foundation
 /// The pure half of hosted sessions (docs/remote/hosting.md): what to run, what may be typed,
 /// and how to read an agent's screen. The app half drives tmux with these.
 public enum Hosting {
-    public enum Agent: String, Codable, Sendable { case claude, codex }
-
+    public enum Agent: String, Codable, Sendable { case claude, codex, antigravity }
     public enum Mode: Equatable, Sendable {
         case new(model: String?)
         /// A model the resumed conversation goes on with; both CLIs take their usual model flag on a resume.
         case resume(String, model: String? = nil)
         case fork(String)
-
         public var resumes: String? { if case .resume(let id, _) = self { id } else { nil } }
     }
-
     /// Arguments after the agent's name. A first prompt is not here: the launcher adds it last.
     public static func arguments(_ agent: Agent, _ mode: Mode, images: [String] = []) -> [String] {
         switch (agent, mode) {
-        case (.claude, .new(let model)): return model.map { ["--model", $0] } ?? []
-        case (.claude, .resume(let id, let model)): return ["--resume", id] + (model.map { ["--model", $0] } ?? [])
+        case (.claude, .new(let model)), (.antigravity, .new(let model)): return model.map { ["--model", $0] } ?? []
+        case (.claude, .resume(let id, let model)), (.antigravity, .resume(let id, let model)): return ["--resume", id] + (model.map { ["--model", $0] } ?? [])
         case (.claude, .fork(let id)): return ["--resume", id, "--fork-session"]
         case (.codex, .new(let model)): return (model.map { ["-m", $0] } ?? []) + (images.isEmpty ? [] : ["-i", images.joined(separator: ",")])
         case (.codex, .resume(let id, let model)): return ["resume"] + (model.map { ["-m", $0] } ?? []) + [id]
         case (.codex, .fork(let id)): return ["fork", id]
+        case (.antigravity, .fork): return []
         }
     }
-
     /// What starts a session in a permission mode (the protocol's PermissionMode), after `arguments`; nil when the agent
     /// can't start in it. Claude takes its own names (2.1.303 reads "default" as manual). Codex starts in its own
     /// config's mode for "default", and only the raises are flags; its plan mode is a collaboration mode, not a flag.
@@ -36,23 +33,21 @@ public enum Hosting {
         case (.codex, "default"): []
         case (.codex, "never"): ["-a", "never"]
         case (.codex, "dangerFullAccess"): ["-s", "danger-full-access"]
+        case (.antigravity, _): antigravityPermissionArguments(mode)
         default: nil
         }
     }
-
     /// Why a phone's first prompt can't be started: a leading dash reads as a flag to anything that misses the `--` the
     /// launcher puts before it.
     public static func promptRefusal(_ prompt: String?) -> String? {
         guard let prompt, prompt.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("-") else { return nil }
         return "A first prompt can't start with a dash. Start it with a word."
     }
-
     /// A first prompt as the launcher's last argument. Claude Code picks subcommands after `--` too, so a lone word
     /// (`update`, `mcp`) gets a trailing space, which keeps it a prompt; the launcher's `$(<file)` strips newlines but not that.
     public static func promptArgument(_ prompt: String) -> String {
         prompt.contains(where: \.isWhitespace) ? prompt : prompt + " "
     }
-
     /// A model or effort is one word from a short alphabet: it goes on the agent's command line.
     public static func safeOption(_ value: String?) -> Bool {
         guard let value else { return true }
@@ -131,6 +126,7 @@ public enum Hosting {
         case .codex:
             glyph = "› "
             index = rows.lastIndex { $0.plain.hasPrefix(glyph) && !isOption(String($0.plain.dropFirst(2))) }
+        case .antigravity: return antigravityComposer(rows)
         }
         guard let index else { return .none }
         let row = rows[index]
@@ -179,6 +175,7 @@ public enum Hosting {
             switch agent {
             case .claude: return text.hasPrefix("❯ ") && isOption(String(text.dropFirst(2))) || text.hasSuffix("Yes, I trust this folder")
             case .codex: return line.plain.hasPrefix("› ") && isOption(String(line.plain.dropFirst(2)))
+            case .antigravity: return antigravityDialog(text)
             }
         }
     }
@@ -197,6 +194,7 @@ public enum Hosting {
         case .codex:
             guard let row = rows.first(where: { $0.hasSuffix("Trust and continue") }) else { return nil }
             return row.hasPrefix("›") ? .trustSelected : .otherSelected
+        case .antigravity: return antigravityTrust(rows)
         }
     }
 
@@ -213,7 +211,7 @@ public enum Hosting {
         switch agent {
         // 2.1.303 in manual mode shows only "⏸ manual mode on", without the shift+tab hint.
         case .claude: return screen.contains("shift+tab") || screen.contains("? for shortcuts") || claudeMode(screen: screen) != nil
-        case .codex: return true
+        case .codex, .antigravity: return true
         }
     }
 
@@ -358,6 +356,7 @@ public enum Hosting {
     /// The whole prompt the screen shows, its rows joined, each without its indent. Claude's runs from the glyph row to
     /// the rule under it (2.1.30x); Codex's is the glyph row and the indented rows under it. Nil when a row doesn't fit.
     public static func prompt(_ agent: Agent, screen: String) -> String? {
+        guard agent != .antigravity else { return nil }
         let rows = plainLines(screen)
         let glyph = agent == .claude ? "❯\u{00A0}" : "› "
         guard case .text = composer(agent, screen: screen),
@@ -372,6 +371,7 @@ public enum Hosting {
             case .claude:
                 if !trimmed.isEmpty, trimmed.allSatisfy({ $0 == "─" }) { return shown.joined(separator: "\n") }
                 guard row.hasPrefix("  ") || trimmed.isEmpty else { return nil }
+            case .antigravity: return nil
             case .codex:
                 guard row.hasPrefix("  "), !trimmed.isEmpty else { return shown.joined(separator: "\n") }
             }

@@ -195,7 +195,7 @@ struct WireConversation: View {
         case .user(let message), .assistant(let message), .notice(let message):
             guard let prepared = window.prepared[message.seq] else { return AnyView(EmptyView()) }
             return AnyView(VStack(alignment: .leading, spacing: 8) {
-                if case .assistant = item, window.starts.contains(message.seq) { AgentHeader(codex: session.isCodex).padding(.top, 4) }
+                if case .assistant = item, window.starts.contains(message.seq) { AgentHeader(agent: session.provider).padding(.top, 4) }
                 MessageView(message: prepared, flashing: false, onResend: onResend,
                             onRewind: model.canRewind(session, prepared) ? { model.rewind(session, at: prepared) } : nil)
                     .opacity(message.inherited ? 0.6 : 1)

@@ -29,11 +29,11 @@ struct ResumeBar: View {
     @Environment(\.onResumed) private var onResumed
     let past: PastSession
 
-    private var accounts: [RemoteAccount] { model.accounts.accounts.filter { $0.provider == past.agent } }
+    private var accounts: [RemoteAccount] { RemoteProvider(past.agent).accounts(in: model.accounts.accounts) }
     private var models: [ModelOption] { model.tools.models(for: past.agent) }
 
     var body: some View {
-        if model.tools.can(.hosted), past.cwd != nil {
+        if model.tools.can(.hosted), past.cwd != nil, past.agent != .custom, past.agent != .unknown {
             GlassEffectContainer(spacing: Space.xs) {
                 HStack(spacing: Space.xs) {
                     if actions.isBusy(past.id) {
@@ -43,8 +43,10 @@ struct ResumeBar: View {
                     } else {
                         start("Resume", systemImage: "play.fill", fork: false)
                             .buttonStyle(.glassProminent)
-                        start("Fork", systemImage: "arrow.triangle.branch", fork: true)
-                            .buttonStyle(.glass)
+                        if past.agent.supportsLegacyActions {
+                            start("Fork", systemImage: "arrow.triangle.branch", fork: true)
+                                .buttonStyle(.glass)
+                        }
                         if hasOptions { moreMenu }
                     }
                 }
@@ -81,7 +83,7 @@ struct ResumeBar: View {
     private var moreMenu: some View {
         Menu {
             Section("Resume") { options(fork: false) }
-            Section("Fork") { options(fork: true) }
+            if past.agent.supportsLegacyActions { Section("Fork") { options(fork: true) } }
         } label: {
             Image(systemName: "ellipsis")
                 .font(.body.weight(.semibold))

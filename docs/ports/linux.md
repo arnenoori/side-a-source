@@ -95,6 +95,9 @@ a relay tunnel with no direct address is below.
 - Reply and interrupt: a reply is typed into the session's tmux pane; confirming signatures (`confirm.signed`) are checked
   the way the Mac checks them, and Face ID is needed unless the session is known to be in a non-raising mode.
 - Hosted sessions: start (with a prompt), list, end. They run in tmux on Side A's own socket, so they survive the daemon.
+  The phone can also start Antigravity when `agy` is on the daemon's login-shell PATH. It starts the CLI with
+  `-i <prompt>` and accepts Antigravity's launch model and permission modes. Antigravity login selection and session
+  moves are unavailable on the daemon.
 - Permission requests from Claude Code, once you run `sidead hooks on`: [below](#permission-requests).
 - Accounts and limits: [below](#accounts).
 - Moving a hosted session to a linked computer and receiving one: [below](#moving-sessions).
@@ -107,6 +110,10 @@ them in its own terminal), permission requests from Codex, worktrees, forking, p
 Show on Mac, notes, queued follow-ups, trust dialogs, the terminal view, preview of local servers, screen sharing,
 dictation, Live Activities, Autopilot and trades, and pull requests. There is no tray icon, island or settings window.
 The finished-turn push says "Ready for your next message." rather than quoting the reply.
+
+The daemon advertises its installed CLI agents through `/v1/options`. Custom provider instances and remote ACP sessions
+are unavailable. The daemon's ACP launcher shares the child process policy used for tmux, closing inherited daemon
+descriptors and restoring default signal handling before the agent runs.
 
 ## Permission requests
 

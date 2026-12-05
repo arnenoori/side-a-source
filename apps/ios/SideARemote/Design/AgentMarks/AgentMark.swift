@@ -2,12 +2,12 @@ import SideAProtocol
 import SwiftUI
 import UIKit
 
-/// The only way the app draws an agent: Claude's spark, or for Codex OpenAI's Blossom, each exactly as published.
+/// Draws the agent mark in the same frame and on the same baseline as an SF Symbol.
 ///
 /// It takes the frame and baseline an SF Symbol takes in the font around it, Dynamic Type included, so it sits where a
 /// symbol sat, lines up with the words beside it, and both agents take the same room; `.font` and `.imageScale` size it
 /// as they would a symbol. Its colours are the publishers' and ignore `foregroundStyle`: the spark is Clay everywhere,
-/// the Blossom black in light mode and white in dark. Put it on the surface's own background, never on a coloured tile.
+/// the Blossom and Antigravity black in light mode and white in dark. Put it on the surface's own background, never on a coloured tile.
 /// On a selection filled with the accent colour, where the system turns a symbol white, the Blossom takes OpenAI's white
 /// file; the spark stays Clay, the only colour Anthropic publishes it in. An agent this build doesn't know keeps the
 /// terminal symbol, which does take the tint.
@@ -34,13 +34,13 @@ struct AgentMark: View {
         if let art = Self.art(agent, scheme: scheme, filled: prominence == .increased) { MarkShape(art: art) } else { Image(systemName: "terminal") }
     }
 
-    /// The publisher's file for this agent on this background (`filled`: a selection's accent fill); none for an agent
-    /// this build doesn't know, which gets nothing of Claude's or Codex's.
+    /// The variant for this background (`filled` is a selection's accent fill). Nil uses the terminal symbol.
     static func art(_ agent: AgentProvider, scheme: ColorScheme, filled: Bool = false) -> AgentMarkArt? {
         switch agent {
         case .claude: .claude
         case .codex: scheme == .dark || filled ? .codexDark : .codexLight
-        case .unknown: nil
+        case .antigravity: scheme == .dark || filled ? .antigravityDark : .antigravityLight
+        case .custom, .unknown: nil
         }
     }
 

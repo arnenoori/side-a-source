@@ -138,11 +138,14 @@ public actor HostedTmux {
     /// Starts the agent in a new detached session and returns its name. A start with the same `key`, or one resuming a
     /// conversation that already has a live pane, returns that pane's name instead of a second one.
     public func start(_ request: Start) async throws -> String {
+        if case .fork = request.mode, !Hosting.supportsFork(request.agent) {
+            throw Failure.refused("\(request.agent.rawValue.capitalized) doesn't support forking.")
+        }
         guard tmux != nil else { throw Failure.unavailable }
         guard FileManager.default.fileExists(atPath: request.cwd) else { throw Failure.refused("That folder no longer exists.") }
         let existing = await list()
         if let key = request.key, let found = existing.first(where: { !$0.dead && keyOf($0.name) == key }) { return found.name }
-        if let id = request.mode.resumes, let found = existing.first(where: { !$0.dead && $0.session == id }) { return found.name }
+        if let id = request.mode.resumes, let found = existing.first(where: { !$0.dead && $0.agent == request.agent.rawValue && $0.session == id }) { return found.name }
         let project = await Self.project(request.cwd)
         var name = ""
         for _ in 0..<20 {
@@ -153,17 +156,7 @@ public actor HostedTmux {
         let folder = runtime.appendingPathComponent("hosted/\(name)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         if let key = request.key { try Data(key.utf8).write(to: folder.appendingPathComponent("key"), options: .atomic) }
-        let command = agents[request.agent] ?? request.agent.rawValue
-        var line = "exec \(command) " + request.arguments.map(Self.quote).joined(separator: " ")
-        var script = "#!/bin/sh\ncd -- \(Self.quote(request.cwd)) || exit 66\n"
-        if let prompt = request.prompt, !prompt.isEmpty {
-            let file = folder.appendingPathComponent("prompt.txt")
-            try Data(Hosting.promptArgument(prompt).utf8).write(to: file, options: .atomic)
-            script += "_side_a_prompt=$(cat \(Self.quote(file.path))); rm -f -- \(Self.quote(file.path))\n"
-            // Both CLIs end their options at --, so the prompt is never read as a flag.
-            line += " -- \"$_side_a_prompt\""
-        }
-        script += line + "\n"
+        let script = try launchScript(request, folder: folder)
         let launch = folder.appendingPathComponent("launch.sh")
         try Data(script.utf8).write(to: launch, options: .atomic)
         chmod(launch.path, 0o700)
@@ -184,6 +177,30 @@ public actor HostedTmux {
             throw Failure.failed(result.errors.isEmpty ? "tmux couldn't start the session (\(result.status))." : result.errors.trimmingCharacters(in: .whitespacesAndNewlines))
         }
         return name
+    }
+
+    private func command(for agent: Hosting.Agent) -> String { agents[agent] ?? agent.executableName }
+
+    func installed(_ agent: Hosting.Agent) async -> Bool {
+        if let override = agents[agent] { return !override.isEmpty }
+        let result = await Run.process(shell, ["-lic", #"command -v "$1" >/dev/null"#, "sh", agent.executableName], environment: env(), timeout: 5)
+        return result.status == 0
+    }
+
+    func launchScript(_ request: Start, folder: URL) throws -> String {
+        let command = command(for: request.agent)
+        var line = "exec \(command) " + request.arguments.map(Self.quote).joined(separator: " ")
+        var script = "#!/bin/sh\ncd -- \(Self.quote(request.cwd)) || exit 66\n"
+        if let prompt = request.prompt, !prompt.isEmpty {
+            let flags = Hosting.promptFlags(request.agent, prompt: prompt)
+            if let argument = flags.last {
+                let file = folder.appendingPathComponent("prompt.txt")
+                try Data(argument.utf8).write(to: file, options: .atomic)
+                script += "_side_a_prompt=$(cat \(Self.quote(file.path))); rm -f -- \(Self.quote(file.path))\n"
+                line += " " + flags.dropLast().map(Self.quote).joined(separator: " ") + " \"$_side_a_prompt\""
+            }
+        }
+        return script + line + "\n"
     }
 
     private func keyOf(_ name: String) -> String? {

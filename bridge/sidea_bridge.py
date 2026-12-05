@@ -58,7 +58,7 @@ def account_by_id(config, identifier):
 
 def provider_of(account):
     provider = account.get("provider", "claude")
-    if provider not in {"claude", "codex"}: raise ValueError("Unsupported agent. Update Side A.")
+    if provider not in {"claude", "codex", "antigravity"}: raise ValueError("Unsupported agent. Update Side A.")
     return provider
 
 
@@ -107,6 +107,9 @@ def claude_binary():
 
 
 def auth_status(root, account, binary=None):
+    if provider_of(account) == "antigravity":
+        import antigravity_bridge
+        return antigravity_bridge.status(antigravity_profile(root, account))
     if provider_of(account) == "codex":
         from codex_bridge import account_status
         return account_status(root, account, binary)
@@ -411,6 +414,9 @@ def plan_capacity(oauth):
 
 
 def usage(root, config, account):
+    if provider_of(account) == "antigravity":
+        import antigravity_bridge
+        return antigravity_bridge.usage(antigravity_profile(root, account))
     if provider_of(account) == "codex":
         import codex_bridge
         return codex_bridge.usage(root, account)
@@ -421,6 +427,8 @@ def activate(root, config, account):
     """Point new `claude` commands at `account`'s own login. No login is copied or written."""
     if provider_of(account) == "codex":
         raise ValueError("Codex accounts are tracked here; switch Codex with `codex login`.")
+    if provider_of(account) == "antigravity":
+        raise ValueError("Choose an Antigravity account when starting a session.")
     blob = owned_login(root, account)
     if token_email(root, blob) != account.get("email", "").casefold():
         raise ValueError(f"Use {account['name']} once so Side A can confirm its login, then try again.")
@@ -430,6 +438,12 @@ def activate(root, config, account):
 
 def adopt(root, account):
     """Record the Mac's own login as an account. Its login stays where it is."""
+    if provider_of(account) == "antigravity":
+        import antigravity_bridge
+        result = antigravity_bridge.adopt()
+        profile = profile_dir(root, account["id"])
+        atomic_json(profile / ".side-a-antigravity-default", result)
+        return result
     if provider_of(account) == "codex":
         import codex_bridge
         return codex_bridge.adopt(root, account)
@@ -441,6 +455,39 @@ def adopt(root, account):
     if (data.get("oauthAccount") or {}).get("emailAddress", "").casefold() == email:
         atomic_json(profile / ".claude.json", {"oauthAccount": data["oauthAccount"], "hasCompletedOnboarding": True})
     return {"email": email}
+
+
+def antigravity_profile(root, account):
+    profile = profile_dir(root, account["id"])
+    adopted = read_json(profile / ".side-a-antigravity-default")
+    return None if isinstance(adopted, dict) else profile
+
+
+def antigravity_account_command(root, config, account, command):
+    import antigravity_bridge
+    profile = antigravity_profile(root, account)
+    if command == "login":
+        code = antigravity_bridge.login(profile_dir(root, account["id"]))
+        if code == 0 and profile is None:
+            (profile_dir(root, account["id"]) / ".side-a-antigravity-default").unlink(missing_ok=True)
+        return code
+    if command == "logout":
+        if profile is None:
+            # Adopted accounts borrow the terminal's login, which remains the user's to sign out.
+            (profile_dir(root, account["id"]) / ".side-a-antigravity-default").unlink(missing_ok=True)
+            return 0
+        return antigravity_bridge.logout(profile)
+    if command == "status":
+        print(json.dumps(auth_status(root, account)))
+    elif command == "usage":
+        print(json.dumps(usage(root, config, account)))
+    elif command == "adopt":
+        print(json.dumps(adopt(root, account)))
+    elif command == "models":
+        print(json.dumps(antigravity_bridge.models(profile)))
+    else:
+        raise ValueError(f"Antigravity does not support the Side A {command} command.")
+    return 0
 
 
 SHELL_MARK = "# side-a shell integration"
@@ -2198,7 +2245,7 @@ def limit_hook_installed():
 
 
 ISLAND_MARK = "side-a-island"
-ISLAND_AGENTS = ("claude", "codex")
+ISLAND_AGENTS = ("claude", "codex", "antigravity")
 ISLAND_TIMEOUT = 86400
 ISLAND_FOLLOW_UP = 3600
 INBOX_MARK = "side-a-inbox"
@@ -2250,7 +2297,8 @@ def island_mail_launcher(root, agent="claude"):
 
 def island_command(root, agent, launcher=None):
     # The command never names Python or a version, so Codex keeps trusting it across updates.
-    return f"/bin/sh {shlex.quote(str(launcher or island_launcher(root)))} {agent} # {ISLAND_MARK}"
+    selector = "--agent antigravity" if agent == "antigravity" else agent
+    return f"/bin/sh {shlex.quote(str(launcher or island_launcher(root)))} {selector} # {ISLAND_MARK}"
 
 
 def codex_hooks_path():
@@ -2258,7 +2306,11 @@ def codex_hooks_path():
 
 
 def island_settings(agent):
-    return claude_settings_path() if agent == "claude" else codex_hooks_path()
+    if agent == "claude":
+        return claude_settings_path()
+    if agent == "codex":
+        return codex_hooks_path()
+    raise ValueError(f"No shared hook settings for {agent}.")
 
 
 def write_island_launcher(root):
@@ -2299,13 +2351,17 @@ def model_switch_hook():
     return bool(versions) and all(version is not None and version >= MODEL_SWITCH_SINCE for version in versions)
 
 
-def set_island(root, agent, enabled, permission_only=False):
+def set_island(root, agent, enabled, permission_only=False, gemini_home=None):
     """Opt-in PermissionRequest hook for Claude Code (~/.claude/settings.json) or Codex (~/.codex/hooks.json).
     `permission_only` (a headless host, which has no island to stop, reply or write notes from) adds that hook alone;
     turning it off always removes every hook Side A added."""
     with selection_lock(root, "settings.lock"):
         if enabled:
             write_island_launcher(root)
+        if agent == "antigravity":
+            import antigravity_bridge
+            antigravity_bridge.install_hooks(enabled, gemini_home, command=island_command(root, agent), permission_only=permission_only)
+            return
         # Before the settings are read: it may run each claude for its version, and Claude Code writes the same file
         # (a /model) without Side A's lock, so slow work between the read and the write would put back an old copy.
         model_switch = agent == "claude" and enabled and not permission_only and model_switch_hook()
@@ -2365,7 +2421,10 @@ def island_current(agent):
     return all(marked(event) for event in events) and (agent != "claude" or marked("PostModelSwitch") == model_switch_hook())
 
 
-def island_installed(agent):
+def island_installed(agent, gemini_home=None):
+    if agent == "antigravity":
+        import antigravity_bridge
+        return antigravity_bridge.hooks_status(gemini_home)
     return has_hook(peek_settings(island_settings(agent)), "PermissionRequest", ISLAND_MARK)
 
 
@@ -2388,18 +2447,24 @@ def inbox_installed():
     return has_hook(peek_settings(island_settings("claude")), "SessionStart", INBOX_MARK)
 
 
-def island_state(root, agents, state, permission_only=False):
+def island_state(root, agents, state, permission_only=False, gemini_home=None):
     for agent in agents:
         if state == "sync":
-            if island_installed(agent):
+            if agent == "antigravity":
+                if island_installed(agent, gemini_home):
+                    set_island(root, agent, True, permission_only, gemini_home)
+            elif island_installed(agent):
                 write_island_launcher(root)
                 if not island_current(agent):
                     set_island(root, agent, True)
         elif state != "status":
-            set_island(root, agent, state == "on", permission_only)
+            set_island(root, agent, state == "on", permission_only, gemini_home)
             if agent == "claude" and state == "off" and inbox_installed():
                 set_inbox(root, False)
-    return {agent: island_installed(agent) for agent in ISLAND_AGENTS}
+    result = {agent: island_installed(agent) for agent in ("claude", "codex")} if set(agents) & {"claude", "codex"} else {}
+    if "antigravity" in agents:
+        result["antigravity"] = island_installed("antigravity", gemini_home)
+    return result
 
 
 def run_sessions(root, args):
@@ -2543,15 +2608,19 @@ def build_parser():
     commands.add_parser("shell").add_argument("state", choices=["on", "off", "status"])
     commands.add_parser("host-terminal").add_argument("state", choices=["on", "off", "status"])
     hosting_command = commands.add_parser("hosting")
-    hosting_command.add_argument("action", choices=["install", "codex-env"])
+    hosting_command.add_argument("action", choices=["install", "codex-env", "antigravity-env"])
     hosting_command.add_argument("account", nargs="?")
     hosting_command.add_argument("--bundled")
+    models_command = commands.add_parser("models")
+    models_command.add_argument("account", nargs="?")
+    models_command.add_argument("--agent", choices=["antigravity"], default="antigravity")
     commands.add_parser("live").add_argument("state", choices=["on", "off", "status"])
     island_command_parser = commands.add_parser("island")
     island_command_parser.add_argument("state", choices=["on", "off", "status", "sync", "trust"])
     island_command_parser.add_argument("--agent", choices=ISLAND_AGENTS, action="append")
     island_command_parser.add_argument("--permission-only", action="store_true")
     island_command_parser.add_argument("--claude-dir", type=Path)
+    island_command_parser.add_argument("--gemini-home", type=Path)
     inbox_parser = commands.add_parser("inbox")
     inbox_parser.add_argument("state", choices=["on", "off", "status"])
     sessions_command = commands.add_parser("sessions")
@@ -2617,6 +2686,8 @@ def main():
         return
     if args.command == "island":
         if args.state == "trust":
+            if args.agent and "codex" not in args.agent:
+                raise ValueError("Hook trust checks are available for Codex.")
             # Codex runs a hook only once the user trusts it: whether the mail hooks are, for the line notes show.
             import codex_bridge
             trust = codex_bridge.mail_hooks_trust(root, codex_hooks_path().parent) if island_installed("codex") else "off"
@@ -2624,7 +2695,8 @@ def main():
             return
         if args.claude_dir:
             os.environ[CLAUDE_DIR_VARIABLE] = str(args.claude_dir.expanduser())
-        print(json.dumps(island_state(root, args.agent or ISLAND_AGENTS, args.state, args.permission_only)))
+        agents = args.agent or (("antigravity",) if args.gemini_home else ISLAND_AGENTS)
+        print(json.dumps(island_state(root, agents, args.state, args.permission_only, args.gemini_home)))
         return
     if args.command == "inbox":
         if args.state != "status":
@@ -2644,6 +2716,20 @@ def main():
     if args.command == "hosting" and args.action == "install":
         import hosting
         print(json.dumps(hosting.install(root, args.bundled)))
+        return
+    if args.command == "hosting" and args.action == "antigravity-env":
+        import antigravity_bridge
+        profile = None
+        if args.account:
+            account = account_by_id(read_json(root / "config.json"), args.account)
+            if provider_of(account) != "antigravity":
+                raise ValueError("Pick an Antigravity account.")
+            profile = antigravity_profile(root, account)
+        print(json.dumps(antigravity_bridge.hosting_launch(profile)))
+        return
+    if args.command == "models" and args.account is None:
+        import antigravity_bridge
+        print(json.dumps(antigravity_bridge.models()))
         return
     if args.command == "setup":
         print(json.dumps(setup.overview(root) if args.action == "overview" else setup.mcp_health()))
@@ -2689,6 +2775,15 @@ def main():
         print(json.dumps({"home": codex_bridge.sync_pool_home(root, args.url, args.remote)}))
         return
     config = read_json(root / "config.json")
+    if args.command in ("login", "status", "logout", "usage", "activate", "adopt", "prime", "renew", "forget", "models"):
+        account = account_by_id(config, args.account)
+        if provider_of(account) == "antigravity":
+            code = antigravity_account_command(root, config, account, args.command)
+            if code:
+                sys.exit(code)
+            return
+        if args.command == "models":
+            raise ValueError("Pick an Antigravity account.")
     # A trade interrupted by a crash is completed before any login is read or written.
     if read_secret(SWAP_JOURNAL):
         read_secret.cache_clear()

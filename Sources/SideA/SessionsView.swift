@@ -399,7 +399,7 @@ struct SessionRow: View {
                 .padding(.leading, CGFloat(max(depth - 1, 0)) * 12)
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Text(session.name).font(.body).lineLimit(1).foregroundStyle(Color.primary.opacity(selected ? 1 : 0.85))
-                    TitleMark(session.isCodex ? .codex : .claude)
+                    TitleMark(session.provider)
                 }
                 Spacer(minLength: 8)
                 if let live = model.liveByID[session.id] {
@@ -766,7 +766,7 @@ struct SearchResultRow: View {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
                         Text(session.name).font(.body.weight(.medium)).lineLimit(1)
-                        TitleMark(session.isCodex ? .codex : .claude)
+                        TitleMark(session.provider)
                     }
                     Spacer(minLength: 8)
                     if let live = model.liveByID[session.id] {
@@ -780,7 +780,7 @@ struct SearchResultRow: View {
                         .font(.system(size: 12, design: snippet.role == "tool" ? .monospaced : .default))
                         .foregroundStyle(.secondary).lineLimit(2).lineSpacing(1.5)
                 }
-                Text(session.project.isEmpty ? (session.isCodex ? "Codex" : "Claude Code") : session.project)
+                Text(session.project.isEmpty ? session.provider.cliName : session.project)
                     .font(.subheadline).foregroundStyle(.tertiary)
             }
             .padding(.horizontal, 10).padding(.vertical, 9)

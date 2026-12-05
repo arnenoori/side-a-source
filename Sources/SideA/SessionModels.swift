@@ -34,7 +34,8 @@ struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
 
     var name: String { title ?? firstPrompt ?? "Untitled session" }
     var project: String { cwd.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "" }
-    var isCodex: Bool { agent == "codex" }
+    var provider: AgentProvider { AgentProvider(rawValue: agent) ?? .unknown }
+    var isCodex: Bool { provider == .codex }
     var parent: String? { forkedFrom ?? handedFrom }
 }
 
@@ -138,7 +139,7 @@ struct LiveSession: Decodable, Identifiable, Hashable, Sendable {
     var lastError: LastError?
     /// Those still going; a task's status is Claude Code's own word.
     var runningTasks: Int? { backgroundTasks.map { $0.filter { !["completed", "failed", "killed", "stopped", "cancelled"].contains($0.status ?? "") }.count } }
-    var provider: AgentProvider { agent.flatMap(AgentProvider.init(rawValue:)) ?? .claude }
+    var provider: AgentProvider { agent.map { AgentProvider(rawValue: $0) ?? .unknown } ?? .claude }
     var id: Int { pid }
     /// Idle half an hour or more: likely forgotten, still holding its memory. Quit Idle quits the same ones.
     var stale: Bool { status.isIdle && Date().timeIntervalSince1970 - (since ?? .infinity) >= Double(Self.staleMinutes) * 60 }

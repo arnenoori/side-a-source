@@ -1,0 +1,1 @@
+{"agents":[{"agent":"custom","providerID":"example-agent","installed":true,"models":[],"commands":[]}],"providers":[{"id":"example-agent","driver":"acp","name":"Example Agent","installed":true,"supportsACP":true}]}

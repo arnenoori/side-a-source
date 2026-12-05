@@ -3,7 +3,7 @@ import Foundation
 import OSLog
 import SwiftUI
 
-/// The agents' marks as their publishers ship them. The SVG files beside this are the downloads byte for byte
+/// The Claude and Codex SVG files beside this are the publishers' downloads byte for byte
 /// (AgentMarkTests pins each SHA-256), drawn as vectors in the colour each file gives. Both publishers forbid recolouring
 /// or altering their marks, so nothing here takes a tint. The Mac draws the same files (Sources/SideA/AgentMarkArt.swift).
 enum AgentMarkArt: String, CaseIterable, Sendable {
@@ -15,6 +15,7 @@ enum AgentMarkArt: String, CaseIterable, Sendable {
     case codexLight = "openai-blossom-black"
     /// The same kit's "OAI_OpenAI-Blossom_White.svg", for dark surfaces. SHA-256 01d158767c4eec0e….
     case codexDark = "openai-blossom-white"
+    case antigravityLight, antigravityDark
 
     struct Drawing: Sendable {
         /// The file's outline scaled into a unit square and centred, its proportions kept.
@@ -39,12 +40,31 @@ enum AgentMarkArt: String, CaseIterable, Sendable {
     private static let log = Logger(subsystem: "com.arnenoori.sidea.remote", category: "marks")
 
     private static func load(_ art: Self) -> Drawing? {
+        if art == .antigravityLight || art == .antigravityDark {
+            let monochrome = Double(art == .antigravityDark ? 1 : 0)
+            return Drawing(path: antigravityOutline, red: monochrome, green: monochrome, blue: monochrome)
+        }
         do {
             guard let url = art.url else { throw CocoaError(.fileNoSuchFile) }
             return try parse(svg: String(contentsOf: url, encoding: .utf8))
         } catch {
             log.error("Can't draw \(art.rawValue, privacy: .public): \(error.localizedDescription, privacy: .public)")
             return nil
+        }
+    }
+
+    private static var antigravityOutline: Path {
+        Path { path in
+            path.move(to: CGPoint(x: 0.05, y: 0.86))
+            path.addCurve(to: CGPoint(x: 0.39, y: 0.14), control1: CGPoint(x: 0.21, y: 0.80), control2: CGPoint(x: 0.28, y: 0.24))
+            path.addQuadCurve(to: CGPoint(x: 0.61, y: 0.14), control: CGPoint(x: 0.50, y: 0.04))
+            path.addCurve(to: CGPoint(x: 0.95, y: 0.86), control1: CGPoint(x: 0.72, y: 0.24), control2: CGPoint(x: 0.79, y: 0.80))
+            path.addQuadCurve(to: CGPoint(x: 0.78, y: 0.90), control: CGPoint(x: 0.93, y: 0.94))
+            path.addCurve(to: CGPoint(x: 0.54, y: 0.48), control1: CGPoint(x: 0.66, y: 0.82), control2: CGPoint(x: 0.60, y: 0.54))
+            path.addQuadCurve(to: CGPoint(x: 0.46, y: 0.48), control: CGPoint(x: 0.50, y: 0.44))
+            path.addCurve(to: CGPoint(x: 0.22, y: 0.90), control1: CGPoint(x: 0.40, y: 0.54), control2: CGPoint(x: 0.34, y: 0.82))
+            path.addQuadCurve(to: CGPoint(x: 0.05, y: 0.86), control: CGPoint(x: 0.07, y: 0.94))
+            path.closeSubpath()
         }
     }
 

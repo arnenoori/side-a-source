@@ -7,15 +7,15 @@ public struct Account: Codable, Identifiable, Equatable, Sendable {
     public var ready: Bool
     public var allowAuto: Bool
     public var provider: AgentProvider
+    public var providerID: String?
     /// Which accounts Autopilot and the pool spend before the others. Nil means normal.
     public var priority: AccountPriority?
-
     public init(id: String = UUID().uuidString.lowercased(), name: String, email: String = "",
-                ready: Bool = false, allowAuto: Bool = false, provider: AgentProvider = .claude, priority: AccountPriority? = nil) {
+                ready: Bool = false, allowAuto: Bool = false, provider: AgentProvider = .claude, priority: AccountPriority? = nil, providerID: String? = nil) {
         self.id = id; self.name = name; self.email = email
-        self.ready = ready; self.allowAuto = allowAuto; self.provider = provider; self.priority = priority
+        self.ready = ready; self.allowAuto = allowAuto; self.provider = provider; self.priority = priority; self.providerID = providerID
     }
-    private enum CodingKeys: String, CodingKey { case id, name, email, ready, allowAuto, provider, priority }
+    private enum CodingKeys: String, CodingKey { case id, name, email, ready, allowAuto, provider, priority, providerID }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decode(String.self, forKey: .id)
@@ -25,10 +25,10 @@ public struct Account: Codable, Identifiable, Equatable, Sendable {
         allowAuto = try values.decode(Bool.self, forKey: .allowAuto)
         // Existing v1 libraries contain Claude profiles. Never reassign their identity.
         provider = try values.decodeIfPresent(AgentProvider.self, forKey: .provider) ?? .claude
+        providerID = try values.decodeIfPresent(String.self, forKey: .providerID)
         priority = try? values.decodeIfPresent(AccountPriority.self, forKey: .priority)
     }
 }
-
 /// First accounts are spent while any has room; Last ones only once every other is out, like
 /// an account that bills extra usage or one kept free for another Mac.
 public enum AccountPriority: String, Codable, CaseIterable, Sendable {

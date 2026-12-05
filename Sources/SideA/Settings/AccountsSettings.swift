@@ -99,7 +99,7 @@ struct AddAccountSheet: View {
             Form {
                 Section {
                     Picker("Agent", selection: $provider) {
-                        ForEach(AgentProvider.allCases) { Text($0.title).tag($0) }
+                        ForEach(AgentProvider.allCases.filter { store.providers.instance($0.rawValue)?.enabled == true }) { Text($0.title).tag($0) }
                     }.pickerStyle(.segmented)
                     TextField("Name", text: $name, prompt: Text("Optional"))
                         .focused($naming)
@@ -127,7 +127,10 @@ struct AddAccountSheet: View {
             .padding([.horizontal, .bottom], 20)
         }
         .frame(width: 420)
-        .onAppear { naming = true }
+        .onAppear {
+            provider = AgentProvider.allCases.first { store.providers.instance($0.rawValue)?.enabled == true } ?? .claude
+            naming = true
+        }
     }
 
     private func add() {
@@ -160,7 +163,7 @@ struct AccountSettingsRow: View {
                     Text(subtitle(inUse: action == .inUse)).lineLimit(1).truncationMode(.middle)
                 }
                 .font(.caption).foregroundStyle(.secondary)
-                .help(action == .inUse ? account.provider == .claude ? "New claude commands use this account" : "Codex on this Mac is signed in to this account" : "")
+                .help(action == .inUse ? "\(account.provider.title) on this Mac is signed in to this account" : "")
             }
             Spacer()
             if account.ready, let usage = store.usage[account.id] {
@@ -211,6 +214,7 @@ struct AccountSettingsRow: View {
         guard account.ready else { return store.signingIn.contains(account.id) ? account.email : (store.remote.moves.away(account.id) ?? "Not signed in") }
         let identity = [inUse ? "In use" : nil, account.email.isEmpty ? (inUse ? nil : "Connected") : account.email].compactMap { $0 }.joined(separator: " · ")
         if let issue = store.issueText(account.id) { return "\(identity) · \(issue)" }
+        guard account.provider == .claude || account.provider == .codex else { return identity }
         guard account.allowAuto else { return "\(identity) · Skipped" }
         return account.priority.flatMap { $0 == .normal ? nil : "\(identity) · \($0.title)" } ?? identity
     }
@@ -281,7 +285,7 @@ struct AccountSheet: View {
                     }
                 } else if account.ready, let usage = store.usage[account.id] {
                     Section("Limits") {
-                        ForEach([usage.fiveHour, usage.weekly].compactMap { $0 } + usage.modelLimits, id: \.id) { LimitRow(window: $0) }
+                        ForEach(usage.displayWindows(for: account.provider), id: \.id) { LimitRow(window: $0) }
                     }
                 }
                 Section {
@@ -289,13 +293,15 @@ struct AccountSheet: View {
                         .focused($focus, equals: .name)
                         .onSubmit { commit(account) }
                         .onChange(of: focus) { old, _ in if old == .name { commit(account) } }
-                    Toggle("Include in Autopilot", isOn: Binding(get: { account.allowAuto }, set: { store.setAuto(account.id, $0) }))
+                    if account.provider == .claude || account.provider == .codex {
+                        Toggle("Include in Autopilot", isOn: Binding(get: { account.allowAuto }, set: { store.setAuto(account.id, $0) }))
                     Picker("Autopilot order", selection: Binding(get: { account.priority ?? .normal }, set: { store.setPriority(account.id, $0) })) {
                         Text("Use first").tag(AccountPriority.first)
                         Text("In turn").tag(AccountPriority.normal)
                         Text("Use last").tag(AccountPriority.last)
                     }
-                    .disabled(!account.allowAuto)
+                        .disabled(!account.allowAuto)
+                    }
                     if account.provider == .claude && account.ready {
                         LabeledContent("Terminal") {
                             Button("Open Terminal on \(account.name)") { Task { await store.openTerminal(account.id) } }
@@ -308,7 +314,7 @@ struct AccountSheet: View {
             .fixedSize(horizontal: false, vertical: true)
             // What this account can do: one that needs signing in offers it above, and the one in use can't be signed in
             // again, signed out or removed (AccountStore refuses), so those wait, with why, until another is in use.
-            if isActive {
+            if store.lockAccountActions(account) {
                 Text("Switch accounts to sign out or remove.")
                     .font(.callout).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -319,11 +325,11 @@ struct AccountSheet: View {
                     Button("Sign In Again") { Task { await store.signIn(account.id) }; dismiss() }.disabled(isActive)
                 }
                 if account.ready {
-                    Button("Sign Out") { Task { await store.signOut(account.id) } }.disabled(isActive)
+                    Button("Sign Out") { Task { await store.signOut(account.id) } }.disabled(store.lockAccountActions(account))
                 }
                 Button("Remove…", role: .destructive) { removing = true }
-                    .foregroundStyle(isActive ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.red))
-                    .disabled(isActive)
+                    .foregroundStyle(store.lockAccountActions(account) ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.red))
+                    .disabled(store.lockAccountActions(account))
                 Spacer()
                 Button("Done") { commit(account); dismiss() }
                     .buttonStyle(.borderedProminent)

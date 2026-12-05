@@ -62,6 +62,14 @@ struct GeneralSettings: View {
 
 @MainActor final class AccountSettingsState {
     let observers = NotificationBag()
+    private var providerStore: ProvidersController?
+
+    func providers(root: URL, demo: Bool) -> ProvidersController {
+        if let providerStore { return providerStore }
+        let controller = ProvidersController(root: root, demo: demo)
+        providerStore = controller
+        return controller
+    }
     private var checkedAt = Date.distantPast
     private var folder: URL?
 

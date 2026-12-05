@@ -13,7 +13,7 @@ enum NewSessionStart {
         return StartHosted(cwd: project.path, agent: choices.agent, model: choice.modelID, effort: choice.effort?.rawValue,
                            worktree: choices.worktree && project.gitRoot != nil, accountID: choice.accountID,
                            prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines), attachments: photos,
-                           openOnMac: canOpenTab && opensTab ? true : nil)
+                           providerID: choices.providerID, permissionMode: choice.permissionMode, openOnMac: canOpenTab && opensTab ? true : nil)
     }
 
     /// The model chip a started session's composer shows until the computer lists the session and says its own.

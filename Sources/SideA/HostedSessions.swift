@@ -67,7 +67,7 @@ final class HostedSessions {
         var origin = "mac"
         /// The `sidea use` pin for Claude; follows Side A when nil.
         var pin: String?
-        var codexAccount: String?
+        var codexAccount: String?; var antigravityAccount: String?
         /// Checked against the model by the caller; Codex accepts any string and sends it on.
         var effort: String?
         /// The protocol's PermissionMode; one `Hosting.permissionArguments` has no flags for is refused.
@@ -103,7 +103,7 @@ final class HostedSessions {
     /// place of `-L sidea`) and HOME.
     let environment: [String: String]
     private let bridge: @MainActor ([String]) async throws -> Data
-    private let changed: @MainActor () async -> Void
+    private let changed: @MainActor () async -> Void; private let providerEnabled: @MainActor (Hosting.Agent) -> Bool
     /// A fresh `sessions.py live`: every live process, idle ones included.
     let live: @MainActor () async -> [LiveSession]?
     @ObservationIgnored var attentionListeners: [String: @MainActor (String, Attention) -> Void] = [:]
@@ -136,12 +136,12 @@ final class HostedSessions {
     @ObservationIgnored private var installs = 0
 
     init(root: URL, environment: [String: String] = [:], bridge: @escaping @MainActor ([String]) async throws -> Data,
-         live: @escaping @MainActor () async -> [LiveSession]? = { [] }, changed: @escaping @MainActor () async -> Void = {}) {
+         live: @escaping @MainActor () async -> [LiveSession]? = { [] }, changed: @escaping @MainActor () async -> Void = {}, providerEnabled: @escaping @MainActor (Hosting.Agent) -> Bool = { _ in true }) {
         self.root = root
         self.environment = environment
         self.bridge = bridge
         self.live = live
-        self.changed = changed
+        self.changed = changed; self.providerEnabled = providerEnabled
     }
 
 
@@ -203,11 +203,11 @@ final class HostedSessions {
     /// second resume (or Continue on phone) waits and then finds the first. Forks only read the
     /// parent (Claude, and Codex: checked on 0.156.1), so they may start while it runs.
     func start(_ request: Start) async throws -> String {
-        guard available else { throw HostedError.unavailable }
+        try Self.validateProviderStart(request); guard providerEnabled(request.agent) else { throw HostedError.refused("Enable \(request.agent.provider.title) in Settings › Providers.") }; guard available else { throw HostedError.unavailable }
         guard FileManager.default.fileExists(atPath: request.cwd) else { throw HostedError.refused("That folder no longer exists.") }
         let permission: [String] = try request.permissionMode.map { mode in
             guard let args = Hosting.permissionArguments(request.agent, mode: mode) else {
-                throw HostedError.refused("\(request.agent == .codex ? "Codex" : "Claude") can't start in that mode.")
+                throw HostedError.refused("\(request.agent.provider.title) can't start in that mode.")
             }
             return args
         } ?? []
@@ -229,9 +229,9 @@ final class HostedSessions {
         if let pin = request.pin { args += ["--pin", pin] }
         if let key = request.key { args += ["--key", key] }
         var agentArgs: [String] = []
-        if request.agent == .codex, let account = request.codexAccount {
+        if let seat = Self.launchSeat(request) {
             struct Launch: Decodable { let args: [String]; let env: [String: String] }
-            let launch = try JSONDecoder().decode(Launch.self, from: try await bridge(["hosting", "codex-env", account]))
+            let launch = try JSONDecoder().decode(Launch.self, from: try await bridge(["hosting", seat.command, seat.account]))
             agentArgs += launch.args
             args += launch.env.sorted { $0.key < $1.key }.flatMap { ["--env", "\($0.key)=\($0.value)"] }
         }
@@ -239,7 +239,7 @@ final class HostedSessions {
         if request.agent == .codex { agentArgs += ["-c", "check_for_update_on_startup=false"] }
         if request.agent == .codex, let effort = request.effort { agentArgs += ["-c", "model_reasoning_effort=\"\(effort)\""] }
         agentArgs += Hosting.arguments(request.agent, request.mode, images: request.agent == .codex ? request.images : [])
-        if request.agent == .claude, let effort = request.effort { agentArgs += ["--effort", effort] }
+        if request.agent != .codex, let effort = request.effort { agentArgs += ["--effort", effort] }
         // After `resume <id>` and `fork <id>` too: both take -a and -s as their own (Codex 0.163).
         agentArgs += permission
         // Claude has no image flag; quoted paths in the prompt become attachments (checked on 2.1.302).
@@ -249,7 +249,7 @@ final class HostedSessions {
         if !prompt.isEmpty {
             if prompt.utf8.count <= Hosting.promptArgumentLimit {
                 let file = runtime.appendingPathComponent("hosted/.prompt-\(UUID().uuidString)")
-                try PrivateFile.writeText(Hosting.promptArgument(prompt), to: file)
+                try PrivateFile.writeText(Self.launchPrompt(prompt, agent: request.agent), to: file)
                 args += ["--prompt-file", file.path]
             } else {
                 later = prompt
@@ -278,7 +278,7 @@ final class HostedSessions {
         guard session.hosted == nil else { return "That session already runs in Side A." }
         if let kind = session.kind, kind != "interactive" { return "That's an automated run, so it can't move to the phone." }
         switch (session.provider, session.status) {
-        case (.claude, .idle), (.claude, .waiting), (.codex, .idle): return nil
+        case (.claude, .idle), (.claude, .waiting), (.codex, .idle): return nil; case (.antigravity, _), (.custom, _), (.unknown, _): return "Resume this session from its agent’s CLI."
         // Ending it would kill a background shell's job, or a Codex turn still running.
         case (_, .busy), (.codex, .waiting): return "It's working. Continue it here once it's idle."
         case (_, .shell): return "Its background jobs are still running. Continue it here once they finish."
@@ -305,11 +305,11 @@ final class HostedSessions {
             throw HostedError.refused("That session has already ended on the Mac.")
         }
         guard Self.continueRefusal(now) == nil else { throw HostedError.refused("It started working again, so it was left running.") }
-        let agent: Hosting.Agent = now.provider == .codex ? .codex : .claude
+        guard let agent = Hosting.Agent(provider: now.provider) else { throw HostedError.refused("Resume this session from its agent’s CLI.") }
         var request = Start(agent: agent, cwd: cwd, mode: .resume(id))
         request.origin = "continue"
         let environment = ProcessEnvironment.read(pid: pid_t(now.pid)) ?? [:]
-        if agent == .claude { request.pin = environment["SIDE_A_PIN"].flatMap { $0.isEmpty ? nil : $0 } } else { request.codexAccount = codexAccount(environment) }
+        if agent == .claude { request.pin = environment["SIDE_A_PIN"].flatMap { $0.isEmpty ? nil : $0 } } else if agent == .codex { request.codexAccount = codexAccount(environment) }
 
         kill(pid_t(now.pid), SIGTERM)
         guard await Self.exited(now, registry: registry.appendingPathComponent("\(now.pid).json")) else {
@@ -317,7 +317,7 @@ final class HostedSessions {
         }
         if let transcript { await Self.settled(transcript) }
         let name = try await start(request)
-        let command = agent == .codex ? "codex resume \(id)" : "claude --resume \(id)"
+        let command = Self.resumeCommand(agent, id: id)
         let end = ContinuousClock.now + verify
         while ContinuousClock.now < end {
             try? await Task.sleep(for: .milliseconds(500))

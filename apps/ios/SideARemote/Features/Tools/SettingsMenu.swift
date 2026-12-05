@@ -32,7 +32,7 @@ struct LiveModelSheet: View {
     private var other: ModelEffortSheet.OtherAgent? {
         guard let options = model.tools.otherAgent(for: session) else { return nil }
         return .init(agent: options.agent, models: options.models,
-                     accounts: model.accounts.accounts.filter { $0.provider == options.agent },
+                     accounts: RemoteProvider(options.agent, options.providerID).accounts(in: model.accounts.accounts),
                      modelID: $otherModelID, effort: $otherEffort, accountID: $otherAccountID)
     }
 
@@ -131,9 +131,9 @@ extension PermissionMode {
     static func offered(_ agent: AgentProvider, current: PermissionMode?) -> [PermissionMode] {
         // An agent this build doesn't know is offered no mode: what each would let it do is unknown.
         let modes: [PermissionMode] = switch agent {
-        case .claude: [.default, .acceptEdits, .plan, .auto, .bypassPermissions]
+        case .claude, .antigravity: [.default, .acceptEdits, .plan, .auto, .bypassPermissions]
         case .codex: [.default, .plan]
-        case .unknown: []
+        case .custom, .unknown: []
         }
         guard let current, !modes.contains(current) else { return modes }
         return modes + [current]

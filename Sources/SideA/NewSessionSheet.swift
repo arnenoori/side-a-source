@@ -17,7 +17,11 @@ struct NewSessionPlan: Equatable {
 
     /// The modes a new session can start in. One that lifts the agent's checks is asked about before it starts.
     static func modes(_ agent: AgentProvider) -> [PermissionMode] {
-        agent == .codex ? [.default, .plan] : [.default, .acceptEdits, .plan, .auto, .bypassPermissions]
+        switch agent {
+        case .claude, .antigravity: [.default, .acceptEdits, .plan, .auto, .bypassPermissions]
+        case .codex: [.default, .plan]
+        case .custom, .unknown: [.default]
+        }
     }
 
     /// The next choice after `current`, wrapping: what a chip's key does.
@@ -233,7 +237,7 @@ struct NewSessionSheet: View {
         return true
     }
 
-    static func name(_ agent: AgentProvider) -> String { agent == .codex ? "Codex" : "Claude" }
+    static func name(_ agent: AgentProvider) -> String { agent.title }
 
     /// "Work · 5h 42%", or just the name before its usage is read.
     static func account(_ account: Account, usage: AccountUsage?) -> String {

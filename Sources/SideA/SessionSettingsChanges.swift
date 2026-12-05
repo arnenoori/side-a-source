@@ -125,8 +125,11 @@ enum SessionOptions {
 
     /// The modes it can be switched to, and the one it is in where that isn't one to pick (Codex's Approve for me).
     static func modes(_ agent: AgentProvider, current: PermissionMode?) -> [PermissionMode] {
-        let modes: [PermissionMode] = agent == .codex ? CodexAppServer.modes.map(PermissionMode.init(rawValue:))
-            : [.default, .acceptEdits, .plan, .auto, .bypassPermissions]
+        let modes: [PermissionMode] = switch agent {
+        case .codex: CodexAppServer.modes.map(PermissionMode.init(rawValue:))
+        case .claude: NewSessionPlan.modes(.claude)
+        case .antigravity, .custom, .unknown: []
+        }
         guard let current, !modes.contains(current) else { return modes }
         return modes + [current]
     }

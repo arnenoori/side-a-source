@@ -118,7 +118,7 @@ struct ActiveFilters: View {
         HStack(spacing: 5) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 5) {
-                    if let agent = model.agent { FilterToken(text: agent == "codex" ? "Codex" : "Claude") { model.agent = nil } }
+                    if let agent = model.agent { FilterToken(text: AgentProvider(rawValue: agent)?.title ?? AgentProvider.unknown.title) { model.agent = nil } }
                     if let days = model.days { FilterToken(text: days == 1 ? "Today" : days == 7 ? "Past week" : "Past month") { model.days = nil } }
                     if let project = model.project { FilterToken(text: URL(fileURLWithPath: project).lastPathComponent, icon: "folder") { model.project = nil } }
                     if model.showArchived { FilterToken(text: "Archived", icon: "archivebox") { model.showArchived = false } }

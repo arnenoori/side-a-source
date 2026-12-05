@@ -150,7 +150,11 @@ final class AppLogins: MoveLogins {
 
     func seat(_ account: String) -> Moves.Seat {
         guard let found = find(account) else { return Moves.Seat() }
-        return found.provider == .codex ? Moves.Seat(codexAccount: account) : Moves.Seat(pin: AccountStore.pinName(found.name))
+        switch found.provider {
+        case .claude: return Moves.Seat(pin: AccountStore.pinName(found.name))
+        case .codex: return Moves.Seat(codexAccount: account)
+        case .antigravity, .custom, .unknown: return Moves.Seat()
+        }
     }
 }
 

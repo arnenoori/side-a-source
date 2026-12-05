@@ -38,67 +38,16 @@ public enum Run {
         defer { for descriptor in [outFD, errFD, nullFD] where descriptor >= 0 { close(descriptor) } }
         guard outFD >= 0, errFD >= 0 else { return ProcessResult(status: 127, output: "", errors: "no room for the program's output", timedOut: false) }
 
-        #if os(Linux)
-        var actions = posix_spawn_file_actions_t()
-        #else
-        var actions: posix_spawn_file_actions_t?
-        #endif
-        posix_spawn_file_actions_init(&actions)
-        defer { posix_spawn_file_actions_destroy(&actions) }
-        posix_spawn_file_actions_adddup2(&actions, input == nil ? nullFD : pipeFDs[0], 0)
-        posix_spawn_file_actions_adddup2(&actions, outFD, 1)
-        posix_spawn_file_actions_adddup2(&actions, errFD, 2)
-        // A server the program starts must not keep the daemon's sockets and pipes open: `tmux new-session` forks a server
-        // that outlives the daemon, and one holding the listener keeps the port bound after it stops. NIO sets no
-        // close-on-exec, so every descriptor but the three above is closed here. Darwin has no `addclosefrom`: its
-        // `POSIX_SPAWN_CLOEXEC_DEFAULT`, set below, does the same.
-        #if os(Linux)
-        posix_spawn_file_actions_addclosefrom_np(&actions, 3)
-        #endif
-
-        // The daemon ignores SIGTERM and SIGPIPE (it handles them itself); a program it starts must begin with the defaults,
-        // with nothing blocked, or it could neither be stopped nor see a broken pipe.
-        #if os(Linux)
-        var attributes = posix_spawnattr_t()
-        #else
-        var attributes: posix_spawnattr_t?
-        #endif
-        posix_spawnattr_init(&attributes)
-        defer { posix_spawnattr_destroy(&attributes) }
-        var everything = sigset_t(), nothing = sigset_t()
-        sigfillset(&everything)
-        sigemptyset(&nothing)
-        posix_spawnattr_setsigdefault(&attributes, &everything)
-        posix_spawnattr_setsigmask(&attributes, &nothing)
-        #if canImport(Darwin)
-        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT))
-        #else
-        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
-        #endif
-
-        let settings = environment ?? ProcessInfo.processInfo.environment
-        let argv: [UnsafeMutablePointer<CChar>?] = ([executable] + arguments).map { strdup($0) } + [nil]
-        let envp: [UnsafeMutablePointer<CChar>?] = settings.map { strdup("\($0.key)=\($0.value)") } + [nil]
-        defer { for pointer in argv + envp { free(pointer) } }
-        var spawnedPID: pid_t = 0
-        let spawned = posix_spawn(&spawnedPID, executable, &actions, &attributes, argv, envp)
+        let pid: pid_t
+        do {
+            pid = try spawn(executable, arguments, environment: environment, descriptors: [input == nil ? nullFD : pipeFDs[0], outFD, errFD])
+        } catch {
+            if input != nil { pipeFDs.forEach { close($0) } }
+            return ProcessResult(status: 127, output: "", errors: "\(executable) couldn't start (\(error.localizedDescription))", timedOut: false)
+        }
         if input != nil { close(pipeFDs[0]) }
-        guard spawned == 0 else {
-            if input != nil { close(pipeFDs[1]) }
-            return ProcessResult(status: 127, output: "", errors: "\(executable) couldn't start (\(String(cString: strerror(spawned))))", timedOut: false)
-        }
         let finished = Finished()
-        let pid = spawnedPID
-        let waiter = Thread {
-            // Exited, and not yet reaped, so the pid is still this program's while `signal` decides; then reaped.
-            var info = siginfo_t()
-            while waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT) < 0, errno == EINTR {}
-            finished.exited()
-            var status: Int32 = 0
-            while waitpid(pid, &status, 0) < 0, errno == EINTR {}
-            finished.fire(status)
-        }
-        waiter.start()
+        reap(pid, finished: finished) { finished.fire($0) }
         // The timer runs from the start: a program that never reads its input would otherwise hold the write, and the call, for good.
         let timer = Task {
             try await Task.sleep(for: .seconds(timeout))
@@ -109,12 +58,87 @@ public enum Run {
             finished.signal(pid, SIGKILL)
         }
         if let input { Self.feed(input, to: pipeFDs[1]) }
-        let raw = await finished.wait()
+        let status = await finished.wait()
         timer.cancel()
-        // Exited normally: the code. Killed by a signal: 128 plus it, as a shell reports it.
-        let status: Int32 = (raw & 0x7F) == 0 ? (raw >> 8) & 0xFF : 128 + (raw & 0x7F)
         return ProcessResult(status: status, output: String(decoding: (try? Data(contentsOf: outFile)) ?? Data(), as: UTF8.self),
                              errors: String(decoding: (try? Data(contentsOf: errFile)) ?? Data(), as: UTF8.self), timedOut: finished.didTimeOut)
+    }
+
+    static func spawn(_ executable: String, _ arguments: [String], environment: [String: String]?,
+                      descriptors: [Int32], cwd: String? = nil) throws -> pid_t {
+        #if os(Linux)
+        var actions = posix_spawn_file_actions_t()
+        var attributes = posix_spawnattr_t()
+        #else
+        var actions: posix_spawn_file_actions_t?
+        var attributes: posix_spawnattr_t?
+        #endif
+        try check(posix_spawn_file_actions_init(&actions))
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        try check(posix_spawnattr_init(&attributes))
+        defer { posix_spawnattr_destroy(&attributes) }
+        for (index, descriptor) in descriptors.enumerated() {
+            try check(posix_spawn_file_actions_adddup2(&actions, descriptor, Int32(index)))
+        }
+        if let cwd {
+            guard !cwd.contains("\0") else { throw POSIXError(.EINVAL) }
+            #if os(macOS)
+            if #available(macOS 26, *) {
+                try check(posix_spawn_file_actions_addchdir(&actions, cwd))
+            } else {
+                try check(posix_spawn_file_actions_addchdir_np(&actions, cwd))
+            }
+            #else
+            try check(posix_spawn_file_actions_addchdir_np(&actions, cwd))
+            #endif
+        }
+
+        // Neither a tmux server nor an ACP agent may inherit a daemon listener.
+        // Restore default signals so children can see SIGTERM and broken pipes.
+        var defaults = sigset_t(), mask = sigset_t()
+        sigfillset(&defaults)
+        sigemptyset(&mask)
+        try check(posix_spawnattr_setsigdefault(&attributes, &defaults))
+        try check(posix_spawnattr_setsigmask(&attributes, &mask))
+        #if os(Linux)
+        try check(posix_spawn_file_actions_addclosefrom_np(&actions, 3))
+        let flags = POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK
+        #else
+        let flags = POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT
+        #endif
+        try check(posix_spawnattr_setflags(&attributes, Int16(flags)))
+
+        let settings = environment ?? ProcessInfo.processInfo.environment
+        let args = [executable] + arguments
+        let vars = settings.map { "\($0.key)=\($0.value)" }
+        guard !(args + vars).contains(where: { $0.contains("\0") }) else { throw POSIXError(.EINVAL) }
+        let argv = args.map { strdup($0) }, envp = vars.map { strdup($0) }
+        defer { for pointer in argv + envp { free(pointer) } }
+        guard (argv + envp).allSatisfy({ $0 != nil }) else { throw POSIXError(.ENOMEM) }
+        var pid: pid_t = 0
+        try check(posix_spawn(&pid, executable, &actions, &attributes, argv + [nil], envp + [nil]))
+        return pid
+    }
+
+    private static func check(_ code: Int32) throws {
+        guard code == 0 else { throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO) }
+    }
+
+    static func reap(_ pid: pid_t, finished: Finished, onExit: @escaping @Sendable (Int32) -> Void) {
+        Thread {
+            // Keep the PID reserved until the signal path has seen the exit.
+            var info = siginfo_t()
+            var observed: Int32
+            repeat { observed = waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT) } while observed < 0 && errno == EINTR
+            finished.exited()
+            guard observed == 0 else { onExit(255); return }
+            var status: Int32 = 0
+            var waited: pid_t
+            repeat { waited = waitpid(pid, &status, 0) } while waited < 0 && errno == EINTR
+            guard waited == pid else { onExit(255); return }
+            let signal = status & 0x7f
+            onExit(signal == 0 ? (status >> 8) & 0xff : 128 + signal)
+        }.start()
     }
 
     /// How long a program that outlived its timeout has after SIGTERM before SIGKILL.

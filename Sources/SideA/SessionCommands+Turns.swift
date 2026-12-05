@@ -1,4 +1,5 @@
 import Foundation
+import SideACore
 import SideAProtocol
 
 extension SessionCommands {
@@ -11,7 +12,7 @@ extension SessionCommands {
                 throw Failure(status: 404, code: .turnNotFound, message: "Side A has no changes for that turn.")
             }
             return TurnDiff(sessionID: target.key, turnID: turn, files: diff.files, running: diff.running)
-        case .unknown: throw .noSession
+        case .antigravity, .custom, .unknown: throw Self.cannot("Open this session’s changes in its project folder.")
         }
     }
 
@@ -21,7 +22,7 @@ extension SessionCommands {
         case .claude: try await claudeCompact(live)
         case .codex:
             do throws(CodexTerminals.Failure) { try await store.remote.codex.compact(live) } catch { throw .codex(error) }
-        case .unknown: throw .noSession
+        case .antigravity, .custom, .unknown: throw Self.cannot("Compact this session from its agent’s CLI.")
         }
     }
 
@@ -34,11 +35,28 @@ extension SessionCommands {
         case .claude: try await claudeReview(live)
         case .codex:
             do throws(CodexTerminals.Failure) { try await store.remote.codex.review(live) } catch { throw .codex(error) }
-        case .unknown: throw .noSession
+        case .antigravity, .custom, .unknown: throw Self.cannot("Ask this agent to review changes in its own session.")
         }
     }
 
-    static func cannot(_ message: String) -> Failure {
+    nonisolated static func cannot(_ message: String) -> Failure {
         Failure(status: 409, code: .cannotDeliver, message: message, details: ["hint": "unsupported"])
+    }
+}
+
+extension SessionCommands {
+    nonisolated static func providerReplyRefusal(_ agent: AgentProvider, message: Message, state: RemoteDelivery.State) -> Failure? {
+        switch agent {
+        case .antigravity:
+            if !message.images.isEmpty { return cannot("Send this reply without image attachments.") }
+            if state == .working, message.mode == .followUp || message.submit == .queue {
+                return cannot("Send the follow-up once Antigravity finishes its turn.")
+            }
+            return nil
+        case .custom, .unknown:
+            return cannot("Reply from the agent’s own session.")
+        case .claude, .codex:
+            return nil
+        }
     }
 }

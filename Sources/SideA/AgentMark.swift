@@ -44,7 +44,8 @@ struct AgentMark: View {
         switch agent {
         case .claude: .claude
         case .codex: scheme == .dark || filled ? .codexDark : .codexLight
-        case .unknown: nil
+        case .antigravity: scheme == .dark || filled ? .antigravityDark : .antigravityLight
+        case .custom, .unknown: nil
         }
     }
 

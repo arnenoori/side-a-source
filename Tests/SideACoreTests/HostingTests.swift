@@ -235,3 +235,34 @@ private let slider = """
     // A photo-only reply finds no leftover of itself, so a composer that still holds one is set aside like any draft.
     #expect(Hosting.way(.claude, sending: "", screen: claude("❯\u{00A0}[Image #1]")) == .draft("[Image #1]"))
 }
+
+@Test func antigravityLaunchArgumentsKeepThePromptSeparateAndReadPaneState() {
+    #expect(Hosting.Agent.antigravity.executableName == "agy")
+    #expect(Hosting.Agent.claude.executableName == "claude" && Hosting.Agent.codex.executableName == "codex")
+    #expect(!Hosting.supportsFork(.antigravity) && Hosting.supportsFork(.claude) && Hosting.supportsFork(.codex))
+    #expect(Hosting.arguments(.antigravity, .new(model: "example"), images: ["ignored.png"]) == ["--model", "example"])
+    #expect(Hosting.arguments(.antigravity, .resume("one", model: "two")) == ["--resume", "one", "--model", "two"])
+    #expect(Hosting.arguments(.antigravity, .fork("one")).isEmpty)
+    #expect(Hosting.promptFlags(.antigravity, prompt: "hi") == ["-i", "hi"])
+    #expect(Hosting.promptFlags(.claude, prompt: "hi") == ["--", "hi "])
+    #expect(Hosting.promptFlags(.codex, prompt: "hi") == ["--", "hi "])
+
+    #expect(Hosting.permissionArguments(.antigravity, mode: "default")?.isEmpty == true)
+    #expect(Hosting.permissionArguments(.antigravity, mode: "plan") == ["--mode", "plan"])
+    #expect(Hosting.permissionArguments(.antigravity, mode: "acceptEdits") == ["--mode", "accept-edits"])
+    #expect(Hosting.permissionArguments(.antigravity, mode: "auto") == ["--mode", "auto"])
+    #expect(Hosting.permissionArguments(.antigravity, mode: "bypassPermissions") == ["--dangerously-skip-permissions"])
+    #expect(Hosting.permissionArguments(.antigravity, mode: "never") == nil)
+
+    let composer = "> \u{1B}[2mDescribe the change\u{1B}[0m"
+    #expect(Hosting.composer(.antigravity, screen: composer) == .empty)
+    #expect(Hosting.composer(.antigravity, screen: "> draft") == .text("draft"))
+    #expect(Hosting.ready(.antigravity, screen: composer))
+    #expect(!Hosting.ready(.antigravity, screen: "Starting Antigravity"))
+    let trust = "Do you trust the contents of this project?\n> 1. Yes, I trust this folder\n  2. No, exit"
+    #expect(Hosting.trust(.antigravity, screen: trust) == .trustSelected)
+    #expect(Hosting.dialog(.antigravity, screen: trust))
+    #expect(!Hosting.ready(.antigravity, screen: trust))
+    let denied = "Trust this folder?\n  1. Yes, I trust this folder\n> 2. No, exit"
+    #expect(Hosting.trust(.antigravity, screen: denied) == .otherSelected)
+}

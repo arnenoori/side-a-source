@@ -310,10 +310,11 @@ extension Moves {
         moves.tell = { [weak controller] message in controller?.store?.error = message }
         moves.seat = { [weak controller] session in
             guard let store = controller?.store, let environment = ProcessEnvironment.read(pid: pid_t(session.pid)) else { return Seat() }
-            if session.provider == .codex {
-                return Seat(codexAccount: store.accountID(codexHome: ProcessEnvironment.codexHome(environment, root: store.root.path, home: home.path)))
+            switch session.provider {
+            case .codex: return Seat(codexAccount: store.accountID(codexHome: ProcessEnvironment.codexHome(environment, root: store.root.path, home: home.path)))
+            case .claude: return Seat(pin: environment["SIDE_A_PIN"].flatMap { $0.isEmpty ? nil : $0 })
+            case .antigravity, .custom, .unknown: return Seat()
             }
-            return Seat(pin: environment["SIDE_A_PIN"].flatMap { $0.isEmpty ? nil : $0 })
         }
         return moves
     }

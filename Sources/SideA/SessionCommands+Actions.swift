@@ -65,7 +65,15 @@ extension SessionCommands {
 
     /// A new, resumed or forked session in Side A's tmux. `origin` names who asked, for the session's record.
     func start(_ start: StartHosted, images: [String] = [], key: String? = nil, origin: String, base: String? = nil) async throws(Failure) -> String {
-        let agent: Hosting.Agent = start.agent == .codex ? .codex : .claude
+        guard let agent = Hosting.Agent(provider: start.agent) else {
+            throw Self.cannot("Custom providers use ACP. Choose a built-in provider for a terminal session.")
+        }
+        if start.fork, !Hosting.supportsFork(agent) { throw Self.cannot("Antigravity can resume a session. Choose Resume instead of Fork.") }
+        if agent == .antigravity, !images.isEmpty { throw Self.cannot("Start Antigravity without image attachments.") }
+        if let id = start.providerID, id != start.agent.rawValue { throw Self.cannot("Choose a matching built-in provider.") }
+        guard store.providers.instance(start.agent.rawValue)?.enabled == true else {
+            throw Self.cannot("Enable \(start.agent.title) in Settings › Providers to start a session.")
+        }
         let mode: Hosting.Mode = start.resume.map { start.fork ? .fork($0) : .resume($0, model: start.model) } ?? .new(model: start.model)
         let account = start.accountID.flatMap { id in store.config.accounts.first { $0.id == id && $0.provider == start.agent } }
         if start.accountID != nil, account == nil { throw Failure(status: 404, code: .notFound, message: "That account isn't on the Mac.") }
@@ -80,7 +88,11 @@ extension SessionCommands {
         request.effort = start.effort == Effort.auto.rawValue ? nil : start.effort
         request.permissionMode = start.permissionMode?.rawValue
         if let account {
-            if agent == .claude { request.pin = RemoteProjects.pin(account.name) } else { request.codexAccount = account.id }
+            switch agent {
+            case .claude: request.pin = RemoteProjects.pin(account.name)
+            case .codex: request.codexAccount = account.id
+            case .antigravity: request.antigravityAccount = account.id
+            }
         }
         do {
             return try await store.hosted.start(request)
@@ -96,7 +108,11 @@ extension SessionCommands {
     }
 
     func fork(_ id: String, origin: String) async throws(Failure) -> String {
-        guard let live = Target(id, store: store)?.live, let conversation = live.sessionID, let cwd = live.cwd else { throw .noSession }
+        guard let live = Target(id, store: store)?.live else { throw .noSession }
+        guard let cli = Hosting.Agent(provider: live.provider), Hosting.supportsFork(cli) else {
+            throw Self.cannot("\(live.provider.title) can’t fork this session. Start a new session or resume it from the CLI.")
+        }
+        guard let conversation = live.sessionID, let cwd = live.cwd else { throw .noSession }
         return try await start(StartHosted(cwd: cwd, agent: live.provider, accountID: store.sessions.accountID(of: live), resume: conversation, fork: true),
                                origin: origin)
     }

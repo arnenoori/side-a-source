@@ -96,6 +96,7 @@ struct RequestToggles: View {
             Text("Approve the hook once with /hooks in Codex.")
         }
         .settingsRow(.codexRequests, mirror: mirror)
+        if !mirror { Toggle("Antigravity CLI requests", isOn: hook(.antigravity)).settingsRow(.antigravityRequests) }
     }
 
     private func hook(_ agent: IslandAgent) -> Binding<Bool> {

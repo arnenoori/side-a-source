@@ -137,10 +137,11 @@ finish() {
   (( detach )) || exec $T attach-session -t "=$1"
 }
 
-# host <claude|codex> [--detach] [--cwd DIR] [--pin NAME] [--origin X] [--session ID] [--key K]
+# host <claude|codex|antigravity> [--detach] [--cwd DIR] [--pin NAME] [--origin X] [--session ID] [--key K]
 #      [--env NAME=VALUE]... [--worktree BASE] [--prompt-file F] -- ARGS...
 host() {
   local agent=${1:-}; shift
+  local executable=$agent prompt_flag=-- launch_prefix=
   local detach=0 cwd=$PWD pin= origin=terminal session= promptfile= key= name= existing= lock worktree= repo= tree= branch=
   local -a envs
   while (( $# )); do
@@ -151,7 +152,24 @@ host() {
       (--) shift; break;; (*) break;;
     esac; shift
   done
-  [[ $agent == (claude|codex) ]] || { print -u2 "usage: sidea-tmux host claude|codex [options] -- ARGS"; return 64; }
+  [[ $agent == (claude|codex|antigravity) ]] || { print -u2 "usage: sidea-tmux host claude|codex|antigravity [options] -- ARGS"; return 64; }
+  if [[ $agent == antigravity ]]; then
+    executable=$(<$root/runtime/agy-path) 2>/dev/null
+    [[ -n $executable && -x $executable ]] || { print -u2 "Side A found no Antigravity CLI (agy)."; return 69; }
+    local flag
+    for flag in "$@"; do
+      case $flag in
+        (--fork|--fork=*|--fork-session|--image|--image=*|--images|-I)
+          print -u2 "Antigravity hosting does not support forks or image attachments."; return 64;;
+      esac
+    done
+    prompt_flag=-i
+    # Keep normal shell startup. The account's private HOME and auth settings apply to agy.
+    launch_prefix='if [[ -n ${SIDE_A_AGY_HOME:-} ]]; then
+      unset GEMINI_API_KEY GOOGLE_API_KEY GOOGLE_APPLICATION_CREDENTIALS AGY_ADC_AUTH GOOGLE_GEMINI_BASE_URL AGY_ACP_CCPA_PROJECT
+    fi
+    HOME="${SIDE_A_AGY_HOME:-$HOME}" '
+  fi
   [[ -d $cwd ]] || { print -u2 "No such folder: $cwd"; return 66; }
   ensure_server || return 69
   mkdir -p -m 700 $root/runtime/hosted && : >> $root/runtime/hosted/.lock
@@ -178,10 +196,9 @@ host() {
     print -r -- '(( $+functions[_side_a_select] )) && _side_a_select'
     if [[ -f $dir/prompt.txt ]]; then
       print -r -- "_side_a_prompt=\$(<${(q)dir}/prompt.txt); rm -f -- ${(q)dir}/prompt.txt"
-      # Both CLIs end their options at --, so the prompt is never read as a flag.
-      print -r -- "$agent ${(j: :)${(q)@}} -- \"\$_side_a_prompt\""
+      print -r -- "$launch_prefix${(q)executable} ${(j: :)${(q)@}} $prompt_flag \"\$_side_a_prompt\""
     else
-      print -r -- "$agent ${(j: :)${(q)@}}"
+      print -r -- "$launch_prefix${(q)executable} ${(j: :)${(q)@}}"
     fi
   } > $dir/launch.zsh
   # User arguments travel in launch.zsh; the pane's argv holds only fixed words. The options are
@@ -317,7 +334,14 @@ def install(root, bundled=None):
     terminfo = Path(binary).parent.parent / "Resources/terminfo" if binary and binary == bundled else None
     write_private(folder / "tmux.conf", config(terminfo))
     if hostos.has_launcher():
+        from antigravity_bridge import find_agy
+
         write_private(folder / "sidea-tmux", LAUNCHER, 0o700)
+        agy = find_agy()
+        if agy:
+            write_private(folder / "agy-path", agy + "\n")
+        else:
+            (folder / "agy-path").unlink(missing_ok=True)
     if not binary:
         (folder / "tmux-path").unlink(missing_ok=True)
         return {"tmux": None, "running": False}

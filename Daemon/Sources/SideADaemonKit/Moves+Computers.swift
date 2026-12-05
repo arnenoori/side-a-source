@@ -213,7 +213,7 @@ extension DaemonMoves {
     }
 
     static func record(_ entry: MoveJournal.Entry, _ state: MoveRecord.State, message: String? = nil, at: Double? = nil) -> MoveRecord {
-        MoveRecord(id: entry.id, conversationID: entry.session, agent: AgentProvider(rawValue: entry.agent) ?? .claude, title: entry.title,
+        MoveRecord(id: entry.id, conversationID: entry.session, agent: AgentProvider(rawValue: entry.agent) ?? .unknown, title: entry.title,
                    project: entry.project, state: state, computer: entry.peer, computerName: entry.peerName, at: at ?? entry.updatedAt,
                    session: entry.remote, message: message)
     }

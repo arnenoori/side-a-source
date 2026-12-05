@@ -64,7 +64,7 @@ extension Moves {
         guard Self.refusal(session) == nil, let conversation = session.sessionID, let cwd = session.cwd, journal.ownership(of: conversation).mayRun,
               !claimed.contains(conversation) else { return false }
         if let last = checkpointed[conversation], last.peer == peer.id, now() - last.at < Self.checkpointEvery { return false }
-        let agent: Hosting.Agent = session.provider == .codex ? .codex : .claude
+        guard let agent = Hosting.Agent(provider: session.provider), Self.supportsMove(session.provider) else { return false }
         let checked = try await ask(["action": "inspect", "folder": cwd])
         if let first = (checked["refusals"] as? [String])?.first { throw MoveFailure.refused(first) }
         let id = "sb-" + UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "").prefix(20)
@@ -173,6 +173,7 @@ extension Moves {
     // MARK: The standby
 
     func standbyOffered(_ offer: StandbyOffer, from device: String) async throws -> MoveAnswer {
+        guard Self.supportsMove(offer.agent) else { throw MoveFailure.refused("This provider’s sessions can’t use Standby.") }
         guard accepts() else { throw MoveFailure.refused("\(me().name) isn't accepting sessions.") }
         guard offer.id.hasPrefix("sb-"), offer.id.count <= 64, offer.id.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }), kept[offer.id] == nil else {
             throw MoveFailure.refused("That checkpoint can't be kept.")
@@ -244,6 +245,9 @@ extension Moves {
             throw MoveFailure.refused("That session is already running on \(me().name).")
         }
         let files = holding(found.id), offer = found.offer
+        guard let agent = Hosting.Agent(provider: offer.agent), Self.supportsMove(offer.agent) else {
+            throw MoveFailure.refused("This provider’s sessions can’t use Standby.")
+        }
         func json(_ name: String) throws -> [String: Any] {
             try JSONSerialization.jsonObject(with: Data(contentsOf: files.appendingPathComponent(name))) as? [String: Any] ?? [:]
         }
@@ -259,7 +263,6 @@ extension Moves {
                                           "expected": expected, "projects": places.claudeProjects.path, "store": places.codexStores.first?.path ?? "", "folder": folder,
                                           "copy": true])
             written = imported["created"] as? [String] ?? []
-            let agent: Hosting.Agent = offer.agent == .codex ? .codex : .claude
             var start = HostedSessions.Start(agent: agent, cwd: folder, mode: .fork(conversation))
             start.origin = "standby"
             start.effort = offer.effort

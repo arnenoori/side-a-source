@@ -58,6 +58,7 @@ public struct AgentOptions: Codable, Hashable, Sendable {
     }
     public let agent: AgentProvider
     public let installed: Bool
+    public let providerID: String?
     /// Each with its own efforts.
     public let models: [ModelOption]
     /// Slash commands, the user's own included.
@@ -66,17 +67,16 @@ public struct AgentOptions: Codable, Hashable, Sendable {
     // swiftlint:disable:next discouraged_optional_boolean -- absent from a Mac without restart.agent
     public var signedIn: Bool?
     // swiftlint:disable:next discouraged_optional_boolean -- the initialiser mirrors the optional field
-    public init(agent: AgentProvider, installed: Bool, models: [ModelOption] = [], commands: [Option] = [], signedIn: Bool? = nil) {
-        self.agent = agent; self.installed = installed; self.models = models; self.commands = commands; self.signedIn = signedIn
+    public init(agent: AgentProvider, installed: Bool, models: [ModelOption] = [], commands: [Option] = [], signedIn: Bool? = nil, providerID: String? = nil) {
+        self.agent = agent; self.installed = installed; self.models = models; self.commands = commands; self.signedIn = signedIn; self.providerID = providerID
     }
 }
-
 /// `GET /v1/options`.
 public struct OptionsList: Codable, Hashable, Sendable {
     public let agents: [AgentOptions]
-    public init(agents: [AgentOptions]) { self.agents = agents }
+    public let providers: [ProviderDescriptor]?
+    public init(agents: [AgentOptions], providers: [ProviderDescriptor]? = nil) { self.agents = agents; self.providers = providers }
 }
-
 /// `GET /v1/setup`: the Mac's setup state for the phone's one-time rows and Test Connection.
 public struct SetupStatus: Codable, Hashable, Sendable {
     public struct PushStatus: Codable, Hashable, Sendable {

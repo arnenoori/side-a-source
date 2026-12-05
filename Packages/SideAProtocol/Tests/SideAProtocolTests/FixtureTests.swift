@@ -46,7 +46,7 @@ private let wireTypes: [String: @Sendable (Data) throws -> Data] = {
         "PairResponse": entry(PairResponse.self), "RekeyRequest": entry(RekeyRequest.self), "RekeyResponse": entry(RekeyResponse.self),
         "NotificationPrefs": entry(NotificationPrefs.self), "PushRegistration": entry(PushRegistration.self),
         "PairingTranscript": entry(PairingTranscript.self),
-        "AgentOptions": entry(AgentOptions.self), "ModelOption": entry(ModelOption.self), "OptionsList": entry(OptionsList.self), "SetupStatus": entry(SetupStatus.self),
+        "ProviderDescriptor": entry(ProviderDescriptor.self), "AgentOptions": entry(AgentOptions.self), "ModelOption": entry(ModelOption.self), "OptionsList": entry(OptionsList.self), "SetupStatus": entry(SetupStatus.self),
         "DiagnosticPush": entry(DiagnosticPush.self), "TermControl": entry(TermControl.self),
         "PushPayload": entry(PushPayload.self), "ActivityContentState": entry(ActivityContentState.self), "PushVector": entry(PushVector.self),
         "ConfirmVector": entry(ConfirmVector.self), "PastedContentVector": entry(PastedContentVector.self), "CodexModeVector": entry(CodexModeVector.self),
@@ -229,7 +229,7 @@ func comparisonCodesMatchTheKnownAnswers(_ name: String) throws {
     #expect(state.accounts.map(\.provider) == [.unknown] && state.requests.map(\.agent) == [.unknown])
     #expect(state.hosted.map(\.agent) == [.unknown])
     #expect(try JSONDecoder.reader().decode(StateSnapshot.self, from: encoder.encode(state)) == state, "the phone's own cache reads it back")
-    #expect(AgentProvider.allCases == [.claude, .codex] && AgentProvider(rawValue: "unknown") == nil)
+    #expect(AgentProvider.allCases == [.claude, .codex, .antigravity] && AgentProvider(rawValue: "unknown") == nil)
     #expect(AgentProvider.unknown.title != AgentProvider.claude.title && AgentProvider.unknown.title != AgentProvider.codex.title)
 
     #expect(throws: DecodingError.self) { try JSONDecoder().decode(ServerEvent.self, from: data) }

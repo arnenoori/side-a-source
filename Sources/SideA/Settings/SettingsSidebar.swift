@@ -108,13 +108,15 @@ enum SettingsHit: Hashable {
     static func matching(_ query: String) -> [SettingsHit] {
         let terms = SettingsEntry.words(query)
         guard !terms.isEmpty else { return [] }
+        let entries = SettingsEntry.matching(query)
+        let exact = entries.contains { entry in terms.allSatisfy { entry.score($0, allowingTypos: false) != nil } }
         let panes = SettingsTab.allCases.filter { tab in
             let words = SettingsEntry.words(tab.title)
-            return terms.allSatisfy { term in words.contains { SettingsEntry.quality(term, $0) != nil } }
+            return terms.allSatisfy { term in words.contains { SettingsEntry.quality(term, $0, allowingTypos: !exact) != nil } }
         }
         let names = Set(panes.map { $0.title.lowercased() })
-        let entries = SettingsEntry.grouped(SettingsEntry.matching(query)).flatMap(\.entries).filter { !names.contains($0.title.lowercased()) }
-        return panes.map(SettingsHit.pane) + entries.map(SettingsHit.entry)
+        let hits = SettingsEntry.grouped(entries).flatMap(\.entries).filter { !names.contains($0.title.lowercased()) }
+        return panes.map(SettingsHit.pane) + hits.map(SettingsHit.entry)
     }
 
     func highlighted(_ query: String) -> AttributedString {

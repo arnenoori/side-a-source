@@ -72,13 +72,24 @@ struct DaemonLogins: Sendable {
         return [selector.variable: found.configDir]
     }
 
+    static func moveAgent(_ agent: AgentProvider) -> Hosting.Agent? {
+        switch agent {
+        case .claude: .claude
+        case .codex: .codex
+        case .antigravity, .custom, .unknown: nil
+        }
+    }
+
     // MARK: What the other computer is told
 
     /// The account a session runs on, by its email: the account its pane was started on, else this computer's own.
     func account(of agent: AgentProvider, slot: String?) -> (id: String, wire: MoveAccount)? {
-        if agent == .codex {
+        switch agent {
+        case .antigravity, .custom, .unknown: return nil
+        case .codex:
             guard let email = Self.codexEmail(at: codexAuth), !email.isEmpty else { return nil }
             return (Self.codex, MoveAccount(email: email, name: email))
+        case .claude: break
         }
         let found = slot.flatMap { $0.isEmpty ? nil : account($0) } ?? account(Self.own) ?? claudeAccounts().first { isOwn($0) }
         guard let found, let email = login(found).email, !email.isEmpty else { return nil }
@@ -87,8 +98,11 @@ struct DaemonLogins: Sendable {
 
     /// The account here that is signed in as `email`.
     func signedIn(_ agent: AgentProvider, email: String) -> String? {
-        if agent == .codex {
+        switch agent {
+        case .antigravity, .custom, .unknown: return nil
+        case .codex:
             return Self.codexEmail(at: codexAuth)?.caseInsensitiveCompare(email) == .orderedSame ? Self.codex : nil
+        case .claude: break
         }
         return claudeAccounts().first { account in
             let login = login(account)
@@ -97,13 +111,21 @@ struct DaemonLogins: Sendable {
     }
 
     func hasAny(_ agent: AgentProvider) -> Bool {
-        agent == .codex ? FileManager.default.fileExists(atPath: codexAuth.path) : claudeAccounts().contains { login($0).token != nil }
+        switch agent {
+        case .claude: claudeAccounts().contains { login($0).token != nil }
+        case .codex: FileManager.default.fileExists(atPath: codexAuth.path)
+        case .antigravity, .custom, .unknown: false
+        }
     }
 
     /// The account a session runs on when no login of its own came: this computer's own when it is signed in, else the
     /// first account that is.
     func fallback(_ agent: AgentProvider) -> String? {
-        if agent == .codex { return hasAny(.codex) ? Self.codex : nil }
+        switch agent {
+        case .codex: return hasAny(.codex) ? Self.codex : nil
+        case .antigravity, .custom, .unknown: return nil
+        case .claude: break
+        }
         let signed = claudeAccounts().filter { login($0).token != nil }
         return (signed.first { isOwn($0) } ?? signed.first)?.id
     }
@@ -112,6 +134,7 @@ struct DaemonLogins: Sendable {
 
     /// Why this account's login must stay here when the session with `pid` leaves, or nil when it can go.
     func staying(_ id: String, agent: AgentProvider, besides pid: Int) -> String? {
+        guard Self.moveAgent(agent) != nil else { return "this computer can't move \(agent.title) logins" }
         if agent == .codex { return "Codex's login here is this computer's own" }
         guard let account = account(id) else { return "that account isn't on this computer" }
         if isOwn(account) { return "\(account.name.isEmpty ? "it" : account.name) is this computer's own Claude Code login" }
@@ -171,6 +194,7 @@ struct DaemonLogins: Sendable {
     /// Stores a login that arrived, in the account with its email or in a new one. Never in this computer's own folder,
     /// whose login is what its terminals use.
     func receive(_ arrived: MoveLogin, agent: AgentProvider) throws -> (id: String, added: Bool) {
+        guard Self.moveAgent(agent) != nil else { throw MoveFailure.refused("This computer can't receive \(agent.title) logins.") }
         guard let data = arrived.login.data(using: .utf8), let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             throw MoveFailure.refused("The login that arrived can't be read.")
         }
@@ -202,6 +226,7 @@ struct DaemonLogins: Sendable {
 
     /// Deletes a login that arrived with a move that then did not start, so it exists only where it came from.
     func remove(_ id: String, agent: AgentProvider, added: Bool) {
+        guard Self.moveAgent(agent) != nil else { return }
         if agent == .codex || id == Self.codex {
             if added { try? FileManager.default.removeItem(at: codexAuth) }
             return

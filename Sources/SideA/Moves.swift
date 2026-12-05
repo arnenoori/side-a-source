@@ -176,6 +176,7 @@ final class Moves {
 
     /// Why this session can never move from here, working or not.
     static func unmovable(_ session: LiveSession) -> String? {
+        if !Self.supportsMove(session.provider) { return "This provider’s sessions stay on this Mac." }
         guard session.hosted != nil else { return "Only sessions Side A hosts can move. Use Continue on phone first." }
         guard session.sessionID != nil, session.cwd != nil else { return "That session has no conversation to move yet." }
         return nil
@@ -221,7 +222,7 @@ final class Moves {
 
     private func agree(_ session: LiveSession, conversation: String, cwd: String, name: String, with peer: any MovePeer, id: String,
                        ended: String?) async throws -> Plan {
-        let agent: Hosting.Agent = session.provider == .codex ? .codex : .claude
+        guard let agent = Hosting.Agent(provider: session.provider), Self.supportsMove(session.provider) else { throw MoveFailure.refused("This provider’s sessions stay on this Mac.") }
         let checked = try await ask(["action": "inspect", "folder": cwd])
         if let first = (checked["refusals"] as? [String])?.first { throw MoveFailure.refused(first) }
         let project = URL(fileURLWithPath: checked["top"] as? String ?? cwd).lastPathComponent

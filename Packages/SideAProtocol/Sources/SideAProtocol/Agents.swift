@@ -1,22 +1,17 @@
 import Foundation
 
 public enum AgentProvider: String, Codable, CaseIterable, Identifiable, Sendable {
-    case claude, codex
+    case claude, codex, antigravity, custom
     /// An agent a newer Mac runs that this build doesn't know, which only a reader's decoder (`JSONDecoder.reader()`)
     /// makes: the phone keeps the row and offers it nothing that is Claude's or Codex's. Never parsed from a raw value
     /// and refused by every other decoder, so a server can't be asked to run it.
     case unknown
-
-    public static let allCases: [AgentProvider] = [.claude, .codex]
-
+    public static let allCases: [AgentProvider] = [.claude, .codex, .antigravity]
     public init?(rawValue: String) {
-        switch rawValue {
-        case "claude": self = .claude
-        case "codex": self = .codex
-        default: return nil
-        }
+        if rawValue == "custom" { self = .custom; return }
+        guard let agent = Self.allCases.first(where: { $0.rawValue == rawValue }) else { return nil }
+        self = agent
     }
-
     public init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
         if let known = Self(rawValue: raw) {
@@ -27,12 +22,13 @@ public enum AgentProvider: String, Codable, CaseIterable, Identifiable, Sendable
             throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "No agent named \(raw)"))
         }
     }
-
     public var id: String { rawValue }
     public var title: String {
         switch self {
         case .claude: "Claude"
         case .codex: "Codex"
+        case .antigravity: "Antigravity"
+        case .custom: "Custom"
         case .unknown: "Agent"
         }
     }
@@ -40,6 +36,8 @@ public enum AgentProvider: String, Codable, CaseIterable, Identifiable, Sendable
         switch self {
         case .claude: "Claude Code"
         case .codex: "Codex CLI"
+        case .antigravity: "Antigravity CLI"
+        case .custom: "Custom Agent"
         case .unknown: "Agent"
         }
     }
@@ -48,14 +46,16 @@ public enum AgentProvider: String, Codable, CaseIterable, Identifiable, Sendable
         switch self {
         case .claude: .codex
         case .codex: .claude
-        case .unknown: nil
+        case .antigravity, .custom, .unknown: nil
         }
     }
+    public var others: [AgentProvider] { Self.allCases.contains(self) ? Self.allCases.filter { $0 != self } : [] }
     public var setupURL: URL? {
         switch self {
         case .claude: URL(string: "https://code.claude.com/docs/en/setup")
         case .codex: URL(string: "https://developers.openai.com/codex/cli")
-        case .unknown: nil
+        case .antigravity: URL(string: "https://antigravity.google/docs/getting-started")
+        case .custom, .unknown: nil
         }
     }
 }

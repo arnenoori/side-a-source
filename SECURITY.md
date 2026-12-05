@@ -103,6 +103,7 @@ quiet for five minutes, because the move costs them their prompt cache.
   | React the moment a limit hits | `~/.claude/settings.json` | A `StopFailure` hook marked `side-a-limit` |
   | Dynamic Island (Claude Code) | `~/.claude/settings.json` | `PermissionRequest`, `Stop`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure` and `PostModelSwitch` hooks marked `side-a-island` |
   | Codex permission requests | `~/.codex/hooks.json` (or `$CODEX_HOME`) | `PermissionRequest` and `Stop` hooks marked `side-a-island` |
+  | Attach to Dock (onboarding, opt-in) | `com.apple.dock` (`persistent-apps`) | One tile for `Side A.app`, added only when chosen in onboarding and removed by **Remove Side A** |
 
 - **Hosted sessions.** Sessions Side A resumes or forks run in its own tmux server (`tmux -L
   sidea`, socket `/private/tmp/tmux-<uid>/sidea`, config `runtime/tmux.conf`; your own tmux and
@@ -205,6 +206,22 @@ quiet for five minutes, because the move costs them their prompt cache.
 - **Analytics** are off unless you opt in, and never include account data.
 - **Updates** are Ed25519-signed (Sparkle), and installers are Developer ID signed and
   Apple notarized.
+
+
+## Providers and Antigravity
+
+Side A stores provider configuration in `<root>/providers.json` (0600). Environment variables marked for Keychain
+store only an `<instanceId>:<varName>` reference in that file. The secret lives in the local Keychain under the
+`Side A provider secret` service. Side A passes resolved secrets in the configured ACP process environment.
+Remove Side A deletes that service’s items.
+
+Opening the ACP Registry tab requests the catalog from `cdn.agentclientprotocol.com`. Adding an entry saves its
+launch configuration. Testing it starts the selected executable, which can include an `npx` or `uvx` package runner.
+The ACP test opens a stdio connection and closes it after the handshake.
+
+The Antigravity CLI requests switch is opt-in. The bridge manages the `side-a-island` key in
+`~/.gemini/config/hooks.json`. Turning the switch off or removing Side A removes that key. Side A reads
+`~/.gemini/antigravity-cli/user_email` to find a login it can adopt.
 
 ## Keep awake
 

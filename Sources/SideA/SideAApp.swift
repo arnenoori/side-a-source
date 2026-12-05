@@ -7,6 +7,7 @@ struct SideAApp: App {
     init() {
         AppCopies.claimLaunch()
         let store = AccountStore()
+        let hasConfig = FileManager.default.fileExists(atPath: store.configURL.path)
         _store = State(initialValue: store)
         let updates = Updates()
         updates.willRelaunch = { store.keepAwake.handOff(); store.remote.handOff() }
@@ -24,6 +25,7 @@ struct SideAApp: App {
             store.keepAwake.start()
             StallWatchdog.shared.start(sampler: store.isDemo ? nil : HangSampler(folder: RemoteLog.folder))
             AppCopies.offerMove()
+            OnboardingWindowController.shared.presentIfNeeded(store: store, hasConfig: hasConfig)
         }
     }
     var body: some Scene {
@@ -36,7 +38,10 @@ struct SideAApp: App {
         .windowResizability(.contentSize)
         .commands {
             CommandGroup(after: .appInfo) { UpdateButton(updates: updates) }
-            CommandGroup(after: .help) { Button("Save Diagnostics…") { store.saveDiagnostics(updateError: updates.failure) } }
+            CommandGroup(after: .help) {
+                Button("Welcome to Side A…") { OnboardingWindowController.shared.present(store: store, freshInstall: false) }
+                Button("Save Diagnostics…") { store.saveDiagnostics(updateError: updates.failure) }
+            }
             CommandGroup(before: .windowList) {
                 Button("Sessions") { store.openSessions() }.keyboardShortcut("s", modifiers: [.command, .shift])
                 Divider()

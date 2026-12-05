@@ -14,8 +14,8 @@ struct NewSessionContext: View {
     let chooseFolder: () -> Void
     @Environment(\.colorScheme) private var scheme
 
-    static func title(_ form: NewSessionForm, loading: Bool, fits: (String) -> Bool) -> String {
-        NewSessionStart.context(folder: form.project?.name ?? (loading ? "New Session" : "Choose a Folder"), agent: form.agent.title, fits: fits)
+    static func title(_ form: NewSessionForm, providerName: String, loading: Bool, fits: (String) -> Bool) -> String {
+        NewSessionStart.context(folder: form.project?.name ?? (loading ? "New Session" : "Choose a Folder"), agent: providerName, fits: fits)
     }
 
     var body: some View {
@@ -33,15 +33,15 @@ struct NewSessionContext: View {
             Button(folders.isEmpty ? "Choose Folder…" : "All Folders…", systemImage: "magnifyingglass", action: chooseFolder)
         }
         Section("Agent") {
-            ForEach([AgentProvider.claude, .codex], id: \.self) { agent in
-                if tools.agent(agent)?.installed ?? (tools.options == nil) {
-                    Toggle(isOn: Binding { form.agent == agent } set: { if $0 { form.agent = agent } }) {
-                        Label { Text(agent.title) } icon: { Image(uiImage: AgentMark.image(agent, scheme: scheme)) }
+            ForEach(tools.launchProviders) { provider in
+                if provider.installed {
+                    Toggle(isOn: Binding { form.provider == provider.id } set: { if $0 { form.provider = provider.id } }) {
+                        Label { Text(provider.name) } icon: { Image(uiImage: AgentMark.image(provider.id.agent, scheme: scheme)) }
                     }
                 } else {
                     // A menu's toggle shows one line; a button shows the reason under its name.
                     Button {} label: {
-                        Label { Text(agent.title) } icon: { Image(uiImage: AgentMark.image(agent, scheme: scheme)) }
+                        Label { Text(provider.name) } icon: { Image(uiImage: AgentMark.image(provider.id.agent, scheme: scheme)) }
                         Text("Not installed on \(computer)")
                     }
                     .disabled(true)

@@ -1,9 +1,9 @@
 import Foundation
 
 public enum IslandAgent: String, Sendable, Codable {
-    case claude, codex
-    public var title: String { self == .claude ? "Claude Code" : "Codex" }
-    public var provider: AgentProvider { self == .claude ? .claude : .codex }
+    case claude, codex, antigravity
+    public var title: String { self == .claude ? "Claude Code" : provider.title }
+    public var provider: AgentProvider { switch self { case .claude: .claude; case .codex: .codex; case .antigravity: .antigravity } }
 }
 
 /// One rule update Claude Code suggested, kept as it arrived so it can be sent back unchanged.
@@ -85,8 +85,8 @@ public struct IslandRequest: Sendable, Equatable {
         input = Data("{}".utf8)
         (risk, riskReason) = Self.assess(tool, action, cwd: cwd)
     }
-
     static func action(_ tool: String, _ input: [String: Any], mcp: [String: Any]?) -> IslandAction {
+        if let action = antigravityAction(tool, input, mcp: mcp) { return action }
         func text(_ key: String) -> String { input[key] as? String ?? "" }
         switch tool {
         case "Bash", "shell", "exec_command", "local_shell":
@@ -272,7 +272,7 @@ extension IslandRisk {
         (#"\bosascript\b"#, "Scripts other apps"),
         (#"\bcrontab\s|\blaunchctl\s+(load|bootstrap|enable|submit)\b"#, "Schedules something to run later"),
     ]
-    private static let agentConfig = #"(^|/)\.claude/(settings(\.local)?\.json$|hooks/)|(^|/)\.codex/(hooks\.json|config\.toml)$|(^|/)\.claude\.json$"#
+    private static let agentConfig = #"(^|/)\.claude/(settings(\.local)?\.json$|hooks/)|(^|/)\.codex/(hooks\.json|config\.toml)$|(^|/)\.claude\.json$|(^|/)\.gemini/(config/hooks\.json|settings\.json)$"#
     private static let secretPaths = #"(^|/)(\.ssh/|\.aws/|\.gnupg/|\.netrc$|\.env(\.|$)|id_(rsa|ed25519|ecdsa)|\.npmrc$|\.pypirc$|Keychains/|credentials(\.json)?$)"#
     private static let secretTemplates = #"\.env\.(example|sample|template|dist)$"#
     private static let runsLater = #"(^|/)\.(zshrc|zshenv|zprofile|zlogin|bashrc|bash_profile|profile)$|(^|/)Library/Launch(Agents|Daemons)(/|$)|(^|/)\.git/(hooks(/|$)|config$)"#
@@ -294,12 +294,12 @@ extension IslandRisk {
         case .command(let command):
             return judged(command, depth: 0).map { (.destructive, $0) } ?? (.normal, nil)
         case .edit(let path, _, _), .write(let path, _):
-            if matches(agentConfig, path: path) { return (.destructive, "Changes Claude Code or Codex settings") }
+            if matches(agentConfig, path: path) { return (.destructive, "Changes agent settings") }
             if matches(runsLater, path: path) { return (.destructive, "Changes what runs by itself later") }
             return matches(secretPaths, path: path) ? (.destructive, "Changes a credentials file") : (.normal, nil)
         case .patch(let files, let text):
             if files.contains(where: { matches(secretPaths, path: $0) }) { return (.destructive, "Changes a credentials file") }
-            if files.contains(where: { matches(agentConfig, path: $0) }) { return (.destructive, "Changes Claude Code or Codex settings") }
+            if files.contains(where: { matches(agentConfig, path: $0) }) { return (.destructive, "Changes agent settings") }
             if files.contains(where: { matches(runsLater, path: $0) }) { return (.destructive, "Changes what runs by itself later") }
             return text.contains("*** Delete File: ") ? (.destructive, "Deletes files") : (.normal, nil)
         case .read(let path):
@@ -317,7 +317,7 @@ extension IslandRisk {
         }
     }
 
-    private static let inlineRuns = #"\brm\b|\bunlink\b|\brmtree\b|\bsystem\s*\(|\bpopen\b|\bsubprocess\b|\bchild_process\b|\bexec[a-z]*\s*\(|\bspawn[a-zA-Z]*\s*\(|\bshell_exec\b|\.git\b|\bhooks\b|\.claude\b|\.codex\b|\.(zshrc|zshenv|zprofile|bashrc|bash_profile|profile)\b|LaunchAgents"#
+    private static let inlineRuns = #"\brm\b|\bunlink\b|\brmtree\b|\bsystem\s*\(|\bpopen\b|\bsubprocess\b|\bchild_process\b|\bexec[a-z]*\s*\(|\bspawn[a-zA-Z]*\s*\(|\bshell_exec\b|\.git\b|\bhooks\b|\.claude\b|\.codex\b|\.gemini\b|\.(zshrc|zshenv|zprofile|bashrc|bash_profile|profile)\b|LaunchAgents"#
 
     /// Why a command needs Face ID, or nil. The rules are advice, not a boundary: they read the raw text and, word by
     /// word, what a shell would make of it. A command that can't be read is held to more, never less.
@@ -356,7 +356,7 @@ extension IslandRisk {
             let spots = { (word: String) in ShellWords.pathForms(word).flatMap { ShellWords.placed($0, in: here) } }
             let candidates = (ShellWords.pathWords(run.words) + segment.writes).flatMap(spots)
             if candidates.contains(where: { matches(secretPaths, $0) && !matches(secretTemplates, $0) }) { return "Touches credentials" }
-            if candidates.contains(where: { matches(agentConfig, $0) }) { return "Changes Claude Code or Codex settings" }
+            if candidates.contains(where: { matches(agentConfig, $0) }) { return "Changes agent settings" }
             let written = ShellWords.onlyReads(run.words) ? segment.writes : ShellWords.pathWords(run.words) + segment.writes
             if written.flatMap(spots).contains(where: { matches(runsLater, $0) }) { return "Changes what runs by itself later" }
             return nil

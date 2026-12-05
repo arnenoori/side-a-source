@@ -4,7 +4,7 @@ import SideAProtocol
 
 extension SessionCommands {
     static func signedIn(_ store: AccountStore, _ agent: AgentProvider) -> Bool {
-        store.activeIDs[agent] != nil || store.unknownLogins[agent]?.isEmpty == false || store.config.accounts.contains { $0.provider == agent }
+        store.activeIDs[agent] != nil || store.unknownLogins[agent]?.isEmpty == false || store.config.accounts.contains { $0.provider == agent && ($0.ready || agent != .antigravity) }
     }
 
     /// Never the reason a handoff fails: a slow or broken git gives nil.
@@ -53,6 +53,7 @@ extension SessionCommands {
         let sessions = homes.codex.appendingPathComponent("sessions")
         return await Task.detached {
             if agent == .claude { return RemoteRoutes.claudeTranscript(conversation, home: homes.home)?.path }
+            guard agent == .codex else { return nil }
             let found = FileManager.default.enumerator(at: sessions, includingPropertiesForKeys: nil)?.lazy
                 .compactMap { $0 as? URL }.first { $0.lastPathComponent.hasPrefix("rollout-") && $0.lastPathComponent.hasSuffix("\(conversation).jsonl") }
             return found?.path
@@ -79,7 +80,7 @@ extension SessionCommands {
             throw Failure(status: 409, code: .cannotDeliver, message: "That's an automated run, so it can't be handed off.")
         }
         guard body.handoff.cwd == cwd else { throw Failure(status: 409, code: .cannotDeliver, message: "That handoff is for another folder.") }
-        guard store.isInstalled(agent) else {
+        guard store.isInstalled(agent), let cli = Hosting.Agent(provider: agent) else {
             throw Failure(status: 409, code: .cannotDeliver, message: "\(agent.cliName) isn't installed on this Mac.", details: ["agent": agent.rawValue])
         }
         guard Self.signedIn(store, agent) else {
@@ -92,7 +93,7 @@ extension SessionCommands {
         }
         var mode = body.permissionMode ?? .default
         var fellBack = false
-        if Hosting.permissionArguments(agent == .codex ? .codex : .claude, mode: mode.rawValue) == nil { mode = .default; fellBack = true }
+        if Hosting.permissionArguments(cli, mode: mode.rawValue) == nil { mode = .default; fellBack = true }
 
         let links = HandoffLinks.of(store)
         await links.loaded(store)

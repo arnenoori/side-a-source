@@ -232,11 +232,14 @@ final class MacTools {
         if self.projects.isEmpty, let projects { self.projects = projects }
     }
 
-    func models(for agent: AgentProvider) -> [ModelOption] {
-        options?.agents.first { $0.agent == agent }?.models ?? []
+    func models(for agent: AgentProvider, providerID: String? = nil) -> [ModelOption] {
+        self.agent(agent, providerID: providerID)?.models ?? []
     }
 
-    func agent(_ agent: AgentProvider) -> AgentOptions? { options?.agents.first { $0.agent == agent } }
+    func agent(_ agent: AgentProvider, providerID: String? = nil) -> AgentOptions? {
+        let provider = RemoteProvider(agent, providerID)
+        return options?.agents.first { RemoteProvider($0.agent, $0.providerID) == provider }
+    }
 
     func loadProjects() async throws {
         guard !isDemo else { return }
@@ -246,13 +249,13 @@ final class MacTools {
 
     /// The key is the caller's, made once per sheet, so a second tap on Start, or a resend while the Mac is out of reach,
     /// is a replay, not a second session.
-    func start(_ start: StartHosted, key: String, waiting: @escaping () -> Void = {}) async throws -> HostedSession {
-        guard start.agent != .unknown else { throw ToolError.unknownAgent }
+    func start(_ request: StartHosted, key: String, waiting: @escaping () -> Void = {}) async throws -> HostedSession {
+        let start = try launchRequest(request)
         #if DEBUG
         if isDemo, ProcessInfo.processInfo.arguments.contains("--demo-start") {
             let name = "sa-demo-\(key.prefix(4))"
             let session = HostedSession(name: name, agent: start.agent, cwd: start.cwd, project: URL(fileURLWithPath: start.cwd).lastPathComponent,
-                                        createdAt: Date.now.timeIntervalSince1970)
+                                        createdAt: Date.now.timeIntervalSince1970, providerID: start.providerID)
             hosted[name] = session
             if start.prompt?.isEmpty == false { onLaunch?(session) }
             return session
@@ -274,7 +277,7 @@ final class MacTools {
 
     func fork(_ session: RemoteSession) async throws -> HostedSession {
         guard let conversation = session.conversationID, let cwd = session.cwd else { throw ToolError.gone }
-        let hosted = try await start(StartHosted(cwd: cwd, agent: session.agent, resume: conversation, fork: true), key: UUID().uuidString.lowercased())
+        let hosted = try await start(StartHosted(cwd: cwd, agent: session.agent, resume: conversation, fork: true, providerID: session.providerID), key: UUID().uuidString.lowercased())
         forkedFrom[hosted.name] = session.title
         return hosted
     }
@@ -307,6 +310,9 @@ final class MacTools {
 
     /// Never through the outbox: a handoff that waited could start long after the person moved on, so it goes now or not at all.
     func handOff(_ session: RemoteSession, draft: HandoffDraft, message: String, photos: [String] = [], key: String) async throws -> HostedSession {
+        guard session.agent.other == draft.agent else {
+            throw ToolError.unsupported("Handoff from \(session.agent.title) to \(draft.agent.title) isn't supported.")
+        }
         let handoff: Handoff
         if let reviewed = draft.handoff { handoff = reviewed } else { handoff = try await self.handoff(session.id) }
         let restart = RestartRequest(handoff: handoff, accountID: draft.accountID, model: draft.modelID, agent: draft.agent,
@@ -413,7 +419,7 @@ final class MacTools {
     func mode(of session: RemoteSession) -> PermissionMode? { settings(of: session).mode }
 
     func models(for session: RemoteSession) -> [ModelOption] {
-        var models = sessionModels[session.id] ?? models(for: session.agent)
+        var models = sessionModels[session.id] ?? models(for: session.agent, providerID: session.providerID)
         if let current = settings(of: session).model, !models.contains(where: { $0.id == current || $0.title == current }) {
             models.insert(ModelOption(id: current, title: ModelName.short(current), agent: session.agent), at: 0)
         }
@@ -570,18 +576,21 @@ final class MacTools {
     }
 
     func setPriority(_ account: RemoteAccount, _ level: PriorityLevel) async throws {
+        guard account.provider.supportsLegacyActions else { throw ToolError.unsupported("Account switching isn't supported for \(account.provider.title).") }
         let engine = try connection().engine
         try await withFaceID(.rotation, subject: ConfirmMessage.subject(account: account.id, priority: level),
                              reason: "Use \(account.name) \(RotationText.priority(level).lowercased())") { try await engine.setPriority(account.id, level, confirm: $0) }
     }
 
     func setAuto(_ account: RemoteAccount, _ enabled: Bool) async throws {
+        guard account.provider.supportsLegacyActions else { throw ToolError.unsupported("Account switching isn't supported for \(account.provider.title).") }
         let engine = try connection().engine
         try await withFaceID(.rotation, subject: ConfirmMessage.subject(account: account.id, auto: enabled),
                              reason: enabled ? "Let Autopilot use \(account.name)" : "Keep Autopilot off \(account.name)") { try await engine.setAuto(account.id, enabled, confirm: $0) }
     }
 
     func useAccount(_ account: RemoteAccount) async throws {
+        guard account.provider.supportsLegacyActions else { throw ToolError.unsupported("Account switching isn't supported for \(account.provider.title).") }
         let engine = try connection().engine
         try await withFaceID(.account, subject: ConfirmMessage.subject(useAccount: account.id), reason: "Use \(account.name)") { try await engine.useAccount(account.id, confirm: $0) }
     }
@@ -663,6 +672,7 @@ final class MacTools {
         case ToolError.locked: "Unlock your \(ThisDevice.kind) to do this."
         case ToolError.pairAgain: "Pair this \(ThisDevice.kind) again to do this from it."
         case ToolError.oldMac: "Update Side A on \(fleet.your()) to open its files here."
+        case ToolError.unsupported(let message): message
         case ToolError.unknownAgent: "Update Side A Remote to start this agent."
         default: (error as NSError).localizedDescription
         }
@@ -689,4 +699,5 @@ enum ToolError: Error {
     case oldMac
     /// A newer Mac's agent this build doesn't know (`AgentProvider.unknown`): never sent back to be started.
     case unknownAgent
+    case unsupported(String)
 }

@@ -32,7 +32,7 @@ import Testing
     #expect(!commands.abilities(threadless, status: .working).contains(.note))
     var gemini = LiveSession(pid: 8, sessionID: nil, name: nil, title: nil, cost: nil, cwd: nil, status: .busy, waitingFor: nil, since: nil)
     gemini.agent = "gemini"
-    #expect(gemini.provider == .claude)
+    #expect(gemini.provider == .unknown)
 }
 
 @MainActor @Test func theUsualTerminalAsksEachProcessOnceAndSurvivesOneThatExits() throws {

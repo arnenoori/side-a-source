@@ -137,7 +137,7 @@ import SideAProtocol
         if live.hosted != nil {
             abilities.formUnion([.type, .terminal])
             // Mid-turn Claude queues what's typed; Codex steers on Enter and queues on Tab.
-            if status == .working { abilities.formUnion([.interrupt, .followUp]) }
+            if status == .working { abilities.insert(.interrupt); if live.provider != .antigravity { abilities.insert(.followUp) } }
         } else if live.provider == .claude, island.installed[.claude] == true {
             if status == .working { abilities.formUnion([.note, .interrupt, .followUp]) }
             if status == .waiting { abilities.insert(.note) }
@@ -278,7 +278,7 @@ import SideAProtocol
                 if let live = store.sessions.live.first(where: { $0.hosted == name }) {
                     receipts.expect(message.idempotencyKey, text: typing, asked: text, live: live, delivery: waits ? .queued : .typed)
                 } else if let agent = hosted.sessions.first(where: { $0.name == name })?.agent {
-                    receipts.expect(message.idempotencyKey, text: typing, asked: text, hosted: name, agent: agent == .codex ? .codex : .claude,
+                    receipts.expect(message.idempotencyKey, text: typing, asked: text, hosted: name, agent: agent.provider,
                                     delivery: waits ? .queued : .typed)
                 }
                 receipts.join(carried.map(\.key), with: message.idempotencyKey, text: typing)
@@ -316,9 +316,9 @@ import SideAProtocol
     /// `state`: the session's, when it is known to differ from what `target` reads now.
     func decide(_ message: Message, text: String, target: Target, current: Bool, state known: RemoteDelivery.State? = nil) -> Plan {
         let island = store.island
-        let agent = target.live?.provider ?? .claude
+        let agent = target.live?.provider ?? target.row?.finish.agent.provider ?? .unknown
         let hosted = target.live?.hosted
-        let state = known ?? target.state(island)
+        let state = known ?? target.state(island); if let refusal = Self.providerReplyRefusal(agent, message: message, state: state) { return .failed(refusal) }
         if let live = target.live, message.mode != .keys, store.remote.codex.reach(live) == .attached {
             switch state {
             case .waiting: return .failed(.cannotDeliver(message.mode == .note ? .cannot : .waiting))
@@ -330,7 +330,7 @@ import SideAProtocol
             let queue = state == .working && (message.mode == .followUp || message.submit == .queue)
             return .codex(live, key: target.key, text: text, queue: queue)
         }
-        let hooks = island.installed[agent == .codex ? .codex : .claude] == true
+        let hooks = (agent == .claude || agent == .codex) && IslandAgent(rawValue: agent.rawValue).map { island.installed[$0] == true } == true
         let decision = RemoteDelivery.decide(state, hosted: hosted != nil, agent: agent, mode: message.mode,
                                              // Codex mail goes by thread id, so a session without one yet takes none, nor
                                              // one whose hooks Codex hasn't been told to trust.

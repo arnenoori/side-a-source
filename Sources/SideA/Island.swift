@@ -220,12 +220,12 @@ final class Island {
         let id: String?
         if request.agent == .claude {
             id = request.slot.flatMap(store.accountID(inSlot:))
-        } else {
+        } else if request.agent == .codex {
             let value = request.home ?? env?["CODEX_HOME"]
             let home = ProcessEnvironment.codexHome(value.map { ["CODEX_HOME": $0] } ?? [:], root: store.root.path,
                                                     home: FileManager.default.homeDirectoryForCurrentUser.path)
             id = store.accountID(codexHome: home) ?? store.activeIDs[.codex]
-        }
+        } else { id = store.antigravityAccountID(home: request.home ?? env?["GEMINI_HOME"]) }
         return id.flatMap { id in store.config.accounts.first { $0.id == id }?.name }
     }
 

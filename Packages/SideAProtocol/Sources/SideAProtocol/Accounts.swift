@@ -5,6 +5,7 @@ public struct RemoteAccount: Codable, Hashable, Sendable, Identifiable {
     public let name: String
     public let email: String
     public let provider: AgentProvider
+    public let providerID: String?
     public let ready: Bool
     /// Holds the Mac-wide login for its provider.
     public let active: Bool
@@ -27,19 +28,18 @@ public struct RemoteAccount: Codable, Hashable, Sendable, Identifiable {
     public let issue: AccountIssue?
     public init(id: String, name: String, email: String = "", provider: AgentProvider, ready: Bool, active: Bool = false,
                 usage: AccountUsage? = nil, readAt: Timestamp? = nil, sessions: Int = 0, priority: PriorityLevel? = nil, allowAuto: Bool? = nil,
+                providerID: String? = nil,
                 limited: Bool? = nil, fableOut: Bool? = nil, backAt: Timestamp? = nil, issue: AccountIssue? = nil) {
-        self.id = id; self.name = name; self.email = email; self.provider = provider; self.ready = ready
+        self.id = id; self.name = name; self.email = email; self.provider = provider; self.providerID = providerID; self.ready = ready
         self.active = active; self.usage = usage; self.readAt = readAt; self.sessions = sessions; self.priority = priority
         self.allowAuto = allowAuto; self.limited = limited; self.fableOut = fableOut; self.backAt = backAt; self.issue = issue
     }
 }
-
 public extension Capability {
     /// `POST /v1/accounts/{id}/use` makes an account its provider's Mac-wide login. It answers with the `AccountList`, signed
     /// with `ConfirmPurpose.account` by the confirm key; the empty body is `{}`.
     static let accountsUse = Self(rawValue: "accounts.use")
 }
-
 public extension ErrorCode {
     /// 409: the account isn't `ready` (signed out, or its login expired), so it can't be made active.
     static let accountNotReady = Self(rawValue: "account_not_ready")

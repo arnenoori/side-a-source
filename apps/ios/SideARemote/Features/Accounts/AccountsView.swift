@@ -140,7 +140,7 @@ private struct MacAccounts: View {
         // With one account per provider there is nowhere to move, so the card only shows what is waiting, if anything.
         // Past the fade, like Sessions, what the Mac said last dims (`faded`) and what needs it now is off (`needsLiveMac`).
         if !model.accounts.accounts.isEmpty {
-            AutopilotCard(now: now, canMove: boards.contains { $0.hero != nil && !$0.others.isEmpty }).faded(faded)
+            AutopilotCard(now: now, canMove: boards.contains { $0.provider.supportsLegacyActions && $0.hero != nil && !$0.others.isEmpty }).faded(faded)
         }
         ForEach(boards) { board in
             Section {
@@ -167,7 +167,7 @@ private struct MacAccounts: View {
         }
     }
 
-    private func usable(_ account: RemoteAccount) -> Bool { model.tools.can(.accountsUse) && !account.active && account.ready }
+    private func usable(_ account: RemoteAccount) -> Bool { account.provider.supportsLegacyActions && model.tools.can(.accountsUse) && !account.active && account.ready }
 
     private func useButton(_ account: RemoteAccount) -> some View {
         Button(using.contains(account.id) ? "Switching…" : "Use", systemImage: "arrow.left.arrow.right") { use(account) }
@@ -306,7 +306,7 @@ struct AccountDetailView: View {
 extension AccountDetailView {
     @ViewBuilder private func useSection(_ account: RemoteAccount) -> some View {
         // The one in use says so in its badge above.
-        if model.tools.can(.accountsUse), !account.active {
+        if account.provider.supportsLegacyActions, model.tools.can(.accountsUse), !account.active {
             Section {
                 Button {
                     use(account)

@@ -14,7 +14,7 @@ enum WireBuilders {
     @MainActor static func past(_ info: SessionInfo, sessions: SessionStore) -> PastSession {
         let custom = sessions.names[info.id]
         let snippet = info.snippets?.first
-        return PastSession(id: info.id, agent: info.isCodex ? .codex : .claude, title: custom ?? info.name, project: info.project, cwd: info.cwd,
+        return PastSession(id: info.id, agent: info.provider, title: custom ?? info.name, project: info.project, cwd: info.cwd,
                            branch: info.branch, firstAt: info.firstTs, lastAt: info.lastTs,
                            snippet: snippet.map { $0.text.replacingOccurrences(of: "\u{02}", with: "").replacingOccurrences(of: "\u{03}", with: "") },
                            snippetUUID: snippet?.uuid, parentID: info.forkedFrom ?? info.handedFrom, pinned: sessions.isPinned(info.id),
@@ -169,7 +169,7 @@ enum WireBuilders {
     static func hosted(_ session: HostedSessions.Session, hosted: HostedSessions, store: AccountStore, viewers: Int) -> HostedSession? {
         guard let agent = session.agent else { return nil }
         let live = store.sessions.live.first { $0.hosted == session.name }
-        return HostedSession(name: session.name, agent: agent == .codex ? .codex : .claude, cwd: session.cwd,
+        return HostedSession(name: session.name, agent: agent.provider, cwd: session.cwd,
                              project: URL(fileURLWithPath: HostedSessions.repository(of: session.cwd) ?? session.cwd).lastPathComponent,
                              worktree: session.worktree.isEmpty ? nil : SideAProtocol.Worktree(path: session.worktree, branch: "sidea/\(session.name)"),
                              sessionID: live.map(key) ?? (session.sessionID.isEmpty ? nil : session.sessionID),
@@ -190,7 +190,7 @@ enum WireBuilders {
             return RemoteAccount(id: account.id, name: account.name, email: account.email, provider: account.provider, ready: account.ready,
                                  active: store.isActive(account), usage: usage, readAt: store.readAt[account.id]?.timeIntervalSince1970,
                                  sessions: live.filter { store.sessions.accountID(of: $0) == account.id }.count,
-                                 priority: PriorityLevel(rawValue: (account.priority ?? .normal).rawValue), allowAuto: account.allowAuto,
+                                 priority: PriorityLevel(rawValue: (account.priority ?? .normal).rawValue), allowAuto: account.allowAuto, providerID: account.providerID,
                                  limited: usage.map { Planner.isLimited($0, now: now, full: store.config.moveAt) } ?? false, fableOut: usage.map { Planner.isFableOut($0, now: now, full: store.config.moveAt) } ?? false,
                                  backAt: usage.flatMap { Planner.backAt($0, now: now, full: store.config.moveAt) }, issue: store.accountIssue(account, now: now))
         }

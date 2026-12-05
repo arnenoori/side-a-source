@@ -87,7 +87,7 @@ extension SessionStore {
         let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty, let cwd = session.cwd, canContinue(session) else { return }
         drafts[session.id] = ""
-        launch(StartHosted(cwd: cwd, agent: session.isCodex ? .codex : .claude, prompt: prompt, resume: session.id), terminal: desk.prefs.start.terminal)
+        launch(StartHosted(cwd: cwd, agent: session.provider, prompt: prompt, resume: session.id), terminal: desk.prefs.start.terminal)
     }
 
     /// It has ended, its folder is known, and Side A can host it.

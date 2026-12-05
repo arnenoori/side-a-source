@@ -7,7 +7,7 @@ extension SessionStore {
     func canRewind(_ session: SessionInfo, _ message: SessionMessage) -> Bool { !store.isDemo && Self.rewinds(session, message) }
 
     static func rewinds(_ session: SessionInfo, _ message: SessionMessage) -> Bool {
-        message.role == "user" && !session.isCodex && session.cwd != nil && !message.uuid.isEmpty
+        message.role == "user" && session.provider == .claude && session.cwd != nil && !message.uuid.isEmpty
     }
 
     /// Starts a copy of the conversation that ends just before `message`, with the message's words ready to change

@@ -50,7 +50,7 @@ extension AccountStore {
     /// Per login in use, where its sessions go when it fills up. Codex logins are never traded, so only Claude's.
     func nextMoves(now: Double) -> [NextMove] {
         guard config.smartMode, unknownLogins[.claude] == nil else { return [] }
-        let accounts = config.accounts.filter { $0.provider == .claude }
+        let accounts = config.accounts.filter { $0.provider == .claude && $0.providerID.map { $0 == "claude" } != false }
         let slots = busyLogins ?? [:]
         let busy = Set(slots.values).union([activeIDs[.claude]].compactMap { $0 }).union(signingIn)
         let logins = (slots.keys.sorted().compactMap { slot in slots[slot].map { (slot: Optional(slot), id: $0) } }

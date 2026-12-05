@@ -21,7 +21,7 @@ struct RestartSheet: View {
 
     private var edited: Bool { draft != original }
     private var models: [ModelOption] { model.tools.models(for: session.agent) }
-    private var accounts: [RemoteAccount] { model.accounts.accounts.filter { $0.provider == session.agent } }
+    private var accounts: [RemoteAccount] { RemoteProvider(session.agent, session.providerID).accounts(in: model.accounts.accounts) }
 
     var body: some View {
         NavigationStack {

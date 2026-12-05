@@ -5,18 +5,24 @@ struct AgentChoice: Equatable {
     var modelID: String?
     var effort: Effort?
     var accountID: String?
+    var permissionMode: PermissionMode?
 }
 
 /// What the New Session sheet has chosen apart from the folder and the prompt. Model, effort and account are held per
 /// agent, since one agent's models and logins mean nothing to the other: switching agents and back finds them as they were.
 struct NewSessionChoices: Equatable {
     var agent: AgentProvider = .claude
+    var providerID: String?
+    var provider: RemoteProvider {
+        get { RemoteProvider(agent, providerID) }
+        set { agent = newValue.agent; providerID = newValue.instanceID }
+    }
     var worktree = false
-    var perAgent: [AgentProvider: AgentChoice] = [:]
+    var perAgent: [RemoteProvider: AgentChoice] = [:]
 
     var current: AgentChoice {
-        get { perAgent[agent] ?? AgentChoice() }
-        set { perAgent[agent] = newValue }
+        get { perAgent[provider] ?? AgentChoice() }
+        set { perAgent[provider] = newValue }
     }
 
     /// What the sheet holds once it is on a computer, before that computer has said what it offers, so nothing chosen
@@ -24,25 +30,28 @@ struct NewSessionChoices: Equatable {
     /// it stays as chosen. Models, efforts and the worktree choice follow the computer, whose models they are. An
     /// account never comes back from a saved start: a pin made then would override the account swapped to since.
     /// `agents` is what the computer last said about its agents, empty when it hasn't yet.
-    static func seeded(_ saved: NewSessionPrefs?, opening: Bool, agent: AgentProvider, agents: [AgentOptions]) -> Self {
+    static func seeded(_ saved: NewSessionPrefs?, opening: Bool, agent: AgentProvider, agents: [AgentOptions], providerID: String? = nil) -> Self {
         var choices = Self(agent: agent, worktree: saved?.worktree ?? false)
-        if opening, let remembered = saved?.agent, !lacks(remembered, agents) { choices.agent = remembered }
-        choices.agent = available(choices.agent, among: agents)
+        choices.providerID = providerID
+        if opening, let remembered = saved?.agent, !lacks(RemoteProvider(remembered, saved?.providerID), agents) {
+            choices.provider = RemoteProvider(remembered, saved?.providerID)
+        }
+        if choices.providerID == nil { choices.agent = available(choices.agent, among: agents) }
         for (key, kept) in saved?.agents ?? [:] {
-            guard let agent = AgentProvider(rawValue: key) else { continue }
-            choices.perAgent[agent] = AgentChoice(modelID: kept.modelID, effort: kept.effort)
+            guard let provider = RemoteProvider(preferenceKey: key) else { continue }
+            choices.perAgent[provider] = AgentChoice(modelID: kept.modelID, effort: kept.effort)
         }
         return choices
     }
 
     /// The agent to show: the one chosen, unless the computer is known to lack it and has another.
     static func available(_ agent: AgentProvider, among agents: [AgentOptions]) -> AgentProvider {
-        guard lacks(agent, agents) else { return agent }
-        return AgentProvider.allCases.first { provider in agents.contains { $0.agent == provider && $0.installed } } ?? agent
+        guard lacks(RemoteProvider(agent), agents) else { return agent }
+        return AgentProvider.allCases.first { provider in agents.contains { RemoteProvider($0.agent, $0.providerID) == RemoteProvider(provider) && $0.installed } } ?? agent
     }
 
-    private static func lacks(_ agent: AgentProvider, _ agents: [AgentOptions]) -> Bool {
-        agents.contains { $0.agent == agent && !$0.installed }
+    private static func lacks(_ provider: RemoteProvider, _ agents: [AgentOptions]) -> Bool {
+        agents.contains { RemoteProvider($0.agent, $0.providerID) == provider && !$0.installed }
     }
 
     /// The current agent's choice as the computer can take it: a model it doesn't offer, an effort that model doesn't

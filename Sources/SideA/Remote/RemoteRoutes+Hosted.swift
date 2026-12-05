@@ -27,6 +27,10 @@ extension RemoteRoutes {
 
     @Sendable static func startHosted(_ context: Context) async -> HTTPResponse {
         guard let body = context.body(StartHosted.self) else { return badJSON }
+        guard let cli = Hosting.Agent(provider: body.agent) else {
+            return response(SessionCommands.cannot("Custom providers use ACP. Choose a built-in provider for a terminal session."))
+        }
+        if body.fork, !Hosting.supportsFork(cli) { return response(SessionCommands.cannot("Antigravity sessions can’t be forked. Choose Resume.")) }
         if let refused = Hosting.promptRefusal(body.prompt) { return invalidReply(refused, "leading_dash") }
         guard await MainActor.run(body: { context.controller.store?.hosted.available }) == true else { return tmuxMissing }
         guard await RemoteProjects.known(context.controller, cwd: body.cwd) else {
@@ -39,7 +43,7 @@ extension RemoteRoutes {
             return RemoteServer.error(422, .invalidOption, refusal)
         }
         if let mode = body.permissionMode {
-            guard Hosting.permissionArguments(body.agent == .codex ? .codex : .claude, mode: mode.rawValue) != nil else {
+            guard Hosting.permissionArguments(cli, mode: mode.rawValue) != nil else {
                 return RemoteServer.error(422, .invalidOption, "\(body.agent.title) can't start in that mode.")
             }
         }

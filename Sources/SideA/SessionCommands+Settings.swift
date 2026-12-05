@@ -59,7 +59,10 @@ extension SessionCommands {
     }
 
     nonisolated static func settingsRefusal(_ live: LiveSession, reach: TerminalTyping.Reach? = nil) -> String {
-        guard live.provider == .claude else { return "Changing settings needs a Codex session on Codex's app server." }
+        guard live.provider == .claude else {
+            return live.provider == .codex ? "Changing settings needs a Codex session on Codex's app server."
+                : "Change this session’s settings from its agent’s CLI."
+        }
         return reach == .ghostty ? "Changing the model here needs the session to run in tmux or in Side A."
             : "Changing settings needs a session Side A hosts."
     }

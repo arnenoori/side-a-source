@@ -427,7 +427,7 @@ private func photoWithGPS() throws -> Data {
     #expect((body["push"] as? [String: Any])?["registered"] as? Bool == false && body["onPower"] == nil)
     (status, body) = try await scene.call("GET", "v1/options")
     let agents = try #require(body["agents"] as? [[String: Any]])
-    #expect(status == 200 && agents.map { $0["agent"] as? String } == ["claude", "codex"])
+    #expect(status == 200 && agents.map { $0["agent"] as? String } == ["claude", "codex", "antigravity"])
 
     let home = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("sidea-options-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: home) }

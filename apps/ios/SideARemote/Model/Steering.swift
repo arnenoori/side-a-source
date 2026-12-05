@@ -87,6 +87,11 @@ enum ReplySource: Hashable {
 
 extension AppModel {
     func reply(_ text: String, to session: SessionKey, mode: ReplyMode? = nil, submit: ReplySubmit? = nil, from source: ReplySource = .composer) {
+        if source == .composer, let agent = sessions.session(session)?.agent, !agent.supportsLegacyActions,
+           !tools.attachments.items(session).isEmpty {
+            transcripts.notice(agent.photosUnavailable, in: session)
+            return
+        }
         if (mode ?? predictedMode(session)) == .note, let waiting = transcripts.pendingNote(session), waiting.state == .note,
            let combined = transcripts.merge(text, into: waiting.id, in: session) {
             deliver(combined, turn: waiting.id, to: session, mode: .note, source: source, photos: joinedPhotos(waiting, in: session, from: source))

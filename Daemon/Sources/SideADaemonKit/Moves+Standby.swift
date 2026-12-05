@@ -81,7 +81,9 @@ extension DaemonMoves {
               !claimed.contains(conversation), checkpointing.insert(conversation).inserted else { return false }
         defer { checkpointing.remove(conversation) }
         if let last = sent.checkpoints[conversation], last.peer == peer.id, now() - last.at < Self.checkpointEvery { return false }
-        let agent: Hosting.Agent = row.agent == .codex ? .codex : .claude
+        guard let agent = DaemonLogins.moveAgent(row.agent) else {
+            throw MoveFailure.refused("This computer can't move \(row.agent.title) sessions.")
+        }
         let checked = try await ask(["action": "inspect", "folder": cwd])
         if let first = (checked["refusals"] as? [String])?.first { throw MoveFailure.refused(first) }
         let id = "sb-" + UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "").prefix(20)
@@ -170,6 +172,7 @@ extension DaemonMoves {
     // MARK: The standby
 
     func standbyOffered(_ offer: StandbyOffer, from device: String) async throws -> MoveAnswer {
+        guard DaemonLogins.moveAgent(offer.agent) != nil else { throw MoveFailure.refused("This computer can't keep \(offer.agent.title) checkpoints.") }
         guard settings().accepts else { throw MoveFailure.refused("\(me().name) isn't accepting sessions.") }
         guard Self.wellFormed(checkpoint: offer.id), Self.wellFormed(conversation: offer.conversationID), kept[offer.id] == nil else {
             throw MoveFailure.refused("That checkpoint can't be kept.")
@@ -250,6 +253,7 @@ extension DaemonMoves {
             throw MoveFailure.refused("There is no checkpoint of that session here.")
         }
         let offer = found.offer
+        guard let agent = DaemonLogins.moveAgent(offer.agent) else { throw MoveFailure.refused("This computer can't copy \(offer.agent.title) sessions.") }
         guard await engine.tmux.available else { throw MoveFailure.refused("\(me().name) can't host sessions: it needs tmux 3.4 or newer.") }
         guard journal.ownership(of: conversation).mayRun, !(await engine.live()).contains(where: { $0.id == conversation }), copying.insert(conversation).inserted else {
             throw MoveFailure.refused("That session is already running on \(me().name).")
@@ -271,7 +275,6 @@ extension DaemonMoves {
                                           "archive": files.appendingPathComponent("conversation.tar").path, "expected": expected,
                                           "projects": logins.projects(for: seat).path, "store": logins.codexStores.first?.path ?? "", "folder": folder])
             written = imported["created"] as? [String] ?? []
-            let agent: Hosting.Agent = offer.agent == .codex ? .codex : .claude
             var start = Self.launch(agent, cwd: folder, conversation: conversation, model: nil, effort: offer.effort,
                                     mode: Self.arrival(offer.permissionMode, agent: offer.agent), fork: true)
             start.origin = "standby"

@@ -3,7 +3,7 @@ import SwiftUI
 /// The panes, in sidebar order. The raw value is what `AccountStore.settingsTab` saves, so a pane that was a tab before
 /// the sidebar keeps its old value ("remote" is iPhone's).
 enum SettingsTab: String, CaseIterable {
-    case accounts, autopilot, pool, usage
+    case accounts, providers, autopilot, pool, usage
     case sessions, terminal, notch, notifications
     case iphone = "remote", computers
     case general
@@ -15,12 +15,13 @@ enum SettingsTab: String, CaseIterable {
         self = tab
     }
 
-    static let groups: [[SettingsTab]] = [[.accounts, .autopilot, .pool, .usage], [.sessions, .terminal, .notch, .notifications],
+    static let groups: [[SettingsTab]] = [[.accounts, .providers, .autopilot, .pool, .usage], [.sessions, .terminal, .notch, .notifications],
                                           [.iphone, .computers], [.general]]
 
     var title: String {
         switch self {
         case .accounts: "Accounts"
+        case .providers: "Providers"
         case .autopilot: "Autopilot"
         case .pool: "Pool"
         case .usage: "Usage"
@@ -38,6 +39,7 @@ enum SettingsTab: String, CaseIterable {
     var symbol: String {
         switch self {
         case .accounts: "person.2"
+        case .providers: "cpu"
         case .autopilot: "arrow.triangle.2.circlepath"
         case .pool: "square.stack.3d.up"
         case .usage: "chart.bar"
@@ -57,6 +59,7 @@ enum SettingsTab: String, CaseIterable {
     var glyphScale: CGFloat {
         switch self {
         case .accounts: 0.40
+        case .providers: 0.47
         case .autopilot: 0.46
         case .pool: 0.50
         case .usage: 0.43
@@ -75,6 +78,7 @@ enum SettingsTab: String, CaseIterable {
     var tint: Color {
         switch self {
         case .accounts: .blue
+        case .providers: .mint
         case .autopilot: .purple
         case .pool: .teal
         case .usage: .green
@@ -88,7 +92,7 @@ enum SettingsTab: String, CaseIterable {
         }
     }
 
-    /// ⌘1–⌘9 in sidebar order. There are eleven panes and nine digits, so Computers and General have none; the sidebar's
+    /// ⌘1–⌘9 in sidebar order. The sidebar’s
     /// arrow keys and search reach them.
     var shortcut: KeyEquivalent? {
         guard let index = Self.allCases.firstIndex(of: self), index < 9 else { return nil }

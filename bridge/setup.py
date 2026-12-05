@@ -1,4 +1,4 @@
-"""Read-only overview of the Claude Code and Codex setup: CLIs, MCP servers, hooks, skills and agents.
+"""Read-only overview of coding agents: CLIs, MCP servers, hooks, skills and agents.
 
 Nothing here writes to any file. MCP env values and headers can hold secrets, so only their key
 names leave this module; URLs leave as scheme://host[:port] and commands as the program's name.
@@ -42,6 +42,11 @@ def find_binary(name):
 
 
 def tool(name):
+    if name == "agy":
+        from antigravity_bridge import agy_version, find_agy
+
+        path = find_agy()
+        return {"name": name, "path": path, "version": agy_version(path) if path else None}
     path = find_binary(name)
     if not path:
         return {"name": name, "path": None, "version": None}
@@ -218,6 +223,8 @@ def mcp_servers(root=None):
 
 
 def hooks():
+    from antigravity_bridge import HOOK_NAME, hooks_path
+
     home = Path.home()
     found = []
     sources = [("claude", home / ".claude/settings.json"), ("claude", home / ".claude/settings.local.json"), ("codex", codex_home() / "hooks.json")]
@@ -234,6 +241,20 @@ def hooks():
         line = settings.get("statusLine")
         if isinstance(line, dict) and line.get("command"):
             found.append(hook(agent, path, "statusLine", None, line["command"]))
+    path = hooks_path()
+    for name, events in (read_json(path) or {}).items():
+        if not isinstance(events, dict) or events.get("enabled") is False:
+            continue
+        for event, groups in events.items():
+            for group in groups if isinstance(groups, list) else ():
+                if not isinstance(group, dict):
+                    continue
+                handlers = group.get("hooks", [group])
+                for handler in handlers if isinstance(handlers, list) else ():
+                    if isinstance(handler, dict):
+                        item = hook("antigravity", path, event, group.get("matcher"), handler.get("command"))
+                        item["sideA"] = MARKS[HOOK_NAME] if name == HOOK_NAME else None
+                        found.append(item)
     return found
 
 
@@ -310,8 +331,8 @@ def agents():
 
 
 def overview(root=None):
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        tools = pool.map(tool, ("claude", "codex"))
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        tools = pool.map(tool, ("claude", "codex", "agy"))
         result = {"mcpServers": mcp_servers(root), "hooks": hooks(), "skills": skills(), "agents": agents()}
         result["tools"] = list(tools)
     return result

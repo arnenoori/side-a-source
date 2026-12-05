@@ -18,8 +18,9 @@ struct NewSessionPrefs: Codable, Equatable {
     }
 
     var agent: AgentProvider?
+    var providerID: String?
     var worktree = false
-    /// Keyed by the agent's raw value, so an agent this build doesn't know can't fail the whole record.
+    /// Keyed by provider, with the legacy agent key for built-in defaults.
     var agents: [String: PerAgent] = [:]
 
     init(agent: AgentProvider? = nil, worktree: Bool = false, agents: [String: PerAgent] = [:]) {
@@ -28,17 +29,20 @@ struct NewSessionPrefs: Codable, Equatable {
 
     /// A start just made: its agent and worktree choice lead, and its model and effort become that agent's. The other
     /// agent's stay as they were.
-    mutating func record(agent: AgentProvider, modelID: String?, effort: Effort?, worktree: Bool) {
+    mutating func record(agent: AgentProvider, modelID: String?, effort: Effort?, worktree: Bool, providerID: String? = nil) {
         self.agent = agent
+        let provider = RemoteProvider(agent, providerID)
+        self.providerID = provider.instanceID
         self.worktree = worktree
-        agents[agent.rawValue] = PerAgent(modelID: modelID, effort: effort)
+        agents[provider.preferenceKey] = PerAgent(modelID: modelID, effort: effort)
     }
 
-    private enum CodingKeys: String, CodingKey { case agent, worktree, agents, modelID, effort }
+    private enum CodingKeys: String, CodingKey { case agent, providerID, worktree, agents, modelID, effort }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         agent = try? values.decode(AgentProvider.self, forKey: .agent)
+        providerID = try? values.decode(String.self, forKey: .providerID)
         worktree = (try? values.decode(Bool.self, forKey: .worktree)) ?? false
         agents = (try? values.decode([String: PerAgent].self, forKey: .agents)) ?? [:]
         // A record from before choices were kept per agent holds one model and effort, the ones of the agent it names.
@@ -51,6 +55,7 @@ struct NewSessionPrefs: Codable, Equatable {
     func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encodeIfPresent(agent, forKey: .agent)
+        try values.encodeIfPresent(providerID, forKey: .providerID)
         try values.encode(worktree, forKey: .worktree)
         try values.encode(agents, forKey: .agents)
     }
@@ -128,10 +133,10 @@ enum ListPrefsStore {
         defaults.set(data, forKey: newSessionKey(mac: mac))
     }
 
-    static func recordNewSession(agent: AgentProvider, modelID: String?, effort: Effort?, worktree: Bool, mac: String,
+    static func recordNewSession(agent: AgentProvider, modelID: String?, effort: Effort?, worktree: Bool, mac: String, providerID: String? = nil,
                                  in defaults: UserDefaults = .standard) {
         var prefs = newSession(mac: mac, in: defaults) ?? NewSessionPrefs()
-        prefs.record(agent: agent, modelID: modelID, effort: effort, worktree: worktree)
+        prefs.record(agent: agent, modelID: modelID, effort: effort, worktree: worktree, providerID: providerID)
         setNewSession(prefs, mac: mac, in: defaults)
     }
 

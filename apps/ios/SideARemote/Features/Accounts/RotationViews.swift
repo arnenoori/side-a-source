@@ -85,7 +85,7 @@ struct RotationControls: View {
 
     var body: some View {
         let current = pending ?? model.accounts.accounts.first { $0.id == account.id } ?? account
-        if model.tools.can(.rotation), let priority = current.priority, let auto = current.allowAuto {
+        if current.provider.supportsLegacyActions, model.tools.can(.rotation), let priority = current.priority, let auto = current.allowAuto {
             Section("Rotation") {
                 Toggle("Autopilot", isOn: Binding(get: { auto }, set: { enabled in
                     change(optimistic: current.copy(allowAuto: enabled)) {

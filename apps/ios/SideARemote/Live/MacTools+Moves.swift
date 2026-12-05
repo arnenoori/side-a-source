@@ -31,6 +31,7 @@ extension MacTools {
     /// Face ID only: the host takes nothing else for a move, so the unlock key is never tried first. `key` is the sheet's,
     /// so Move tapped again after no answer is the same move. The signature covers `when`.
     func move(_ session: RemoteSession, to computer: RemoteComputer, when: MoveRequest.When? = nil, key: String) async throws -> MoveRecord {
+        guard session.agent.supportsLegacyActions else { throw ToolError.unsupported("Moving \(session.agent.title) sessions isn't supported.") }
         if isDemo {
             guard let demo = moves.demo else { throw ToolError.demo }
             let record = try demo.move(session.id, to: computer.id, when: when)

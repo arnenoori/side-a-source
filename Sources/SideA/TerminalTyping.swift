@@ -151,7 +151,7 @@ enum TerminalTyping {
     }
 
     /// Whether a message can be typed into the session's terminal: one whose screen Side A reads.
-    func types(_ live: LiveSession) -> Bool { reach(live)?.types == true }
+    func types(_ live: LiveSession) -> Bool { Hosting.Agent(provider: live.provider) != nil && reach(live)?.types == true }
 
     func type(_ text: String, into live: LiveSession) async throws(TerminalTyping.Failure) {
         #if DEBUG
@@ -161,6 +161,7 @@ enum TerminalTyping {
             return
         }
         #endif
-        try await TerminalTyping.type(text, into: live.pid, agent: live.provider == .codex ? .codex : .claude)
+        guard let agent = Hosting.Agent(provider: live.provider) else { throw .notReady }
+        try await TerminalTyping.type(text, into: live.pid, agent: agent)
     }
 }

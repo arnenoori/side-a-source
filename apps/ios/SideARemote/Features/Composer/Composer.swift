@@ -92,7 +92,7 @@ struct Composer: View {
 
     private var suggestion: (range: NSRange, options: [AgentOptions.Option], files: Bool)? {
         guard let session, dismissedFor != text else { return nil }
-        if let commands = model.tools.agent(session.agent)?.commands,
+        if let commands = model.tools.agent(session.agent, providerID: session.providerID)?.commands,
            let word = CommandSuggestions.word(in: text, caret: caret, agent: session.agent) {
             let options = CommandSuggestions.matches(word.word, in: commands)
             if !options.isEmpty { return (word.range, options, false) }
@@ -183,7 +183,7 @@ struct Composer: View {
         #if DEBUG
         .task { await debugLaunch() }
         #endif
-        .attachments(surface, key: session?.id, tools: model.tools)
+        .attachments(surface, key: photoKey, tools: model.tools)
         .dictation(dictation, text: $text, selection: $selection, focused: $focused, session: session)
         // A field turned off mid-recording (the session ended) turns off its mic button too: the recording stops and its words
         // are kept, rather than the microphone staying on with nothing left to stop it.
@@ -214,18 +214,19 @@ struct Composer: View {
         if arguments.contains("--show-queue") { showsQueue = true }
         if arguments.contains("--focus-composer") { focused = true; try? await Task.sleep(for: .milliseconds(900)) }
         if let index = arguments.firstIndex(of: "--drawer"), index + 1 < arguments.count {
-            if arguments[index + 1] == "camera" { surface.openCamera(key: session?.id, tools: model.tools) } else { surface.openPhotos(key: session?.id, tools: model.tools) }
+            if arguments[index + 1] == "camera" { surface.openCamera(key: photoKey, tools: model.tools) } else { surface.openPhotos(key: photoKey, tools: model.tools) }
             if arguments.contains("--camera-interrupted") { try? await Task.sleep(for: .milliseconds(900)); surface.camera?.setInterrupted(true) }
         }
     }
     #endif
 
-    private var room: Int { surface.room(session?.id, tools: model.tools) }
+    private var photoKey: SessionKey? { session.flatMap { model.tools.canAttach(to: $0.agent) ? $0.id : nil } }
+    private var room: Int { surface.room(photoKey, tools: model.tools) }
 
     private var attachButton: AttachButton {
         let options: (() -> Void)? = session == nil ? nil : { showsAdd = true }
         let mention: (() -> Void)? = session == nil ? nil : { mentionFile() }
-        return AttachButton(surface: surface, key: session?.id, tools: model.tools, diameter: 44, bare: true, onSessionFile: mention,
+        return AttachButton(surface: surface, key: photoKey, tools: model.tools, diameter: 44, bare: true, onSessionFile: mention,
                             offersScreen: true, hosted: session?.hosted, onOptions: options)
     }
 
@@ -407,7 +408,7 @@ struct Composer: View {
 
     private func highlights(in text: String) -> [NSRange] {
         guard let session else { return [] }
-        return CommandHighlight.ranges(in: text, agent: session.agent, commands: model.tools.agent(session.agent)?.commands ?? [])
+        return CommandHighlight.ranges(in: text, agent: session.agent, commands: model.tools.agent(session.agent, providerID: session.providerID)?.commands ?? [])
     }
 
     private func handle(_ key: HardwareKey) -> Bool {
@@ -495,7 +496,7 @@ struct AddSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
-    private var commands: [AgentOptions.Option] { session.flatMap { model.tools.agent($0.agent)?.commands } ?? [] }
+    private var commands: [AgentOptions.Option] { session.flatMap { model.tools.agent($0.agent, providerID: $0.providerID)?.commands } ?? [] }
 
     var body: some View {
         NavigationStack {

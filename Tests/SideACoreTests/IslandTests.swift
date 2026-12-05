@@ -66,7 +66,7 @@ func commandsThatDeleteOrRunUnseenCodeNeedAClick(command: String, expected: Isla
     let env = IslandRequest(agent: .claude, cwd: nil, tool: "Write", action: .write(path: "/r/.env", content: "X=1"))
     #expect(env.risk == .destructive && env.riskReason == "Changes a credentials file")
     let hooks = IslandRequest(agent: .claude, cwd: nil, tool: "Edit", action: .edit(path: "/Users/x/.claude/settings.json", removed: "a", added: "b"))
-    #expect(hooks.risk == .destructive && hooks.riskReason == "Changes Claude Code or Codex settings")
+    #expect(hooks.risk == .destructive && hooks.riskReason == "Changes agent settings")
     #expect(IslandRequest(agent: .claude, cwd: nil, tool: "Read", action: .read(path: "/r/README.md")).risk == .low)
     let base = FileManager.default.temporaryDirectory.appendingPathComponent("risk-\(UUID().uuidString)")
     let project = base.appendingPathComponent("app")
@@ -80,7 +80,7 @@ func commandsThatDeleteOrRunUnseenCodeNeedAClick(command: String, expected: Isla
     for action: IslandAction in [.write(path: cwd + "/notes.txt", content: "{}"), .edit(path: "notes.txt", removed: "a", added: "b"),
                                  .write(path: cwd + "/conf/settings.local.json", content: "{}"), .patch(files: [cwd + "/conf/hooks/x.sh"], text: "")] {
         let request = IslandRequest(agent: .claude, cwd: cwd, tool: "Write", action: action)
-        #expect(request.risk == .destructive && request.riskReason == "Changes Claude Code or Codex settings", "\(action)")
+        #expect(request.risk == .destructive && request.riskReason == "Changes agent settings", "\(action)")
     }
     #expect(IslandRequest(agent: .claude, cwd: cwd, tool: "Read", action: .read(path: cwd + "/keys/id_ed25519")).risk == .destructive)
     #expect(IslandRequest(agent: .claude, cwd: cwd, tool: "Write", action: .write(path: cwd + "/README.md", content: "")).risk == .normal)
@@ -265,4 +265,26 @@ func commandsThatDeleteOrRunUnseenCodeNeedAClick(command: String, expected: Isla
         #expect(!(try offers(command)), "\(command)")
     }
     #expect(!(try offers("rm -rf build")))
+}
+
+@Test func antigravityToolRequestsNormalizeAndGeminiConfigEditsAreDestructive() throws {
+    func request(_ tool: String, _ input: [String: Any]) throws -> IslandRequest {
+        let data = try JSONSerialization.data(withJSONObject: [
+            "agent": "antigravity", "request": ["tool_name": tool, "tool_input": input]
+        ])
+        return try #require(IslandRequest(message: data))
+    }
+    let edit = try request("edit_file", ["path": ".gemini/config/hooks.json", "old_string": "before", "new_string": "after"])
+    #expect(edit.agent == .antigravity && edit.agent.title == "Antigravity" && edit.agent.provider == .antigravity)
+    #expect(edit.risk == .destructive)
+    #expect(edit.action == .edit(path: ".gemini/config/hooks.json", removed: "before", added: "after"))
+    #expect(try request("write_file", ["path": ".gemini/settings.json", "content": "{}"]).risk == .destructive)
+    #expect(try request("run_command", ["command": "cat example.txt"]).action == .command("cat example.txt"))
+    #expect(try request("run_command", ["command": "printf x > .gemini/config/hooks.json"]).risk == .destructive)
+    #expect(try request("read_file", ["file_path": "example.txt"]).action == .read(path: "example.txt"))
+    #expect(try request("call_mcp_tool", ["server": "example", "tool": "read", "arguments": ["id": 1]]).action ==
+        .mcp(server: "example", tool: "read", arguments: #"{"id":1}"#))
+    #expect(try request("browser_navigate", ["url": "https://example.com"]).action == .fetch("https://example.com"))
+    #expect(try request("browser_click", ["element": "example"]).action == .mcp(server: "Browser", tool: "browser_click",
+                                                                           arguments: #"{"element":"example"}"#))
 }

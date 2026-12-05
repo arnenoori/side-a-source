@@ -61,6 +61,7 @@ extension Moves {
     }
 
     func offered(_ offer: MoveOffer, from device: String) async throws -> MoveAnswer {
+        guard Self.supportsMove(offer.agent) else { throw MoveFailure.refused("This provider’s sessions can’t move between computers.") }
         guard Self.wellFormed(move: offer.id), Self.wellFormed(conversation: offer.conversationID) else { throw MoveFailure.refused("That move can't be received here.") }
         guard accepts() else { throw MoveFailure.refused("\(me().name) isn't accepting sessions. Turn that on in its Settings > Computers.") }
         guard hosted.available else { throw MoveFailure.refused("\(me().name) can't host sessions yet. Turn on hosting there first.") }
@@ -183,6 +184,9 @@ extension Moves {
         // "it isn't waiting" would make the sender start it again.
         if [.live, .gone].contains(journal[id]?.step), incoming[id] == nil { return MoveState(id: id, status: .live, account: journal[id]?.login) }
         guard var known = incoming[id] else { throw MoveFailure.refused("That move isn't waiting here.") }
+        guard let agent = Hosting.Agent(provider: known.offer.agent), Self.supportsMove(known.offer.agent) else {
+            throw MoveFailure.refused("This provider’s sessions can’t move between computers.")
+        }
         switch try record({ $0.commit(id, at: now()) }) {
         case .refused: throw MoveFailure.refused("That move isn't waiting here.")
         case .alreadyLive: return MoveState(id: id, status: .live, session: known.session, folder: known.folder, account: known.storedEmail)
@@ -190,7 +194,6 @@ extension Moves {
         case .starting: throw MoveFailure.unknown(peer: me().name)
         case .start: break
         }
-        let agent: Hosting.Agent = known.offer.agent == .codex ? .codex : .claude
         starting.insert(id)
         defer { starting.remove(id) }
         do {

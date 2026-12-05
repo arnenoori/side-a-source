@@ -170,7 +170,7 @@ struct AttachButton: View {
     }
 
     private func openMenu() {
-        let rows = AttachRows.make(canUpload: tools.can(.uploads), room: surface.room(key, tools: tools), hasCamera: CameraModel.available,
+        let rows = AttachRows.make(canUpload: key != nil && tools.can(.uploads), room: surface.room(key, tools: tools), hasCamera: CameraModel.available,
                                    clipboardHasImage: UIPasteboard.general.hasImages)
         var attach: [AttachAction] = []
         if rows.camera { attach.append(.camera) }

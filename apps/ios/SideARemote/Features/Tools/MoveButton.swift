@@ -8,7 +8,7 @@ struct MoveButton: View {
 
     /// The host says this one can go, and it can send sessions at all: a working one only where it can go after its turn.
     static func shows(_ session: RemoteSession, tools: MacTools) -> Bool {
-        session.abilities.contains(.move) && tools.can(.moves) && (!MoveWhen.isWorking(session) || tools.can(.movesWhen))
+        session.agent.supportsLegacyActions && session.abilities.contains(.move) && tools.can(.moves) && (!MoveWhen.isWorking(session) || tools.can(.movesWhen))
     }
 
     var body: some View {

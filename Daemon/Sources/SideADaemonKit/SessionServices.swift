@@ -33,7 +33,7 @@ public final class SessionServices: DaemonServices {
         self.init(settings: settings, location: location, approvals: nil)
     }
 
-    public var capabilities: Set<Capability> { [.transcriptStream, .hosted, .interrupt, .confirmSigned, .confirmActions] }
+    public var capabilities: Set<Capability> { [.transcriptStream, .hosted, .options, .interrupt, .confirmSigned, .confirmActions] }
 
     public func snapshot(into parts: StateParts) async -> StateParts { await engine.snapshot(into: parts) }
 
@@ -55,6 +55,7 @@ public final class SessionServices: DaemonServices {
             DaemonRoute("GET", "v1/sessions/{id}/messages/{seq}") { context in await engine.message(context) },
             DaemonRoute("POST", "v1/sessions/{id}/reply") { context in await engine.reply(context) },
             DaemonRoute("POST", "v1/sessions/{id}/interrupt") { context in await engine.interrupt(context) },
+            DaemonRoute("GET", "v1/options") { _ in Wire.json(200, await engine.options()) },
             DaemonRoute("GET", "v1/projects") { _ in Wire.json(200, ProjectList(projects: await engine.projects())) },
             DaemonRoute("GET", "v1/hosted") { context in
                 let parts = await engine.snapshot(into: StateParts())
@@ -344,7 +345,9 @@ actor SessionEngine {
         case .idle, .starting: .idle
         default: .unknown
         }
-        let agent: Hosting.Agent = session.agent == .codex ? .codex : .claude
+        guard let agent = session.agent.tmuxAgent else {
+            return refusal(.cannotDeliver, "This computer can't type into \(session.agent.title) sessions.")
+        }
         let decision = RemoteDelivery.decide(state, hosted: session.hosted != nil, agent: session.agent, mode: body.mode, mailHooks: false, stopHooks: false)
         let purpose: ConfirmPurpose = body.mode == .keys ? .keys : .action
         let subject: String?
@@ -397,7 +400,7 @@ actor SessionEngine {
 
     func interrupt(_ context: RouteContext) async -> HTTPResponse {
         guard let session = await session(context.params["id"] ?? "") else { return .noSession }
-        guard let name = session.hosted, session.status == .working else {
+        guard session.agent.tmuxAgent != nil, let name = session.hosted, session.status == .working else {
             return refusal(.cannotDeliver, "It isn't working right now, or Side A doesn't host it.")
         }
         do { try await tmux.interrupt(name) } catch { return Self.typing(error) }
@@ -406,8 +409,39 @@ actor SessionEngine {
 
     // MARK: Hosting
 
+    func options() async -> OptionsList {
+        let agents = await withTaskGroup(of: AgentOptions.self) { group in
+            for provider in AgentProvider.allCases {
+                guard let agent = provider.tmuxAgent else { continue }
+                group.addTask { [tmux] in AgentOptions(agent: provider, installed: await tmux.installed(agent)) }
+            }
+            var agents: [AgentOptions] = []
+            for await option in group { agents.append(option) }
+            return agents
+        }
+        return OptionsList(agents: agents.sorted { $0.agent.rawValue < $1.agent.rawValue })
+    }
+
+    private static func providerStartRefusal(_ body: StartHosted, agent: Hosting.Agent) -> String? {
+        if body.fork, !Hosting.supportsFork(agent) { return "\(body.agent.title) doesn't support forking." }
+        if let id = body.providerID, id != body.agent.rawValue { return "This computer only starts its built-in provider instances." }
+        if body.accountID != nil, agent == .antigravity { return "This computer can't select an Antigravity account." }
+        return nil
+    }
+
     func startHosted(_ context: RouteContext) async -> HTTPResponse {
-        guard let body = context.body(StartHosted.self), let daemon else { return .badJSON }
+        guard let daemon else { return .notReady }
+        let body: StartHosted
+        do { body = try JSONDecoder().decode(StartHosted.self, from: context.request.body) }
+        catch DecodingError.dataCorrupted(let context) where context.codingPath.last?.stringValue == "agent" {
+            return .apiError(422, .badRequest, "This computer doesn't recognize that agent.")
+        } catch { return .badJSON }
+        guard let agent = body.agent.tmuxAgent else {
+            let message = body.agent == .custom ? "Custom providers require ACP, which this computer doesn't offer remotely."
+                : "This computer doesn't recognize that agent."
+            return .apiError(422, .badRequest, message)
+        }
+        if let reason = Self.providerStartRefusal(body, agent: agent) { return .apiError(422, .badRequest, reason) }
         if let refused = Hosting.promptRefusal(body.prompt) { return refusal(.invalidReply, refused, 422) }
         guard await tmux.available else { return .apiError(503, .tmuxMissing, "Hosted sessions need tmux 3.4 or newer on this computer.", retryAfter: 60) }
         let allowed = await projects().contains { $0.path == body.cwd }
@@ -419,7 +453,6 @@ actor SessionEngine {
         if let resume = body.resume, let away = await settings.moves?.elsewhere(resume) { return .moved(to: away) }
         guard Hosting.safeOption(body.model), Hosting.safeOption(body.effort) else { return .apiError(422, .badRequest, "That model or effort isn't one this computer can start with.") }
         guard (body.prompt ?? "").utf8.count <= Hosting.promptArgumentLimit else { return refusal(.invalidReply, "That prompt is too long.", 422) }
-        let agent: Hosting.Agent = body.agent == .codex ? .codex : .claude
         var permission: [String] = []
         if let mode = body.permissionMode {
             guard let args = Hosting.permissionArguments(agent, mode: mode.rawValue) else { return .apiError(422, .badRequest, "\(body.agent.title) can't start in that mode.") }
@@ -435,7 +468,7 @@ actor SessionEngine {
             if let effort = body.effort { arguments += ["-c", "model_reasoning_effort=\"\(effort)\""] }
         }
         arguments += Hosting.arguments(agent, mode)
-        if agent == .claude, let effort = body.effort { arguments += ["--effort", effort] }
+        if agent != .codex, let effort = body.effort { arguments += ["--effort", effort] }
         start.arguments = arguments + permission
         start.prompt = body.prompt.map(Hosting.clean).flatMap { $0.isEmpty ? nil : $0 }
         if let accountID = body.accountID {
@@ -487,6 +520,17 @@ extension SideADaemon {
         case .failure(let failure):
             details["reason"] = failure.rawValue
             return .apiError(401, .confirmInvalid, what, details: details)
+        }
+    }
+}
+
+extension AgentProvider {
+    var tmuxAgent: Hosting.Agent? {
+        switch self {
+        case .claude: .claude
+        case .codex: .codex
+        case .antigravity: .antigravity
+        case .custom, .unknown: nil
         }
     }
 }

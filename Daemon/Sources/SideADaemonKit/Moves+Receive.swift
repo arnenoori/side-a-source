@@ -61,6 +61,7 @@ extension DaemonMoves {
     }
 
     func offered(_ offer: MoveOffer, from device: String) async throws -> MoveAnswer {
+        guard DaemonLogins.moveAgent(offer.agent) != nil else { throw MoveFailure.refused("This computer can't receive \(offer.agent.title) sessions.") }
         guard Self.wellFormed(move: offer.id), Self.wellFormed(conversation: offer.conversationID) else { throw MoveFailure.refused("That move can't be received here.") }
         guard settings().accepts else { throw MoveFailure.refused(refusesSessions()) }
         guard await engine.tmux.available else { throw MoveFailure.refused("\(me().name) can't host sessions: it needs tmux 3.4 or newer.") }
@@ -126,6 +127,9 @@ extension DaemonMoves {
         if journal.status(id) == .staged, let known = incoming[id] { return MoveState(id: id, status: .staged, folder: known.folder) }
         guard Self.wellFormed(move: id), journal.status(id) == .staging, var known = incoming[id] else { throw MoveFailure.refused("That move isn't being received here.") }
         do {
+            guard DaemonLogins.moveAgent(known.offer.agent) != nil else {
+                throw MoveFailure.refused("This computer can't receive \(known.offer.agent.title) sessions.")
+            }
             guard Self.intact(stage, in: inbox(id)) else { throw MoveFailure.refused("The session was damaged on the way.") }
             let manifest = try json(inbox(id).appendingPathComponent("manifest.json")), expected = try json(inbox(id).appendingPathComponent("conversation.json"))
             guard manifest["move"] as? String == id, expected["session"] as? String == known.offer.conversationID,
@@ -200,7 +204,9 @@ extension DaemonMoves {
             note { $0.failed(id, at: now()) }
             throw MoveFailure.refused("That move isn't waiting here.")
         }
-        let agent: Hosting.Agent = known.offer.agent == .codex ? .codex : .claude
+        guard let agent = DaemonLogins.moveAgent(known.offer.agent) else {
+            throw MoveFailure.refused("This computer can't move \(known.offer.agent.title) sessions.")
+        }
         starting.insert(id)
         defer { starting.remove(id) }
         do {

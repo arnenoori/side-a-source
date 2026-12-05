@@ -23,6 +23,16 @@ extension AccountStore {
         if changes { bridgeChanges += 1 }
         defer { if changes { bridgeChanges -= 1 } }
         if let testBridge { return try await testBridge(args) }
+        let provider = providerForBridgeAccount(args)
+        if provider == .antigravity, AppResources.bridge("antigravity_bridge.py") == nil {
+            throw BridgeFailure(message: "Update Side A to connect Antigravity accounts.")
+        }
+        if provider == .custom || provider == .unknown {
+            throw BridgeFailure(message: "Manage this provider in Settings › Providers.")
+        }
+        if isDemo, provider == .antigravity || args.contains("antigravity") {
+            throw BridgeFailure(message: "Demo mode uses sample Antigravity accounts.")
+        }
         guard let python, let bridgeURL else { throw BridgeFailure(message: "Install Python 3 to connect your accounts.") }
         let deadline = BridgeDeadline.current(timeout)
         // The bridge leads its own process group; stopping the group also stops a hung claude or codex child.
@@ -87,15 +97,20 @@ extension AccountStore {
     /// Undoes what Side A set up outside its folder, then moves the app to the Trash. Logins stay in the Keychain
     /// unless the accounts are forgotten, which signs each out through its own CLI first.
     func uninstall(forgetAccounts: Bool) async {
+        guard !isDemo else { return }
+        do { try providers.secrets.removeAll() }
+        catch { self.error = error.localizedDescription; return }
         preferences?.deleteFiles()
         await setHostTerminal(false)
         await setShellSwitching(false)
         await setLiveLimits(false)
         await setLimitHook(false)
         await setIsland(nil, "off")
+        if AppResources.bridge("antigravity_bridge.py") != nil { await setIsland(.antigravity, "off") }
         await remote.uninstall()
         await keepAwake.uninstall()
         if SMAppService.mainApp.status == .enabled { try? await SMAppService.mainApp.unregister() }
+        DockPin().unpin(bundleURL: Bundle.main.bundleURL)
         await sessions.deleteIndex()
         await setPool(false)
         // The login backups are Side A's own copies; they go even when the logins stay.

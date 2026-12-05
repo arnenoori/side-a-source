@@ -15,11 +15,13 @@ struct SettingsEntry: Hashable {
         let terms = words(query)
         guard !terms.isEmpty else { return [] }
         let scored = entries.enumerated().compactMap { index, entry -> (entry: SettingsEntry, matched: Int, score: Int, index: Int)? in
-            let scores = terms.compactMap(entry.score)
+            let scores = terms.compactMap { entry.score($0) }
             return scores.isEmpty ? nil : (entry, scores.count, scores.reduce(0, +), index)
         }
         let most = scored.map(\.matched).max() ?? 0
-        return scored.filter { $0.matched == most }
+        let full = scored.filter { $0.matched == most }
+        let exact = full.filter { candidate in terms.allSatisfy { candidate.entry.score($0, allowingTypos: false) != nil } }
+        return (exact.isEmpty ? full : exact)
             .sorted { ($0.score, -$0.index) > ($1.score, -$1.index) }
             .map(\.entry)
     }
@@ -31,20 +33,20 @@ struct SettingsEntry: Hashable {
 
     /// How well one term matches this entry, nil when it doesn't. The title counts for most, then the tab, then the
     /// other words someone might type for it.
-    func score(_ term: String) -> Int? {
+    func score(_ term: String, allowingTypos: Bool = true) -> Int? {
         let title = Self.words(title)
         let fields = [(title, 30), (Self.words(tab.title), 10), (Self.words(words), 0)]
-        var best = fields.compactMap { field, bonus in field.compactMap { Self.quality(term, $0) }.max().map { $0 + bonus } }.max()
+        var best = fields.compactMap { field, bonus in field.compactMap { Self.quality(term, $0, allowingTypos: allowingTypos) }.max().map { $0 + bonus } }.max()
         if term.count >= 4, title.count > 1, title.joined().contains(term) { best = max(best ?? 0, 50 + 30) }
         return best
     }
 
-    static func quality(_ term: String, _ word: String) -> Int? {
+    static func quality(_ term: String, _ word: String, allowingTypos: Bool = true) -> Int? {
         if word == term { return 100 }
         if word.hasPrefix(term) { return 80 }
         if term.count >= 3, word.contains(term) { return 50 }
         let allowed = term.count >= 8 ? 2 : term.count >= 4 ? 1 : 0
-        guard allowed > 0, word.first == term.first else { return nil }
+        guard allowingTypos, allowed > 0, word.first == term.first else { return nil }
         if abs(word.count - term.count) <= allowed, distance(term, word, within: allowed) { return 30 }
         if word.count > term.count, distance(term, String(word.prefix(term.count)), within: allowed) { return 25 }
         return nil
@@ -125,6 +127,10 @@ struct SettingsEntry: Hashable {
         .init(title: "Also on battery", row: .onBattery, words: "power sleep"),
         .init(title: "Totals", row: .totals, words: "tokens today 7 days 30 days"),
         .init(title: "Add Account", row: .addAccount, words: "sign in login new claude codex"),
+        .init(title: "Add Provider", row: .addProvider, words: "providers acp custom agent env registry"),
+        .init(title: "Antigravity", row: .antigravityProvider, words: "providers agy configure env"),
+        .init(title: "Claude Code provider", row: .builtInProviders(.claude), words: "binary profile configure env"),
+        .init(title: "Codex CLI provider", row: .builtInProviders(.codex), words: "binary profile configure env"),
         .init(title: "Sign in again", row: .accountList, words: "login expired renew remove rename details"),
         .init(title: "Accounts on your other Macs", row: .otherMacs, words: "sync sign in here"),
         .init(title: "Autopilot", row: .autopilot, words: "smart switch move rotate automatic"),
@@ -152,6 +158,7 @@ struct SettingsEntry: Hashable {
         .init(title: "Claude Code setup", row: .claudeSetup, words: "mcp servers hooks skills agents"),
         .init(title: "Notch", row: .island, words: "dynamic island"),
         .init(title: "Claude Code requests", row: .claudeRequests, words: "notch permission allow deny hook"),
+        .init(title: "Antigravity CLI requests", row: .antigravityRequests, words: "notch permission hook"),
         .init(title: "Codex requests", row: .codexRequests, words: "notch permission hook"),
         .init(title: "Sessions that finish", row: .sessionsFinish, words: "notch done chime ready clear"),
         .init(title: "Include automated runs", row: .automatedRuns, words: "notch done claude -p script sdk pipeline headless"),

@@ -204,7 +204,7 @@ struct ProviderBoard: Identifiable, Hashable {
     var id: AgentProvider { provider }
 
     static func boards(_ accounts: [RemoteAccount], rooms: [UsageOutlook.Room] = [], fableMode: Bool = false, now: Date) -> [ProviderBoard] {
-        AgentProvider.allCases.compactMap { provider in
+        (AgentProvider.allCases + [.custom]).compactMap { provider in
             let gauges = accounts.filter { $0.provider == provider }.map { AccountGauge($0, now: now, fableMode: fableMode) }
             guard !gauges.isEmpty else { return nil }
             let hero = gauges.first { $0.account.active }

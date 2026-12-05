@@ -227,7 +227,9 @@ struct AccountUsageRow: View {
                 if let caption { Text(caption).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1) }
             }
             Spacer(minLength: 4)
-            if let usage {
+            if let usage, account.provider == .antigravity {
+                AntigravityMenuUsage(usage: usage)
+            } else if let usage {
                 let weekFull = (usage.weekly?.used(at: Date().timeIntervalSince1970) ?? 0) >= Planner.limited
                 if !weekFull {
                     MiniBar(label: "5h", window: usage.fiveHour)

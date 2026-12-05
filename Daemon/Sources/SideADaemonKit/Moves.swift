@@ -158,6 +158,7 @@ actor DaemonMoves {
 
     /// Why this session cannot be moved right now, or nil.
     static func refusal(_ row: LiveRow) -> String? {
+        guard DaemonLogins.moveAgent(row.agent) != nil else { return "This computer can't move \(row.agent.title) sessions." }
         guard row.hosted != nil else { return "Only sessions Side A hosts can move." }
         guard row.id != nil, row.cwd != nil else { return "That session has no conversation to move yet." }
         guard row.status.isIdle else { return "It's working. Move it when it has finished its turn." }
@@ -204,7 +205,9 @@ actor DaemonMoves {
     }
 
     private func agree(_ row: LiveRow, conversation: String, cwd: String, name: String, with peer: any MovePeer, ended: String?) async throws -> Plan {
-        let agent: Hosting.Agent = row.agent == .codex ? .codex : .claude
+        guard let agent = DaemonLogins.moveAgent(row.agent) else {
+            throw MoveFailure.refused("This computer can't move \(row.agent.title) sessions.")
+        }
         let checked = try await ask(["action": "inspect", "folder": cwd])
         if let first = (checked["refusals"] as? [String])?.first { throw MoveFailure.refused(first) }
         let id = "mv-" + UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "").prefix(20)
@@ -467,7 +470,7 @@ actor DaemonMoves {
                 guard let here = try? record({ $0.settle(entry.id, peerSays: status, at: now()) }) else { continue }
                 if here {
                     await restore(entry, recorded: true)
-                } else if journal[entry.id]?.step == .away, let agent = Hosting.Agent(rawValue: entry.agent) {
+                } else if journal[entry.id]?.step == .away, let agent = AgentProvider(rawValue: entry.agent).flatMap(DaemonLogins.moveAgent) {
                     note { $0.runs(entry.id, in: state.session) }
                     handed(entry.id, stored: state.account != nil)
                     await left(entry.id, agent: agent, conversation: entry.session, cwd: entry.folder ?? "")
@@ -487,7 +490,7 @@ actor DaemonMoves {
         kept(entry.id)
         if !recorded { note { $0.returned(entry.id, at: now()) } }
         if let folder = entry.folder { _ = try? await ask(["action": "release", "folder": folder, "move": entry.id]) }
-        guard entry.ended == nil || ranHere, let cwd = entry.folder, let agent = Hosting.Agent(rawValue: entry.agent),
+        guard entry.ended == nil || ranHere, let cwd = entry.folder, let agent = AgentProvider(rawValue: entry.agent).flatMap(DaemonLogins.moveAgent),
               !(await engine.live()).contains(where: { $0.id == entry.session }) else { return }
         var start = Self.launch(agent, cwd: cwd, conversation: entry.session, model: ran?.model ?? arrived?.offer.model,
                                 effort: ran?.effort ?? arrived?.offer.effort, mode: ran?.permissionMode ?? arrived?.mode)

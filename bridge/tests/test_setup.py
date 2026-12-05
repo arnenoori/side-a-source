@@ -168,10 +168,12 @@ class SetupTests(unittest.TestCase):
     def test_tool_versions_and_missing_binaries(self):
         binary = self.home / '.local/bin/claude'
         self.write(binary, '#!/bin/sh\necho "2.1.300 (Claude Code)"\n'); binary.chmod(0o755)
-        with patch.object(setup, 'find_binary', side_effect=lambda name: str(binary) if name == 'claude' else None):
+        with patch.object(setup, 'find_binary', side_effect=lambda name: str(binary) if name == 'claude' else None), \
+             patch('antigravity_bridge.find_agy', return_value=None):
             tools = {t['name']: t for t in setup.overview(self.root)['tools']}
         self.assertEqual(tools['claude']['version'], '2.1.300')
         self.assertEqual(tools['codex'], {'name': 'codex', 'path': None, 'version': None})
+        self.assertEqual(tools['agy'], {'name': 'agy', 'path': None, 'version': None})
 
     def test_installer_symlink_reports_version_without_starting_claude(self):
         real = self.home / '.local/share/claude/versions/2.1.303'
@@ -182,17 +184,19 @@ class SetupTests(unittest.TestCase):
             self.assertEqual(setup.tool('claude'), {'name': 'claude', 'path': str(binary), 'version': '2.1.303'})
 
     def test_version_subprocesses_run_concurrently_in_stable_order(self):
-        barrier = threading.Barrier(2)
+        barrier = threading.Barrier(3)
 
         def run(command, **_kwargs):
             barrier.wait(timeout=5)
-            return subprocess.CompletedProcess(command, 0, '2.1.303' if command[0].endswith('claude') else '0.169.0', '')
+            versions = {'claude': '2.1.303', 'codex': '0.169.0', 'agy': 'agy 1.5.24'}
+            return subprocess.CompletedProcess(command, 0, versions[Path(command[0]).name], '')
 
         with patch.object(setup, 'find_binary', side_effect=lambda name: '/fake/bin/' + name), \
+             patch('antigravity_bridge.find_agy', return_value='/fake/bin/agy'), \
              patch.object(setup.subprocess, 'run', side_effect=run):
             tools = setup.overview(self.root)['tools']
-        self.assertEqual([tool['name'] for tool in tools], ['claude', 'codex'])
-        self.assertEqual([tool['version'] for tool in tools], ['2.1.303', '0.169.0'])
+        self.assertEqual([tool['name'] for tool in tools], ['claude', 'codex', 'agy'])
+        self.assertEqual([tool['version'] for tool in tools], ['2.1.303', '0.169.0', '1.5.24'])
 
     def test_mcp_health_parses_claude_mcp_list(self):
         output = ('Checking MCP server health…\n\n'

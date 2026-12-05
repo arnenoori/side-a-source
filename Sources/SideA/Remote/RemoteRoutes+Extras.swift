@@ -367,11 +367,12 @@ extension RemoteRoutes {
     @Sendable static func useAccount(_ context: Context) async -> HTTPResponse {
         let id = context.params["id"] ?? ""
         let notFound = RemoteServer.error(404, .notFound, "That account isn't on the Mac.")
-        let found = await MainActor.run { () -> (ready: Bool, shell: Bool)? in
+        let found = await MainActor.run { () -> (ready: Bool, shell: Bool, supportsSwitching: Bool)? in
             guard let store = context.controller.store, let account = store.config.accounts.first(where: { $0.id == id }) else { return nil }
-            return (account.ready, account.provider != .claude || store.shellSwitching)
+            return (account.ready, account.provider != .claude || store.shellSwitching, AccountStore.supportsLoginSwitching(account.provider))
         }
         guard let found, let subject = try? ConfirmMessage.subject(useAccount: id) else { return notFound }
+        guard found.supportsSwitching else { return RemoteServer.error(409, .cannotDeliver, "Choose this account when starting a session.") }
         guard found.ready else {
             return RemoteServer.error(409, .accountNotReady, "That account needs signing in again on the Mac before it can be used.")
         }

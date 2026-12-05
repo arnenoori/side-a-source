@@ -16,6 +16,8 @@ enum AgentMarkArt: String, CaseIterable, Sendable {
     /// The same kit's "OAI_OpenAI-Blossom_White.svg", for dark surfaces. SHA-256 01d158767c4eec0e….
     case codexDark = "openai-blossom-white"
 
+    case antigravityLight, antigravityDark
+
     struct Drawing: Sendable {
         /// The file's outline scaled into a unit square and centred, its proportions kept.
         let path: Path
@@ -28,13 +30,13 @@ enum AgentMarkArt: String, CaseIterable, Sendable {
     var file: String { "AgentMarks/\(rawValue).svg" }
 
     /// Nil only if the file is missing from the build, which AgentMarkTests catches; the view then draws nothing.
-    var drawing: Drawing? { Self.drawings[self] }
+    var drawing: Drawing? { antigravityDrawing ?? Self.drawings[self] }
 
     /// How much of a symbol's frame the mark fills. The Blossom is a dense knot and the spark open rays, so the Blossom
     /// is drawn a little smaller to look the same size; what is left over is the mark's clear space.
     var share: CGFloat { self == .claude ? 0.92 : 0.8 }
 
-    private static let drawings: [Self: Drawing] = Dictionary(uniqueKeysWithValues: allCases.compactMap { art in load(art).map { (art, $0) } })
+    private static let drawings: [Self: Drawing] = Dictionary(uniqueKeysWithValues: allCases.filter { $0.antigravityDrawing == nil }.compactMap { art in load(art).map { (art, $0) } })
     private static let log = Logger(subsystem: "com.arnenoori.sidea", category: "marks")
 
     private static func load(_ art: Self) -> Drawing? {

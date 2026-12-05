@@ -28,6 +28,7 @@ struct SettingsPane: View {
     @ViewBuilder private var content: some View {
         switch tab {
         case .accounts: AccountsSettings(store: store)
+        case .providers: ProvidersSettings(store: store)
         case .autopilot: AutopilotSettings(store: store)
         case .pool: PoolSettings(store: store)
         case .usage: UsageSettings(store: store)

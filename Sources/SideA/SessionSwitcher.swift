@@ -51,7 +51,7 @@ extension SessionStore {
             let account = accountID(of: live, agent: live.provider).flatMap { id in store.config.accounts.first { $0.id == id }?.name }
             let project = project(of: live.cwd)
             return Switcher.Entry(id: id, kind: kind, title: names[id] ?? live.title ?? live.name ?? "Session",
-                                  detail: [project, live.provider == .codex ? "Codex" : "Claude"].joined(separator: "  ·  "),
+                                  detail: [project, live.provider.title].joined(separator: "  ·  "),
                                   fields: [project, live.cwd, account, live.provider.rawValue])
         }
         let finished = listed.finished.compactMap { item -> Switcher.Entry? in

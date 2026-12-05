@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.5.73 — 2026-12-04
+
+Settings now has a Providers pane for configuring built-in agents, adding ACP agents, and testing their connections, with Keychain-backed environment secrets.
+Antigravity is now a first-class agent across accounts, menu bar usage (Gemini and Claude/GPT limits), Notch CLI requests, hosted sessions, iOS Remote, and sidead.
+First-time setup now opens an animated welcome flow that asks whether to attach Side A to the Dock or keep it in the menu bar, and whether to open Side A at login instead of registering a login item silently. You can reopen it anytime from Help › Welcome to Side A….
+
 ## 0.5.72 — 2026-12-04
 
 Search is much faster on both Mac and Side A Remote, cancels an older search as soon as you type a new one, and caches recent results.

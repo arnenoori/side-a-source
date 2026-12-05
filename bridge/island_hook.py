@@ -19,6 +19,7 @@ import sys
 import time
 
 READ_LIMIT = 1 << 20
+ANTIGRAVITY_ANSWER_TIMEOUT = 30
 
 
 def slot():
@@ -61,7 +62,7 @@ def tell(path, message):
         connection.close()
 
 
-def ask(path, message, settled=None):
+def ask(path, message, settled=None, *, timeout=None):
     """Sends one line and reads one line back; None when Side A isn't there or hands it back, or once `settled`
     says the request was answered elsewhere, which closes it so the island drops it."""
     connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -70,13 +71,19 @@ def ask(path, message, settled=None):
         connection.connect(path)
         connection.sendall(json.dumps(message).encode() + b"\n")
         # Wait as long as the CLI lets the hook run; Side A answers or closes.
-        connection.settimeout(WATCH_POLL if settled else None)
+        deadline = time.monotonic() + timeout if timeout is not None else None
+        connection.settimeout(WATCH_POLL if settled else timeout)
         data = b""
         while not data.endswith(b"\n") and len(data) < READ_LIMIT:
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                connection.settimeout(remaining)
             try:
                 chunk = connection.recv(65536)
             except socket.timeout:
-                if settled():
+                if settled is None or settled():
                     return None
                 continue
             if not chunk:
@@ -735,10 +742,56 @@ def remember(folder, request):
             write_atomic(os.path.join(folder, f"{session}.{kind}.json"), json.dumps(value))
 
 
-def main(argv):
-    if len(argv) < 2:
+def antigravity_hook(path, request):
+    event = request.get("hookEventName") or request.get("hook_event_name")
+    if event not in ("PreToolUse", "PostToolUse", "Stop"):
         return
-    path, agent = argv[0], argv[1]
+    normalized = {
+        "hook_event_name": event,
+        "session_id": request.get("sessionId") or request.get("session_id") or request.get("conversationId"),
+        "cwd": request.get("cwd"),
+    }
+    message = {"v": 1, "agent": "antigravity", "pid": os.getppid(), "hosted": os.environ.get("SIDE_A_HOSTED"),
+               "home": os.environ.get("GEMINI_HOME"), "request": normalized}
+    if event == "Stop":
+        if request.get("fullyIdle") is not False:
+            normalized["last_assistant_message"] = request.get("last_assistant_message") or ""
+            with contextlib.suppress(OSError):
+                tell(path, message)
+        return
+    if event == "PostToolUse":
+        return
+    call = request.get("toolCall")
+    call = call if isinstance(call, dict) else {}
+    name = call.get("name", request.get("tool_name"))
+    arguments = call.get("args", request.get("tool_input", {}))
+    if not isinstance(name, str) or not name or not isinstance(arguments, dict):
+        return
+    normalized.update(tool_name=name, tool_input=arguments)
+    try:
+        answer = ask(path, message, timeout=ANTIGRAVITY_ANSWER_TIMEOUT)
+    except (OSError, ValueError):
+        return
+    if not isinstance(answer, dict):
+        return
+    if answer.get("behavior") == "allow":
+        sys.stdout.write(json.dumps({"decision": "allow"}))
+    elif answer.get("behavior") == "deny":
+        sys.stdout.write(json.dumps({"decision": "deny", "reason": str(answer.get("message") or "Denied in Side A.")}))
+
+
+def main(argv):
+    if not argv:
+        return
+    if len(argv) == 3 and argv[0] == "--agent":
+        agent, path = argv[1:]
+        argv = [path, agent]
+    if len(argv) == 3 and argv[1] == "--agent":
+        argv = [argv[0], argv[2]]
+    path = argv[0]
+    agent = argv[1] if len(argv) > 1 else os.environ.get("SIDE_A_AGENT")
+    if agent not in ("claude", "codex", "antigravity"):
+        return
     state = os.path.join(os.path.dirname(path), "state")
     if argv[2:] == ["inbox"]:
         with contextlib.suppress(ValueError, OSError):
@@ -756,6 +809,9 @@ def main(argv):
     except ValueError:
         return
     if not isinstance(request, dict):
+        return
+    if agent == "antigravity":
+        antigravity_hook(path, request)
         return
     event = request.get("hook_event_name")
     if agent == "claude":

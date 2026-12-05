@@ -4,11 +4,18 @@ import SwiftUI
 
 extension SessionStore {
     static func command(_ session: SessionInfo, fork: Bool) -> String {
-        let resume = session.isCodex ? "codex \(fork ? "fork" : "resume") \(session.id)" : "claude --resume \(session.id)" + (fork ? " --fork-session" : "")
+        guard let agent = Hosting.Agent(provider: session.provider), !fork || Hosting.supportsFork(agent) else { return "" }
+        let resume = HostedSessions.resumeCommand(agent, id: session.id, fork: fork)
         return session.cwd.map { "cd \(Shell.quote($0)) && \(resume)" } ?? resume
     }
 
     func resume(_ session: SessionInfo, fork: Bool, in app: TerminalApp) {
+        guard let agent = Hosting.Agent(provider: session.provider), !fork || Hosting.supportsFork(agent) else {
+            error = "Resume this session from its agent’s CLI."; return
+        }
+        guard store.providers.instance(agent.rawValue)?.enabled == true else {
+            error = "Enable \(agent.provider.title) in Settings › Providers."; return
+        }
         if let cwd = session.cwd, !FileManager.default.fileExists(atPath: cwd) {
             error = "Its folder no longer exists (\(cwd.replacingOccurrences(of: NSHomeDirectory(), with: "~"))), so it can't be resumed there."
             return
@@ -17,7 +24,7 @@ extension SessionStore {
         Sounds.play(.spinUp)
         Task {
             do {
-                let name = try await store.hosted.start(.init(agent: session.isCodex ? .codex : .claude, cwd: session.cwd ?? NSHomeDirectory(),
+                let name = try await store.hosted.start(.init(agent: agent, cwd: session.cwd ?? NSHomeDirectory(),
                                                               mode: fork ? .fork(session.id) : .resume(session.id)))
                 attach(name, cwd: session.cwd, in: app)
                 await refreshLive()
@@ -36,10 +43,13 @@ extension SessionStore {
 
     func fork(_ session: LiveSession) {
         guard let id = session.sessionID, let cwd = session.cwd else { return }
+        guard let agent = Hosting.Agent(provider: session.provider), Hosting.supportsFork(agent) else {
+            error = "This session can’t be forked. Start a new session or resume it from the CLI."; return
+        }
         let app = resumeTerminal
         guard store.hostingWanted, store.hosted.available else {
             Sounds.play(.spinUp)
-            let bare = "claude --resume \(id) --fork-session"
+            let bare = HostedSessions.resumeCommand(agent, id: id, fork: true)
             return open("cd \(Shell.quote(cwd)) && \(bare)", bare: bare, cwd: cwd, in: app, file: "fork-\(id.prefix(8))")
         }
         Sounds.play(.spinUp)
@@ -53,12 +63,24 @@ extension SessionStore {
     func start(_ start: StartHosted, then done: @escaping @MainActor (String?) -> Void) {
         let app = resumeTerminal
         guard store.hostingWanted, store.hosted.available else {
-            let agent: Hosting.Agent = start.agent == .codex ? .codex : .claude
-            var args = [start.agent == .codex ? "codex" : "claude"]
+            guard let agent = Hosting.Agent(provider: start.agent) else { return done("Custom providers use ACP.") }
+            guard let provider = store.providers.instance(agent.rawValue), provider.enabled else {
+                return done("Enable \(start.agent.title) in Settings › Providers.")
+            }
+            if start.fork && !Hosting.supportsFork(agent) { return done("Antigravity sessions can’t be forked.") }
+            if start.accountID != nil, agent == .antigravity { return done("Turn on hosted sessions to start on an Antigravity account.") }
+            guard provider.environment.allSatisfy({ $0.secretRef == nil }) else {
+                return done("Use Test Connection in Settings › Providers to run with Keychain variables.")
+            }
+            let executable = provider.command.map { ($0 as NSString).expandingTildeInPath } ?? agent.executableName
+            let profile = provider.profileDirectory.map { ["\(provider.profileEnvVarName)=\(($0 as NSString).expandingTildeInPath)"] } ?? []
+            let variables = profile + provider.environment.map { "\($0.name)=\($0.value)" }
+            var args = (variables.isEmpty ? [] : ["/usr/bin/env"] + variables) + [executable] + provider.args
             if agent == .codex, let effort = start.effort { args += ["-c", "model_reasoning_effort=\"\(effort)\""] }
-            args += Hosting.arguments(agent, .new(model: start.model))
-            if agent == .claude, let effort = start.effort { args += ["--effort", effort] }
-            if let prompt = start.prompt?.trimmingCharacters(in: .whitespacesAndNewlines), !prompt.isEmpty { args.append(prompt) }
+            let mode: Hosting.Mode = start.resume.map { start.fork ? .fork($0) : .resume($0, model: start.model) } ?? .new(model: start.model)
+            args += Hosting.arguments(agent, mode)
+            if agent != .codex, let effort = start.effort { args += ["--effort", effort] }
+            if let prompt = start.prompt?.trimmingCharacters(in: .whitespacesAndNewlines), !prompt.isEmpty { args += Hosting.promptFlags(agent, prompt: prompt) }
             let bare = args.map(Shell.quote).joined(separator: " ")
             Sounds.play(.spinUp)
             open("cd \(Shell.quote(start.cwd)) && \(bare)", bare: bare, cwd: start.cwd, in: app, file: "new-\(UUID().uuidString.prefix(8))")
@@ -94,7 +116,8 @@ extension SessionStore {
 
     private func legacyResume(_ session: SessionInfo, fork: Bool, in app: TerminalApp) {
         Sounds.play(.spinUp)
-        let resume = session.isCodex ? "codex \(fork ? "fork" : "resume") \(session.id)" : "claude --resume \(session.id)" + (fork ? " --fork-session" : "")
+        guard let agent = Hosting.Agent(provider: session.provider), !fork || Hosting.supportsFork(agent) else { return }
+        let resume = HostedSessions.resumeCommand(agent, id: session.id, fork: fork)
         open(Self.command(session, fork: fork), bare: resume, cwd: session.cwd, in: app, file: "resume-\(session.id.prefix(8))")
     }
 

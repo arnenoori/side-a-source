@@ -80,7 +80,7 @@ final class HandoffLinks {
     }
 
     func link(_ record: Record) -> HandoffLink {
-        HandoffLink(id: record.id, conversationID: record.fromConversation, agent: record.fromAgent == "codex" ? .codex : .claude,
+        HandoffLink(id: record.id, conversationID: record.fromConversation, agent: AgentProvider(rawValue: record.fromAgent) ?? .unknown,
                     model: record.fromModel, at: record.at, prompt: FileManager.default.fileExists(atPath: sentFile(record.id).path),
                     permissionMode: record.mode.map(PermissionMode.init(rawValue:)), resumed: record.resumed)
     }

@@ -191,6 +191,22 @@ public extension OpenEnum {
 public struct Cursor: Codable, Hashable, Sendable { public let raw: String }   // encodes as a bare string
 ```
 
+### Provider instances
+
+Hosts with the `providers` capability can include `OptionsList.providers` in `GET /v1/options`.
+Each `ProviderDescriptor` lists the instance `id`, driver, display name (`name`), installation status and ACP
+support. Accent, sign-in state, version, and support for changing model or mode or reading usage are optional.
+An absent support field means the host has not reported it.
+
+`AgentProvider` recognizes `claude`, `codex`, `antigravity`, and `custom`. The built-in list contains the
+first three. Use `custom` with the instance ID for a configured ACP agent. Reader decoders preserve a row with an
+unrecognized agent as `unknown`. Strict server decoders refuse unrecognized values.
+
+`RemoteAccount`, `RemoteSession`, `HostedSession`, `StartHosted`, and `AgentOptions` carry optional `providerID`
+strings that match the descriptor `id`. When absent, the built-in instance ID is the value of `provider` or `agent`.
+Omit absent provider fields from JSON. Send an explicit `StartHosted.providerID` only to hosts advertising
+`providers`. The start confirmation covers this field when it is present.
+
 ### Moved island types
 
 ```swift
@@ -1048,7 +1064,7 @@ public struct Capability: OpenEnum { public let rawValue: String }
 //      "terminal", "continueOnPhone", "push", "liveActivity", "search", "options",
 //      "history", "restart", "restart.agent", "restart.agent.images", "ports", "quit", "mac", "cleanup", "autopilot", "worth", "incidents",
 //      "autopilot.toggle", "autopilot.answers", "accounts.use", "rotation", "update.check", "lan", "setup", "reply.terminal",
-//      "reply.inbox", "screen", "screen.on", "transcribe", "moves", "call", "call.handsFree", "call.report", "call.setup", "transcript.context"
+//      "reply.inbox", "screen", "screen.on", "transcribe", "moves", "call", "call.handsFree", "call.report", "call.setup", "transcript.context", "providers"
 // Another computer running Side A pairs like a phone and names itself with "computer".
 // Phone: the same names for what it can render or use.
 // With "reply.terminal", a Codex session that isn't hosted and lacks .replyTerminal was started

@@ -105,7 +105,7 @@ struct SessionViewer: View {
                         }
                         if !abilities.isDisjoint(with: [.review, .compact]) { Divider() }
                     }
-                    if !session.isCodex || !running {
+                    if let agent = Hosting.Agent(provider: session.provider), Hosting.supportsFork(agent), !session.isCodex || !running {
                         Button { model.resume(session, fork: true, in: app) } label: { Label("Branch into a New Session", systemImage: "arrow.triangle.branch") }
                     }
                     Button { model.renaming = session } label: { Label("Rename…", systemImage: "pencil") }
@@ -139,7 +139,7 @@ struct SessionViewer: View {
                 .buttonStyle(Press())
                 .help(host != nil ? "Go to the tab it's running in (⌘T)"
                       : running ? "It's running where Side A can't reach it (tmux or a background job), so this starts a copy in \(app.title) (⌘T)"
-                      : "Continue it in \(app.title) with \(session.isCodex ? "codex resume" : "claude --resume") (⌘T)")
+                      : "Continue it in \(app.title) (⌘T)")
             }
             .disabled(stale)
             if let live {
@@ -194,7 +194,7 @@ struct SessionViewer: View {
                     }
                     ForEach(shown, id: \.element.key) { index, message in
                         if let gap = markers.days[index] { Divided(text: gap).padding(.vertical, 6) }
-                        if markers.starts.contains(index) { AgentHeader(codex: detail.session.isCodex).padding(.top, 4) }
+                        if markers.starts.contains(index) { AgentHeader(agent: detail.session.provider).padding(.top, 4) }
                         MessageView(message: message, flashing: flash != nil && flash == message.uuid,
                                     highlight: model.finding && highlighted.contains(index) ? findText : nil, onResend: resend,
                                     onRewind: model.canRewind(detail.session, message) ? { model.rewind(detail.session, at: message) } : nil)
@@ -293,14 +293,14 @@ struct SessionViewer: View {
 }
 
 struct AgentHeader: View {
-    let codex: Bool
+    let agent: AgentProvider
     var body: some View {
         HStack(spacing: 7) {
             // The mark on the window's own background: the publishers allow neither a tint nor a coloured disc behind it.
-            AgentMark(codex ? .codex : .claude).font(.system(size: 14, weight: .semibold))
+            AgentMark(agent).font(.system(size: 14, weight: .semibold))
                 .frame(width: 18, height: 18)
                 .accessibilityHidden(true)
-            Text(codex ? "Codex" : "Claude").font(.callout.weight(.semibold))
+            Text(agent.title).font(.callout.weight(.semibold))
         }
     }
 }

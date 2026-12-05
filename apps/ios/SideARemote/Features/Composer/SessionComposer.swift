@@ -246,7 +246,7 @@ struct SessionComposer: View {
         let turn = model.transcripts.send(text, to: sessionID)
         bringingBack = true
         let start = StartHosted(cwd: cwd, agent: last.agent, prompt: text, resume: conversation,
-                                openOnMac: openOnMac && model.tools.can(.hostedShow) ? true : nil)
+                                providerID: last.providerID, openOnMac: openOnMac && model.tools.can(.hostedShow) ? true : nil)
         Task {
             defer { bringingBack = false }
             do {

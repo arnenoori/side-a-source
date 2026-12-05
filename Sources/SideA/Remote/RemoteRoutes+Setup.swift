@@ -30,7 +30,8 @@ extension RemoteRoutes {
 
     @Sendable static func options(_ context: Context) async -> HTTPResponse {
         guard let agents = await RemoteOptions.agents(context.controller) else { return notReady }
-        return json(200, OptionsList(agents: agents))
+        let providers = await MainActor.run { context.controller.store?.providerDescriptors }
+        return json(200, OptionsList(agents: agents, providers: providers))
     }
 }
 
@@ -39,7 +40,10 @@ enum RemoteOptions {
 
     private struct Known: Sendable {
         let claude: Bool
+        let codexInstalled: Bool
         let codex: String?
+        let antigravity: Bool
+        let antigravityCatalog: AntigravityCatalog
         let used: [String]
         let homes: Homes
         let signedIn: Set<AgentProvider>
@@ -50,16 +54,21 @@ enum RemoteOptions {
             guard let store = controller.store else { return nil }
             let used = (store.report?.models ?? []).sorted { $0.total > $1.total }.compactMap(\.model)
             let codex = store.isInstalled(.codex) && !store.isDemo ? store.dependencies.agent(.codex).path : nil
-            return Known(claude: store.isInstalled(.claude), codex: codex, used: used, homes: homes(store),
+            return Known(claude: store.isInstalled(.claude), codexInstalled: store.isInstalled(.codex), codex: codex,
+                         antigravity: store.isInstalled(.antigravity), antigravityCatalog: AntigravityCatalog(store),
+                         used: used, homes: homes(store),
                          signedIn: Set(AgentProvider.allCases.filter { SessionCommands.signedIn(store, $0) }))
         }
         guard let known else { return nil }
         async let codexModels = Self.codexModels(codex: known.codex, home: known.homes.codex)
+        async let antigravityModels = known.antigravityCatalog.models(cache: controller.cache)
         async let commands = Self.commands(known.homes, cache: controller.cache)
         return await [AgentOptions(agent: .claude, installed: known.claude, models: claudeModels(used: known.used), commands: commands.claude,
                              signedIn: known.signedIn.contains(.claude)),
-                AgentOptions(agent: .codex, installed: known.codex != nil, models: codexModels, commands: commands.codex,
-                             signedIn: known.signedIn.contains(.codex))]
+                AgentOptions(agent: .codex, installed: known.codexInstalled, models: codexModels, commands: commands.codex,
+                             signedIn: known.signedIn.contains(.codex)),
+                AgentOptions(agent: .antigravity, installed: known.antigravity, models: antigravityModels,
+                             signedIn: known.signedIn.contains(.antigravity), providerID: "antigravity")]
     }
 
     struct Homes: Sendable {
@@ -69,7 +78,7 @@ enum RemoteOptions {
 
     @MainActor static func homes(_ store: AccountStore) -> Homes {
         let home = store.sessions.transcriptSource?.home ?? (store.isDemo ? store.root : FileManager.default.homeDirectoryForCurrentUser)
-        return Homes(home: home, codex: ProcessInfo.processInfo.environment["CODEX_HOME"].map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".codex"))
+        return Homes(home: home, codex: (store.isDemo ? nil : ProcessInfo.processInfo.environment["CODEX_HOME"]).map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".codex"))
     }
 
     static func commands(_ homes: Homes, cache: RemoteCache) async -> (claude: [Option], codex: [Option]) {
