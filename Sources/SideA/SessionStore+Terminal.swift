@@ -212,8 +212,8 @@ extension SessionStore {
     }
 
     func hostName(_ session: LiveSession) -> String? {
-        guard let name = session.hosted else { return TerminalFocus.host(of: session.pid)?.app }
-        return store.hosted.macClients[name].flatMap { TerminalFocus.host(of: Int($0.pid))?.app } ?? usualTerminal.title
+        guard let name = session.hosted else { return TerminalFocus.cachedHost(pid: session.pid, started: session.started)?.app }
+        return store.hosted.macClients[name].flatMap { TerminalFocus.cachedHost(pid: Int($0.pid), started: session.started)?.app } ?? usualTerminal.title
     }
 
     private func osascript(_ source: String, _ arguments: String...) {

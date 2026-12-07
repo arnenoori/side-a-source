@@ -169,8 +169,6 @@ final class SessionDesk {
     /// Quits a session once its undo has run out. Tests put their own here.
     @ObservationIgnored var quitNow: @MainActor (LiveSession, SessionStore) -> Void = { session, store in store.quit(session) }
     /// Raised when a snooze is set, ends or is woken: the snoozes themselves aren't observed.
-    var snoozeTick = 0
-    @ObservationIgnored var snoozeHeard = false
     /// Raised when a limit-stopped session is held or let go on: that choice isn't observed.
     var limitTick = 0
     var snoozedOpen = false

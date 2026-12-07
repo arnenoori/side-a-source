@@ -7,16 +7,21 @@ public enum Redact {
 
     public static func secrets(_ text: String) -> String {
         var out = text
-        out.replace(#/(?<scheme>[a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s:@]+(?::[^/\s@]+)?@/#) { "\($0.scheme)\(mark)@" }
+        out.replace(urlCredentials) { "\($0.scheme)\(mark)@" }
         // Basic, Token and Digest put the credential after a short word or across several parameters.
-        out.replace(#/(?i)(?<lead>\bauthorization["']?\s*[:=]\s*["']?)[^\r\n]+/#) { "\($0.lead)\(mark)" }
-        out.replace(#/(?i)(?<lead>\bbearer\s+)[A-Za-z0-9._~+\/=-]{12,}/#) { "\($0.lead)\(mark)" }
-        out.replace(#/(?i)(?<lead>\b(?:api[_-]?key|x-api-key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|client[_-]?secret|password|passwd|authorization)["']?\s*[:=]\s*["']?)[^\s"',;}]{6,}/#) {
+        out.replace(authorization) { "\($0.lead)\(mark)" }
+        out.replace(bearer) { "\($0.lead)\(mark)" }
+        out.replace(namedSecret) {
             "\($0.lead)\(mark)"
         }
         for pattern in tokens { out.replace(pattern) { _ in mark } }
         return out
     }
+
+    nonisolated(unsafe) private static let urlCredentials = #/(?<scheme>[a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s:@]+(?::[^/\s@]+)?@/#
+    nonisolated(unsafe) private static let authorization = #/(?i)(?<lead>\bauthorization["']?\s*[:=]\s*["']?)[^\r\n]+/#
+    nonisolated(unsafe) private static let bearer = #/(?i)(?<lead>\bbearer\s+)[A-Za-z0-9._~+\/=-]{12,}/#
+    nonisolated(unsafe) private static let namedSecret = #/(?i)(?<lead>\b(?:api[_-]?key|x-api-key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|client[_-]?secret|password|passwd|authorization)["']?\s*[:=]\s*["']?)[^\s"',;}]{6,}/#
 
     /// Shapes that are a secret wherever they appear.
     nonisolated(unsafe) private static let tokens: [Regex<Substring>] = [

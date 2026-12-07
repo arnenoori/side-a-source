@@ -3,6 +3,21 @@ import SideACore
 import SwiftUI
 
 extension SessionStore {
+    static let indexLockDelay: Duration = .seconds(5)
+
+    func updateIndexRemaining(_ count: Int) {
+        if count >= 0, remaining != count { remaining = count }
+    }
+
+    func indexDelay(after count: Int) -> Duration {
+        if count < 0 { return Self.indexLockDelay }
+        return remaining != 0 ? .seconds(1) : .seconds(20)
+    }
+
+    func refreshWindowListing() async {
+        if liveOwners.contains("window") { await refresh() }
+    }
+
     func filesChanged(_ paths: [String]) {
         for path in paths {
             if path.hasSuffix(".jsonl") { changed.insert(path) } else if path.contains("/.claude/sessions/") { registryChanged = true }
@@ -32,7 +47,7 @@ extension SessionStore {
         var retry = false
         defer {
             changeTask = nil
-            scheduleChanges(after: retry ? .seconds(1) : .milliseconds(300))
+            scheduleChanges(after: retry ? Self.indexLockDelay : .milliseconds(300))
         }
         if registry { await refreshLive() }
         if !paths.isEmpty {
@@ -55,7 +70,7 @@ extension SessionStore {
             return
         }
         // Reordering results under the pointer while someone browses a search would be worse than a stale score.
-        if !searching { await refresh() }
+        if !searching { await refreshWindowListing() }
 
     }
 

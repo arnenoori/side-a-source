@@ -3,12 +3,35 @@ import Darwin
 import SideACore
 
 enum TerminalFocus {
+    private struct Identity: Hashable {
+        let pid: Int
+        let started: Double?
+    }
+
+    private struct CachedHost {
+        let host: Host?
+        let resolved: ContinuousClock.Instant
+    }
+
+    @MainActor private static var hosts: [Identity: CachedHost] = [:]
+
     struct Host: Sendable {
         let app: String
         let bundleID: String
         let pid: pid_t
         let tty: String?
         var session: pid_t = 0
+    }
+
+    @MainActor
+    static func cachedHost(pid: Int, started: Double?) -> Host? {
+        let identity = Identity(pid: pid, started: started)
+        let now = ContinuousClock.now
+        if let cached = hosts[identity], now - cached.resolved < .seconds(30) { return cached.host }
+        if hosts.count >= 256 { hosts.removeAll(keepingCapacity: true) }
+        let resolved = host(of: pid)
+        hosts[identity] = CachedHost(host: resolved, resolved: now)
+        return resolved
     }
 
     static func host(of pid: Int) -> Host? {

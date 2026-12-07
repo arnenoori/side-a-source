@@ -15,7 +15,7 @@ final class IslandPanel {
     private let island: Island
     private var window: NSPanel?
     private var hitRect = CGRect.zero
-    private var observers: [Any] = []
+    private let observers = NotificationBag()
 
     init(island: Island) { self.island = island }
 
@@ -25,7 +25,7 @@ final class IslandPanel {
             let layout = layout(for: screen())
             if island.layout != layout { island.layout = layout }
             place(window)
-            if !window.isVisible { window.orderFrontRegardless() }
+            if !window.isVisible { window.orderFrontRegardless(); monitorPointer() }
             track()
         } else {
             island.hover(false)
@@ -33,6 +33,7 @@ final class IslandPanel {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
                 guard let self, !self.island.visible else { return }
                 window.orderOut(nil)
+                self.stopMonitoringPointer()
             }
         }
     }
@@ -59,20 +60,19 @@ final class IslandPanel {
         hosting.sizingOptions = []
         window.contentView = hosting
         self.window = window
-        observers = [
-            NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.update() }
-            },
-            NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in
-                MainActor.assumeIsolated { self?.track() }
-            } as Any,
-            NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved]) { [weak self] event in
-                MainActor.assumeIsolated { self?.track() }
-                return event
-            } as Any,
-        ]
+        observers.observe(NSApplication.didChangeScreenParametersNotification, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.update() }
+        }
         return window
     }
+    private var mouseMonitors: [Any] = []
+    private func monitorPointer() {
+        guard mouseMonitors.isEmpty else { return }
+        let global = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in MainActor.assumeIsolated { self?.track() } }
+        let local = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved]) { [weak self] event in MainActor.assumeIsolated { self?.track() }; return event }
+        mouseMonitors = [global, local].compactMap { $0 }
+    }
+    private func stopMonitoringPointer() { mouseMonitors.forEach(NSEvent.removeMonitor); mouseMonitors.removeAll() }
 
     private func track() {
         guard let window else { return }

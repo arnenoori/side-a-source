@@ -9,7 +9,7 @@ import SideAProtocol
 @MainActor
 final class TranscriptStream {
     static let maxCatchUp = 200
-    static let packBytes = 900 * 1024
+    nonisolated static let packBytes = 900 * 1024
     static let catchUpBytes = 384 << 10
 
     private weak var store: AccountStore?
@@ -84,12 +84,12 @@ final class TranscriptStream {
             // Past the byte budget a catch-up is a reset, as past the row count: the phone's own pages are the cheaper way back.
             guard let options = Self.catchUp(after: cursor), let page = try? await page(store, id, options + ["--max-bytes", String(Self.catchUpBytes)]) else { continue }
             if page.reset || page.hasMoreAfter || page.messages.count + page.replaced.count > Self.maxCatchUp {
-                hub.transcript([.transcriptReset(sessionID: session, generation: page.generation)], to: clients)
+                hub.transcript([.transcriptReset(sessionID: session, generation: page.generation)], to: clients, session: session, from: cursor)
                 continue
             }
             guard !page.messages.isEmpty || !page.replaced.isEmpty else { continue }
-            hub.transcript(Self.events(page, session: session, from: cursor), to: clients)
-            hub.advance(clients, session: session, from: cursor, to: page.after)
+            let events = await Task.detached(priority: .utility) { Self.events(page, session: session, from: cursor) }.value
+            hub.transcript(events, to: clients, session: session, from: cursor, advanceTo: page.after)
         }
     }
 
@@ -100,13 +100,15 @@ final class TranscriptStream {
     }
 
     private func page(_ store: AccountStore, _ id: String, _ options: [String]) async throws -> TranscriptPage {
-        let page = try RemoteTranscript.page(try await store.sessions.remoteReply(["show", "--format", "remote"] + options + ["--", id]))
-        return SentReplies.shared.annotate(page, conversation: id)
+        let data = try await store.sessions.remoteReply(["show", "--format", "remote"] + options + ["--", id])
+        return try await Task.detached(priority: .utility) {
+            SentReplies.shared.annotate(try RemoteTranscript.page(data), conversation: id)
+        }.value
     }
 
     /// A page as events under `packBytes` each. Only the last carries the page's cursor; the others keep `from`, so a
     /// phone cut off part way resumes from before the page (rows merge by seq) instead of past rows it never got.
-    static func events(_ page: TranscriptPage, session: SessionKey, from: Cursor) -> [ServerEvent] {
+    nonisolated static func events(_ page: TranscriptPage, session: SessionKey, from: Cursor) -> [ServerEvent] {
         let parts = pack(page.messages).map { (append: true, messages: $0) } + pack(page.replaced).map { (append: false, messages: $0) }
         return parts.enumerated().map { index, part in
             let delta = TranscriptDelta(sessionID: session, generation: page.generation, messages: part.messages,
@@ -115,7 +117,7 @@ final class TranscriptStream {
         }
     }
 
-    static func pack(_ messages: [TranscriptMessage]) -> [[TranscriptMessage]] {
+    nonisolated static func pack(_ messages: [TranscriptMessage]) -> [[TranscriptMessage]] {
         var groups: [[TranscriptMessage]] = []
         var current: [TranscriptMessage] = []
         var size = 0

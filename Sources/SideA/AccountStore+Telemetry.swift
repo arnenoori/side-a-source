@@ -43,21 +43,21 @@ extension AccountStore {
     private var pricesURL: URL { root.appendingPathComponent("runtime/prices.json") }
 
     private func refreshPrices() async {
-        if APIPrice.published.isEmpty, let saved = try? Data(contentsOf: pricesURL) {
-            let prices = APIPrice.parsePublished(saved)
-            if !prices.isEmpty {
-                APIPrice.published = prices
-                pricesUpdated = (try? pricesURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        let url = pricesURL
+        if APIPrice.published.isEmpty {
+            let saved = await Task.detached(priority: .utility) { PublishedPriceCache.read(url) }.value
+            if APIPrice.published.isEmpty, let saved {
+                APIPrice.published = saved.prices
+                pricesUpdated = saved.modifiedAt
             }
         }
         var request = URLRequest(url: Self.priceList, timeoutInterval: 30)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         guard let (data, response) = try? await URLSession.shared.data(for: request), (response as? HTTPURLResponse)?.statusCode == 200 else { return }
-        let prices = APIPrice.parsePublished(data)
-        guard prices.count >= 5 else { return }
+        let prices = await Task.detached(priority: .utility) { PublishedPriceCache.update(from: data, at: url) }.value
+        guard let prices else { return }
         APIPrice.published = prices
         pricesUpdated = Date()
-        try? data.write(to: pricesURL, options: .atomic)
     }
 
     /// The user's own line: one notification per account and week when weekly use passes it.

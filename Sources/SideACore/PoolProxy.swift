@@ -80,14 +80,8 @@ public final class PoolProxy: @unchecked Sendable {
     private var listener: NWListener?
     private var shared: (front: any PoolFront, inner: NWListener)?
     private weak var decisions: (any PoolDecisions)?
-    private let session: URLSession = {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 600
-        configuration.timeoutIntervalForResource = 3600
-        configuration.httpCookieStorage = nil
-        configuration.urlCache = nil
-        return URLSession(configuration: configuration)
-    }()
+    private let upstream = PoolUpstream()
+    private let session: URLSession
 
     /// How long a request waits for this Mac's network to come back before its client is told. A Wi-Fi roam or a wake
     /// from sleep takes seconds, and a turn that fails on one stops the session.
@@ -106,6 +100,12 @@ public final class PoolProxy: @unchecked Sendable {
         self.key = key
         self.services = services
         self.decisions = decisions
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 600
+        configuration.timeoutIntervalForResource = 3600
+        configuration.httpCookieStorage = nil
+        configuration.urlCache = nil
+        session = URLSession(configuration: configuration, delegate: upstream, delegateQueue: nil)
     }
 
     /// A fixed port, so sessions started before an update reach the relaunched app. `exactly`: fail rather than take
@@ -338,9 +338,8 @@ public final class PoolProxy: @unchecked Sendable {
         outgoing.setValue("Bearer \(credential.token)", forHTTPHeaderField: "Authorization")
         outgoing.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         if packed != nil { outgoing.setValue("gzip", forHTTPHeaderField: "Content-Encoding") }
-        let (bytes, response) = try await session.bytes(for: outgoing)
-        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        let answer = PoolAnswer(response: http, bytes: bytes)
+        let answer = try await upstream.send(outgoing, on: session)
+        let http = answer.response
         guard packed != nil, [400, 415].contains(http.statusCode) else { return answer }
         let read = try await Self.drained(answer)
         guard Self.refusedEncoding(http.statusCode, read.held) else { return read }
@@ -416,16 +415,11 @@ private final class PoolClient: @unchecked Sendable {
         head += "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
         write(Data(head.utf8))
         if !answer.held.isEmpty { write(Self.framed(answer.held)) }
-        var chunk = Data()
         do {
-            // Server-sent events end each line with a newline, so flushing there keeps the reply as live as it came.
-            if let bytes = answer.bytes {
-                for try await byte in bytes {
-                    chunk.append(byte)
-                    if byte == 0x0A || chunk.count >= 16 << 10 { write(Self.framed(chunk)); chunk.removeAll(keepingCapacity: true) }
-                }
+            if let chunks = answer.chunks {
+                for try await chunk in chunks { write(Self.framed(chunk)) }
             }
-            if !chunk.isEmpty { write(Self.framed(chunk)) }
+            try Task.checkCancellation()
             write(Data("0\r\n\r\n".utf8))
         } catch {}
         close()
@@ -445,7 +439,14 @@ private final class PoolClient: @unchecked Sendable {
     }
 
     private static func framed(_ data: Data) -> Data {
-        Data(String(data.count, radix: 16).utf8) + Data("\r\n".utf8) + data + Data("\r\n".utf8)
+        let length = String(data.count, radix: 16).utf8
+        let crlf = "\r\n".utf8
+        var framed = Data(capacity: length.count + data.count + 4)
+        framed.append(contentsOf: length)
+        framed.append(contentsOf: crlf)
+        framed.append(data)
+        framed.append(contentsOf: crlf)
+        return framed
     }
 
     private func write(_ data: Data) {

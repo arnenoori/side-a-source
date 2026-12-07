@@ -11,7 +11,7 @@ struct SessionActions: View {
     var body: some View {
         let request = island.pending.first { $0.request.sessionID == sessionID }
         let target = ComposerTarget(sessionID, store: model.store)
-        let plan = target.live.flatMap { WireBuilders.session($0, store: model.store, finished: []).plan }
+        let plan = target.live.flatMap { model.store.remote.codex.row($0)?.plan ?? $0.plan }
         VStack(spacing: 0) {
             if let plan, !plan.steps.isEmpty {
                 PlanCard(plan: plan).padding(.horizontal, 14).padding(.bottom, 8)

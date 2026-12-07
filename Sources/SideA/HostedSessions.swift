@@ -194,7 +194,7 @@ final class HostedSessions {
         watcher?.cancel()
         watcher = nil
         tmux = nil
-        sessions = []
+        publishListing([])
     }
 
 
@@ -620,47 +620,49 @@ final class HostedSessions {
         await allClients(["-t", "=\(name)"]).map(\.1)
     }
 
-    private func allClients(_ target: [String] = []) async -> [(String, Client)] {
-        let listed = await run(["list-clients"] + target + ["-F", "#{session_name}\t#{client_pid}\t#{client_tty}\t#{client_activity}\t#{client_flags}"])
-        return listed.output.split(separator: "\n").compactMap { line in
-            let parts = line.split(separator: "\t", omittingEmptySubsequences: false)
-            guard parts.count == 5, let pid = pid_t(parts[1]) else { return nil }
-            return (String(parts[0]), Client(pid: pid, tty: String(parts[2]), activity: Double(parts[3]) ?? 0, phone: parts[4].contains("ignore-size")))
-        }.sorted { $0.1.activity > $1.1.activity }
+    private func publishListing(_ found: [Session], tabs: [String: Client] = [:], phones: [String: Int] = [:]) {
+        let sessionsChanged = found != sessions
+        let tabsChanged = tabs.mapValues(\.pid) != macClients.mapValues(\.pid)
+        let viewersChanged = phones != phoneViewers
+        if sessionsChanged { sessions = found }
+        if tabsChanged { macClients = tabs }
+        if viewersChanged { phoneViewers = phones }
+        if sessionsChanged || tabsChanged || viewersChanged { onRefresh?() }
     }
 
     func macActivity(_ name: String) async -> Double {
         await clients(name).filter { !$0.phone }.map(\.activity).max() ?? 0
     }
 
-
     private func watch() {
         watcher = Task { [weak self] in
             while !Task.isCancelled {
-                guard let tmux = await self?.tmux else { return }
+                guard let tmux = self?.tmux else { return }
                 // Hooks signal sidea-changed; a signal sent between two waits is kept, so nothing is
-                // missed. The 5 s timeout doubles as the poll.
+                // missed. The timeout also reconciles state when hooks are unavailable.
                 guard let server = self?.server else { return }
-                let waited = await Self.process(tmux, server + ["wait-for", "sidea-changed"], environment: self?.environment ?? [:], timeout: 5)
+                let waited = await Self.process(tmux, server + ["wait-for", "sidea-changed"], environment: self?.environment ?? [:], timeout: 30)
+                let delay: Duration = waited.status == 0 ? .milliseconds(200) : (waited.elapsed < 1 ? .seconds(5) : .zero)
+                if delay > .zero { try? await Task.sleep(for: delay) }
+                guard !Task.isCancelled else { return }
                 await self?.refresh()
-                if waited.status != 0 && waited.elapsed < 1 { try? await Task.sleep(for: .seconds(5)) }
             }
         }
     }
 
     func refresh() async {
-        guard tmux != nil else { sessions = []; return }
+        guard tmux != nil else { publishListing([]); return }
         let format = ["session_name", "pane_dead", "pane_dead_status", "pane_dead_signal", "@sidea_v", "@sidea_agent", "@sidea_cwd",
                       "@sidea_worktree", "@sidea_session", "@sidea_origin", "session_created", "pid", "@sidea_pane", "pane_id"].map { "#{\($0)}" }.joined(separator: "\t")
         refreshes += 1
-        let generation = refreshes
+        let generation = refreshes, installation = installs
         let listed = await run(["list-panes", "-a", "-F", format])
         // The watcher and a start can refresh at once; a reading taken earlier never replaces a later one.
-        guard generation > applied else { return }
+        guard generation > applied, installs == installation else { return }
         applied = generation
         guard listed.status == 0 else {
             recoverSocket()
-            if !sessions.isEmpty { sessions = [] }
+            publishListing([])
             return
         }
         var found: [Session] = []
@@ -680,19 +682,17 @@ final class HostedSessions {
                 found.append(session)
             }
         }
-        if found != sessions { sessions = found }
         var tabs: [String: Client] = [:], phones: [String: Int] = [:]
         for (name, client) in await allClients() {
             if client.phone { phones[name, default: 0] += 1 } else if tabs[name] == nil { tabs[name] = client }
         }
-        if tabs.mapValues(\.pid) != macClients.mapValues(\.pid) { macClients = tabs }
-        phoneViewers = phones
+        guard generation == applied, installs == installation else { return }
+        publishListing(found, tabs: tabs, phones: phones)
         for (session, ended) in dead where !finishing.contains(session.name) {
             finishing.insert(session.name)
             await finish(session, ended: ended)
             finishing.remove(session.name)
         }
-        onRefresh?()
     }
 
     /// The last screen is kept, then the session goes: an attached Mac tab returns to its prompt,

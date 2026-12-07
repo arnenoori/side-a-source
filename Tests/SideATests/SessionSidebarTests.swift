@@ -119,7 +119,6 @@ private func idle(_ pid: Int, id: String, status: String = "idle") -> LiveSessio
 @MainActor @Test func aSnoozedSessionLeavesWorkingUntilItIsWoken() {
     let store = AccountStore.forTest()
     let sessions = store.sessions
-    sessions.listenForSnoozes()
     sessions.live = [idle(41, id: "s1", status: "busy"), idle(42, id: "s2")]
     let before = sessions.sidebar
     #expect(before.asleep.isEmpty)

@@ -667,8 +667,7 @@ class RemoteTests(unittest.TestCase):
         long = [response({'type': 'reasoning', 'summary': [], 'text': 'z' * 5000})] * 1000
         self.assertEqual(mode(context(collaboration_mode={'mode': 'plan'}), started, *long), 'plan')
         with patch.object(sessions, 'MODE_REACH', 1024):
-            sessions.MODES.clear()
-            self.assertIsNone(mode(context(), started, *long))
+                self.assertIsNone(mode(context(), started, *long))
 
     def test_codex_mode_never_names_a_safer_mode_than_the_thread_runs_in(self):
         # The same decisions as CodexModeTests.swift makes from the app server, on rollouts as Codex 0.169.1 writes them.
@@ -798,6 +797,16 @@ class RemoteTests(unittest.TestCase):
         self.rollout('thread-1', [event('2026-10-09T10:09:00Z', type='task_complete', turn_id='t1')], 'a')
         self.assertEqual(live()['promptAt'], typed, 'once the turn ends, the message is still the last one typed')
 
+    def test_named_index_reads_thread_metadata_only_for_changed_rollouts(self):
+        for thread in ('changed', 'untouched'):
+            self.rollout(thread, [])
+        sessions.index(self.root)
+        path = self.rollout('changed', [{'type': 'turn_context', 'payload': {'model': 'test-model'}}], 'a')
+        untouched = self.codex / 'rollout-2026-10-09-untouched.jsonl'
+        with patch.object(sessions, 'codex_threads', wraps=sessions.codex_threads) as threads:
+            self.assertEqual(sessions.index(self.root, paths=[str(path), str(untouched)])['indexed'], 1)
+            threads.assert_called_once_with(self.root, {'changed'})
+
     def test_live_codex_reads_a_rollout_again_only_when_it_changes(self):
         main = self.rollout('thread-1', [{'type': 'event_msg', 'timestamp': '2026-10-09T10:00:01Z', 'payload': {'type': 'task_started', 'turn_id': 't1'}}])
         state = self.home / '.codex/state_5.sqlite'
@@ -812,7 +821,7 @@ class RemoteTests(unittest.TestCase):
             with patch.object(sessions, 'process_tree', return_value=tree), patch.object(sessions, 'listening', return_value={}), \
                     patch.object(sessions, 'tmux_panes', return_value={}), \
                     patch.object(sessions, 'codex_open', return_value={100: {'rollouts': [str(main)], 'cwd': '/code/api'}}), \
-                    patch.object(sessions, 'codex_tail', side_effect=lambda path: tails.append(path) or real_tail(path)), \
+                    patch.object(sessions, 'codex_tail', side_effect=lambda *args: tails.append(args[0].name) or real_tail(*args)), \
                     patch.object(sessions, 'codex_threads', side_effect=lambda root, ids=None: queries.append(ids) or real_threads(root, ids)):
                 return sessions.live(self.root)['sessions']
         first = live()
@@ -821,12 +830,12 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual((len(tails), queries), (1, [['thread-1'], ['thread-1']]))
         self.rollout('thread-1', [{'type': 'event_msg', 'timestamp': '2026-10-09T10:00:09Z', 'payload': {'type': 'task_complete', 'turn_id': 't1'}}], 'a')
         self.assertEqual(live()[0]['status'], 'idle')
-        self.assertEqual(len(tails), 2)
+        self.assertEqual(len(tails), 1)
 
     def test_live_reads_unchanged_settings_once_and_opens_the_index_once(self):
         registry = self.home / '.claude/sessions'; registry.mkdir(parents=True)
         me = os.getpid()
-        (registry / '1.json').write_text(json.dumps({'pid': me, 'sessionId': 's1', 'cwd': '/code/app', 'status': 'busy'}))
+        (registry / f'{me}.json').write_text(json.dumps({'pid': me, 'sessionId': 's1', 'cwd': '/code/app', 'status': 'busy'}))
         self.write('s1', [user('u1', 'Plan it')])
         state = self.root / 'runtime/state'; state.mkdir(parents=True)
         (state / 's1.hook.json').write_text(json.dumps({'mode': 'plan', 'effort': 'high'}))

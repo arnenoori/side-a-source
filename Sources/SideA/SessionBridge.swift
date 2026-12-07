@@ -144,16 +144,23 @@ actor SessionBridge {
     }
 }
 
-/// readabilityHandler runs serially, so the partial line needs no lock.
-private final class LineReader: @unchecked Sendable {
+/// Callers serialize pipe reads, so a partial line needs no lock of its own.
+final class LineReader: @unchecked Sendable {
     private var buffer = Data()
+    private var scannedOffset = 0
+
     func feed(_ data: Data) -> [Data] {
         buffer.append(data)
         var lines: [Data] = []
-        while let end = buffer.firstIndex(of: 0x0A) {
-            lines.append(buffer[buffer.startIndex..<end])
-            buffer.removeSubrange(buffer.startIndex...end)
+        var start = buffer.startIndex
+        var scan = start + scannedOffset
+        while let end = buffer[scan...].firstIndex(of: 0x0A) {
+            lines.append(buffer.subdata(in: start..<end))
+            start = end + 1
+            scan = start
         }
+        if start != buffer.startIndex { buffer.removeSubrange(buffer.startIndex..<start) }
+        scannedOffset = buffer.count
         return lines
     }
 }

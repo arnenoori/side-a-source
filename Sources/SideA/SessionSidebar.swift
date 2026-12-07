@@ -28,24 +28,27 @@ extension SessionDesk {
 // MARK: Snooze
 
 extension SessionStore {
-    /// Snoozes are the phone's, kept by Remote's controller whether Remote is on or not. This window hears of a change
-    /// itself, since the event hub that tells the phone is only there while Remote runs.
-    func listenForSnoozes() {
-        guard !desk.snoozeHeard else { return }
-        desk.snoozeHeard = true
-        let remote = store.remote
-        remote.snoozes.changed = { [weak self, weak remote] in
-            remote?.events?.liveChanged()
-            self?.desk.snoozeTick += 1
+    func notifyLiveChanged() {
+        if let events = store.remote.events {
+            events.liveChanged()
+        } else {
+            reconcileSnoozes()
         }
     }
 
-    /// The snooze a running session is under, if it still holds: building its row is what wakes one that came to
-    /// need the user.
+    /// Remote reconciles these on its own. With Remote off, do it when the live list or open requests change.
+    func reconcileSnoozes() {
+        guard store.remote.events == nil else { return }
+        let entries = store.remote.snoozes.entries
+        guard !entries.isEmpty else { return }
+        let rows = WireBuilders.Rows(store, finished: [])
+        for session in live where entries[WireBuilders.key(session)] != nil {
+            _ = WireBuilders.session(session, store: store, rows: rows)
+        }
+    }
+
     func snooze(of live: LiveSession) -> SessionSnooze? {
-        _ = desk.snoozeTick
-        guard store.remote.snoozes.entries[WireBuilders.key(live)] != nil else { return nil }
-        return WireBuilders.session(live, store: store, finished: []).snooze
+        store.remote.snoozes.entries[WireBuilders.key(live)]?.snooze
     }
 
     func snooze(_ live: LiveSession, _ choice: SessionSnooze.Choice, now: Date = Date()) {
@@ -54,21 +57,16 @@ extension SessionStore {
         case .failure?: error = "It has failed or stalled, so it would wake at once. Sort that out first."
         case .some: error = "It's asking something. Answer it first."
         case nil:
-            guard store.remote.snoozes.snooze(row, choice, until: choice.until(from: now)?.timeIntervalSince1970, now: now) != nil else { return }
-            snoozeChanged()
+            let snooze = withAnimation(Ink.ease) { store.remote.snoozes.snooze(row, choice, until: choice.until(from: now)?.timeIntervalSince1970, now: now) }
+            guard snooze != nil else { return }
+            store.remote.events?.liveChanged()
             let name = live.sessionID.flatMap { names[$0] } ?? live.title ?? live.name ?? "Session"
             desk.offer("Snoozed “\(name)”") { [weak self] in self?.wake(live) }
         }
     }
 
     func wake(_ live: LiveSession) {
-        store.remote.snoozes.wake(WireBuilders.key(live))
-        snoozeChanged()
-    }
-
-    private func snoozeChanged() {
-        store.remote.events?.liveChanged()
-        withAnimation(Ink.ease) { desk.snoozeTick += 1 }
+        withAnimation(Ink.ease) { store.remote.snoozes.wake(WireBuilders.key(live)) }
     }
 
     /// The running list with the snoozed sessions taken out of Working and Idle. One that needs the user is never
@@ -220,12 +218,13 @@ extension SessionStore {
 
     func snoozePicked(_ choice: SessionSnooze.Choice) {
         let sessions = running(desk.picked)
-        let refused = sessions.filter { live in
-            let row = WireBuilders.session(live, store: store, finished: [])
-            return store.remote.snoozes.snooze(row, choice, until: choice.until()?.timeIntervalSince1970) == nil
+        let refused = withAnimation(Ink.ease) {
+            sessions.filter { live in
+                let row = WireBuilders.session(live, store: store, finished: [])
+                return store.remote.snoozes.snooze(row, choice, until: choice.until()?.timeIntervalSince1970) == nil
+            }
         }
         store.remote.events?.liveChanged()
-        withAnimation(Ink.ease) { desk.snoozeTick += 1 }
         // The ones that couldn't be snoozed stay picked, so it is plain which they were.
         desk.picked = Set(refused.compactMap(\.sessionID))
         let done = sessions.filter { live in !refused.contains { $0.pid == live.pid } }

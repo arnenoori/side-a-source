@@ -269,19 +269,26 @@ TAIL_CHUNK = 1 << 20
 REVIEW_REACH = 16 << 20
 
 
-def lines_backward(path, reach):
+def lines_backward(path, reach, *, end=None, chunk=TAIL_CHUNK):
     """A JSONL file's lines from its end, newest first, within its last `reach` bytes."""
     with open(path, "rb") as stream:
-        size = end = stream.seek(0, os.SEEK_END)
-        carry = b""
+        if end is None:
+            end = stream.seek(0, os.SEEK_END)
+        size, carry = end, []
         while end > 0 and size - end < reach:
-            start = max(0, end - TAIL_CHUNK)
+            start = max(0, end - min(chunk, reach - (size - end)))
             stream.seek(start)
-            lines = (stream.read(end - start) + carry).split(b"\n")
-            # The first line may be cut by the seek; it joins the next chunk back.
-            carry, lines = (lines[0], lines[1:]) if start else (b"", lines)
-            yield from reversed(lines)
+            lines = stream.read(end - start).split(b"\n")
             end = start
+            if start and len(lines) == 1:
+                carry.append(lines[0])
+                continue
+            if carry:
+                # An image or tool body can span many chunks. Join its pieces once.
+                carry.append(lines[-1])
+                lines[-1] = b"".join(reversed(carry))
+            carry = [lines.pop(0)] if start else []
+            yield from reversed(lines)
 
 
 def entry_payload(line):
@@ -659,16 +666,16 @@ def blocks(line):
 AMBIGUOUS = object()
 
 
-def call_state(transcript, tool, tool_input, call=None):
+def call_state(transcript, tool, tool_input, call=None, *, end=None):
     """(call id, settled): the tool_use of this tool and input that has no result yet, or with `call`, whether that
     one has its result now. Two such calls at once (parallel calls alike) can't be told apart, so neither is
     watched: AMBIGUOUS."""
     results, found = set(), None
     try:
-        for line in lines_backward(transcript, CALL_REACH):
+        for line in lines_backward(transcript, CALL_REACH, end=end):
             if b'"tool_result"' in line:
                 results.update(block.get("tool_use_id") for block in blocks(line) if block.get("type") == "tool_result")
-                if call in results:
+                if call is not None and call in results:
                     return call, True
             elif b'"tool_use"' in line:
                 for block in reversed(blocks(line)):
@@ -691,17 +698,47 @@ def watch_transcript(request):
     transcript = claude_transcript(request)
     if not transcript:
         return None
-    tool, tool_input, seen = request.get("tool_name"), request.get("tool_input"), {"call": None, "size": -1}
+    tool, tool_input = request.get("tool_name"), request.get("tool_input")
+    call, stamp, head, partial, done = None, None, b"", b"", False
 
     def settled():
+        nonlocal call, stamp, head, partial, done
+        if done or call is AMBIGUOUS:
+            return done
         try:
-            size = os.path.getsize(transcript)
+            stat = os.stat(transcript)
+            current = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+            if current == stamp:
+                return False
+            with open(transcript, "rb") as stream:
+                stat = os.fstat(stream.fileno())
+                current = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+                size = stat.st_size
+                prefix = stream.read(min(256, size))
+                if call is not None and stamp and current[:2] == stamp[:2] and size > stamp[2] and prefix.startswith(head):
+                    last_offset = stamp[2]
+                    stream.seek(last_offset)
+                    appended = stream.read(size - last_offset)
+                    if len(appended) != size - last_offset:
+                        return False
+                    lines = (partial + appended).split(b"\n")
+                    partial = lines.pop()
+                    done = any(b'"tool_result"' in line and
+                               any(block.get("type") == "tool_result" and block.get("tool_use_id") == call for block in blocks(line))
+                               for line in lines)
+                else:
+                    # Bind only to complete records. If the last one is still being written, keep it for the next poll.
+                    end = size
+                    partial = b""
+                    if size:
+                        stream.seek(size - 1)
+                        if stream.read(1) != b"\n":
+                            partial = next(lines_backward(transcript, CALL_REACH, end=size), b"")
+                            end = size - len(partial)
+                    call, done = call_state(transcript, tool, tool_input, call, end=end)
+                stamp, head = current, prefix
         except OSError:
             return False
-        if size == seen["size"] or seen["call"] is AMBIGUOUS:
-            return False
-        seen["size"] = size
-        seen["call"], done = call_state(transcript, tool, tool_input, seen["call"])
         return done
     # Found now, before the island is asked, so a host that settles it before the first poll still counts.
     settled()

@@ -2,6 +2,8 @@ import Foundation
 import SideAProtocol
 
 #if canImport(Network)
+import Darwin
+
 /// The app serves the pool while it runs; the helper serves it on the same port and key while it doesn't, so a session
 /// started through the pool keeps working after Side A quits or crashes.
 public struct PoolFiles: Sendable {
@@ -222,6 +224,7 @@ public enum PoolBridge {
 /// Side A's pool while the app isn't running (SideAPool, a launchd agent the app registers with pool mode on).
 @MainActor public final class PoolHelper {
     private let files: PoolFiles
+    private var cachedPlan: (stamp: PlanStamp, state: PlanState)?
     private let version: String
     private let installed: () -> String?
     /// Replies the proxy is still streaming finish within this of a handback, before an updated helper restarts.
@@ -273,18 +276,17 @@ public enum PoolBridge {
     /// serve if pool mode came back on.
     public func tick() async -> Int32? {
         let updated = installed().map { $0 != version } ?? false
-        if let data = try? Data(contentsOf: files.plan) {
-            if let plan = try? JSONDecoder().decode(PoolPlan.self, from: data) {
-                if files.appRunning { stop("Side A is serving the pool") } else {
-                    revive()
-                    if let decisions { decisions.update(plan) } else { await start(plan) }
-                }
-            } else {
-                // A plan from a newer app: the updated helper reads it.
-                stop("the plan can't be read")
-                failed("Side A's plan can't be read by this version")
+        switch readPlan() {
+        case .ready(let plan):
+            if files.appRunning { stop("Side A is serving the pool") } else {
+                revive()
+                if let decisions { decisions.update(plan) } else { await start(plan) }
             }
-        } else {
+        case .invalid:
+            // A plan from a newer app: the updated helper reads it.
+            stop("the plan can't be read")
+            failed("Side A's plan can't be read by this version")
+        case .unavailable:
             stop("pool mode is off")
             // Still here for Remote: a phone can't reach a Mac whose Side A crashed.
             revive()
@@ -293,6 +295,48 @@ public enum PoolBridge {
         if let stoppedAt, Date().timeIntervalSince(stoppedAt) < drain { return nil }
         log("Side A was updated; restarting")
         return 75
+    }
+
+    private enum PlanState {
+        case unavailable, invalid, ready(PoolPlan)
+    }
+
+    private struct PlanStamp: Equatable {
+        let device: dev_t
+        let inode: ino_t
+        let size: off_t
+        let modifiedSeconds: Int
+        let modifiedNanoseconds: Int
+        let changedSeconds: Int
+        let changedNanoseconds: Int
+
+        init(_ info: stat) {
+            device = info.st_dev
+            inode = info.st_ino
+            size = info.st_size
+            modifiedSeconds = info.st_mtimespec.tv_sec
+            modifiedNanoseconds = info.st_mtimespec.tv_nsec
+            changedSeconds = info.st_ctimespec.tv_sec
+            changedNanoseconds = info.st_ctimespec.tv_nsec
+        }
+    }
+
+    private func readPlan() -> PlanState {
+        let path = files.plan
+        var info = stat()
+        guard path.withUnsafeFileSystemRepresentation({ stat($0, &info) }) == 0 else {
+            cachedPlan = nil
+            return .unavailable
+        }
+        let stamp = PlanStamp(info)
+        if let cachedPlan, cachedPlan.stamp == stamp { return cachedPlan.state }
+        guard let data = try? Data(contentsOf: path) else {
+            cachedPlan = nil
+            return .unavailable
+        }
+        let state = (try? JSONDecoder().decode(PoolPlan.self, from: data)).map(PlanState.ready) ?? .invalid
+        cachedPlan = (stamp, state)
+        return state
     }
 
     /// Side A ended without quitting: its claim is still here and its process is not. A phone can't reach this Mac

@@ -247,66 +247,85 @@ public struct IslandRequest: Sendable, Equatable {
 }
 
 extension IslandRisk {
-    private static let commandRules: [(String, String)] = [
-        (#"\brm\s+(-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\b"#, "Deletes files and folders"),
-        (#"(^|[;&|(]\s*|\bxargs\s+|\bsudo\s+)rm\s"#, "Deletes files"),
-        (#"\bsudo\b|\bdoas\b"#, "Runs as administrator"),
-        (#"\bgit\s+push\b[^\n;&|]*(\s--force\b|\s-f\b|\s--force-with-lease\b|\s\+\S)"#, "Force-pushes over remote history"),
-        (#"\bgit\s+(reset\s+--hard|clean\s+-[a-zA-Z]*f|checkout\s+--\s|restore\s+\.|branch\s+-D|stash\s+(drop|clear))"#, "Throws away uncommitted work"),
-        (#"\b(curl|wget)\b[^\n|]*\|\s*(sudo\s+)?(ba|z|da)?sh\b"#, "Runs a script straight from the internet"),
-        (#"\bdd\s+[^\n]*\bof=|\bmkfs\b|\bdiskutil\s+(erase|partition|zero)"#, "Writes to a disk"),
-        (#"\bch(mod|own)\s+-[a-zA-Z]*R"#, "Changes permissions recursively"),
-        (#"(?i)\b(drop\s+(table|database|schema)|truncate\s+table)\b|\bdelete\s+from\s+\w+\s*(;|$)"#, "Deletes database data"),
-        (#"\bsecurity\s+(find-|delete-|dump-|export)|\bdefaults\s+delete\b"#, "Reads or removes system secrets"),
-        (#"\b(npm|pnpm|yarn|cargo|gem|twine)\s+publish\b|\bgh\s+(release\s+create|pr\s+merge|repo\s+delete)\b|\bterraform\s+(apply|destroy)\b|\bkubectl\s+delete\b|\bvercel\b[^\n]*--prod"#,
+    private static let commandRules: [(NSRegularExpression, String)] = [
+        (regex(#"\brm\s+(-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\b"#), "Deletes files and folders"),
+        (regex(#"(^|[;&|(]\s*|\bxargs\s+|\bsudo\s+)rm\s"#), "Deletes files"),
+        (regex(#"\bsudo\b|\bdoas\b"#), "Runs as administrator"),
+        (regex(#"\bgit\s+push\b[^\n;&|]*(\s--force\b|\s-f\b|\s--force-with-lease\b|\s\+\S)"#), "Force-pushes over remote history"),
+        (regex(#"\bgit\s+(reset\s+--hard|clean\s+-[a-zA-Z]*f|checkout\s+--\s|restore\s+\.|branch\s+-D|stash\s+(drop|clear))"#), "Throws away uncommitted work"),
+        (regex(#"\b(curl|wget)\b[^\n|]*\|\s*(sudo\s+)?(ba|z|da)?sh\b"#), "Runs a script straight from the internet"),
+        (regex(#"\bdd\s+[^\n]*\bof=|\bmkfs\b|\bdiskutil\s+(erase|partition|zero)"#), "Writes to a disk"),
+        (regex(#"\bch(mod|own)\s+-[a-zA-Z]*R"#), "Changes permissions recursively"),
+        (regex(#"(?i)\b(drop\s+(table|database|schema)|truncate\s+table)\b|\bdelete\s+from\s+\w+\s*(;|$)"#), "Deletes database data"),
+        (regex(#"\bsecurity\s+(find-|delete-|dump-|export)|\bdefaults\s+delete\b"#), "Reads or removes system secrets"),
+        (regex(#"\b(npm|pnpm|yarn|cargo|gem|twine)\s+publish\b|\bgh\s+(release\s+create|pr\s+merge|repo\s+delete)\b|\bterraform\s+(apply|destroy)\b|\bkubectl\s+delete\b|\bvercel\b[^\n]*--prod"#),
          "Publishes, deploys or deletes remotely"),
-        (#"\b(shutdown|reboot|halt)\b|\bkillall\b|\blaunchctl\s+(unload|bootout|remove)\b"#, "Stops the system or its services"),
-        (#">\s*/dev/(disk|rdisk)|\bfind\b[^\n]*\s-delete\b|\bxargs\s+[^\n]*\brm\b"#, "Deletes many files at once"),
-        (#"\bfind\b[^\n]*\s-exec(dir)?\s+(\S*/)?(rm|unlink|shred)\b"#, "Deletes many files at once"),
-        (#"\brsync\b[^\n]*\s--(delete|remove-source-files)"#, "Deletes files as it copies"),
-        (#"(^|[;&|(]\s*|\bsudo\s+)(truncate|shred|srm|unlink)\s"#, "Wipes files"),
-        (#"\bshutil\.rmtree\b|\bos\.(remove|unlink|rmdir|removedirs)\s*\(|\.unlink\s*\(|\bfs\.(rm|rmdir|unlink)(Sync)?\s*\(|\brimraf\b|\bFileUtils\.rm|\bunlink\s*(\(|glob\b|["'$@])"#,
+        (regex(#"\b(shutdown|reboot|halt)\b|\bkillall\b|\blaunchctl\s+(unload|bootout|remove)\b"#), "Stops the system or its services"),
+        (regex(#">\s*/dev/(disk|rdisk)|\bfind\b[^\n]*\s-delete\b|\bxargs\s+[^\n]*\brm\b"#), "Deletes many files at once"),
+        (regex(#"\bfind\b[^\n]*\s-exec(dir)?\s+(\S*/)?(rm|unlink|shred)\b"#), "Deletes many files at once"),
+        (regex(#"\brsync\b[^\n]*\s--(delete|remove-source-files)"#), "Deletes files as it copies"),
+        (regex(#"(^|[;&|(]\s*|\bsudo\s+)(truncate|shred|srm|unlink)\s"#), "Wipes files"),
+        (regex(#"\bshutil\.rmtree\b|\bos\.(remove|unlink|rmdir|removedirs)\s*\(|\.unlink\s*\(|\bfs\.(rm|rmdir|unlink)(Sync)?\s*\(|\brimraf\b|\bFileUtils\.rm|\bunlink\s*(\(|glob\b|["'$@])"#),
          "Deletes files from inline code"),
-        (#"<\(\s*(curl|wget)\b|\$\(\s*(curl|wget)\b|`\s*(curl|wget)\b|\b(curl|wget)\b[^\n|]*\|\s*(sudo\s+)?(python3?|perl|ruby|node|osascript)\b"#,
+        (regex(#"<\(\s*(curl|wget)\b|\$\(\s*(curl|wget)\b|`\s*(curl|wget)\b|\b(curl|wget)\b[^\n|]*\|\s*(sudo\s+)?(python3?|perl|ruby|node|osascript)\b"#),
          "Runs a script straight from the internet"),
-        (#"\bosascript\b"#, "Scripts other apps"),
-        (#"\bcrontab\s|\blaunchctl\s+(load|bootstrap|enable|submit)\b"#, "Schedules something to run later"),
+        (regex(#"\bosascript\b"#), "Scripts other apps"),
+        (regex(#"\bcrontab\s|\blaunchctl\s+(load|bootstrap|enable|submit)\b"#), "Schedules something to run later"),
     ]
-    private static let agentConfig = #"(^|/)\.claude/(settings(\.local)?\.json$|hooks/)|(^|/)\.codex/(hooks\.json|config\.toml)$|(^|/)\.claude\.json$|(^|/)\.gemini/(config/hooks\.json|settings\.json)$"#
-    private static let secretPaths = #"(^|/)(\.ssh/|\.aws/|\.gnupg/|\.netrc$|\.env(\.|$)|id_(rsa|ed25519|ecdsa)|\.npmrc$|\.pypirc$|Keychains/|credentials(\.json)?$)"#
-    private static let secretTemplates = #"\.env\.(example|sample|template|dist)$"#
-    private static let runsLater = #"(^|/)\.(zshrc|zshenv|zprofile|zlogin|bashrc|bash_profile|profile)$|(^|/)Library/Launch(Agents|Daemons)(/|$)|(^|/)\.git/(hooks(/|$)|config$)"#
+    private static let agentConfig = regex(#"(^|/)\.claude/(settings(\.local)?\.json$|hooks/)|(^|/)\.codex/(hooks\.json|config\.toml)$|(^|/)\.claude\.json$|(^|/)\.gemini/(config/hooks\.json|settings\.json)$"#)
+    private static let secretPaths = regex(#"(^|/)(\.ssh/|\.aws/|\.gnupg/|\.netrc$|\.env(\.|$)|id_(rsa|ed25519|ecdsa)|\.npmrc$|\.pypirc$|Keychains/|credentials(\.json)?$)"#)
+    private static let secretTemplates = regex(#"\.env\.(example|sample|template|dist)$"#)
+    private static let runsLater = regex(#"(^|/)\.(zshrc|zshenv|zprofile|zlogin|bashrc|bash_profile|profile)$|(^|/)Library/Launch(Agents|Daemons)(/|$)|(^|/)\.git/(hooks(/|$)|config$)"#)
+
+    private static let opaqueCommand = regex(
+        #"\b(python[0-9.]*|perl|ruby|node|deno|bun|php|osascript|lua|(ba|z|da|fi)?sh)\s+(-[a-zA-Z]*[ce]\b|-\s|-$)|<\(|\b(eval|exec|source)\s|(^|[;&|]\s*)\.\s+\S"#,
+        options: []
+    )
+    private static let credentialSearch = regex(#"(^|[\s/])\.(ssh|aws|gnupg|kube)(/|\s|$)"#)
+    private static let credentialArgument = regex(#"\s(~/)?\.(ssh|aws|gnupg)/"#)
+
+    private static func regex(_ pattern: String, options: NSRegularExpression.Options = .anchorsMatchLines) -> NSRegularExpression {
+        do { return try NSRegularExpression(pattern: pattern, options: options) }
+        catch { preconditionFailure("Invalid IslandRisk pattern: \(error)") }
+    }
+
+    private static func matches(_ pattern: NSRegularExpression, _ text: String) -> Bool {
+        pattern.firstMatch(in: text, range: NSRange(location: 0, length: text.utf16.count)) != nil
+    }
+
+    private static func commandRisk(_ text: String) -> String? {
+        let range = NSRange(location: 0, length: text.utf16.count)
+        return commandRules.first { $0.0.firstMatch(in: text, range: range) != nil }?.1
+    }
 
     /// A command whose effect can't be read off it: inline code for an interpreter, a nested shell, process
     /// substitution, eval, exec or source. Not destructive by itself, but never worth a rule that allows it again.
     public static func opaque(_ command: String) -> Bool {
-        command.range(of: #"\b(python[0-9.]*|perl|ruby|node|deno|bun|php|osascript|lua|(ba|z|da|fi)?sh)\s+(-[a-zA-Z]*[ce]\b|-\s|-$)|<\(|\b(eval|exec|source)\s|(^|[;&|]\s*)\.\s+\S"#,
-                      options: .regularExpression) != nil
+        matches(opaqueCommand, command)
     }
 
     /// File paths are judged as written and where they lead, so `notes.txt -> .claude/settings.json` is a settings edit.
     static func assess(_ action: IslandAction, cwd: String? = nil) -> (IslandRisk, String?) {
-        func matches(_ pattern: String, _ text: String) -> Bool { text.range(of: "(?m)" + pattern, options: .regularExpression) != nil }
-        func matches(_ pattern: String, path: String) -> Bool {
+        func matchesPath(_ pattern: NSRegularExpression, _ path: String) -> Bool {
             matches(pattern, path) || matches(pattern, destination(path, cwd: cwd))
         }
         switch action {
         case .command(let command):
             return judged(command, depth: 0).map { (.destructive, $0) } ?? (.normal, nil)
         case .edit(let path, _, _), .write(let path, _):
-            if matches(agentConfig, path: path) { return (.destructive, "Changes agent settings") }
-            if matches(runsLater, path: path) { return (.destructive, "Changes what runs by itself later") }
-            return matches(secretPaths, path: path) ? (.destructive, "Changes a credentials file") : (.normal, nil)
+            if matchesPath(agentConfig, path) { return (.destructive, "Changes agent settings") }
+            if matchesPath(runsLater, path) { return (.destructive, "Changes what runs by itself later") }
+            return matchesPath(secretPaths, path) ? (.destructive, "Changes a credentials file") : (.normal, nil)
         case .patch(let files, let text):
-            if files.contains(where: { matches(secretPaths, path: $0) }) { return (.destructive, "Changes a credentials file") }
-            if files.contains(where: { matches(agentConfig, path: $0) }) { return (.destructive, "Changes agent settings") }
-            if files.contains(where: { matches(runsLater, path: $0) }) { return (.destructive, "Changes what runs by itself later") }
+            if files.contains(where: { matchesPath(secretPaths, $0) }) { return (.destructive, "Changes a credentials file") }
+            if files.contains(where: { matchesPath(agentConfig, $0) }) { return (.destructive, "Changes agent settings") }
+            if files.contains(where: { matchesPath(runsLater, $0) }) { return (.destructive, "Changes what runs by itself later") }
             return text.contains("*** Delete File: ") ? (.destructive, "Deletes files") : (.normal, nil)
         case .read(let path):
-            return matches(secretPaths, path: path) ? (.destructive, "Reads a credentials file") : (.low, nil)
+            return matchesPath(secretPaths, path) ? (.destructive, "Reads a credentials file") : (.low, nil)
         case .search(let text):
             // Grep and Glob read what they match: "aws_secret in ~/.aws" is a read of credentials.
-            if matches(secretPaths, text.replacingOccurrences(of: " ", with: "\n")) || matches(#"(^|[\s/])\.(ssh|aws|gnupg|kube)(/|\s|$)"#, text) {
+            if matches(secretPaths, text.replacingOccurrences(of: " ", with: "\n")) || matches(credentialSearch, text) {
                 return (.destructive, "Searches credentials")
             }
             return (.low, nil)
@@ -317,14 +336,13 @@ extension IslandRisk {
         }
     }
 
-    private static let inlineRuns = #"\brm\b|\bunlink\b|\brmtree\b|\bsystem\s*\(|\bpopen\b|\bsubprocess\b|\bchild_process\b|\bexec[a-z]*\s*\(|\bspawn[a-zA-Z]*\s*\(|\bshell_exec\b|\.git\b|\bhooks\b|\.claude\b|\.codex\b|\.gemini\b|\.(zshrc|zshenv|zprofile|bashrc|bash_profile|profile)\b|LaunchAgents"#
+    private static let inlineRuns = regex(#"\brm\b|\bunlink\b|\brmtree\b|\bsystem\s*\(|\bpopen\b|\bsubprocess\b|\bchild_process\b|\bexec[a-z]*\s*\(|\bspawn[a-zA-Z]*\s*\(|\bshell_exec\b|\.git\b|\bhooks\b|\.claude\b|\.codex\b|\.gemini\b|\.(zshrc|zshenv|zprofile|bashrc|bash_profile|profile)\b|LaunchAgents"#)
 
     /// Why a command needs Face ID, or nil. The rules are advice, not a boundary: they read the raw text and, word by
     /// word, what a shell would make of it. A command that can't be read is held to more, never less.
     private static func judged(_ command: String, depth: Int, cwd start: String? = nil) -> String? {
-        func matches(_ pattern: String, _ text: String) -> Bool { text.range(of: "(?m)" + pattern, options: .regularExpression) != nil }
-        if let rule = commandRules.first(where: { matches($0.0, command) }) { return rule.1 }
-        if matches(#"\s(~/)?\.(ssh|aws|gnupg)/"#, command) { return "Touches credentials" }
+        if let risk = commandRisk(command) { return risk }
+        if matches(credentialArgument, command) { return "Touches credentials" }
         let parsed = ShellWords.parse(command)
         if parsed.unreadable { return "Side A can't read this command" }
         var cwd = start, inCase = false
@@ -338,7 +356,7 @@ extension IslandRisk {
             if ShellWords.shells.contains(name), segment.piped || segment.hereInput { return "Runs a script Side A can't read" }
             if !name.isEmpty {
                 let text = run.words.joined(separator: " ")
-                if let rule = commandRules.first(where: { matches($0.0, text) }) { return rule.1 }
+                if let risk = commandRisk(text) { return risk }
             }
             if name == "git" {
                 if segment.words.contains(where: ShellWords.riskyGitEnvironment) { return "Runs code through git's settings" }

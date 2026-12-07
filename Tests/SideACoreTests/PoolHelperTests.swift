@@ -138,6 +138,24 @@ struct PoolHelperTests {
         #expect(await helper.tick() == 75)
     }
 
+    @Test func theHelperReloadsAReplacedPlanAndForgetsARemovedPlan() async throws {
+        let folder = try Folder()
+        let path = folder.files.plan
+        let valid = try JSONEncoder().encode(plan([member("a")]))
+        try valid.write(to: path)
+        let helper = PoolHelper(root: folder.root, version: "1.0", installed: { "1.0" }, logs: folder.root, port: 0)
+        #expect(await helper.tick() == nil && helper.serving)
+        #expect(await helper.tick() == nil && helper.serving)
+        let modified = try #require(FileManager.default.attributesOfItem(atPath: path.path)[.modificationDate] as? Date)
+        try Data(repeating: 0x20, count: valid.count).write(to: path, options: .atomic)
+        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: path.path)
+        #expect(await helper.tick() == nil && !helper.serving)
+        try valid.write(to: path, options: .atomic)
+        #expect(await helper.tick() == nil && helper.serving)
+        try FileManager.default.removeItem(at: path)
+        #expect(await helper.tick() == nil && !helper.serving)
+    }
+
     @Test func anUpdatedHelperKeepsServingWhileTheAppIsGone() async throws {
         let folder = try Folder()
         try folder.write(plan([member("a")]))

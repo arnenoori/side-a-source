@@ -89,8 +89,14 @@ public struct HTTPParser: Sendable {
                 }
             }
             guard let (request, length) = head, buffer.count >= length else { return out }
-            let body = Data(buffer.prefix(length))
-            buffer = Data(buffer.dropFirst(length))
+            let body: Data
+            if buffer.count == length {
+                body = buffer
+                buffer = Data()
+            } else {
+                body = Data(buffer.prefix(length))
+                buffer = Data(buffer.dropFirst(length))
+            }
             head = nil
             out.append(.success(HTTPRequest(method: request.method, target: request.target, path: request.path, query: request.query,
                                             headers: request.headers, body: body)))
@@ -155,6 +161,7 @@ public struct HTTPParser: Sendable {
         let head = HTTPRequest(method: method, target: target, path: path, query: query, headers: headers, body: Data())
         guard length <= (bodyLimit(head) ?? limits.body) else { return .failure(HTTPError(413, "The request body is too large.")) }
         buffer = Data(buffer[end!.upperBound...])
+        if buffer.count < length { buffer.reserveCapacity(min(length, 16 << 20)) }
         return .success((head, length))
     }
 

@@ -62,10 +62,18 @@ final class IslandServer: @unchecked Sendable {
         queue.async { [self] in
             guard let connection = connections[id] else { return }
             line.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                let deadline = ContinuousClock.now + .seconds(1)
                 var offset = 0
-                while offset < raw.count {
-                    let written = write(connection.fd, raw.baseAddress! + offset, raw.count - offset)
-                    if written > 0 { offset += written } else if errno != EINTR && errno != EAGAIN { break }
+                while offset < raw.count, ContinuousClock.now < deadline {
+                    let written = write(connection.fd, base + offset, raw.count - offset)
+                    if written > 0 { offset += written; continue }
+                    if written < 0, errno == EINTR { continue }
+                    guard written < 0, errno == EAGAIN else { break }
+                    var pfd = pollfd(fd: connection.fd, events: Int16(POLLOUT), revents: 0)
+                    let ready = poll(&pfd, 1, 50)
+                    if ready < 0, errno == EINTR { continue }
+                    if ready < 0 || (ready > 0 && pfd.revents & Int16(POLLOUT) == 0) { break }
                 }
             }
             drop(id, notify: false)

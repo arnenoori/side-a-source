@@ -12,7 +12,7 @@ Tokens are never logged or printed.
 from __future__ import annotations
 import argparse
 import contextlib
-from collections import deque
+from collections import deque, namedtuple
 import datetime
 import fcntl
 import functools
@@ -1147,12 +1147,20 @@ def forget_backup(account):
 environment_failures = {}
 
 
+@functools.lru_cache(maxsize=1)
+def process_libc():
+    import ctypes
+    return ctypes.CDLL(None, use_errno=True)
+
+
 def process_environment(pid):
     """A process's argv[0] and environment, exactly as the kernel holds them (what ps -E prints,
     without the ambiguity of argv text that looks like an environment variable). None when the kernel
     refuses: EINVAL for a zombie or a process that's exiting, and for another user's process."""
+    if not hostos.DARWIN:
+        return None
     import ctypes
-    libc = ctypes.CDLL(None, use_errno=True)
+    libc = process_libc()
     mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
     size = ctypes.c_size_t(0)
     if libc.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0:
@@ -1295,23 +1303,62 @@ LIMIT_PHRASES = (("model:fable", "fable limit"), ("seven_day", "weekly limit"), 
 STALL_ERRORS = ("rate_limit", "server_error")
 
 
-def last_reply(session_id):
-    """A session's latest main-thread reply, or None. Claude Code writes an API error as a synthetic reply."""
-    for path in (Path.home() / ".claude" / "projects").glob(f"*/{session_id}.jsonl"):
-        with open(path, "rb") as stream:
-            stream.seek(0, os.SEEK_END)
-            stream.seek(max(0, stream.tell() - 131072))
-            lines = stream.read().splitlines()
-        for line in reversed(lines):
-            if b'"assistant"' not in line:
-                continue
-            try:
-                entry = json.loads(line)
-            except ValueError:
-                continue
-            if entry.get("type") == "assistant" and not entry.get("isSidechain"):
-                return entry
-    return None
+ClaudeTail = namedtuple("ClaudeTail", "path mtime model model_at limit stall")
+
+
+def active_tail(path, stamp, reach=8 << 20):
+    from island_hook import lines_backward
+    from sessions import parse
+
+    reply, model, model_at = None, None, None
+    distance = -1
+    for line in lines_backward(path, reach, end=stamp.st_size, chunk=128 << 10):
+        distance += len(line) + 1
+        if b'"assistant"' not in line:
+            continue
+        entry = parse(line)
+        if entry is None or entry.get("type") != "assistant" or entry.get("isSidechain"):
+            continue
+        if reply is None and distance <= 128 << 10:
+            reply = entry
+        message = entry.get("message")
+        candidate = message.get("model") if isinstance(message, dict) else None
+        if isinstance(candidate, str) and candidate and not candidate.startswith("<"):
+            model = candidate
+            with contextlib.suppress(ValueError, AttributeError, TypeError):
+                model_at = epoch(entry.get("timestamp"))
+            break
+    limit, stall = None, None
+    if reply and reply.get("isApiErrorMessage") and reply.get("error") in STALL_ERRORS and reply.get("timestamp"):
+        with contextlib.suppress(ValueError, AttributeError, TypeError):
+            at = epoch(reply["timestamp"])
+            window = named_limit(reply) if reply["error"] == "rate_limit" else None
+            if window:
+                limit = {"limit": window, "at": at}
+            else:
+                stall = {"error": reply["error"], "at": at}
+    return ClaudeTail(path, stamp.st_mtime, model, model_at, limit, stall)
+
+
+def active_sessions(processes):
+    import sessions
+
+    readings, found = {}, {}
+    folders = hostos.claude_dirs()
+    for pid in processes or {}:
+        record = next((data for folder in folders if (data := sessions.saved(folder / "sessions" / f"{pid}.json")[0])), {})
+        session = record.get("sessionId")
+        if not is_uuid(session):
+            continue
+        if session not in readings:
+            path = sessions.claude_transcript(session)
+            readings[session] = None
+            if path is not None:
+                with contextlib.suppress(OSError, ValueError, AttributeError, TypeError):
+                    readings[session] = active_tail(path, path.stat())
+        if readings[session] is not None:
+            found[pid] = session, readings[session]
+    return found
 
 
 def named_limit(entry):
@@ -1323,93 +1370,46 @@ def named_limit(entry):
 
 
 def session_limit(session_id):
-    entry = last_reply(session_id)
-    if not (entry and entry.get("isApiErrorMessage") and entry.get("error") == "rate_limit"):
-        return None
-    limit = named_limit(entry)
-    return {"limit": limit, "at": epoch(entry.get("timestamp"))} if limit and entry.get("timestamp") else None
+    from sessions import claude_transcript
+
+    path = claude_transcript(session_id)
+    return active_tail(path, path.stat(), 128 << 10).limit if path else None
 
 
-def session_stall(session_id):
-    entry = last_reply(session_id)
-    if not (entry and entry.get("isApiErrorMessage") and entry.get("error") in STALL_ERRORS and entry.get("timestamp")):
-        return None
-    if entry["error"] == "rate_limit" and named_limit(entry):
-        return None
-    return {"error": entry["error"], "at": epoch(entry["timestamp"])}
+def stalled_sessions(processes, activity=None):
+    activity = active_sessions(processes) if activity is None else activity
+    return {session: tail.stall for pid, (session, tail) in activity.items() if pid in (processes or {}) and tail.stall}
 
 
-def stalled_sessions(processes):
+def slot_models(processes, activity=None):
+    activity = active_sessions(processes) if activity is None else activity
     found = {}
-    for pid in processes or {}:
-        with contextlib.suppress(OSError, ValueError, AttributeError, KeyError, TypeError):
-            record = read_json(Path.home() / ".claude" / "sessions" / f"{pid}.json", {}) or {}
-            stall = session_stall(record["sessionId"]) if is_uuid(record.get("sessionId")) else None
-            if stall:
-                found[record["sessionId"]] = stall
+    for pid, slot in (processes or {}).items():
+        reading = activity.get(pid)
+        found.setdefault(slot, []).append(reading[1].model if reading else None)
     return found
 
 
-def session_model(session_id):
-    """Long tool output can push the latest response out of the tail (from brandedDaniel's fork)."""
-    for path in (Path.home() / ".claude" / "projects").glob(f"*/{session_id}.jsonl"):
-        for size in (262144, 8 << 20):
-            with open(path, "rb") as stream:
-                stream.seek(0, os.SEEK_END)
-                stream.seek(max(0, stream.tell() - size))
-                lines = stream.read().splitlines()
-            for line in reversed(lines):
-                if b'"assistant"' not in line:
-                    continue
-                try:
-                    entry = json.loads(line)
-                except ValueError:
-                    continue
-                if entry.get("type") != "assistant" or entry.get("isSidechain"):
-                    continue
-                model = (entry.get("message") or {}).get("model")
-                if model and not model.startswith("<"):
-                    return model
-        return None
-    return None
-
-
-def slot_models(processes):
-    found = {}
+def slot_quiet(processes, activity=None):
+    activity = active_sessions(processes) if activity is None else activity
+    quiet, now = {}, time.time()
     for pid, slot in (processes or {}).items():
-        model = None
-        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
-            record = read_json(Path.home() / ".claude" / "sessions" / f"{pid}.json", {}) or {}
-            if is_uuid(record.get("sessionId")):
-                model = session_model(record["sessionId"])
-        found.setdefault(slot, []).append(model)
-    return found
-
-
-def slot_quiet(processes):
-    quiet = {}
-    now = time.time()
-    for pid, slot in (processes or {}).items():
-        with contextlib.suppress(OSError, ValueError, KeyError, TypeError, StopIteration):
-            record = read_json(Path.home() / ".claude" / "sessions" / f"{pid}.json", {}) or {}
-            if is_uuid(record.get("sessionId")):
-                path = next((Path.home() / ".claude" / "projects").glob(f"*/{record['sessionId']}.jsonl"))
-                quiet[slot] = min(quiet.get(slot, float("inf")), max(now - path.stat().st_mtime, 0))
+        reading = activity.get(pid)
+        if reading:
+            quiet[slot] = min(quiet.get(slot, float("inf")), max(now - reading[1].mtime, 0))
     return quiet
 
 
-def limit_errors(root, config, processes):
-    """Per account, the newest limit a running session on it reported hitting. Sessions are found
-    through Claude Code's registry (~/.claude/sessions/<pid>.json); an error from before the slot's
-    last trade belonged to the login that was in it then."""
+def limit_errors(root, config, processes, activity=None):
+    """The newest named limit per account. A limit from before the slot's last trade belonged to its previous login."""
     swapped = read_json(swapped_path(root), {}) or {}
+    activity = active_sessions(processes) if activity is None else activity
     owners, found = {}, {}
     for pid, slot in (processes or {}).items():
-        try:
-            record = read_json(Path.home() / ".claude" / "sessions" / f"{pid}.json", {}) or {}
-            hit = session_limit(record["sessionId"]) if is_uuid(record.get("sessionId")) else None
-        except (OSError, ValueError, AttributeError):
+        if pid not in activity:
             continue
+        session, tail = activity[pid]
+        hit = tail.limit
         if not hit or hit["at"] <= swapped.get(slot, 0):
             continue
         if slot not in owners:
@@ -1417,7 +1417,7 @@ def limit_errors(root, config, processes):
         account = owners[slot]
         if not account:
             continue
-        sessions = found.get(account, {}).get("sessions", []) + [record["sessionId"]]
+        sessions = found.get(account, {}).get("sessions", []) + [session]
         found[account] = {**(hit if hit["at"] > found.get(account, {}).get("at", 0) else found[account]), "sessions": sessions}
     return found
 
@@ -1774,6 +1774,8 @@ def call_delegate(root, config):
 
 
 def scan_transcript(path, previous=None):
+    from sessions import parse
+
     previous = previous if previous and previous.get("offset", 0) <= path.stat().st_size else None
     totals = {key: list(values) for key, values in (previous or {}).get("totals", {}).items()}
     hours = {day: list(counts) for day, counts in (previous or {}).get("hours", {}).items()}
@@ -1789,9 +1791,8 @@ def scan_transcript(path, previous=None):
             offset += len(line)
             if b'"usage"' not in line:
                 continue
-            try:
-                entry = json.loads(line)
-            except ValueError:
+            entry = parse(line)
+            if entry is None:
                 continue
             message = entry.get("message") or {}
             usage = message.get("usage") if isinstance(message, dict) else None
@@ -1864,36 +1865,48 @@ def scan_codex(path, previous=None):
     return {"totals": totals, "hours": hours, "offset": offset, "codex": state}
 
 
-def recent_model(within=1800):
-    cutoff, newest = time.time() - within, None
-    folder = Path.home() / ".claude" / "projects"
-    for path in folder.glob("*/*.jsonl") if folder.is_dir() else []:
+def newest_transcript(paths, cutoff):
+    newest = None
+    for path in paths:
         try:
-            stat = path.stat()
+            stamp = path.stat()
         except OSError:
             continue
-        if stat.st_mtime > cutoff and (newest is None or stat.st_mtime > newest[0]):
-            newest = (stat.st_mtime, path, stat.st_size)
-    if not newest:
-        return None
-    end, carry = newest[2], b""
-    with open(newest[1], "rb") as stream:
-        while end > 0 and newest[2] - end < 8 * 262144:
-            start = max(end - 262144, 0)
-            stream.seek(start)
-            lines = (stream.read(end - start) + carry).split(b"\n")
-            carry, end = (lines.pop(0) if start else b""), start
-            for line in reversed(lines):
-                if b'"assistant"' not in line:
-                    continue
-                try:
-                    entry = json.loads(line)
-                    model = (entry.get("message") or {}).get("model")
-                    moment = epoch(entry.get("timestamp"))
-                except (ValueError, AttributeError, TypeError):
-                    continue
-                if model and not model.startswith("<"):
-                    return model if moment and moment > cutoff else None
+        if stamp.st_mtime > cutoff and (newest is None or stamp.st_mtime > newest[1].st_mtime):
+            newest = path, stamp
+    return newest
+
+
+def indexed_claude_paths(root, cutoff):
+    import sqlite3
+
+    path = (root / "runtime" / "sessions.db").resolve()
+    if path.is_file():
+        with contextlib.suppress(sqlite3.Error), contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0)) as db:
+            return [Path(row[0]) for row in db.execute(
+                "SELECT path FROM sessions WHERE last_ts>? AND agent='claude' AND path IS NOT NULL ORDER BY last_ts DESC LIMIT 20", (cutoff,))]
+    return []
+
+
+def recent_model(within=1800, *, root=None, activity=None):
+    cutoff = time.time() - within
+    tails = {tail.path: tail for _, tail in (activity or {}).values()}
+    newest = max((tail for tail in tails.values() if tail.mtime > cutoff), key=lambda tail: tail.mtime, default=None)
+    if root is not None:
+        indexed = newest_transcript(indexed_claude_paths(root, cutoff), newest.mtime if newest else cutoff)
+        if indexed:
+            with contextlib.suppress(OSError, ValueError, AttributeError, TypeError):
+                newest = tails[indexed[0]] if indexed[0] in tails else active_tail(*indexed, reach=2 << 20)
+                tails[newest.path] = newest
+    if newest and newest.model_at and newest.model_at > cutoff:
+        return newest.model
+    folder = Path.home() / ".claude" / "projects"
+    fallback = newest_transcript(folder.glob("*/*.jsonl"), cutoff)
+    if fallback:
+        with contextlib.suppress(OSError, ValueError, AttributeError, TypeError):
+            tail = tails[fallback[0]] if fallback[0] in tails else active_tail(*fallback, reach=2 << 20)
+            if tail.model_at and tail.model_at > cutoff:
+                return tail.model
     return None
 
 
@@ -1973,6 +1986,7 @@ def report(root, days=30, sync=None):
     cache_path = root / "runtime" / "report-cache.json"
     cache = read_json(cache_path, {}) or {}
     fresh, merged, hours = {}, {}, {}
+    dirty = False
     import sessions
     folders = [(Path.home() / ".claude" / "projects", "*/**/*.jsonl", scan_transcript), (root / "conversations", "*/**/*.jsonl", scan_transcript)] + \
               [(folder, "**/*.jsonl", scan_codex) for folder in sessions.codex_session_folders(root)]
@@ -1988,6 +2002,7 @@ def report(root, days=30, sync=None):
             entry = cache.get(str(path))
             if not entry or entry["signature"] != signature or "offset" not in entry:
                 entry = {"signature": signature, **scan(path, entry if entry and "offset" in entry else None)}
+                dirty = True
             fresh[str(path)] = entry
             for day, counts in entry["hours"].items():
                 total = hours.setdefault(day, [0] * 24)
@@ -1997,7 +2012,8 @@ def report(root, days=30, sync=None):
                 bucket = merged.setdefault(key, [0, 0, 0, 0])
                 for index, value in enumerate(values):
                     bucket[index] += value
-    atomic_json(cache_path, fresh)
+    if dirty or len(fresh) != len(cache):
+        atomic_json(cache_path, fresh)
     since = (datetime.date.today() - datetime.timedelta(days=days - 1)).isoformat()
     merged = {key: values for key, values in merged.items() if key.split("\t", 1)[0] >= since}
     hours = {day: counts for day, counts in hours.items() if day >= since}
@@ -2801,13 +2817,16 @@ def main():
             codex_bridge.refresh_pool_homes(root)
         mac = mac_email(root)
         processes = slot_processes(root, config)
+        all_processes = {**(processes or {}), **pool_processes}
+        activity = active_sessions(all_processes)
         print(json.dumps({"healed": healed, "busyProblem": listing_problem if processes is None else None, "accountID": (repair_selection(root, config) or {}).get("id"),
                           "email": "" if account_for_email(config, mac) else mac,
                           "codexAccountID": (codex_bridge.global_account(config) or {}).get("id"),
-                          "codexEmail": codex_bridge.global_email(), "claudeModel": recent_model(),
+                          "codexEmail": codex_bridge.global_email(), "claudeModel": recent_model(root=root, activity=activity),
                           "logins": login_stamps(root, config), "loginEnds": login_ends(root, config),
                           "live": live_limits(root, config), "busy": busy_logins(root, config, processes),
-                          "limits": limit_errors(root, config, processes), "stalled": stalled_sessions({**(processes or {}), **pool_processes}), "models": slot_models(processes), "quiet": slot_quiet(processes)}))
+                          "limits": limit_errors(root, config, processes, activity), "stalled": stalled_sessions(all_processes, activity),
+                          "models": slot_models(processes, activity), "quiet": slot_quiet(processes, activity)}))
         return
     if args.command == "swap":
         swap(root, config, args.slot, account_by_id(config, args.account), share=args.share)

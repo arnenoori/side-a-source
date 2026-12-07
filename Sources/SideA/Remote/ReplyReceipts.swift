@@ -97,8 +97,10 @@ import SideAProtocol
     /// Claude's `remove` lines still owed their `queued_command` echo, by transcript.
     private var echoes: [URL: [(text: String, at: Double)]] = [:]
     private var polling: Task<Void, Never>?
+    private var expiry: Task<Void, Never>?
+    private var expiresAt: Double?
     /// One pass at a time: two reading the same lines would give one line to two replies.
-    private var scanning: Task<Bool, Never>?
+    private var scanning: Task<Void, Never>?
 
     /// Where `.claude` and `.codex` are: the user's home, or a test's own folder.
     private let home: URL
@@ -172,7 +174,6 @@ import SideAProtocol
     private func watch(_ key: String, _ watch: Watch) {
         watches[ReplyReceipt.family(key)] = watch
         changed()
-        follow()
     }
 
     func follows(_ key: String?) -> Bool {
@@ -246,7 +247,7 @@ import SideAProtocol
         let key = ReplyReceipt.family(key)
         Task {
             // A dialog that opens right after Claude queued it also reads as unsent on screen.
-            _ = await scan()
+            await scan()
             guard watches[key]?.state == .open(.typed) else { return }
             settle(key, .unsent, reason: reason, batch: true)
         }
@@ -254,7 +255,7 @@ import SideAProtocol
 
     /// One sent to wait for the turn (Codex's Tab) isn't the step's, and stays.
     func stopping(hosted name: String) async -> [(key: String, text: String)] {
-        _ = await scan()
+        await scan()
         let open = watches.filter { $0.value.hosted == name && $0.value.open && $0.value.carried == nil && $0.value.delivery != .queued }
             .sorted { $0.value.since < $1.value.since }
         for (key, _) in open { stop(key, .stopBegins) }
@@ -266,7 +267,7 @@ import SideAProtocol
     func stopped(_ keys: [String], _ outcome: TakeBack?, carry: Bool) async {
         // The "let go" lines Claude wrote while the Stop looked are read first, or the next pass would settle them as
         // let go once `stopping` is off.
-        _ = await scan()
+        await scan()
         let now = Date().timeIntervalSince1970
         for (index, key) in keys.enumerated() {
             let letGo = watches[key]?.letGo
@@ -324,19 +325,49 @@ import SideAProtocol
         changed()
     }
 
-    private func changed() { store?.remote.events?.liveChanged() }
+    private func changed() {
+        follow()
+        scheduleExpiry()
+        store?.remote.events?.liveChanged()
+    }
 
     private func follow() {
+        guard watches.values.contains(where: \.open) else {
+            polling?.cancel()
+            polling = nil
+            cursors.removeAll()
+            echoes.removeAll()
+            return
+        }
         guard polling == nil else { return }
         polling = Task { [weak self] in
-            while !Task.isCancelled, let self, await self.scan() {
+            while !Task.isCancelled, self != nil {
+                await self?.scan()
+                guard !Task.isCancelled else { return }
                 try? await Task.sleep(for: .seconds(1))
             }
-            self?.polling = nil
         }
     }
 
-    private func scan() async -> Bool {
+    private func scheduleExpiry() {
+        let deadline = watches.values.lazy.filter { !$0.open }.map { ($0.expired ?? $0.receipt.at) + Self.kept }.min()
+        guard deadline != expiresAt else { return }
+        expiry?.cancel()
+        expiresAt = deadline
+        guard let deadline else { expiry = nil; return }
+        expiry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, deadline - Date().timeIntervalSince1970)))
+            guard !Task.isCancelled, let self else { return }
+            expiresAt = nil
+            expiry = nil
+            let now = Date().timeIntervalSince1970
+            let count = watches.count
+            watches = watches.filter { $0.value.open || ($0.value.expired ?? $0.value.receipt.at) + Self.kept > now }
+            if watches.count != count { changed() } else { scheduleExpiry() }
+        }
+    }
+
+    private func scan() async {
         if let scanning { return await scanning.value }
         let pass = Task { await self.pass() }
         scanning = pass
@@ -344,16 +375,12 @@ import SideAProtocol
         return await pass.value
     }
 
-    private func pass() async -> Bool {
+    private func pass() async {
         let now = Date().timeIntervalSince1970
         bindTranscripts()
         let alive = Set(store?.sessions.live.map(\.pid) ?? [])
         let panes = Set(store?.hosted.sessions.map(\.name) ?? [])
-        for (key, watch) in watches {
-            if !watch.open {
-                if now - (watch.expired ?? watch.receipt.at) > Self.kept { watches[key] = nil; changed() }
-                continue
-            }
+        for (key, watch) in watches where watch.open {
             if watch.pid.map({ !alive.contains($0) }) ?? !panes.contains(watch.hosted ?? "") {
                 settle(key, .unsent, reason: "The session ended before \(watch.agent.title) read it.")
             } else if let carried = watch.carried, now - carried > Self.carry {
@@ -370,8 +397,8 @@ import SideAProtocol
         for file in files {
             let from = cursors[file] ?? watches.values.filter { $0.open && $0.transcript == file }.map(\.start).min() ?? 0
             let (lines, end) = await Task.detached { Self.lines(file, from: from) }.value
+            guard let agent = watches.values.first(where: { $0.open && $0.transcript == file })?.agent else { continue }
             cursors[file] = end
-            let agent = watches.values.first { $0.transcript == file }?.agent
             for (offset, line) in lines {
                 if agent == .codex {
                     if let event = CodexInputEvidence.event(line) { codex(event, at: offset, in: file) }
@@ -387,7 +414,6 @@ import SideAProtocol
                     : "Codex finished its turn without reading it.")
             }
         }
-        return !watches.isEmpty
     }
 
     private func owner(of text: String, at offset: UInt64, in file: URL, _ stages: Set<ReplyReceipt.Stage>, letGo: Bool = false,

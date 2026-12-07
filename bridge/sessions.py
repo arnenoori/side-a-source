@@ -10,9 +10,11 @@ from __future__ import annotations
 import base64
 import binascii
 import bisect
+from collections import namedtuple
 import contextlib
 import fcntl
 import hashlib
+from itertools import islice
 import hostos
 import json
 import math
@@ -28,6 +30,7 @@ from uuid import uuid4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, session TEXT, offset INTEGER, size INTEGER, mtime REAL, state TEXT);
+CREATE INDEX IF NOT EXISTS files_session ON files(session);
 CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, agent TEXT, path TEXT, cwd TEXT, branch TEXT, title TEXT,
     title_source TEXT, first_prompt TEXT, model TEXT, first_ts REAL, last_ts REAL, cost REAL, tokens INTEGER,
     prompts INTEGER, messages INTEGER, forked_from TEXT, fork_point TEXT, pr_url TEXT, automated INTEGER DEFAULT 0);
@@ -37,14 +40,14 @@ CREATE INDEX IF NOT EXISTS sessions_cwd_last ON sessions(cwd, last_ts DESC);
 CREATE VIRTUAL TABLE IF NOT EXISTS msgs USING fts5(text, session UNINDEXED, uuid UNINDEXED, role UNINDEXED,
     ts UNINDEXED, tokenize='trigram');
 CREATE TABLE IF NOT EXISTS rows(id INTEGER PRIMARY KEY, session TEXT, role TEXT);
-CREATE INDEX IF NOT EXISTS rows_session ON rows(session);
+CREATE INDEX IF NOT EXISTS rows_session_role ON rows(session, role);
 CREATE TABLE IF NOT EXISTS views(session TEXT, seq INTEGER, uuids TEXT, data TEXT, rev INTEGER, role TEXT,
     inherited INTEGER DEFAULT 0, PRIMARY KEY(session, seq)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS views_rev ON views(session, rev);
 CREATE INDEX IF NOT EXISTS views_kind ON views(session, seq, role, inherited, uuids);
 CREATE INDEX IF NOT EXISTS views_inherited ON views(session, seq) WHERE inherited = 1;
 CREATE TABLE IF NOT EXISTS view_state(session TEXT PRIMARY KEY, path TEXT, offset INTEGER, head TEXT,
-    count INTEGER, used REAL, generation TEXT, rev INTEGER, calls TEXT, agent_id TEXT);
+    count INTEGER, used REAL, generation TEXT, rev INTEGER, calls TEXT, agent_id TEXT, unnamed_subagents TEXT);
 CREATE TABLE IF NOT EXISTS images(id TEXT NOT NULL, session TEXT NOT NULL, agent_id TEXT, path TEXT NOT NULL,
     line_offset INTEGER NOT NULL, line_length INTEGER NOT NULL, block INTEGER NOT NULL, data_offset INTEGER,
     data_length INTEGER, file TEXT, uuid TEXT, call_id TEXT, tool TEXT, source TEXT, mime TEXT, bytes INTEGER,
@@ -60,7 +63,8 @@ CREATE INDEX IF NOT EXISTS handoffs_to ON handoffs(to_conversation);
 # message to its session; matching and deleting never touch the text. A version 3 index gets it at the
 # start of the next index pass; until then search reads the session from the FTS row. A version 7 index
 # holds prompts with Claude Code's paste tags, which the next index pass takes off (`unwrap_indexed`).
-VERSION = 8
+VERSION = 9
+PREVIOUS_VERSION = 8
 TAGGED = 7
 TITLE_RANK = {"custom": 0, "codex": 1, "ai": 2, "agent": 3, "summary": 4, "prompt": 5}
 TEXT_LIMIT = 8000
@@ -69,7 +73,6 @@ SKIP = (b'"toolUseResult"', b'"type":"attachment"', b'"type":"queue-operation"',
         b'"type":"api-request-blob"')
 VIEW_SKIP = SKIP[2:]
 PERSIST_DB = False
-_INITIALIZED_DBS = set()
 _DB_POOL = {}
 _ACTIVE_SEARCH_DB = None
 _SEARCH_LOCK = threading.Lock()
@@ -83,12 +86,11 @@ def db_identity(path):
 
 def discard_replaced(path):
     identity = db_identity(path) if path.exists() else None
-    for key in list(_INITIALIZED_DBS | _DB_POOL.keys()):
+    for key in list(_DB_POOL):
         if key[0] == str(path) and key != identity:
             db = _DB_POOL.pop(key, None)
             if db is not None:
                 db.close()
-            _INITIALIZED_DBS.discard(key)
 
 
 def close_databases():
@@ -142,26 +144,45 @@ def connect(root):
         db.execute("PRAGMA temp_store=MEMORY")
         db.execute("PRAGMA synchronous=NORMAL")
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        identity = db_identity(path)
-        if version == VERSION and identity in _INITIALIZED_DBS:
+        if version == VERSION:
             return db
         db.execute("PRAGMA journal_mode=WAL")
-        if version not in (3, 4, 5, 6, TAGGED, VERSION):
-            db.executescript("DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS sessions; DROP TABLE IF EXISTS msgs; DROP TABLE IF EXISTS rows; "
-                             "DROP TABLE IF EXISTS views; DROP TABLE IF EXISTS view_state; DROP TABLE IF EXISTS images;")
-            db.execute(f"PRAGMA user_version={VERSION}")
-        elif version < VERSION and "inherited" not in {row[1] for row in db.execute("PRAGMA table_info(views)")}:
-            db.executescript("DROP TABLE IF EXISTS views; DROP TABLE IF EXISTS view_state;")
-        db.executescript(SCHEMA)
-        if version in (4, 5, 6):
-            db.executescript(f"DELETE FROM views; DELETE FROM view_state; PRAGMA user_version={TAGGED};")
-        if db.execute("PRAGMA user_version").fetchone()[0] == VERSION:
-            _INITIALIZED_DBS.add(identity)
+        migrate_schema(db)
         return db
     except BaseException:
         db.close()
         raise
 
+
+
+def migrate_schema(db):
+    # Check again under the writer lock: another cold invocation may have already migrated.
+    db.execute("BEGIN IMMEDIATE")
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version == VERSION:
+        db.commit()
+        return
+    if version not in (3, 4, 5, 6, TAGGED, PREVIOUS_VERSION):
+        for table in ("files", "sessions", "msgs", "rows", "views", "view_state", "images"):
+            db.execute(f"DROP TABLE IF EXISTS {table}")
+        version = VERSION
+    elif "inherited" not in {row[1] for row in db.execute("PRAGMA table_info(views)")}:
+        db.execute("DROP TABLE IF EXISTS views")
+        db.execute("DROP TABLE IF EXISTS view_state")
+    for statement in SCHEMA.strip().split(";"):
+        if statement.strip():
+            db.execute(statement)
+    if "unnamed_subagents" not in {row[1] for row in db.execute("PRAGMA table_info(view_state)")}:
+        db.execute("ALTER TABLE view_state ADD COLUMN unnamed_subagents TEXT")
+    db.execute("DROP INDEX IF EXISTS rows_session")
+    if version in (4, 5, 6):
+        db.execute("DELETE FROM views")
+        db.execute("DELETE FROM view_state")
+        version = TAGGED
+    elif version == PREVIOUS_VERSION:
+        version = VERSION
+    db.execute(f"PRAGMA user_version={version}")
+    db.commit()
 
 
 def upgrade(db):
@@ -358,20 +379,21 @@ def codex_threads(root=None, ids=None):
         ids = [i for i in dict.fromkeys(ids) if isinstance(i, str)]
         if not ids:
             return threads
-    where = f" WHERE id IN ({','.join('?' * len(ids))})" if ids is not None else ""
+    batches = [ids[start:start + 500] for start in range(0, len(ids), 500)] if ids is not None else [None]
     for home in codex_homes(root):
         path = home / "state_5.sqlite"
         if not path.exists():
             continue
         try:
-            db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
-            columns = {row[1] for row in db.execute("PRAGMA table_info(threads)")}
-            name = "name" if "name" in columns else "NULL"
-            rows = db.execute(f"SELECT id, {name}, title, tokens_used, git_branch FROM threads{where}", ids or []).fetchall()
-            db.close()
+            with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)) as db:
+                columns = {row[1] for row in db.execute("PRAGMA table_info(threads)")}
+                name = "name" if "name" in columns else "NULL"
+                for batch in batches:
+                    where = f" WHERE id IN ({','.join('?' * len(batch))})" if batch else ""
+                    rows = db.execute(f"SELECT id, {name}, title, tokens_used, git_branch FROM threads{where}", batch or [])
+                    threads.update({row[0]: {"title": (row[1] or row[2] or "").strip(), "tokens": row[3] or 0, "branch": row[4]} for row in rows})
         except sqlite3.Error:
             continue
-        threads.update({row[0]: {"title": (row[1] or row[2] or "").strip(), "tokens": row[3] or 0, "branch": row[4]} for row in rows})
     return threads
 
 
@@ -395,13 +417,16 @@ class Session:
 
 def save(db, session):
     row = session.row
+    original = db.execute("SELECT title FROM sessions WHERE id=?", (row["id"],)).fetchone()
     columns = ["id", "agent", "path", "cwd", "branch", "title", "title_source", "first_prompt", "model", "first_ts", "last_ts",
                "cost", "tokens", "prompts", "messages", "forked_from", "fork_point", "pr_url", "automated"]
     db.execute(f"INSERT OR REPLACE INTO sessions({','.join(columns)}) VALUES({','.join('?' * len(columns))})",
                [row.get(c) if c != "automated" else int(row.get(c) or 0) for c in columns])
-    delete_rows(db, row["id"], "title")
-    if row.get("title"):
-        add_rows(db, [(row["title"], row["id"], "", "title", row.get("last_ts"))])
+    title = row.get("title")
+    if title != (original[0] if original else None):
+        delete_rows(db, row["id"], "title")
+        if title:
+            add_rows(db, [(title, row["id"], "", "title", row.get("last_ts"))])
 
 
 def load(db, session_id, agent, path):
@@ -416,7 +441,9 @@ def load(db, session_id, agent, path):
 SPAN = re.compile(rb'"type":"base64","(?:media_type":"([a-z0-9/+.-]+)","data":"|data":")')
 MEDIA_AFTER = re.compile(rb'","media_type":"([a-z0-9/+.-]+)"')
 DATA_URL = re.compile(rb'"(?:image_url|result)":"(?:data:(image/[a-z0-9+.-]+);base64,)?([A-Za-z0-9+/=]{256,})"')
-BLANK_KEYS = (b'"data":"', b'"base64":"', b'"image_url":"', b'"result":"')
+BASE64_KIND = re.compile(rb'"type"\s*:\s*"base64"')
+BLANK_DATA = re.compile(rb'"(?:data|base64)"\s*:\s*"')
+BLANK_URL = re.compile(rb'"(?:image_url|result)"\s*:\s*"')
 BIG_LINE = 65536
 BASE64 = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="
 TOOL_USE = re.compile(rb'"type":"tool_use","id":"([^"]+)","name":"([^"]+)"')
@@ -428,27 +455,29 @@ FILE_LIMIT = 50 << 20
 
 
 def blank(line):
-    if not any(marker in line for marker in IMAGE_MARKERS):
+    if b'"base64"' in line and BASE64_KIND.search(line):
+        keys = BLANK_DATA
+    elif b'data:image/' in line or b'"image_gen.generation"' in line:
+        keys = BLANK_URL
+    else:
         return line
-    cuts = []
-    for key in BLANK_KEYS[:2] if b'"type":"base64"' in line else BLANK_KEYS[2:]:
-        at = line.find(key)
-        while at >= 0:
-            start = at + len(key)
-            end = line.find(b'"', start)
-            if end < 0:
-                break
-            if end - start >= 256:
-                body = start
-                if line.startswith(b"data:image/", start):
-                    body = line.find(b",", start, start + 64) + 1 or start
-                if not (line[body:body + 512] + line[end - 64:end]).translate(None, BASE64):
-                    cuts.append((start, end))
-            at = line.find(key, end)
+    cuts, offset = [], 0
+    while key := keys.search(line, offset):
+        start = key.end()
+        end = line.find(b'"', start)
+        if end < 0:
+            break
+        offset = end + 1
+        if end - start >= 256:
+            body = start
+            if line.startswith(b"data:image/", start):
+                body = line.find(b",", start, start + 64) + 1 or start
+            if not (line[body:body + 512] + line[end - 64:end]).translate(None, BASE64):
+                cuts.append((start, end))
     if not cuts:
         return line
     pieces, last = [], 0
-    for start, end in sorted(cuts):
+    for start, end in cuts:
         pieces.append(line[last:start])
         last = end
     return b"".join(pieces) + line[last:]
@@ -826,7 +855,7 @@ def index_claude(db, path, offset, state):
 CODEX_NOISE = ("# AGENTS.md", "<environment_context>", "<user_instructions>", "<permissions", "<turn_aborted>", "## Memory")
 
 
-def index_codex(db, path, offset, state, threads):
+def index_codex(db, path, offset, state, thread_for):
     session_id = state.get("id")
     session = load(db, session_id, "codex", path) if session_id else None
     rows = []
@@ -891,7 +920,7 @@ def index_codex(db, path, offset, state, threads):
                     value = {"command": str(raw)}
                 rows.append((tool_summary(payload.get("name", "tool"), value), session_id, payload.get("call_id") or "", "tool", ts))
     if session is not None:
-        thread = threads.get(session_id) or {}
+        thread = thread_for(session_id) or {}
         session.title(thread.get("title"), "codex")
         session.row["tokens"] = thread.get("tokens") or session.row.get("tokens")
         session.row["branch"] = session.row.get("branch") or thread.get("branch")
@@ -956,7 +985,18 @@ def _index(root, seconds, paths=None):
             db.execute("DELETE FROM sessions WHERE id=?", (session,))
     db.commit()
     found.sort(key=lambda item: item[0], reverse=True)
-    threads = codex_threads(root) if any(item[1] == "codex" for item in found) else {}
+    codex_ids = {row[1] for _, agent, path, stat in found if agent == "codex"
+                 and (row := known.get(str(path))) and row[1] and row[3] <= stat.st_size}
+    threads = dict.fromkeys(codex_ids)
+    if codex_ids:
+        threads.update(codex_threads(root, codex_ids))
+
+    def thread_for(session_id):
+        if session_id not in threads:
+            threads[session_id] = codex_threads(root, [session_id]).get(session_id)
+        return threads[session_id]
+
+    updated = set()
     done = 0
     for _, agent, path, stat in found:
         if time.time() > deadline:
@@ -968,12 +1008,12 @@ def _index(root, seconds, paths=None):
         if row and offset == 0 and row[1]:
             delete_rows(db, row[1])
             db.execute("DELETE FROM sessions WHERE id=?", (row[1],))
-        _start, saved = offset, json.dumps(state)
+        saved = json.dumps(state)
         try:
             if agent == "claude":
                 session, offset, state = index_claude(db, path, offset, state)
             else:
-                session, offset, state = index_codex(db, path, offset, state, threads)
+                session, offset, state = index_codex(db, path, offset, state, thread_for)
         except (OSError, sqlite3.Error):
             # The file or the index wasn't there to write (a locked or full database): tried again from the same place.
             db.rollback()
@@ -983,11 +1023,20 @@ def _index(root, seconds, paths=None):
             # would stop at that line on every pass; what it writes next is indexed.
             db.rollback()
             session, offset, state = row[1] if row else None, stat.st_size, json.loads(saved)
+        else:
+            if session and paths is not None:
+                updated.add(session)
         rows[str(path)] = (stat.st_mtime, session, offset, json.dumps(state))
         db.execute("INSERT OR REPLACE INTO files VALUES(?,?,?,?,?,?)", (str(path), session, offset, stat.st_size, stat.st_mtime, rows[str(path)][3]))
         db.commit()
         done += 1
-    for session_id, path, agent in db.execute("SELECT id, path, agent FROM sessions WHERE prompts > 0 ORDER BY last_ts DESC LIMIT 20").fetchall():
+    if paths is None:
+        views = db.execute("SELECT id, path, agent FROM sessions WHERE prompts > 0 ORDER BY last_ts DESC LIMIT 20").fetchall()
+    else:
+        # A subagent file also updates its parent's index. Use the conversation's canonical view path.
+        views = db.execute("SELECT id, path, agent FROM sessions WHERE prompts > 0 AND id IN (SELECT value FROM json_each(?)) "
+                           "ORDER BY last_ts DESC", (json.dumps(list(updated)),)).fetchall() if updated else []
+    for session_id, path, agent in views:
         if time.time() > deadline:
             break
         try:
@@ -1014,7 +1063,8 @@ def tidy(root, db):
     sweep_thumbnails(root, db)
     free, pages = db.execute("PRAGMA freelist_count").fetchone()[0], db.execute("PRAGMA page_count").fetchone()[0]
     # Deleted conversations leave free pages SQLite reuses but never returns; compact once they're a quarter of the file.
-    if pages and free * 4 > pages and free * db.execute("PRAGMA page_size").fetchone()[0] > 32 << 20:
+    page_size = db.execute("PRAGMA page_size").fetchone()[0]
+    if pages * page_size <= 64 << 20 and free * 4 > pages and free * page_size > 32 << 20:
         db.execute("VACUUM")
 
 
@@ -1180,22 +1230,27 @@ def search_snippet(text, pattern):
 def search_candidates(db, words, keep, source, column, limit):
     scores, counts = {}, {}
     match = " OR ".join('"' + word.replace('"', '""') + '"' for word in words if len(word) >= 3)
-    if not keep:
-        return scores
-    # Bound retained rows, not the whole cursor: project filters may exclude its first matches.
-    cursor = db.execute(
-        f"SELECT m.rowid, {column}, bm25(msgs) FROM {source} WHERE msgs MATCH ? ORDER BY bm25(msgs)", (match,))
-    try:
-        for rowid, session, score in cursor:
-            if session not in keep or counts.get(session, 0) >= 6:
+    budget, session_budget = max(limit * 6, 360), max(limit * 3, 180)
+    batch = budget * 4
+    while keep:
+        # SQLite bounds the ranking sort. If a prolific conversation fills the batch, remove
+        # saturated conversations and keep looking for results from the others.
+        rows = db.execute(
+            f"SELECT m.rowid, {column}, bm25(msgs) FROM {source} WHERE msgs MATCH ? "
+            f"AND {column} IN (SELECT value FROM json_each(?)) "
+            "AND m.rowid NOT IN (SELECT value FROM json_each(?)) ORDER BY bm25(msgs) LIMIT ?",
+            (match, json.dumps(list(keep)), json.dumps(list(scores)), batch)).fetchall()
+        for rowid, session, score in rows:
+            if session not in keep:
                 continue
             scores[rowid] = score
             counts[session] = counts.get(session, 0) + 1
-            if (len(scores) >= max(limit * 6, 360) or len(counts) >= max(limit * 3, 180)
-                    or (len(counts) == len(keep) and all(count >= 6 for count in counts.values()))):
-                break
-    finally:
-        cursor.close()
+            if counts[session] == 6:
+                keep.remove(session)
+            if len(scores) >= budget or len(counts) >= session_budget:
+                return scores
+        if len(rows) < batch:
+            break
     return scores
 
 
@@ -1232,7 +1287,7 @@ def search(root, text, agent=None, project=None, days=None, automated=False, lim
     with open_db(root, readonly=True) as db:
         with _SEARCH_LOCK:
             _ACTIVE_SEARCH_DB = db
-        db.set_progress_handler(lambda: int(_SEARCH_CANCELLED.is_set()), 1000)
+        db.set_progress_handler(lambda: int(_SEARCH_CANCELLED.is_set()), 50000)
         try:
             if _SEARCH_CANCELLED.is_set():
                 raise sqlite3.OperationalError("interrupted")
@@ -1252,9 +1307,8 @@ def search_db(db, text, agent, project, days, automated, limit):
         allowed = {row[0] for row in db.execute(f"SELECT s.id FROM sessions s WHERE {where}", args)}
         source, column = sources(db)
         keep = allowed
-        for word in words:
-            if len(word) < 3:
-                continue
+        long_words = list(dict.fromkeys(word for word in words if len(word) >= 3))
+        for word in long_words if len(long_words) > 1 else []:
             quoted = '"' + word.replace('"', '""') + '"'
             keep &= {row[0] for row in db.execute(f"SELECT DISTINCT {column} FROM {source} WHERE msgs MATCH ?", (quoted,))}
             if not keep:
@@ -1262,7 +1316,7 @@ def search_db(db, text, agent, project, days, automated, limit):
         scores = search_candidates(db, words, keep, source, column, limit)
         # Primary-key lookups avoid running FTS again to retrieve the snippet text.
         details = db.execute("SELECT rowid, session, uuid, role, ts, text FROM msgs "
-                             f"WHERE rowid IN ({','.join('?' * len(scores))})", list(scores)) if scores else ()
+                             "WHERE rowid IN (SELECT value FROM json_each(?))", (json.dumps(list(scores)),)) if scores else ()
         hits = sorted(((sid, uuid, role, ts, search_snippet(body, pattern), scores[rowid])
                        for rowid, sid, uuid, role, ts, body in details), key=lambda hit: hit[5])
     else:
@@ -1903,7 +1957,7 @@ def update_view(db, session_id, path, agent, sub=False, owner=None):
         return state[3], []
     db.execute("BEGIN IMMEDIATE")
     try:
-        state = db.execute("SELECT path, offset, head, count, generation, rev, calls FROM view_state WHERE session=?", (session_id,)).fetchone()
+        state = db.execute("SELECT path, offset, head, count, generation, rev, calls, unnamed_subagents FROM view_state WHERE session=?", (session_id,)).fetchone()
         # A transcript under 512 bytes grows its head as it's appended to; only a different start means a rewrite.
         if state and state[0] == str(path) and head.startswith(state[2] or "-") and state[1] <= size and state[4]:
             offset, count, generation, rev, calls = state[1], state[3], state[4], state[5] or 0, json.loads(state[6] or "{}")
@@ -1911,9 +1965,11 @@ def update_view(db, session_id, path, agent, sub=False, owner=None):
                 db.execute("UPDATE view_state SET used=? WHERE session=?", (time.time(), session_id))
                 db.commit()
                 return count, []
+            pending = view_subagents(db, session_id, state[7]) if agent == "claude" and not sub else {}
         else:
             db.execute("DELETE FROM views WHERE session=?", (session_id,))
             offset, count, generation, rev, calls = 0, 0, secrets.token_hex(6), 0, {}
+            pending = {}
         stored = {}
         def fetch(seq):
             found = db.execute("SELECT uuids, data FROM views WHERE session=? AND seq=?", (session_id, seq)).fetchone()
@@ -1933,6 +1989,12 @@ def update_view(db, session_id, path, agent, sub=False, owner=None):
             record = (" ".join([row["uuid"]] + also), json.dumps(row))
             if seq in stored and stored[seq] == record:
                 continue
+            if agent == "claude" and not sub:
+                wait = unnamed_tools(row)
+                if wait:
+                    pending[seq] = wait
+                else:
+                    pending.pop(seq, None)
             rev += 1
             written.append((session_id, seq, *record, rev, row["role"], int(bool(row["inherited"]))))
             if seq < count:
@@ -1940,8 +2002,8 @@ def update_view(db, session_id, path, agent, sub=False, owner=None):
         db.executemany("INSERT OR REPLACE INTO views(session, seq, uuids, data, rev, role, inherited) VALUES(?,?,?,?,?,?,?)", written)
         count = rows.start + len(rows.new)
         calls = dict(list(rows.calls.items())[-CALLS_KEPT:])
-        db.execute("INSERT OR REPLACE INTO view_state VALUES(?,?,?,?,?,?,?,?,?,?)",
-                   (session_id, str(path), offset, head, count, time.time(), generation, rev, json.dumps(calls), owner[1]))
+        db.execute("INSERT OR REPLACE INTO view_state VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                   (session_id, str(path), offset, head, count, time.time(), generation, rev, json.dumps(calls), owner[1], json.dumps(pending)))
         db.commit()
         return count, changed
     except BaseException:
@@ -2008,36 +2070,63 @@ def subagent_ids(path, session_id):
     return ids
 
 
+def unnamed_tools(row):
+    return [tool["id"] for tool in row["tools"] if tool.get("id") and tool.get("subagent") is not None and not tool.get("agent_id")]
+
+
+def view_subagents(db, key, pending):
+    if pending is not None:
+        return {int(seq): tools for seq, tools in json.loads(pending).items()}
+    # Old view_state rows have no list. Recover it once without changing their generation or revisions.
+    found = {}
+    for seq, data in db.execute(
+            "SELECT seq, data FROM views WHERE session=? AND role='tools' AND instr(data, '\"subagent\": \"') > 0", (key,)):
+        tools = unnamed_tools(json.loads(data))
+        if tools:
+            found[seq] = tools
+    return found
+
+
 def name_subagents(db, key, path, agent, session_id, sub):
-    if agent != "claude" or sub or not (Path(path).parent / session_id / "subagents").is_dir():
+    if agent != "claude" or sub:
         return
-    unnamed = lambda tool: tool.get("subagent") is not None and not tool.get("agent_id")
-
-    def waiting():
-        rows = [(seq, json.loads(data)) for seq, data in db.execute(
-            "SELECT seq, data FROM views WHERE session=? AND instr(data, '\"subagent\": \"') > 0", (key,))]
-        return [(seq, row) for seq, row in rows if any(unnamed(tool) for tool in row["tools"])]
-
-    rows = waiting()
-    ids = subagent_ids(path, session_id) if rows else {}
-    if not any(unnamed(tool) and tool.get("id") in ids for _, row in rows for tool in row["tools"]):
+    row = db.execute("SELECT unnamed_subagents FROM view_state WHERE session=?", (key,)).fetchone()
+    if row is None or row[0] == "{}":
+        return
+    ids = subagent_ids(path, session_id) if row[0] is not None else None
+    if ids is not None and not any(call in ids for tools in json.loads(row[0]).values() for call in tools):
         return
     db.execute("BEGIN IMMEDIATE")
     try:
-        rows = waiting()
-        named = []
-        for seq, row in rows:
-            hit = False
-            for tool in row["tools"]:
-                if unnamed(tool) and tool.get("id") in ids:
-                    tool["agent_id"] = ids[tool["id"]]
-                    hit = True
-            if hit:
-                named.append((json.dumps(row), seq))
-        if named:
-            rev = (db.execute("SELECT rev FROM view_state WHERE session=?", (key,)).fetchone()[0] or 0) + 1
-            db.executemany("UPDATE views SET data=?, rev=? WHERE session=? AND seq=?", [(data, rev, key, seq) for data, seq in named])
-            db.execute("UPDATE view_state SET rev=? WHERE session=?", (rev, key))
+        row = db.execute("SELECT rev, unnamed_subagents FROM view_state WHERE session=?", (key,)).fetchone()
+        if row is not None:
+            rev, raw = row
+            pending = view_subagents(db, key, raw)
+            if ids is None:
+                ids = subagent_ids(path, session_id) if pending else {}
+            named = []
+            for seq, tools in list(pending.items()):
+                matches = ids.keys() & tools
+                if not matches:
+                    continue
+                data = db.execute("SELECT data FROM views WHERE session=? AND seq=?", (key, seq)).fetchone()
+                if data is not None:
+                    view = json.loads(data[0])
+                    for tool in view["tools"]:
+                        if tool["id"] in matches and tool.get("subagent") is not None and not tool.get("agent_id"):
+                            tool["agent_id"] = ids[tool["id"]]
+                    named.append((json.dumps(view), seq))
+                remaining = [call for call in tools if call not in matches]
+                if remaining:
+                    pending[seq] = remaining
+                else:
+                    pending.pop(seq)
+            if named:
+                rev = (rev or 0) + 1
+                db.executemany("UPDATE views SET data=?, rev=? WHERE session=? AND seq=?", [(data, rev, key, seq) for data, seq in named])
+            encoded = json.dumps(pending)
+            if named or encoded != raw:
+                db.execute("UPDATE view_state SET rev=?, unnamed_subagents=? WHERE session=?", (rev, encoded, key))
         db.commit()
     except BaseException:
         db.rollback()
@@ -2440,19 +2529,48 @@ def task_result(board, part, entry):
     return True
 
 
-def tail_facts(lines, plan=None, board=None):
-    """What health() needs from a transcript's last lines, none of it depending on the time or the session's status.
-    plan is the todo list from before these lines: a TodoWrite carries the whole list, so a tail without one keeps it.
-    board is the session's TaskCreate/TaskUpdate tasks from before them, which a tail alone can't rebuild; the plan is
-    whichever of the two lists was written last."""
+def tool_digest(name, value):
+    parts_left = 32
+
+    def sample(part, depth):
+        nonlocal parts_left
+        if parts_left <= 0:
+            return None
+        parts_left -= 1
+        if isinstance(part, str):
+            if len(part) <= 384:
+                return part
+            middle = len(part) // 2
+            return ("str", len(part), part[:128], part[middle:middle + 128], part[-128:])
+        if isinstance(part, dict):
+            pairs = sorted(islice(part.items(), 12)) if depth else ()
+            return ("dict", len(part), [(sample(key, 0), sample(item, depth - 1)) for key, item in pairs])
+        if isinstance(part, list):
+            return ("list", len(part), [sample(item, depth - 1) for item in part[:12]] if depth else [])
+        return part
+
+    signature = (sample(name, 0), sample(value, 4))
+    return hashlib.blake2b(repr(signature).encode("utf-8", errors="surrogatepass"), digest_size=16).digest()
+
+
+CLAUDE_HEALTH = (b'"assistant"', b'"user"', b'"permission-mode"', b'"compact_boundary"', b'"turn_duration"',
+                 b'"api-request"', b'"dequeue"', b'"queued_command"')
+
+
+def tail_facts(lines, plan=None, board=None, previous=None):
+    """Fold transcript records into the facts health() needs, including plans that outlive the initial tail."""
+    if previous is None:
+        calls, failures, context, step, mode, turn, compacted, error, ended = [], 0, None, None, None, None, None, None, None
+    else:
+        calls, failures, context, step, mode, turn, compacted, error, plan, board, ended = previous
+        calls = list(calls)
     board = {"items": dict((board or {}).get("items", {})), "pending": dict((board or {}).get("pending", {}))}
-    calls, failures, context, step, mode, turn, compacted, error, ended = [], 0, None, None, None, None, None, None, None
-    for line in lines:
-        try:
-            entry = json.loads(line)
-        except ValueError:
+    for raw in lines:
+        line = raw.encode("utf-8") if isinstance(raw, str) else raw
+        if not any(marker in line for marker in CLAUDE_HEALTH):
             continue
-        if not isinstance(entry, dict) or entry.get("isSidechain"):
+        entry = parse(line)
+        if entry is None or entry.get("isSidechain"):
             continue
         ended = turn_end(entry, ended)
         # Claude Code writes a permission-mode record at each change and stamps every prompt with the mode.
@@ -2482,7 +2600,9 @@ def tail_facts(lines, plan=None, board=None):
                 context = sum(int(usage.get(key) or 0) for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
             for part in parts:
                 if part.get("type") == "tool_use":
-                    calls.append(json.dumps([part.get("name"), part.get("input")], sort_keys=True))
+                    calls.append(tool_digest(part.get("name"), part.get("input")))
+                    if len(calls) > 6:
+                        del calls[0]
                     step = activity(part.get("name", "tool"), part.get("input"))
                     if part.get("name") == "TodoWrite" and isinstance((part.get("input") or {}).get("todos"), list):
                         plan = todo_plan(part["input"]["todos"])
@@ -2503,7 +2623,7 @@ def tail_facts(lines, plan=None, board=None):
                     step, failures, error = "Reading your message", 0, None
             if isinstance(content, str) and prompt_text(content):
                 step, failures, error = "Reading your message", 0, None
-    return calls[-6:], failures, context, step, mode, turn, compacted, error, plan, board, ended
+    return calls, failures, context, step, mode, turn, compacted, error, plan, board, ended
 
 
 def turn_end(entry, ended):
@@ -2528,44 +2648,22 @@ def part_text(content):
     return " ".join(part.get("text", "") for part in content or [] if isinstance(part, dict) and isinstance(part.get("text"), str))
 
 
-MODE_REACH = 16 * 1024 * 1024
-MODES = {}
+MODE_REACH = 16 << 20
 
 
-def read_before(path, end, markers, fold):
-    key = (str(path), markers)
-    known = MODES.get(key)
-    try:
-        with open(path, "rb") as stream:
-            if known:
-                stream.seek(max(0, known[0] - 64))
-                if stream.read(min(64, known[0])) != known[2]:
-                    known = None
-            done, state = (known[0], known[1]) if known else (max(0, end - MODE_REACH), None)
-            cut = not known and done > 0
-            stream.seek(done)
-            for line in stream:
-                if done >= end:
-                    break
-                done += len(line)
-                if cut:
-                    cut = False
-                    continue
-                if not any(marker in line for marker in markers):
-                    continue
-                try:
-                    entry = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(entry, dict):
-                    state = fold(state, entry)
-            stream.seek(max(0, done - 64))
-            last = stream.read(min(64, done))
-    except OSError:
-        return None
-    if len(MODES) >= 512:
-        MODES.clear()
-    MODES[key] = (done, state, last)
+def read_before(stream, end, markers, fold):
+    start, state = max(0, end - MODE_REACH), None
+    stream.seek(max(0, start - 1))
+    if start and stream.read(1) != b"\n":
+        start += len(stream.readline())
+    for line in stream:
+        if start >= end or not line.endswith(b"\n"):
+            break
+        start += len(line)
+        if any(marker in line for marker in markers):
+            entry = parse(line)
+            if entry is not None:
+                state = fold(state, entry)
     return state
 
 
@@ -2575,33 +2673,84 @@ def claude_mode(mode, entry):
     return mode
 
 
-def mode_before(path, end):
-    return read_before(path, end, (b'"permissionMode"',), claude_mode)
+TailSnapshot = namedtuple("TailSnapshot", "identity size mtime_ns head partial state")
+
+
+def file_stamp(stamp):
+    return stamp.st_dev, stamp.st_ino, stamp.st_size, stamp.st_mtime_ns
+
+
+def split_complete(data):
+    lines = data.split(b"\n")
+    partial = lines.pop()
+    return lines, partial
+
+
+def read_tail(stream, end, reach):
+    start = max(0, end - reach)
+    if not start:
+        stream.seek(0)
+        return stream.read(end), True
+    stream.seek(start - 1)
+    at_boundary = stream.read(1) == b"\n"
+    data = stream.read(end - start)
+    if not at_boundary:
+        _, newline, data = data.partition(b"\n")
+        if not newline:
+            return None, False
+    return data, False
+
+
+def cached_tail(path, cache, seed, extend):
+    stamp = os.stat(path)
+    known = cache.get(str(path))
+    if known and (*known.identity, known.size, known.mtime_ns) == file_stamp(stamp):
+        return known.state, stamp
+    with open(path, "rb") as stream:
+        stamp = os.fstat(stream.fileno())
+        identity = (stamp.st_dev, stamp.st_ino)
+        if (known and identity == known.identity and stamp.st_size > known.size
+                and stream.read(len(known.head)) == known.head):
+            stream.seek(known.size)
+            size = stamp.st_size - known.size
+            data = stream.read(size)
+            if len(data) != size:
+                raise OSError("Transcript shortened while being read")
+            head = known.head + data[:512 - len(known.head)]
+            if known.partial is None:
+                # A cold tail may start inside a record too large to scan.
+                _, newline, suffix = data.partition(b"\n")
+                lines, partial = split_complete(suffix) if newline else ([], None)
+            else:
+                lines, partial = split_complete(known.partial + data)
+            state = extend(lines, known.state) if lines else known.state
+        else:
+            stream.seek(0)
+            head = stream.read(min(512, stamp.st_size))
+            state, partial = seed(stream, stamp.st_size)
+    if len(cache) >= 512 and str(path) not in cache:
+        cache.clear()
+    cache[str(path)] = TailSnapshot(identity, stamp.st_size, stamp.st_mtime_ns, head, partial, state)
+    return state, stamp
+
+
+def claude_tail(stream, size):
+    data, whole = read_tail(stream, size, TAIL)
+    lines, partial = split_complete(data) if data is not None else ([], None)
+    facts = tail_facts(lines)
+    if facts[4] is None and not whole:
+        # Permission mode persists through long turns without another mode record.
+        mode = read_before(stream, size - TAIL, (b'"permissionMode"',), claude_mode)
+        facts = facts[:4] + (mode,) + facts[5:]
+    return facts, partial
 
 
 def health(path, status):
     try:
-        stamp = os.stat(path)
-        key = (stamp.st_size, stamp.st_mtime_ns)
-        known = TAILS.get(str(path))
-        if not known or known[0] != key:
-            with open(path, "rb") as stream:
-                stream.seek(max(0, stamp.st_size - TAIL))
-                lines = stream.read().splitlines()
-            # The last read's list carries over while the transcript only grew, so a TodoWrite or task older than the tail
-            # still stands; past a gap wider than the tail, a newer list shows from the next TodoWrite.
-            plan, board = known[1][8:10] if known and known[0][0] <= stamp.st_size else (None, None)
-            if len(TAILS) >= 512:
-                TAILS.clear()
-            facts = tail_facts(lines, plan, board)
-            if facts[4] is None and stamp.st_size > TAIL:
-                # Claude writes a mode line when the mode changes and with each prompt, so a long turn pushes it out of the
-                # tail while it still holds; the newest one before the tail is the mode, never a guess.
-                facts = facts[:4] + (mode_before(path, stamp.st_size - TAIL),) + facts[5:]
-            TAILS[str(path)] = (key, facts)
+        facts, stamp = cached_tail(path, TAILS, claude_tail, lambda lines, old: tail_facts(lines, previous=old))
     except OSError:
         return {}
-    recent, failures, context, step, mode, turn, compacted, error, plan, _, ended = TAILS[str(path)][1]
+    recent, failures, context, step, mode, turn, compacted, error, plan, _, ended = facts
     quiet = time.time() - stamp.st_mtime
     repeats = max((recent.count(call) for call in recent), default=0)
     flag = None
@@ -2700,17 +2849,19 @@ def parse_listening(output):
     return ports
 
 
-# lsof walks every process on the Mac, seconds of work when many sessions run, so its answer is kept this long.
+# Port changes can wait for the next sample; tool processes come and go during every poll.
 PORTS_FRESH = 15
 PORTS = {"at": 0.0, "found": {}}
 
 
-def listening():
+def listening(pids):
     import subprocess
+    if not pids:
+        return {}
     if time.monotonic() - PORTS["at"] < PORTS_FRESH:
         return PORTS["found"]
     try:
-        output = subprocess.run(["lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcn"],
+        output = subprocess.run(["lsof", "-nP", "-a", "-p", ",".join(map(str, sorted(pids))), "-iTCP", "-sTCP:LISTEN", "-F", "pcn"],
                                 capture_output=True, text=True, timeout=5, check=False).stdout
     except (OSError, subprocess.TimeoutExpired):
         # A slow lsof isn't asked again on every poll.
@@ -2818,45 +2969,43 @@ CODEX_TAILS = {}
 
 def codex_facts(path):
     try:
-        stamp = os.stat(path)
+        (turn, health, whole), stamp = cached_tail(path, CODEX_TAILS, codex_tail, extend_codex_tail)
     except OSError:
         return None
-    key = (stamp.st_size, stamp.st_mtime_ns)
-    known = CODEX_TAILS.get(str(path))
-    if known is None or known[0] != key:
-        entries, whole = codex_tail(path)
-        if len(CODEX_TAILS) >= 512:
-            CODEX_TAILS.clear()
-        status = codex_status(entries, whole, stamp.st_mtime)
-        # A long turn pushes its turn_context out of the tail while it still holds, as Claude's mode lines go.
-        context = status.pop("context")
-        if context is None and not whole:
-            context = read_before(path, stamp.st_size - TAIL, CODEX_SETTINGS, codex_context)
-        status["mode"] = codex_mode(context)
-        known = CODEX_TAILS[str(path)] = (key, status, codex_health_facts(entries))
-    return known[1], known[2], stamp.st_mtime
+    status = turn.status(whole, stamp.st_mtime)
+    return status, health, stamp.st_mtime
 
 
-def codex_tail(path):
-    try:
-        with open(path, "rb") as stream:
-            for size in (TAIL, 16 * TAIL):
-                stream.seek(0, os.SEEK_END)
-                end = stream.tell()
-                stream.seek(max(0, end - size))
-                data = stream.read()
-                if any(marker in data for marker in TURN_EVENTS) or end <= size or size > TAIL:
-                    break
-            entries = codex_entries(data, end)
-            if size == TAIL and end > TAIL and not any(codex_typed(entry) for entry in entries):
-                stream.seek(max(0, end - 16 * TAIL))
-                lines = reversed(codex_lines(stream.read(), end))
-                typed = next((entry for entry in (parse(line) for line in lines if CODEX_TYPED in line) if entry and codex_typed(entry)), None)
-                if typed:
-                    entries.insert(0, typed)
-    except OSError:
-        return [], False
-    return entries, len(data) >= end
+CODEX_FACTS = TURN_EVENTS + (b'"turn_context"', b'"thread_settings_applied"', b'"user_message"', b'"message"',
+                             b'"function_call"', b'"custom_tool_call"', b'"function_call_output"', b'"custom_tool_call_output"',
+                             b'"error"', b'"token_count"', b'"item_completed"')
+
+
+def extend_codex_tail(lines, state):
+    turn, health, whole = state
+    entries = [entry for entry in (parse(line) for line in lines if any(marker in line for marker in CODEX_FACTS)) if entry]
+    turn.feed(entries)
+    return turn, codex_health_facts(entries, health), whole
+
+
+def codex_tail(stream, end):
+    data, whole = read_tail(stream, end, TAIL)
+    wide = not whole and not any(marker in (data or b"") for marker in TURN_EVENTS)
+    if wide:
+        data, whole = read_tail(stream, end, 16 * TAIL)
+    lines, partial = split_complete(data) if data is not None else ([], None)
+    turn = CodexTurn()
+    state = extend_codex_tail(lines, (turn, None, whole))
+    if not whole and turn.prompt is None and not wide:
+        older, _ = read_tail(stream, end, 16 * TAIL)
+        if older:
+            typed = next((entry for entry in (parse(line) for line in reversed(split_complete(older)[0]) if CODEX_TYPED in line)
+                          if entry and codex_typed(entry)), None)
+            if typed:
+                turn.prompt = epoch(typed.get("timestamp"))
+    if turn.context is None and not whole:
+        turn.context = read_before(stream, end - TAIL, CODEX_SETTINGS, codex_context)
+    return state, partial
 
 
 CODEX_TYPED = b'"user_message"'
@@ -2865,14 +3014,6 @@ CODEX_TYPED = b'"user_message"'
 def codex_typed(entry):
     return entry.get("type") == "event_msg" and (entry.get("payload") or {}).get("type") == "user_message"
 
-
-def codex_lines(data, end):
-    lines = data.split(b"\n")
-    return lines[1:] if len(data) < end else lines
-
-
-def codex_entries(data, end):
-    return [entry for entry in (parse(line) for line in codex_lines(data, end) if line) if entry]
 
 
 def codex_context(context, entry):
@@ -2968,44 +3109,64 @@ def codex_mode(context):
 CODEX_SETTINGS = (b'"turn_context"', b'"thread_settings_applied"')
 
 
-def codex_status(entries, whole, mtime):
-    turn, since, outputs, calls, policy, model, prompt, context = None, None, set(), [], None, None, None, None
-    for entry in entries:
-        payload = entry.get("payload") or {}
-        kind = payload.get("type")
-        if entry.get("type") == "event_msg" and kind == "user_message":
-            prompt = epoch(entry.get("timestamp")) or prompt
-        context = codex_context(context, entry)
-        if entry.get("type") == "turn_context":
-            policy, model = payload.get("approval_policy", policy), payload.get("model") or model
-        elif kind == "task_started":
-            turn, since, calls = "busy", epoch(payload.get("started_at")) or epoch(entry.get("timestamp")), []
-        elif kind in ("task_complete", "turn_aborted"):
-            turn, since = "idle", epoch(payload.get("completed_at")) or epoch(entry.get("timestamp"))
-        elif kind in ("function_call", "custom_tool_call"):
-            calls.append((payload.get("call_id"), payload.get("name") or "tool", epoch(entry.get("timestamp"))))
-        elif kind in ("function_call_output", "custom_tool_call_output"):
-            outputs.add(payload.get("call_id"))
-    if turn is None:
-        # No turn event in reach: an empty rollout is idle, a long one we can't place is unknown, never idle.
-        return {"status": "idle" if whole else "unknown", "since": mtime, "waitingFor": None, "pending_call": None, "model": model, "prompt": prompt,
-                "context": context}
-    status, waiting, pending = turn, None, None
-    open_calls = [call for call in calls if call[0] not in outputs]
-    if turn == "busy" and any(name.startswith("request_user_input") for _, name, _ in open_calls):
-        status, waiting = "waiting", "question"
-    elif turn == "busy" and open_calls and calls[-1][0] not in outputs and policy not in (None, "never"):
-        pending = {"name": calls[-1][1], "since": calls[-1][2]}
-    return {"status": status, "since": since or mtime, "waitingFor": waiting, "pending_call": pending, "model": model, "prompt": prompt,
-            "context": context}
+class CodexTurn:
+    def __init__(self):
+        self.turn = self.since = self.policy = self.model = self.prompt = self.context = None
+        self.open_calls = {}
+        self.outputs = set()
+        self.last_call = None
+
+    def feed(self, entries):
+        for entry in entries:
+            payload = entry.get("payload") or {}
+            kind = payload.get("type")
+            if codex_typed(entry):
+                self.prompt = epoch(entry.get("timestamp")) or self.prompt
+            self.context = codex_context(self.context, entry)
+            if entry.get("type") == "turn_context":
+                self.policy = payload.get("approval_policy", self.policy)
+                self.model = payload.get("model") or self.model
+            elif kind == "task_started":
+                self.turn = "busy"
+                self.since = epoch(payload.get("started_at")) or epoch(entry.get("timestamp"))
+                self.open_calls.clear()
+                self.outputs.clear()
+                self.last_call = None
+            elif kind in ("task_complete", "turn_aborted"):
+                self.turn = "idle"
+                self.since = epoch(payload.get("completed_at")) or epoch(entry.get("timestamp"))
+                self.open_calls.clear()
+                self.outputs.clear()
+                self.last_call = None
+            elif kind in ("function_call", "custom_tool_call"):
+                self.last_call = payload.get("call_id")
+                if self.last_call not in self.outputs:
+                    self.open_calls[self.last_call] = {"name": payload.get("name") or "tool", "since": epoch(entry.get("timestamp"))}
+            elif kind in ("function_call_output", "custom_tool_call_output"):
+                call = payload.get("call_id")
+                self.outputs.add(call)
+                self.open_calls.pop(call, None)
+
+    def status(self, whole, mtime):
+        # Without a turn event, a long rollout cannot be placed.
+        status = self.turn or ("idle" if whole else "unknown")
+        waiting, pending = None, None
+        if status == "busy":
+            if any(call["name"].startswith("request_user_input") for call in self.open_calls.values()):
+                status, waiting = "waiting", "question"
+            elif self.policy not in (None, "never"):
+                pending = self.open_calls.get(self.last_call)
+        return {"status": status, "since": self.since or mtime, "waitingFor": waiting, "pending_call": pending,
+                "model": self.model, "prompt": self.prompt, "mode": codex_mode(self.context)}
 
 
 def codex_health(entries, status, quiet):
     return codex_flagged(codex_health_facts(entries), status, quiet)
 
 
-def codex_health_facts(entries):
-    commands, exits, context, step, error = [], [], None, None, None
+def codex_health_facts(entries, previous=None):
+    commands, failures, context, step, error = previous or ([], 0, None, None, None)
+    commands = list(commands)
     for entry in entries:
         payload = entry.get("payload") or {}
         kind = payload.get("type")
@@ -3030,7 +3191,9 @@ def codex_health_facts(entries):
             if item.get("type") == "CommandExecution":
                 command = command_text(item.get("command"))
                 commands.append(command)
-                exits.append(item.get("exit_code"))
+                if len(commands) > 6:
+                    del commands[0]
+                failures = failures + 1 if item.get("exit_code") else 0
                 step = activity("Bash", {"command": command})
             elif item.get("type") == "McpToolCall":
                 step = tool_summary(f"{item.get('server')}: {item.get('tool')}", {})[:160]
@@ -3040,12 +3203,7 @@ def codex_health_facts(entries):
             step = "Running code"
         elif kind == "message" and payload.get("role") == "assistant":
             step = "Writing a reply"
-    failures = 0
-    for code in reversed(exits):
-        if not code:
-            break
-        failures += 1
-    return commands[-6:], failures, context, step, error
+    return commands, failures, context, step, error
 
 
 def codex_flagged(facts, status, quiet):
@@ -3078,9 +3236,12 @@ def hosted_by(pid, parents, panes):
     return None
 
 
-def live_codex(root, memory, children, started, ports, parents, args, db):
-    pids = [pid for pid, command in args.items() if is_codex_session(command)]
-    pids = [pid for pid in pids if not any(hosted_by(parents.get(pid), parents, {other: True}) for other in pids if other != pid)]
+def codex_pids(args, parents):
+    pids = {pid: True for pid, command in args.items() if is_codex_session(command)}
+    return [pid for pid in pids if not hosted_by(parents.get(pid), parents, pids)]
+
+
+def live_codex(root, memory, children, started, ports, pids, db):
     if not pids:
         return []
     opened = codex_open(pids)
@@ -3135,11 +3296,11 @@ def saved(path):
     try:
         stamp = os.stat(path)
         known = SAVED.get(str(path))
-        if known and known[0] == (stamp.st_mtime_ns, stamp.st_size):
+        if known and known[0] == file_stamp(stamp):
             return known[1]
         with open(path) as stream:
             stamp = os.fstat(stream.fileno())
-            key = (stamp.st_mtime_ns, stamp.st_size)
+            key = file_stamp(stamp)
             value = json.load(stream)
     except (OSError, ValueError):
         return None, 0
@@ -3216,16 +3377,17 @@ def running_claude():
     was never reaped: an agent killed outright leaves its record behind."""
     for path in (entry for folder in hostos.claude_dirs() for entry in (folder / "sessions").glob("*.json")):
         try:
-            data = json.loads(path.read_text())
-            pid = int(data["pid"])
+            pid = int(path.stem)
             if pid <= 1:
                 continue
             os.kill(pid, 0)
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, OverflowError):
             continue
         if hostos.exited(pid):
             continue
-        yield data, pid
+        data, _ = saved(path)
+        if data and str(data.get("pid")) == str(pid):
+            yield data, pid
 
 
 TRANSCRIPTS = {}
@@ -3250,12 +3412,15 @@ def live(root):
     args = rest[0] if rest else {}
     states = rest[1] if len(rest) > 1 else {}
     parents = {child: parent for parent, kids in children.items() for child in kids}
-    ports = listening() if memory else {}
+    claude = [(data, pid) for data, pid in running_claude() if data.get("cwd") != str(root) and states.get(pid, "")[:1] != "Z"]
+    codex = codex_pids(args, parents)
+    pids = {child for pid in [pid for _, pid in claude] + codex for child in descendants(pid, memory, children) if child != pid}
+    ports = listening(pids)
     panes = tmux_panes(root) if memory else {}
     with open_db(root) as db:
-        sessions += live_claude(root, db, memory, children, started, ports, states)
+        sessions += live_claude(root, db, claude, memory, children, started, ports, states)
         prune_settings(root, {session["id"] for session in sessions})
-        for row in live_codex(root, memory, children, started, ports, parents, args, db) if args else []:
+        for row in live_codex(root, memory, children, started, ports, codex, db):
             row.pop("path")
             sessions.append(row)
         import hosting
@@ -3265,14 +3430,10 @@ def live(root):
         return {"sessions": sessions}
 
 
-def live_claude(root, db, memory, children, started, ports, states=None):
+def live_claude(root, db, claude, memory, children, started, ports, states):
     sessions = []
-    for data, pid in running_claude():
-        if data.get("cwd") == str(root):
-            continue
-        state = (states or {}).get(pid, "")
-        if state[:1] == "Z":
-            continue
+    for data, pid in claude:
+        state = states.get(pid, "")
         row = db.execute("SELECT title, cost, pr_url FROM sessions WHERE id=?", (data.get("sessionId"),)).fetchone()
         status = data.get("status") or "idle"
         since = epoch(data.get("statusUpdatedAt") or 0)
@@ -3280,9 +3441,9 @@ def live_claude(root, db, memory, children, started, ports, states=None):
         found = health(path, status) if path else {}
         ended = found.pop("turnEnded", None)
         if path and not found.get("turnID"):
-            newest = db.execute("SELECT data FROM views WHERE session=? AND role='user' ORDER BY seq DESC LIMIT 1",
+            newest = db.execute("SELECT uuids FROM views INDEXED BY views_kind WHERE session=? AND role='user' ORDER BY seq DESC LIMIT 1",
                                 (data.get("sessionId"),)).fetchone()
-            found["turnID"] = json.loads(newest[0]).get("uuid") if newest else None
+            found["turnID"] = newest[0].partition(" ")[0] if newest else None
         with contextlib.suppress(OSError):
             found.update(claude_settings(root, data.get("sessionId"), found.get("mode"), os.path.getmtime(path) if path else 0))
         actual = claude_status(status, state, since, ended, found.get("backgroundTasks"), path)
@@ -3314,19 +3475,39 @@ def claude_status(status, state, since, ended, tasks, path):
     return status if subagent_working(path, ended) else "idle"
 
 
+REPLIED = {}
+
+
 def subagent_working(path, since):
     folder = path.parent / path.stem / "subagents"
     try:
-        recent = [entry.path for entry in os.scandir(folder) if entry.name.endswith(".jsonl") and entry.stat().st_mtime > since]
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if entry.name.endswith(".jsonl"):
+                    stamp = entry.stat()
+                    if stamp.st_mtime > since and not cached_reply(entry.path, stamp):
+                        return True
     except OSError:
         return False
-    return any(not replied(transcript) for transcript in recent)
+    return False
 
 
-def replied(path):
+def cached_reply(path, stamp):
+    key = file_stamp(stamp)
+    known = REPLIED.get(path)
+    if known and known[0] == key:
+        return known[1]
+    if len(REPLIED) >= 1024:
+        REPLIED.clear()
+    result = replied(path, stamp.st_size)
+    REPLIED[path] = (key, result)
+    return result
+
+
+def replied(path, size):
     try:
         with open(path, "rb") as stream:
-            stream.seek(max(0, os.path.getsize(path) - 65536))
+            stream.seek(max(0, size - 65536))
             lines = stream.read().splitlines()
     except OSError:
         return False

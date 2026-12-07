@@ -16,6 +16,7 @@ enum HelperStatus: Equatable {
 @MainActor
 protocol SleepSystem: AnyObject {
     func workingAgents() -> Int
+    func refreshWorkingAgents() async
     func power() -> KeepAwake.Power
     func hold(_ reason: String) -> Bool
     func release()
@@ -29,6 +30,10 @@ protocol SleepSystem: AnyObject {
     func lidClosed() -> Bool
     func externalDisplay() -> Bool
     func sleepNow()
+}
+
+extension SleepSystem {
+    func refreshWorkingAgents() async {}
 }
 
 @MainActor @Observable
@@ -247,14 +252,16 @@ final class KeepAwakeController {
 
     private func restartLoop() {
         loop?.cancel(); loop = nil
-        guard system != nil else { return }
+        guard let system else { return }
         check()
         guard settings.enabled else { return }
         loop = Task { [weak self] in
             while !Task.isCancelled {
+                await system.refreshWorkingAgents()
+                guard !Task.isCancelled else { return }
+                self?.check()
                 try? await Task.sleep(for: Self.interval)
-                guard !Task.isCancelled, let self else { return }
-                self.check()
+                guard self != nil else { return }
             }
         }
     }
@@ -279,13 +286,19 @@ final class MacSleepSystem: SleepSystem {
     private var assertion: IOPMAssertionID = 0
     private var reason: String?
     private let agents: WorkingAgents
+    private var working = 0
 
     /// `live` is the bridge's live list, which says which of the sessions Claude Code calls busy really are.
     init(root: String, live: @escaping @MainActor () async -> [LiveSession]?) {
         agents = WorkingAgents(root: root, live: live)
     }
 
-    func workingAgents() -> Int { agents.count() }
+    func workingAgents() -> Int { working }
+
+    func refreshWorkingAgents() async {
+        let count = await agents.count()
+        if !Task.isCancelled { working = count }
+    }
 
     func power() -> KeepAwake.Power {
         guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue() else { return KeepAwake.Power(onAC: true, battery: nil) }

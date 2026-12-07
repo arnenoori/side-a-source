@@ -88,7 +88,7 @@ class CleanupTests(unittest.TestCase):
         self.transcript("fresh", age=time.time())
         registry = self.home / ".claude/sessions"
         registry.mkdir(parents=True)
-        (registry / "1.json").write_text(json.dumps({"pid": os.getpid(), "sessionId": "running"}))
+        (registry / f"{os.getpid()}.json").write_text(json.dumps({"pid": os.getpid(), "sessionId": "running"}))
         sessions.index(self.root)
         self.assertEqual(len(sessions.recent(self.root)["sessions"]), 4)
 
@@ -237,8 +237,8 @@ class WorktreeTests(unittest.TestCase):
             self.assertTrue(self.listing()["fresh"]["merged"])
         registry = Path.home() / ".claude/sessions"
         registry.mkdir(parents=True)
-        (registry / "a.json").write_text(json.dumps({"pid": os.getpid(), "cwd": str(self.ahead / "sub")}))
-        (registry / "b.json").write_text(json.dumps({"pid": 1, "cwd": str(self.merged)}))
+        (registry / f"{os.getpid()}.json").write_text(json.dumps({"pid": os.getpid(), "cwd": str(self.ahead / "sub")}))
+        (registry / "1.json").write_text(json.dumps({"pid": 1, "cwd": str(self.merged)}))
         with patch.object(cleanup.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "p1\nfcwd\nn/\n", "")):
             cwds = cleanup.cwds_in_use()
         self.assertTrue(cleanup.in_use(str(self.ahead), cwds))

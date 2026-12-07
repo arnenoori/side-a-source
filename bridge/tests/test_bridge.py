@@ -710,10 +710,14 @@ class BridgeTests(unittest.TestCase):
         request={'tool_name':'Bash','tool_input':{'command':'ls'},'transcript_path':str(transcript)}
         settled=island_hook.watch_transcript(request)
         self.assertFalse(settled()); self.assertFalse(settled())
-        with transcript.open('a') as stream: stream.write(use('u3','pwd')+'\n')
-        self.assertFalse(settled())
-        with transcript.open('a') as stream: stream.write(result('u2')+'\n')
-        self.assertTrue(settled())
+        with patch.object(island_hook, 'lines_backward', side_effect=AssertionError('rescanned a known call')):
+            with transcript.open('a') as stream: stream.write(use('u3','pwd')+'\n')
+            self.assertFalse(settled())
+            finished = result('u2') + '\n'
+            with transcript.open('a') as stream: stream.write(finished[:50])
+            self.assertFalse(settled())
+            with transcript.open('a') as stream: stream.write(finished[50:])
+            self.assertTrue(settled())
         own=self.root/'s/subagents/agent-a1.jsonl'; own.parent.mkdir(parents=True); own.write_text(use('v1','ls')+'\n')
         self.assertEqual(island_hook.claude_transcript({**request,'agent_id':'a1'}),str(own))
         self.assertEqual(island_hook.claude_transcript({**request,'agent_id':'zz'}),str(transcript))
@@ -822,6 +826,35 @@ class BridgeTests(unittest.TestCase):
             os.utime(home/f'.claude/projects/p/{ids[0]}.jsonl',(time.time()-900,)*2)
             quiet=bridge.slot_quiet({11:'mac',12:'p1',13:'p1'})
             self.assertEqual((set(quiet),round(quiet['mac']/60)),({'mac','p1'},15)); self.assertLess(quiet['p1'],60)
+    def test_active_consumers_share_one_tail_and_recent_model_uses_it(self):
+        home = self.root / 'home'
+        registry = home / '.claude/sessions'
+        project = home / '.claude/projects/p'
+        registry.mkdir(parents=True)
+        project.mkdir(parents=True)
+        session = str(uuid.uuid4())
+        for pid in (11, 12):
+            (registry / f'{pid}.json').write_text(json.dumps({'pid': pid, 'sessionId': session}))
+        now = time.time()
+        model = {'type': 'assistant', 'timestamp': now, 'message': {'model': 'claude-opus-5-5'}}
+        limited = {'type': 'assistant', 'timestamp': now, 'isApiErrorMessage': True, 'error': 'rate_limit',
+                   'message': {'model': '<synthetic>', 'content': 'Weekly limit reached'}}
+        transcript = project / f'{session}.jsonl'
+        transcript.write_text('\n'.join(map(json.dumps, [model, limited])) + '\n')
+        processes = {11: 'mac', 12: 'pool'}
+        owner = account('Alpha')
+        with patch.object(Path, 'home', return_value=home), patch.object(bridge, 'active_tail', wraps=bridge.active_tail) as scan, \
+                patch.object(bridge, 'slot_owner', return_value=owner):
+            activity = bridge.active_sessions(processes)
+            self.assertEqual(bridge.slot_models(processes, activity), {'mac': ['claude-opus-5-5'], 'pool': ['claude-opus-5-5']})
+            self.assertEqual(set(bridge.slot_quiet(processes, activity)), {'mac', 'pool'})
+            self.assertEqual(bridge.stalled_sessions(processes, activity), {})
+            self.assertEqual(bridge.limit_errors(self.root, {}, {11: 'mac'}, activity),
+                             {owner['id']: {'limit': 'seven_day', 'at': now, 'sessions': [session]}})
+            with patch.object(Path, 'glob', side_effect=AssertionError('globbed despite a recent active model')):
+                self.assertEqual(bridge.recent_model(root=self.root, activity=activity), 'claude-opus-5-5')
+            scan.assert_called_once()
+
     def test_live_statusline_keeps_the_users_line_and_saves_each_accounts_limits(self):
         home=self.root/'home'; (home/'.claude').mkdir(parents=True)
         mine={'type':'command','command':"printf 'mine:'; cat",'padding':2}
@@ -877,6 +910,28 @@ class BridgeTests(unittest.TestCase):
         with patch.object(Path,'home',return_value=Path(self.temp.name)/'home'), patch.object(bridge.time,'time',return_value=(folder/'s.jsonl').stat().st_mtime):
             result=bridge.report(self.root,days=10000)
         self.assertEqual([(r['input'],r['output']) for r in result['projects']],[(3,21)])
+
+    def test_report_leaves_the_cache_alone_until_a_transcript_changes(self):
+        home = self.root / 'home'
+        folder = home / '.claude/projects/p'
+        folder.mkdir(parents=True)
+        path = folder / 's.jsonl'
+        now = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+        entry = {'timestamp': now, 'cwd': '/code/app', 'message': {'id': 'm1', 'model': 'test-model', 'usage': {'input_tokens': 1}}}
+        path.write_text(json.dumps(entry) + '\n')
+        cache = self.root / 'runtime/report-cache.json'
+        with patch.object(Path, 'home', return_value=home):
+            first = bridge.report(self.root)
+            sig = cache.stat()
+            with patch.object(bridge, 'atomic_json', wraps=bridge.atomic_json) as write, \
+                    patch.object(bridge, 'scan_transcript', wraps=bridge.scan_transcript) as scan:
+                self.assertEqual(bridge.report(self.root), first)
+                write.assert_not_called()
+                scan.assert_not_called()
+                self.assertEqual((cache.stat().st_ino, cache.stat().st_mtime_ns), (sig.st_ino, sig.st_mtime_ns))
+                path.unlink()
+                self.assertEqual(bridge.report(self.root)['projects'], [])
+                write.assert_called_once_with(cache, {})
 
     def test_codex_sessions_count_each_turn_once(self):
         # Codex logs a running total per token_count event, sometimes repeated; only the growth counts.

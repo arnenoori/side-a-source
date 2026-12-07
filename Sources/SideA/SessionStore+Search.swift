@@ -3,6 +3,20 @@ import SideACore
 import SwiftUI
 
 extension SessionStore {
+    nonisolated static func savedListing(_ url: URL) async -> SessionsListing? {
+        await Task.detached(priority: .utility) { () -> SessionsListing? in
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            return try? SessionBridge.decode(data, as: SessionsListing.self)
+        }.value
+    }
+
+    func applySavedListing(_ listing: SessionsListing) {
+        results = listing.sessions.map(localized).filter { !archived.contains($0.id) }
+        recentResults = results
+        projects = listing.projects ?? []
+        pinnedSessions = (listing.pinned ?? []).map(localized).filter { pins.contains($0.id) }
+    }
+
     var searchSignature: [String] { filterArguments + [showArchived ? "archived" : "active"] }
 
     func filterRecent() {
@@ -39,8 +53,8 @@ extension SessionStore {
         let listing: SessionsListing
         do {
             let data = try await bridge.data(args)
-            listing = try SessionBridge.decode(data, as: SessionsListing.self)
-            if text.isEmpty && !filtered {
+            listing = try await Task.detached(priority: .utility) { try SessionBridge.decode(data, as: SessionsListing.self) }.value
+            if text.isEmpty, !filtered, !Task.isCancelled, revision == searchRevision {
                 let url = snapshotURL
                 Task.detached(priority: .background) { try? data.write(to: url, options: .atomic) }
             }

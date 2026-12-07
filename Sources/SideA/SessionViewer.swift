@@ -600,7 +600,7 @@ enum MessageText {
         text.components(separatedBy: "\n").compactMap { line in
             let cells = line.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "|"))
                 .components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
-            if cells.allSatisfy({ $0.range(of: "^:?-+:?$", options: .regularExpression) != nil }) { return nil }
+            if cells.allSatisfy(isTableSeparator) { return nil }
             return cells.map { markdown($0) }
         }
     }
@@ -609,7 +609,7 @@ enum MessageText {
     static func markdown(_ text: String) -> AttributedString {
         let lines = text.components(separatedBy: "\n").map { line -> String in
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if let range = trimmed.range(of: "^#{1,6} ", options: .regularExpression) { return "**" + trimmed[range.upperBound...] + "**" }
+            if let heading = headingText(trimmed) { return "**" + heading + "**" }
             if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
                 return String(line.prefix { $0 == " " }) + "•  " + trimmed.dropFirst(2)
             }
@@ -617,6 +617,25 @@ enum MessageText {
         }
         let source = lines.joined(separator: "\n")
         return (try? AttributedString(markdown: source, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(source)
+    }
+
+    static func headingText(_ line: String) -> String? {
+        var rest = line[...]
+        var hashes = 0
+        while hashes < 6, rest.first == "#" {
+            rest = rest.dropFirst()
+            hashes += 1
+        }
+        guard hashes > 0, rest.first == " " else { return nil }
+        return String(rest.dropFirst())
+    }
+
+    static func isTableSeparator(_ cell: String) -> Bool {
+        let bytes = cell.utf8
+        let start = bytes.first == 0x3A ? bytes.dropFirst() : bytes[...]
+        guard start.first == 0x2D else { return false }
+        let end = start.drop(while: { $0 == 0x2D })
+        return end.isEmpty || (end.first == 0x3A && end.dropFirst().isEmpty)
     }
 }
 

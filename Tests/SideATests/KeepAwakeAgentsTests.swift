@@ -32,12 +32,12 @@ private final class LiveList {
 
     let live = LiveList()
     let agents = WorkingAgents(home: home, root: "/Users/you/Library/Application Support/SideA") { live.sessions(pid) }
-    #expect(agents.count() == 1)
+    #expect(await agents.count() == 1)
     // Stopped with Control-Z, then a turn that ended though the registry still says busy, then a long build, then a
     // background job after the turn.
     for (status, working) in [("stopped", 0), ("idle", 0), ("busy", 1), ("shell", 1), ("waiting", 0)] {
         live.status = status
-        #expect(await eventually(2) { agents.count() == working }, "\(status)")
+        #expect(await eventually(2) { await agents.count() == working }, "\(status)")
     }
 }
 
@@ -54,11 +54,11 @@ private final class LiveList {
     live.status = "idle"
     let started = Date()
     let agents = WorkingAgents(home: home, root: "/Users/you/Library/Application Support/SideA") { live.sessions(pid) }
-    #expect(await eventually(10) { agents.count() == 0 }, "the bridge says the turn ended")
+    #expect(await eventually(10) { await agents.count() == 0 }, "the bridge says the turn ended")
     // The bridge stops answering: once its last answer is too old for the time counted, the registry decides again.
     live.status = nil
-    #expect(agents.count(now: started.addingTimeInterval(WorkingAgents.answerStands - 10)) == 0)
-    #expect(agents.count(now: Date().addingTimeInterval(WorkingAgents.answerStands + 10)) == 1)
+    #expect(await agents.count(now: started.addingTimeInterval(WorkingAgents.answerStands - 10)) == 0)
+    #expect(await agents.count(now: Date().addingTimeInterval(WorkingAgents.answerStands + 10)) == 1)
 }
 
 @MainActor
@@ -72,7 +72,7 @@ private final class LiveList {
         .write(to: registry.appendingPathComponent("\(pid).json"))
     let live = LiveList()
     let agents = WorkingAgents(home: home, root: "/Users/you/Library/Application Support/SideA") { live.sessions(pid) }
-    #expect(agents.count() == 1)
+    #expect(await agents.count() == 1)
     #expect(await eventually(2) { live.asked > 0 })
-    #expect(agents.count() == 1)
+    #expect(await agents.count() == 1)
 }

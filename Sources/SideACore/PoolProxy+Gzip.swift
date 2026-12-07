@@ -5,9 +5,10 @@ import SideAProtocol
 struct PoolAnswer {
     let response: HTTPURLResponse
     var held = Data()
-    var bytes: URLSession.AsyncBytes?
+    var chunks: PoolUpstream.Chunks?
+    var task: URLSessionDataTask?
 
-    func cancel() { bytes?.task.cancel() }
+    func cancel() { task?.cancel() }
 }
 
 extension PoolProxy {
@@ -25,10 +26,11 @@ extension PoolProxy {
     }
 
     static func drained(_ answer: PoolAnswer) async throws -> PoolAnswer {
-        guard let bytes = answer.bytes else { return answer }
+        guard let chunks = answer.chunks else { return answer }
         var held = answer.held
-        for try await byte in bytes { held.append(byte) }
-        return PoolAnswer(response: answer.response, held: held, bytes: nil)
+        for try await chunk in chunks { held.append(chunk) }
+        try Task.checkCancellation()
+        return PoolAnswer(response: answer.response, held: held)
     }
 }
 #endif

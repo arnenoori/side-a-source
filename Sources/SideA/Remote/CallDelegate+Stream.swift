@@ -34,7 +34,7 @@ final class ClaudeStream: @unchecked Sendable {
     private var input: FileHandle?
     /// Bumped for each process, so what an old one says or does when it exits can't touch a newer one.
     private var generation = 0
-    private var buffer = Data()
+    private var lines = LineReader()
     private var waiting: [Turn] = []
     private var writing: Turn?
     /// What the running process has been told of the session; nil for a new one, which is told all of it.
@@ -150,7 +150,7 @@ final class ClaudeStream: @unchecked Sendable {
         }
         self.process = process
         input = stdin.fileHandleForWriting
-        buffer = Data()
+        lines = LineReader()
         seen = nil
         answered = false
         return []
@@ -198,12 +198,10 @@ final class ClaudeStream: @unchecked Sendable {
     private func received(_ data: Data, from mine: Int) {
         perform(lock.withLock { () -> [Effect] in
             guard mine == generation else { return [] }
-            buffer.append(data)
             var effects: [Effect] = []
             // A line can end this process (an init offering tools): what came after it is no one's.
-            while mine == generation, let end = buffer.firstIndex(of: 0x0A) {
-                let line = Data(buffer[buffer.startIndex..<end])
-                buffer.removeSubrange(buffer.startIndex...end)
+            for line in lines.feed(data) {
+                guard mine == generation else { break }
                 effects += event(line)
             }
             return effects

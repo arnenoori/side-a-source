@@ -53,6 +53,180 @@ class SessionTests(unittest.TestCase):
             for entry in entries:
                 stream.write(json.dumps(entry) + '\n')
 
+    def appended_facts(self, path, appended, read_facts):
+        offset = path.stat().st_size
+        with path.open('ab') as stream:
+            stream.write(appended)
+        reads = []
+
+        class TrackedFile:
+            def __init__(self, stream):
+                self.stream = stream
+
+            def __getattr__(self, name):
+                return getattr(self.stream, name)
+
+            def read(self, size):
+                start = self.stream.tell()
+                data = self.stream.read(size)
+                reads.append((start, len(data)))
+                return data
+
+        @contextlib.contextmanager
+        def tracked_open(*args, **kwargs):
+            with open(*args, **kwargs) as stream:
+                yield TrackedFile(stream)
+
+        with patch.object(sessions, 'open', tracked_open, create=True):
+            facts = read_facts(path)
+            self.assertEqual(read_facts(path), facts)
+        self.assertEqual(reads, [(0, 512), (offset, len(appended))])
+        return facts
+
+    def test_claude_health_folds_only_appended_bytes_and_keeps_partial_records(self):
+        path = self.project / 's.jsonl'
+        context = {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png', 'data': 'A' * 65000}}
+        original = user('u1', [{'type': 'text', 'text': 'Write a file'}, context], 100, permissionMode='plan')
+        tool = reply('a1', '', 200, [('Write', {'file_path': '/code/file', 'content': 'B' * 64000})])
+        self.write('s', [original, tool, tool])
+        self.assertEqual(sessions.health(path, 'busy')['turnID'], 'u1')
+        entry = (json.dumps(tool) + '\n').encode()
+        before = sessions.TAILS[str(path)].state
+        self.appended_facts(path, entry[:200], lambda p: sessions.health(p, 'busy'))
+        self.assertEqual(sessions.TAILS[str(path)].state, before)
+        warm = self.appended_facts(path, entry[200:], lambda p: sessions.health(p, 'busy'))
+        self.assertEqual(warm['flag']['kind'], 'loop')
+        self.assertEqual(sessions.TAILS[str(path)].state, sessions.tail_facts(path.read_bytes().splitlines()))
+        sessions.TAILS.pop(str(path))
+        self.assertEqual(sessions.health(path, 'busy'), warm)
+        self.assertEqual(sessions.parse(json.dumps(original).encode())['message']['content'][1]['source']['data'], '')
+        self.assertEqual(sessions.tool_digest('Write', {'body': 'abcdef', 'path': '/code/file'}),
+                         sessions.tool_digest('Write', {'path': '/code/file', 'body': 'abcdef'}))
+        self.write('s', [user('u2', 'Different turn', 300)])
+        changed = sessions.health(path, 'busy')
+        self.assertEqual((changed['turnID'], changed['mode'], changed['flag']), ('u2', None, None))
+        replacement = self.project / 'replacement.jsonl'
+        self.write('replacement', [user('u3', 'Different turn', 300)])
+        stamp = path.stat()
+        os.utime(replacement, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        replacement.replace(path)
+        self.assertEqual(sessions.health(path, 'busy')['turnID'], 'u3')
+
+    def test_codex_facts_fold_appends_like_a_cold_scan_and_keep_long_running_turns(self):
+        path = self.project / 'codex.jsonl'
+
+        def event(kind, at, **payload):
+            return {'type': 'event_msg', 'timestamp': at, 'payload': {'type': kind, **payload}}
+
+        context = {'type': 'turn_context', 'payload': {'model': 'test-model', 'approval_policy': 'on-request'}}
+        initial = [context, event('user_message', 100, message='Prompt'), event('task_started', 200),
+                   event('token_count', 201, info={'last_token_usage': {'input_tokens': 400}}),
+                   event('function_call', 202, name='shell', call_id='call-a')]
+        filler = json.dumps({'type': 'unused', 'padding': 'x' * 1024})
+        path.write_text('\n'.join([filler, *(json.dumps(entry) for entry in initial)]) + '\n')
+        self.assertEqual(sessions.codex_facts(path)[0]['pending_call'], {'name': 'shell', 'since': 202})
+        updates = [event('function_call_output', 203, call_id='call-a'),
+                   event('function_call', 204, name='request_user_input', call_id='call-b'),
+                   event('item_completed', 205, item={'type': 'CommandExecution', 'command': 'test', 'exit_code': 1})]
+        appended = ('\n'.join(map(json.dumps, updates)) + '\n').encode()
+        warm = self.appended_facts(path, appended, sessions.codex_facts)
+        self.assertEqual((warm[0]['status'], warm[0]['model'], warm[1][1:3]), ('waiting', 'test-model', (1, 400)))
+        sessions.CODEX_TAILS.pop(str(path))
+        self.assertEqual(sessions.codex_facts(path), warm)
+        long_output = ((filler + '\n') * 4200).encode()
+        waiting = self.appended_facts(path, long_output, sessions.codex_facts)
+        self.assertEqual(waiting[:2], warm[:2])
+        done = (json.dumps(event('task_complete', 206)) + '\n').encode()
+        self.assertEqual(self.appended_facts(path, done, sessions.codex_facts)[0]['status'], 'idle')
+        path.write_text(json.dumps(event('task_started', 300)) + '\n')
+        self.assertEqual((sessions.codex_facts(path)[0]['since'], sessions.codex_facts(path)[0]['model']), (300, None))
+
+    def test_streaming_title_keeps_its_fts_row_until_the_title_changes(self):
+        self.write('s', [user('u1', 'Original title', 100)])
+        sessions.index(self.root)
+        with sessions.open_db(self.root) as db:
+            title_id = db.execute("SELECT id FROM rows WHERE session='s' AND role='title'").fetchone()
+            statements = []
+            db.set_trace_callback(statements.append)
+            session = sessions.load(db, 's', 'claude', None)
+            session.seen(200)
+            sessions.save(db, session)
+            self.assertFalse(any('msgs' in sql for sql in statements))
+            self.assertEqual(db.execute("SELECT id FROM rows WHERE session='s' AND role='title'").fetchone(), title_id)
+            session.title('Renamed title', 'custom')
+            sessions.save(db, session)
+            self.assertEqual(db.execute("SELECT text FROM msgs WHERE role='title'").fetchall(), [('Renamed title',)])
+
+    def test_indexing_a_named_path_only_updates_that_conversations_view(self):
+        for sid in ('changed', 'untouched'):
+            self.write(sid, [user('u-' + sid, 'Hello', 100)])
+        sessions.index(self.root)
+        self.write('changed', [reply('a1', 'Reply', 200)], 'a')
+        path = self.project / 'changed.jsonl'
+        with patch.object(sessions, 'update_view', wraps=sessions.update_view) as update:
+            self.assertEqual(sessions.index(self.root, paths=[str(path)])['indexed'], 1)
+            self.assertEqual(update.call_args.args[1:], ('changed', path, 'claude'))
+            self.assertEqual(sessions.index(self.root, paths=[str(path)])['indexed'], 0)
+            update.assert_called_once()
+        child = self.project / 'changed/subagents/agent-child.jsonl'
+        child.parent.mkdir(parents=True)
+        child.write_text(json.dumps(reply('a2', 'Subagent reply', 300)) + '\n')
+        with patch.object(sessions, 'update_view', wraps=sessions.update_view) as update:
+            self.assertEqual(sessions.index(self.root, paths=[str(child)])['indexed'], 1)
+            self.assertEqual(update.call_args.args[1:], ('changed', path, 'claude'))
+            update.assert_called_once()
+
+    def test_naming_subagents_uses_pending_sequences_and_recovers_legacy_state_once(self):
+        call = {'type': 'tool_use', 'id': 'toolu_agent', 'name': 'Agent', 'input': {'description': 'Read the bridge'}}
+        assistant = reply('a1', 'Starting', 200)
+        assistant['message']['content'] = [call]
+        path = self.project / 's.jsonl'
+        self.write('s', [user('u1', 'Find the issue', 100)])
+        folder = self.project / 's/subagents'
+        folder.mkdir(parents=True)
+        with sessions.open_db(self.root) as db:
+            sessions.update_view(db, 's', path, 'claude')
+            self.write('s', [assistant], 'a')
+            sessions.update_view(db, 's', path, 'claude')
+            read_state = lambda: db.execute("SELECT generation, rev, unnamed_subagents FROM view_state WHERE session='s'").fetchone()
+            generation, rev, pending = read_state()
+            seq, calls = next(iter(json.loads(pending).items()))
+            self.assertEqual(calls, ['toolu_agent'])
+            db.execute("UPDATE view_state SET unnamed_subagents=NULL WHERE session='s'")
+            db.commit()
+            (folder / 'agent-abc123.meta.json').write_text(json.dumps({'toolUseId': 'toolu_agent'}))
+            statements = []
+            db.set_trace_callback(statements.append)
+            sessions.name_subagents(db, 's', path, 'claude', 's', False)
+            self.assertEqual(read_state(), (generation, rev + 1, '{}'))
+            self.assertEqual(sum('instr(data,' in sql for sql in statements), 1)
+            row = db.execute("SELECT data, rev FROM views WHERE session='s' AND seq=?", (seq,)).fetchone()
+            self.assertEqual((json.loads(row[0])['tools'][0]['agent_id'], row[1]), ('abc123', rev + 1))
+            statements.clear()
+            with patch.object(sessions, 'subagent_ids', side_effect=AssertionError('scanned metadata')):
+                sessions.name_subagents(db, 's', path, 'claude', 's', False)
+            self.assertFalse(any('FROM views' in sql for sql in statements))
+
+    def test_v8_migration_adds_indexes_without_rebuilding_existing_search(self):
+        self.write('s', [user('u1', 'Existing conversation', 100)])
+        (self.root / 'runtime').mkdir(parents=True)
+        db_path = self.root / 'runtime/sessions.db'
+        with contextlib.closing(sqlite3.connect(db_path)) as db:
+            schema = sessions.SCHEMA.replace(', unnamed_subagents TEXT', '').replace(
+                'CREATE INDEX IF NOT EXISTS rows_session_role ON rows(session, role);', 'CREATE INDEX rows_session ON rows(session);'
+            ).replace('CREATE INDEX IF NOT EXISTS files_session ON files(session);', '')
+            db.executescript(schema + 'PRAGMA user_version=8;')
+            db.execute("INSERT INTO sessions(id, agent, prompts) VALUES('s', 'claude', 1)")
+            db.execute("INSERT INTO view_state(session, generation) VALUES('s', 'legacy')")
+            sessions.add_rows(db, [('Existing conversation', 's', 'u1', 'user', 100)])
+            db.commit()
+        with sessions.open_db(self.root) as db:
+            self.assertEqual(db.execute("SELECT generation, unnamed_subagents FROM view_state").fetchone(), ('legacy', None))
+            indexes = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+            self.assertTrue({'rows_session_role', 'files_session'} <= indexes)
+        with patch.object(sessions, 'migrate_schema', side_effect=AssertionError('ran DDL on a cold connection')):
+            self.assertEqual([row['id'] for row in sessions.search(self.root, 'existing')['sessions']], ['s'])
+
     def test_search_highlights_clipped_text_and_intersects_words_across_messages(self):
         self.write('both', [user('u1', 'x' * 400 + ' Needle here ' + 'y' * 400, '2026-10-01T10:00:00Z'),
                             reply('a1', 'Separate haystack answer', '2026-10-01T10:01:00Z')])
@@ -76,6 +250,13 @@ class SessionTests(unittest.TestCase):
             self.assertFalse(any('MATCH' in sql and 'rowid IN' in sql for sql in statements))
             self.assertEqual(sessions.search(self.root, 'zz needle')['sessions'], [])
             self.assertEqual([row['id'] for row in sessions.search(self.root, 'here needle')['sessions']], ['both'])
+
+    def test_ranked_batches_keep_other_conversations_after_a_prolific_match(self):
+        self.write('many', [user(f'u{i}', 'needle', 100 + i) for i in range(1450)])
+        self.write('one', [user('u1', 'A much longer prompt with a single needle in it', 100)])
+        sessions.index(self.root)
+        found = {row['id']: row['hits'] for row in sessions.search(self.root, 'needle')['sessions']}
+        self.assertEqual(found, {'many': 6, 'one': 2})
 
     def test_short_search_prefers_metadata_and_bounds_message_reads(self):
         self.write('short', [user('u1', 'UI fix', '2026-10-01T10:00:00Z')])
@@ -176,7 +357,7 @@ class SessionTests(unittest.TestCase):
             statements = []
             db.set_trace_callback(statements.append)
             sessions.name_subagents(db, 'one', self.project / 'one.jsonl', 'claude', 'one', False)
-            self.assertEqual(statements, [])
+            self.assertEqual(statements, ["SELECT unnamed_subagents FROM view_state WHERE session='one'"])
 
     def test_a_handoff_link_survives_and_nests_the_conversation_it_started(self):
         self.write('claude-one', [user('u1', 'Fix the island height', '2026-10-01T10:00:00Z'), reply('a1', 'Looking.', '2026-10-01T10:01:00Z')])
@@ -660,14 +841,14 @@ class SessionTests(unittest.TestCase):
             stream.write(line({'type': 'permission-mode', 'permissionMode': 'bypassPermissions', 'isSidechain': True}) + steps(2000))
         self.assertEqual(sessions.health(path, 'busy')['mode'], 'acceptEdits')
         # Read afresh, as after a restart of the bridge, it is found again.
-        sessions.TAILS.clear(); sessions.MODES.clear()
+        sessions.TAILS.clear()
         self.assertEqual(sessions.health(path, 'busy')['mode'], 'acceptEdits')
         # Written anew and longer, it isn't taken for the one read before; one that recorded nothing stays unknown.
         path.write_text(steps(5000) + steps(6000) + steps(7000) + steps(8000))
         self.assertIsNone(sessions.health(path, 'busy')['mode'])
         # Further back than MODE_REACH is not looked for.
         with patch.object(sessions, 'MODE_REACH', 1024):
-            sessions.TAILS.clear(); sessions.MODES.clear()
+            sessions.TAILS.clear()
             path.write_text(line(prompt) + steps(0))
             self.assertIsNone(sessions.health(path, 'busy')['mode'])
 
@@ -758,11 +939,42 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(merged['focus'], 'hit')
         self.assertIn('Grep', ' '.join(t for m in merged['messages'] if m['uuid'] == merged['focus'] for t in m['tools']))
 
+    def test_registry_probes_dead_pids_before_reading_and_caches_live_json(self):
+        registry = self.home / '.claude/sessions'
+        registry.mkdir(parents=True)
+        live = registry / f'{os.getpid()}.json'
+        dead = registry / '999999.json'
+        live.write_text(json.dumps({'pid': os.getpid(), 'sessionId': 'alive'}))
+        dead.write_text(json.dumps({'pid': 999999, 'sessionId': 'stale'}))
+        read = []
+        real_open = open
+
+        def checked_open(path, *args, **kwargs):
+            self.assertNotEqual(path, dead)
+            read.append(path)
+            return real_open(path, *args, **kwargs)
+
+        with patch.object(sessions, 'open', checked_open, create=True):
+            self.assertEqual(list(sessions.running_claude()), [({'pid': os.getpid(), 'sessionId': 'alive'}, os.getpid())])
+            self.assertEqual(len(list(sessions.running_claude())), 1)
+            self.assertEqual(read, [live])
+            live.write_text(json.dumps({'pid': os.getpid(), 'sessionId': 'changed'}))
+            self.assertEqual([record['sessionId'] for record, _ in sessions.running_claude()], ['changed'])
+            self.assertEqual(read, [live, live])
+
+    def test_listening_only_inspects_descendants_and_skips_an_empty_set(self):
+        with patch.object(sessions, 'PORTS', {'at': float('-inf'), 'found': {}}), patch.object(subprocess, 'run') as run:
+            self.assertEqual(sessions.listening(set()), {})
+            run.assert_not_called()
+            run.return_value.stdout = 'p33\ncnode\nn*:3000\n'
+            self.assertEqual(set(sessions.listening({34, 33})), {33})
+            self.assertEqual(run.call_args.args[0], ['lsof', '-nP', '-a', '-p', '33,34', '-iTCP', '-sTCP:LISTEN', '-F', 'pcn'])
+
     def test_the_registry_never_takes_pid_0_or_1_for_a_running_session(self):
         registry = self.home / '.claude/sessions'
         registry.mkdir(parents=True)
-        for n, (pid, sid) in enumerate([(0, 'group'), (1, 'launchd'), ('x', 'junk'), (os.getpid(), 'alive')]):
-            (registry / f'{n}.json').write_text(json.dumps({'pid': pid, 'sessionId': sid, 'status': 'busy', 'cwd': '/code/app'}))
+        for pid, sid in [(0, 'group'), (1, 'launchd'), ('x', 'junk'), (os.getpid(), 'alive')]:
+            (registry / f'{pid}.json').write_text(json.dumps({'pid': pid, 'sessionId': sid, 'status': 'busy', 'cwd': '/code/app'}))
         (registry / 'list.json').write_text('[1, 2]')
         self.assertEqual([(data['sessionId'], pid) for data, pid in sessions.running_claude()], [('alive', os.getpid())])
         self.assertEqual((sessions.claude_busy('group'), sessions.claude_busy('launchd'), sessions.claude_busy('alive')), (False, False, True))

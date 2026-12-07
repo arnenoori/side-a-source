@@ -36,7 +36,7 @@ struct SessionsShell: View {
             }
             .onAppear(perform: watchCommandKey)
             .onAppear(perform: model.restoreDrafts)
-            .onAppear(perform: model.listenForSnoozes)
+            .onChange(of: model.store.island.pending.map(\.id), initial: true) { model.reconcileSnoozes() }
             .onDrop(of: [.fileURL], isTargeted: nil) { providers in
                 guard let provider = providers.first else { return false }
                 _ = provider.loadObject(ofClass: URL.self) { url, _ in

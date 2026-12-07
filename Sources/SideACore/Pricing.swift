@@ -31,7 +31,9 @@ public struct APIPrice: Equatable, Sendable {
     static func base(_ model: String) -> String {
         var id = model.lowercased()
         if let bracket = id.firstIndex(of: "[") { id = String(id[..<bracket]) }
-        return id.replacingOccurrences(of: #"-\d{8}$"#, with: "", options: .regularExpression)
+        let suffix = id.utf8.suffix(9)
+        guard suffix.count == 9, suffix.first == 0x2D, suffix.dropFirst().allSatisfy({ (0x30...0x39).contains($0) }) else { return id }
+        return String(id[..<suffix.startIndex])
     }
 
     /// A Claude model id's prices: the published list first, else Side A's own table (October 2026); nil for Codex

@@ -1,18 +1,38 @@
 import Foundation
 
 #if canImport(Compression)
+#if canImport(zlib)
+import zlib
+#endif
+
 /// RFC 1952 gzip around the system's raw deflate, for response bodies and event frames that a phone asked to have
 /// compressed (`Accept-Encoding: gzip`, capability `gzip`). Apple platforms only; a build without Compression sends plain.
 public enum Gzip {
     /// Below this a body costs about as much compressed as plain.
     public static let threshold = 1_024
 
+#if !canImport(zlib)
     private static let table: [UInt32] = (0..<256).map { index in
         (0..<8).reduce(UInt32(index)) { value, _ in value & 1 == 1 ? 0xEDB8_8320 ^ (value >> 1) : value >> 1 }
     }
+#endif
 
     static func crc32(_ data: Data) -> UInt32 {
+#if canImport(zlib)
+        data.withUnsafeBytes { bytes in
+            guard let base = bytes.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+            var checksum: uLong = 0
+            var offset = 0
+            while offset < bytes.count {
+                let count = min(1 << 24, bytes.count - offset)
+                checksum = zlib.crc32(checksum, base + offset, uInt(count))
+                offset += count
+            }
+            return UInt32(truncatingIfNeeded: checksum)
+        }
+#else
         ~data.reduce(~UInt32(0)) { table[Int(($0 ^ UInt32($1)) & 0xFF)] ^ ($0 >> 8) }
+#endif
     }
 
     public static func compress(_ data: Data) -> Data? {
@@ -25,7 +45,10 @@ public enum Gzip {
 
     /// The bytes inside `data`, nil when it is not gzip, is cut short, fails its checksum or would pass `limit`.
     public static func decompress(_ data: Data, limit: Int = 64 << 20) -> Data? {
-        let bytes = [UInt8](data)
+        data.withUnsafeBytes { decompress($0, limit: limit) }
+    }
+
+    private static func decompress(_ bytes: UnsafeRawBufferPointer, limit: Int) -> Data? {
         guard bytes.count >= 18, bytes[0] == 0x1F, bytes[1] == 0x8B, bytes[2] == 8 else { return nil }
         let flags = bytes[3]
         var index = 10

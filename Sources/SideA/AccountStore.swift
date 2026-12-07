@@ -1081,8 +1081,8 @@ final class AccountStore {
     }
     private func liveChanged() -> Bool {
         let url = root.appendingPathComponent("runtime/live")
-        guard let date = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date,
-              date > liveSeen, Date().timeIntervalSince(liveSeen) > 15 else { return false }
+        guard Date().timeIntervalSince(liveSeen) > 15, let info = liveFileInfo(url),
+              info.modifiedAt > liveSeen else { return false }
         liveSeen = Date()
         return true
     }

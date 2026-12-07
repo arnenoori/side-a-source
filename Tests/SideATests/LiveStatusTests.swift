@@ -139,9 +139,9 @@ private final class Said {
         let want = try #require(expected[status])
         // From the opposite count first, so reaching this one takes an answer about this status.
         said.status = want == 1 ? "idle" : "busy"
-        #expect(await eventually(2) { agents.count() == 1 - want }, "before \(status)")
+        #expect(await eventually(2) { await agents.count() == 1 - want }, "before \(status)")
         said.status = status
-        #expect(await eventually(2) { agents.count() == want }, "\(status)")
+        #expect(await eventually(2) { await agents.count() == want }, "\(status)")
     }
 }
 

@@ -10,6 +10,19 @@ import Testing
     #expect(Pool.session(headers: HTTPHeaders(), body: Data("not json".utf8)) == nil)
 }
 
+@Test func poolReadsOnlyTopLevelMetadataFromLargeConversations() {
+    let messages = #"{"messages":[{"text":""# + String(repeating: #"a\"b\\"#, count: 160_000)
+        + #"","metadata":{"user_id":"session_nested"}}]"#
+    let metadata = #""metadata" : {"user_id":"user_a_session_at-the-tail"}"#
+    let body = Data((messages + "," + metadata + "}").utf8)
+    #expect(Pool.session(headers: HTTPHeaders(), body: body) == "at-the-tail")
+    #expect(Pool.session(headers: HTTPHeaders(), body: (Data([0]) + body).dropFirst()) == "at-the-tail")
+    #expect(Pool.session(headers: HTTPHeaders(), body: Data((messages + "}").utf8)) == nil)
+    #expect(Pool.session(headers: HTTPHeaders(), body: body.dropLast()) == nil)
+    let escaped = Data((messages + #","metad\u0061ta":{"user_id":"session_escaped"}}"#).utf8)
+    #expect(Pool.session(headers: HTTPHeaders(), body: escaped) == "escaped")
+}
+
 @Test func poolReadsAnAccountsLimitsFromItsReplyHeaders() {
     let headers = HTTPHeaders([("anthropic-ratelimit-unified-5h-utilization", "0.42"), ("anthropic-ratelimit-unified-5h-reset", "1800000000"),
                                ("anthropic-ratelimit-unified-7d-utilization", "1.3")])

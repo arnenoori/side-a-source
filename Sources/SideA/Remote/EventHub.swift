@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SideACore
 
 /// `/v1/ws/events`: every events socket, the ring of recent state events, replay and snapshots. Runs on the server's
@@ -17,6 +18,7 @@ final class EventHub: @unchecked Sendable {
     private let queue: DispatchQueue
     private var ring: EventRing<Data>
     private var clients: [UInt64: Client] = [:]
+    private let clientSnapshot = OSAllocatedUnfairLock(initialState: ClientSnapshot())
     /// Built on the main actor in one pass; the hub stamps it with the seq at the moment it lands on the queue.
     private let snapshot: @MainActor @Sendable () -> @Sendable (Int, String) -> StateSnapshot
     private let hello: @MainActor @Sendable () -> Hello
@@ -39,6 +41,30 @@ final class EventHub: @unchecked Sendable {
         var order: [SessionKey] = []
         var presence: Presence?
         init(peer: WebSocketPeer) { self.peer = peer }
+    }
+
+    private struct ClientSnapshot {
+        var subscriptions: Set<SessionKey> = []
+        var cursors: [SessionKey: [UInt64: Cursor?]] = [:]
+        var presence: [String: Presence] = [:]
+    }
+
+    /// Prepare the copy on the server queue before taking the lock readers share.
+    private func publishClients() {
+        var snapshot = ClientSnapshot()
+        for (id, client) in clients {
+            snapshot.subscriptions.formUnion(client.subscriptions.keys)
+            if client.ready {
+                for (session, cursor) in client.subscriptions {
+                    snapshot.cursors[session, default: [:]][id] = .some(cursor)
+                }
+            }
+            let device = client.peer.device
+            if let presence = client.presence, presence.at > (snapshot.presence[device]?.at ?? .distantPast) {
+                snapshot.presence[device] = presence
+            }
+        }
+        clientSnapshot.withLock { [snapshot] in $0 = snapshot }
     }
 
     var epoch: String { ring.epoch }
@@ -65,6 +91,7 @@ final class EventHub: @unchecked Sendable {
         peer.message = { [weak self] message in self?.received(message, from: peer.id) }
         peer.ending = { [weak self] in
             self?.clients[peer.id] = nil
+            self?.publishClients()
             self?.reportSockets()
         }
         // Its hello, not the welcome: that waits on the main actor, which a busy Mac can hold up past the deadline.
@@ -98,12 +125,15 @@ final class EventHub: @unchecked Sendable {
                 client.subscriptions[session] = .some(cursor)
             }
             while client.order.count > Self.maxSubscriptions { client.subscriptions.removeValue(forKey: client.order.removeFirst()) }
+            publishClients()
             subscribed?(id, sessions)
         case .unsubscribe(let sessions):
             for session in sessions { client.subscriptions.removeValue(forKey: session) }
             client.order.removeAll { sessions.contains($0) }
+            publishClients()
         case .presence(let foreground, let viewing):
             client.presence = Presence(foreground: foreground, viewing: viewing, at: Date())
+            publishClients()
             presenceChanged?(client.peer.device)
         case .unknown:
             break
@@ -121,14 +151,15 @@ final class EventHub: @unchecked Sendable {
             let build = needsSnapshot ? snapshot() : nil
             self.queue.async { [self] in
                 guard let client = clients[id] else { return }
-                client.ready = true
                 if let events = ring.replay(epoch: epoch, after: lastSeq, now: Date().timeIntervalSince1970) {
+                    ready(client)
                     send(client, .welcome(SideAProtocol.Welcome(epoch: ring.epoch, seq: ring.seq, replay: true, hello: greeting)))
                     for event in events { deliver(event, to: client) }
                     return
                 }
                 // The ring can expire during the actor hop; retry with a snapshot instead of dropping events.
                 guard let build else { return welcome(client, epoch: nil, lastSeq: nil) }
+                ready(client)
                 // Over 512 KiB the snapshot would fill the socket's send budget (4008, and a reconnect into the same
                 // snapshot): the phone reads it from GET /v1/state instead.
                 guard let snapshot = Self.encode(EventEnvelope(seq: nil, at: Date().timeIntervalSince1970, event: .snapshot(build(ring.seq, ring.epoch).scoped(to: client.peer.device)))),
@@ -139,6 +170,13 @@ final class EventHub: @unchecked Sendable {
                 deliver(snapshot, to: client)
             }
         }
+    }
+
+    private func ready(_ client: Client) {
+        client.ready = true
+        guard !client.subscriptions.isEmpty else { return }
+        publishClients()
+        subscribed?(client.peer.id, client.subscriptions)
     }
 
     private func send(_ client: Client, _ event: ServerEvent, seq: Int? = nil) {
@@ -180,9 +218,10 @@ final class EventHub: @unchecked Sendable {
 
     /// Transcript events go only to the sockets named, and never into the ring.
     /// From the main actor: the sends happen on the hub's queue, where sockets attach and go.
-    func transcript(_ events: [ServerEvent], to ids: [UInt64]) {
+    func transcript(_ events: [ServerEvent], to ids: [UInt64], session: SessionKey, from: Cursor, advanceTo: Cursor? = nil) {
         queue.async { [self] in
-            let targets = ids.compactMap { clients[$0] }.filter(\.ready)
+            let targets = ids.compactMap { clients[$0] }.filter { $0.ready && $0.subscriptions[session] == .some(from) }
+            guard !targets.isEmpty else { return }
             for event in events {
                 guard let data = Self.encode(EventEnvelope(seq: nil, at: Date().timeIntervalSince1970, event: event)) else { continue }
                 #if canImport(Compression)
@@ -191,6 +230,10 @@ final class EventHub: @unchecked Sendable {
                 let packed: Data? = nil
                 #endif
                 for client in targets { deliver(data, to: client, packed: packed, prepared: true) }
+            }
+            if let advanceTo {
+                for client in targets where clients[client.peer.id] != nil { client.subscriptions[session] = .some(advanceTo) }
+                publishClients()
             }
         }
     }
@@ -205,26 +248,25 @@ final class EventHub: @unchecked Sendable {
 
     /// Each subscribed socket's cursor for a session, from the main actor.
     func cursors(_ session: SessionKey) -> [UInt64: Cursor?] {
-        queue.sync { clients.compactMapValues { $0.ready ? $0.subscriptions[session] : nil } }
+        clientSnapshot.withLock { $0.cursors[session] ?? [:] }
     }
 
     func advance(_ ids: [UInt64], session: SessionKey, from: Cursor?, to: Cursor) {
         queue.async { [self] in
-            for id in ids where clients[id]?.subscriptions[session] == .some(from) { clients[id]?.subscriptions[session] = .some(to) }
+            let targets = ids.compactMap { clients[$0] }.filter { $0.subscriptions[session] == .some(from) }
+            guard !targets.isEmpty else { return }
+            for client in targets { client.subscriptions[session] = .some(to) }
+            publishClients()
         }
     }
 
     /// Every session some socket is subscribed to, from the main actor.
-    var subscriptions: Set<SessionKey> { queue.sync { Set(clients.values.flatMap(\.subscriptions.keys)) } }
+    var subscriptions: Set<SessionKey> { clientSnapshot.withLock { $0.subscriptions } }
 
     /// From the main actor; the hub's state belongs to its queue.
     func presence(_ device: String) -> Presence? {
-        queue.sync { current(device) }
-    }
-
-    private func current(_ device: String) -> Presence? {
-        clients.values.filter { $0.peer.device == device }.compactMap(\.presence)
-            .filter { -$0.at.timeIntervalSinceNow < Self.presenceLease }.max { $0.at < $1.at }
+        guard let presence = clientSnapshot.withLock({ $0.presence[device] }), -presence.at.timeIntervalSinceNow < Self.presenceLease else { return nil }
+        return presence
     }
 
     func farewell(_ peer: WebSocketPeer, reason: String) {

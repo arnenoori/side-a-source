@@ -30,13 +30,44 @@ private final class DeviceControl: NSAccessibilityElement, @unchecked Sendable {
 @MainActor
 final class DiscSceneView: SCNView {
     var perform: ((String) -> Void)?
+    var visibilityChanged: ((Bool) -> Void)?
     var reducedMotion = false
+    private let windowObservers = NotificationBag()
     private var housingMouseDown: NSEvent?
     private var housingClick: String?
     private var deviceControls: [String: DeviceControl] = [:]
     override var isOpaque: Bool { false }
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        windowObservers.clear()
+        if let window {
+            windowObservers.observe(NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.reportVisibility() }
+            }
+            windowObservers.observe(NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.visibilityChanged?(false) }
+            }
+        }
+        reportVisibility()
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        reportVisibility()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        reportVisibility()
+    }
+
+    private func reportVisibility() {
+        let visible = window.map { $0.isVisible && $0.occlusionState.contains(.visible) } ?? false
+        visibilityChanged?(visible && !isHiddenOrHasHiddenAncestor)
+    }
 
     private func control(at point: NSPoint) -> SCNNode? {
         hitTest(point).map(\.node).first { $0.name?.hasPrefix("action:") == true }
@@ -167,6 +198,7 @@ struct DiscmanView: NSViewRepresentable {
         view.rendersContinuously = false
         view.preferredFramesPerSecond = 60
         view.perform = perform
+        view.visibilityChanged = { [weak coordinator = context.coordinator] in coordinator?.setVisible($0) }
         view.reducedMotion = reducedMotion
         return view
     }
@@ -186,6 +218,8 @@ struct DiscmanView: NSViewRepresentable {
         private var open = false
         private var guideMaterials: [String: SCNMaterial] = [:]
         private var guideSignature = ""
+        private var pulseMaterial: SCNMaterial?
+        private var visible = false
 
         init() {
             scene.background.contents = NSColor.clear
@@ -279,22 +313,34 @@ struct DiscmanView: NSViewRepresentable {
             scene.lightingEnvironment.intensity = 0.55
         }
 
+        func setVisible(_ visible: Bool) {
+            guard visible != self.visible else { return }
+            self.visible = visible
+            updatePulse()
+        }
+
+        private func updatePulse() {
+            guard let material = pulseMaterial else { return }
+            material.removeAnimation(forKey: "setup-guide")
+            guard visible else { return }
+            let pulse = CABasicAnimation(keyPath: "emission.intensity")
+            pulse.fromValue = 0.08; pulse.toValue = 0.55
+            pulse.duration = 1.2; pulse.autoreverses = true; pulse.repeatCount = .infinity
+            pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            material.addAnimation(pulse, forKey: "setup-guide")
+        }
+
         func update(provider: String, account: String, track: Int, count: Int, smart: Bool, held: Bool, open: Bool, reducedMotion: Bool, status: String, guideControl: String?, activeAccount: String?) {
             let guideKey = "\(guideControl ?? "")|\(reducedMotion)"
             if guideKey != guideSignature {
                 guideSignature = guideKey
+                pulseMaterial?.removeAnimation(forKey: "setup-guide")
+                pulseMaterial = reducedMotion ? nil : guideControl.flatMap { guideMaterials[$0] }
                 for (control, material) in guideMaterials {
-                    material.removeAnimation(forKey: "setup-guide")
                     material.emission.contents = control == guideControl ? NSColor.systemOrange : NSColor.black
                     material.emission.intensity = control == guideControl ? 0.35 : 0
-                    if control == guideControl && !reducedMotion {
-                        let pulse = CABasicAnimation(keyPath: "emission.intensity")
-                        pulse.fromValue = 0.08; pulse.toValue = 0.55
-                        pulse.duration = 1.2; pulse.autoreverses = true; pulse.repeatCount = .infinity
-                        pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                        material.addAnimation(pulse, forKey: "setup-guide")
-                    }
                 }
+                updatePulse()
             }
             let key = "\(provider)|\(account)|\(track)|\(count)|\(smart)|\(held)|\(status)|\(activeAccount ?? "")"
             if key != signature {

@@ -29,7 +29,7 @@ final class SessionStore {
         didSet {
             readIdentities()
             store.island.observeLive(live)
-            store.remote.events?.liveChanged()
+            notifyLiveChanged()
             liveByID = Dictionary(live.compactMap { session in
                 session.status.isIdle ? nil : session.sessionID.map { ($0, session) }
             }, uniquingKeysWith: { first, _ in first })
@@ -315,14 +315,14 @@ final class SessionStore {
         guard !painted, results.isEmpty else { return }
         painted = true
 
-        guard let data = try? Data(contentsOf: snapshotURL), let listing = try? SessionBridge.decode(data, as: SessionsListing.self) else { return }
-        results = listing.sessions.map(localized).filter { !archived.contains($0.id) }
-        recentResults = results
-        projects = listing.projects ?? []
-        pinnedSessions = (listing.pinned ?? []).map(localized).filter { pins.contains($0.id) }
+        Task { [weak self, url = snapshotURL, generation = listGeneration] in
+            guard let listing = await Self.savedListing(url), let self else { return }
+            guard listGeneration == generation, results.isEmpty, !searching, !filtered, recentSignature.isEmpty else { return }
+            applySavedListing(listing)
+        }
     }
 
-    func appear() { retainLive("window") }
+    func appear() { if loop != nil { Task { await refreshWindowListing() } }; retainLive("window") }
 
     func disappear() { releaseLive("window") }
 
@@ -341,15 +341,15 @@ final class SessionStore {
             self?.filesChanged(paths)
         }
         loop = Task { [weak self] in
-            await self?.refresh()
+            await self?.refreshWindowListing()
             var lastIndex = Date.distantPast
             while !Task.isCancelled, let self {
                 await self.refreshLive()
-                if self.remaining != 0 || Date().timeIntervalSince(lastIndex) > 300 {
-                    lastIndex = Date()
-                    await self.index()
-                }
-                try? await Task.sleep(for: .seconds(self.remaining != 0 ? 1 : 20))
+                let shouldIndex = self.remaining != 0 || Date().timeIntervalSince(lastIndex) > 300
+                let progress = shouldIndex ? await self.index() : 0
+                if shouldIndex, progress >= 0 { lastIndex = Date() }
+                let delay = self.indexDelay(after: progress)
+                try? await Task.sleep(for: delay)
             }
         }
     }
@@ -380,10 +380,10 @@ final class SessionStore {
         guard let data = try? await store.bridgeOutput(args, timeout: 60, priority: paths == nil ? .background : .userInitiated),
               let progress = try? JSONDecoder().decode(Progress.self, from: data) else { return 0 }
         // -1: another indexer holds the lock; the caller tries again.
-        if paths == nil { remaining = progress.remaining }
+        if paths == nil { updateIndexRemaining(progress.remaining) }
         if progress.sessions > 0 { total = progress.sessions }
         if progress.indexed > 0 { listGeneration += 1 }
-        if progress.indexed > 0 && paths == nil { await refresh() }
+        if progress.indexed > 0 && paths == nil { await refreshWindowListing() }
         return progress.remaining
     }
 
@@ -411,8 +411,8 @@ final class SessionStore {
         results = []; pinnedSessions = []; detail = nil; selectedID = nil
         painted = false; warmed = false
         // -1 means the menu's background pass holds the index lock; it finishes within seconds.
-        while case let left = await index(), left != 0 {
-            if left < 0 { try? await Task.sleep(for: .seconds(1)) }
+        while !Task.isCancelled, case let left = await index(), left != 0 {
+            if left < 0 { try? await Task.sleep(for: Self.indexLockDelay) }
         }
         await refresh()
     }

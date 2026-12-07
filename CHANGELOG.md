@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.5.74 — 2026-12-07
+
+Side A uses much less single-thread CPU in the background and while sessions stream in pool mode, index transcripts, or sync to your iPhone.
+
 ## 0.5.73 — 2026-12-04
 
 Settings now has a Providers pane for configuring built-in agents, adding ACP agents, and testing their connections, with Keychain-backed environment secrets.

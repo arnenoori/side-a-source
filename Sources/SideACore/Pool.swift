@@ -3,13 +3,28 @@ import Foundation
 public enum Pool {
     /// Prompt caches belong to one account, so a conversation stays on its account this long after its last request.
     public static let affinity = 3600.0
+    nonisolated(unsafe) private static let sessionPattern = (#/session_([0-9A-Za-z-]+)/#).matchingSemantics(.unicodeScalar)
 
     public static func session(headers: HTTPHeaders, body: Data) -> String? {
         if let id = headers["X-Claude-Code-Session-Id"], !id.isEmpty { return id }
-        guard let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
-              let user = (json["metadata"] as? [String: Any])?["user_id"] as? String,
-              let range = user.range(of: #"session_[0-9A-Za-z-]+"#, options: .regularExpression) else { return nil }
-        return String(user[range].dropFirst("session_".count))
+        guard let user = metadata(in: body)?["user_id"] as? String,
+              let match = user.firstMatch(of: sessionPattern) else { return nil }
+        return String(match.1)
+    }
+
+    private static func metadata(in body: Data) -> [String: Any]? {
+        if body.count >= PoolMetadata.limit {
+            switch PoolMetadata.scan(body) {
+            case .missing: return nil
+            case .found(let range):
+                let start = body.startIndex
+                let slice = body[(start + range.lowerBound)..<(start + range.upperBound)]
+                return try? JSONSerialization.jsonObject(with: slice) as? [String: Any]
+            case .fallback: break
+            }
+        }
+        let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
+        return json?["metadata"] as? [String: Any]
     }
 
     public static func limits(_ headers: HTTPHeaders) -> [UsageWindow] {

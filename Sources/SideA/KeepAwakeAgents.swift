@@ -21,13 +21,17 @@ final class WorkingAgents {
         self.home = home; self.root = root; self.live = live
     }
 
-    func count(now: Date = Date()) -> Int {
-        let busy = AgentActivity.claudeAtWork(registry: home.appendingPathComponent(".claude/sessions"),
-                                              projects: home.appendingPathComponent(".claude/projects"), excluding: root, now: now)
+    func count(now: Date = Date()) async -> Int {
+        let (busy, codex) = await Task.detached(priority: .utility) { [home, root] in
+            let busy = AgentActivity.claudeAtWork(registry: home.appendingPathComponent(".claude/sessions"),
+                                                  projects: home.appendingPathComponent(".claude/projects"), excluding: root, now: now)
+            let codex = AgentActivity.codexWorking(sessions: home.appendingPathComponent(".codex/sessions"), now: now)
+            return (busy, codex)
+        }.value
         if !busy.isEmpty { ask() }
         // With no recent answer (no Python, say), the registry alone decides.
         let claude = now.timeIntervalSince(answeredAt) < Self.answerStands ? busy.filter(working.contains).count : busy.count
-        return claude + AgentActivity.codexWorking(sessions: home.appendingPathComponent(".codex/sessions"), now: now)
+        return claude + codex
     }
 
     private func ask() {

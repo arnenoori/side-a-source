@@ -3,7 +3,7 @@ import SideACore
 
 /// Snoozed sessions, kept on the Mac beside pins so every phone shows the same list. A snooze only moves a row; whatever
 /// would need the person wakes it at once, so nothing that needs them is ever hidden.
-@MainActor
+@MainActor @Observable
 final class Snoozes {
     struct Entry: Codable, Equatable {
         var snooze: SessionSnooze
@@ -17,8 +17,8 @@ final class Snoozes {
 
     private let url: URL
     private(set) var entries: [SessionKey: Entry]
-    private var timer: Task<Void, Never>?
-    var changed: (@MainActor () -> Void)?
+    @ObservationIgnored private var timer: Task<Void, Never>?
+    @ObservationIgnored var changed: (@MainActor () -> Void)?
 
     init(url: URL, changed: (@MainActor () -> Void)? = nil) {
         self.url = url
@@ -96,11 +96,17 @@ final class Snoozes {
     private func schedule(now: Date = Date()) {
         timer?.cancel()
         guard let soonest = entries.values.compactMap(\.snooze.until).min() else { return timer = nil }
-        let wait = max(0, soonest - now.timeIntervalSince1970) + 1
+        let wait = max(0, soonest - now.timeIntervalSince1970)
         timer = Task { [weak self] in
             try? await Task.sleep(for: .seconds(wait))
             guard !Task.isCancelled, let self else { return }
-            changed?()
+            let now = Date().timeIntervalSince1970
+            let awake = entries.filter { ($0.value.snooze.until ?? .infinity) <= now }
+            if !awake.isEmpty {
+                for id in awake.keys { entries[id] = nil }
+                save()
+                changed?()
+            }
             schedule()
         }
     }
