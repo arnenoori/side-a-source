@@ -205,7 +205,16 @@ quiet for five minutes, because the move costs them their prompt cache.
   need approval on each Mac.
 - **Analytics** are off unless you opt in, and never include account data.
 - **Updates** are Ed25519-signed (Sparkle), and installers are Developer ID signed and
-  Apple notarized.
+  Apple notarized. Side A polls `https://getsidea.com/appcast.xml` conditionally (`If-None-Match`), verifies the
+  embedded Ed25519 appcast signature via CryptoKit against `SUPublicEDKey` before parsing, and stages signed binary
+  deltas (`.delta`) or universal `.tar.xz` archives into `~/Library/Application Support/SideA/updates/cache/` (mode 0700)
+  after verifying each artifact's Ed25519 signature and exact length. At install time, an ephemeral loopback server on
+  `127.0.0.1` (port 0, authenticated by a random 256-bit URL path token so no secret header can ever be sent to remote
+  hosts) feeds the verbatim signed appcast and verified cached bytes to Sparkle without re-downloading. If Sparkle's XPC installer fails twice or a new
+  build crashes repeatedly before passing its 10-second startup health check (`updates/health-sentinel.json`), the
+  isolated Developer-ID-signed helper `Contents/Helpers/SideARecovery` (identifier `com.sidea.recovery`, hardened
+  runtime, independent Ed25519 + `SecStaticCodeCheckValidity` verification for Team `NV46KL65S9`) atomically applies the
+  verified update or rolls back to the APFS clone saved in `updates/lkg/Side A.app`.
 
 
 ## Providers and Antigravity
@@ -746,3 +755,5 @@ Report a vulnerability privately through GitHub's security advisories on
 [arnenoori/side-a-source](https://github.com/arnenoori/side-a-source/security/advisories/new).
 
 Pool mode also carries Codex when Codex accounts are included. Side A then reads each account's Codex access token (never its refresh token) from that account's own `auth.json`, sends it only to `chatgpt.com`, and leaves renewing to Codex. The pool-only `CODEX_HOME` holds no login.
+
+**Workspace upgrades and the local `sidea` CLI.** Synced diff review state (viewed file paths and inline comments), session metadata (agent checkpoints, parent lineage, read timestamps, mute flags), and Quick Commands are stored locally in `remote/diff-reviews.json`, `remote/session-meta.json`, and `quick-commands.json` inside Side A's data folder (atomic writes, mode `0600`, secrets redacted from checkpoints and review comments). The local `scripts/sidea` CLI reads live sessions and writes those same files plus `runtime/mail/<pid>.json` (mode `0600`) under advisory file locks. On-demand Pull Request inspection runs `gh pr view` (including checks, comments, and reviews) only when opened, cached per URL for 45 seconds and deduplicated in flight. The mobile File Explorer lists only directories inside the session's working folder, skips symlinks and secret filenames, and refuses `.git` and other hidden/ignored directory components.

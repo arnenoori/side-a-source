@@ -16,14 +16,14 @@ struct MoveButton: View {
             CancelMoveButton(record: waiting)
         } else if let session, Self.shows(session, tools: model.tools) {
             Button("Move to…", systemImage: "desktopcomputer.and.arrow.down") { actions.on(model).moving = session }
-                .disabled(actions.isBusy(session.id))
+                .disabled(actions.isBusy(.session(session.id)))
         }
     }
 }
 
 extension SessionActions {
     func checkMove(_ record: MoveRecord) {
-        run("check-\(record.id)", failed: "Couldn't Check") { tools in
+        run(.checkMove(record.id), failed: "Couldn't Check") { tools, _ in
             let checked = try await tools.checkMove(record.id)
             if checked.state != record.state { AccessibilityNotification.Announcement(MoveText.status(checked)).post() }
         }

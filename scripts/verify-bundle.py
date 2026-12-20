@@ -55,6 +55,11 @@ def main():
             "Packaged pool agent differs from release metadata")
     signature = subprocess.run(["codesign", "--display", "--verbose=2", str(pool)], capture_output=True, text=True, check=False).stderr
     require("Identifier=com.sidea.pool" in signature, "Pool helper has the wrong signing identifier")
+    recovery = contents / "Helpers/SideARecovery"
+    recovery_architectures = subprocess.check_output(["lipo", "-archs", str(recovery)], text=True).split()
+    require(set(recovery_architectures) == set(args.architectures), f"Unexpected recovery helper architectures: {recovery_architectures}")
+    signature = subprocess.run(["codesign", "--display", "--verbose=2", str(recovery)], capture_output=True, text=True, check=False).stderr
+    require("Identifier=com.sidea.recovery" in signature, "Recovery helper has the wrong signing identifier")
     tmux = contents / "Helpers/tmux"
     tmux_architectures = subprocess.check_output(["lipo", "-archs", str(tmux)], text=True).split()
     require({"arm64", "x86_64"} == set(tmux_architectures), f"Unexpected tmux architectures: {tmux_architectures}")
@@ -64,7 +69,7 @@ def main():
     require("Identifier=com.sidea.tmux" in signature, "tmux helper has the wrong signing identifier")
     allowed = {"Info.plist", "MacOS/SideA", "MacOS/SideAKeepAwake", "Library/LaunchDaemons/com.sidea.keepawake.plist",
                "MacOS/SideAPool", "Library/LaunchAgents/com.sidea.pool.plist",
-               "Resources/SideA.icns", *expected_resources, "Helpers/tmux",
+               "Resources/SideA.icns", *expected_resources, "Helpers/tmux", "Helpers/SideARecovery",
                "Resources/terminfo/74/tmux", "Resources/terminfo/74/tmux-256color"}
     allowed.update(f"Resources/Licenses/{name}.txt" for name in ["tmux", "libevent", "ncurses", "utf8proc", "jemalloc"])
     framework = contents / "Frameworks/Sparkle.framework"
@@ -102,6 +107,7 @@ def main():
             relative = path.relative_to(contents).as_posix()
             # Signing/notarization may add these Apple-managed files.
             require(relative in allowed or relative in {"_CodeSignature/CodeResources", "CodeResources"}, f"Unexpected bundle file: {relative}")
+            require((path.stat().st_mode & 0o004) != 0, f"Bundle file is not world-readable (umask leak?): {relative}")
     require(digest(contents / "Resources/SideA.icns") == digest(root / "design/SideA.icns"), "Icon differs")
     subprocess.run(["codesign", "--verify", "--deep", "--strict", str(args.app)], check=True)
     print(f"Verified Side A {actual['CFBundleShortVersionString']} ({', '.join(architectures)})")

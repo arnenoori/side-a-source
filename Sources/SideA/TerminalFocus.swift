@@ -251,7 +251,7 @@ enum TerminalFocus {
     private static func path(_ pid: pid_t) -> String? {
         var buffer = [CChar](repeating: 0, count: 4096)
         guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }
-        return String(cString: buffer)
+        return String(decoding: buffer.prefix(while: { $0 != 0 }).map(UInt8.init(bitPattern:)), as: UTF8.self)
     }
 
     private static func info(_ pid: pid_t) -> (parent: pid_t, tty: String?)? {

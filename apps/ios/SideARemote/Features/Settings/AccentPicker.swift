@@ -32,3 +32,7 @@ struct AccentPicker: View {
         .sensoryFeedback(.selection, trigger: accent)
     }
 }
+
+extension EnvironmentValues {
+    @Entry var accent: Accent = .blue
+}

@@ -59,14 +59,14 @@ struct LiveModelSheet: View {
         guard canChange || live.mode != nil else { return nil }
         let current = live.mode ?? .default
         return .init(offered: PermissionMode.offered(session.agent, current: current), current: current,
-                     busy: actions.isBusy("settings-\(session.id)"), canChange: canChange)
+                     busy: actions.isBusy(.settings(session.id)), canChange: canChange)
     }
 
     /// Claude Code saves a fast toggle as the user's default, so the host offers it rarely; like the Mac's chip, it shows only
     /// when it does.
     private var fast: ModelEffortSheet.FastRow? {
         guard session.abilities.contains(.settingsFast) else { return nil }
-        return .init(isOn: live.fast ?? false, busy: actions.isBusy("settings-\(session.id)"))
+        return .init(isOn: live.fast ?? false, busy: actions.isBusy(.settings(session.id)))
     }
 
     private func apply(_ picks: ModelEffortSheet.Picks) {

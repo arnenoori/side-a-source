@@ -296,7 +296,7 @@ final class SessionStore {
     @ObservationIgnored private(set) var listGeneration = 0
     @ObservationIgnored var remoteReader: SessionBridge?
 
-    init(store: AccountStore, prefs: SessionPrefs = SessionPrefs()) { self.store = store; desk = SessionDesk(prefs: prefs) }
+    init(store: AccountStore, prefs: SessionPrefs = SessionPrefs()) { self.store = store; desk = SessionDesk(prefs: prefs, persist: !store.isDemo) }
 
     func warm() {
         guard !store.isDemo else { return }
@@ -538,9 +538,13 @@ final class SessionStore {
         guard let value = try? await liveBridge?.request(["live"], as: LiveSessionsEnvelope.self) else { return }
         guard value.sessions != live else { return }
         let waiting = Set(live.filter(\.status.isWaiting).map(\.pid))
-        if liveLoaded, value.sessions.contains(where: { $0.status.isWaiting && !waiting.contains($0.pid) }) { Sounds.play(.nudge) }
+        let newlyWaiting = value.sessions.filter { $0.status.isWaiting && !waiting.contains($0.pid) }
+        if liveLoaded, newlyWaiting.contains(where: { store.remote.upgrades.sessionMeta.entry(for: WireBuilders.key($0))?.muted != true }) {
+            Sounds.play(.nudge)
+        }
         liveLoaded = true
         withAnimation(Ink.ease) { live = value.sessions }
+        store.waitingNotifier.syncLiveSessions(value.sessions)
         pruneMail()
     }
 

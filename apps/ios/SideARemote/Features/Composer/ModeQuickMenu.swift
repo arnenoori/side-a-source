@@ -16,7 +16,7 @@ struct ModeQuickMenu: View {
         let current = model.tools.settings(of: session).mode ?? .default
         let offered = PermissionMode.offered(session.agent, current: current)
         // One change at a time: a second sent while the first runs would be dropped, so none can be picked until it lands.
-        let busy = actions.isBusy("settings-\(session.id)")
+        let busy = actions.isBusy(.settings(session.id))
         Picker("Mode", selection: Binding(get: { current }, set: { send($0, from: current) })) {
             ForEach(offered.filter { $0 != .bypassPermissions }, id: \.self) { Text($0.name).tag($0) }
         }

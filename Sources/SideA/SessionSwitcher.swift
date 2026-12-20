@@ -182,7 +182,25 @@ extension SessionStore {
     var actions: [SessionAction] {
         var list = [SessionAction(id: "new", title: "New Session", key: "⌘N") { [self] in creating = true }]
         if let live = openLive {
+            let liveKey = WireBuilders.key(live)
+            let abilities = viewerAbilities(live)
             if live.status.isWorking { list.append(SessionAction(id: "stop", title: "Stop", key: "⌘.") { [self] in stop(live, now: true) }) }
+            if live.cwd != nil || abilities.contains(.turnDiff) {
+                list.append(SessionAction(id: "changes", title: desk.changesInspectorOpen ? "Hide Changes Inspector" : "Show Changes Inspector", key: "⌥⌘0") { [self] in
+                    desk.changesInspectorOpen.toggle()
+                })
+            }
+            if abilities.contains(.review) {
+                list.append(SessionAction(id: "review", title: "Review Changes") { [self] in review(live) })
+            }
+            if abilities.contains(.compact) {
+                list.append(SessionAction(id: "compact", title: "Compact Conversation") { [self] in compact(live) })
+            }
+            let muted = store.remote.upgrades.sessionMeta.entry(for: liveKey)?.muted == true
+            list.append(SessionAction(id: "mute", title: muted ? "Unmute Notifications" : "Mute Notifications") { [self] in
+                store.remote.upgrades.sessionMeta.setMuted(!muted, for: liveKey)
+                store.remote.events?.liveChanged()
+            })
             if snooze(of: live) != nil {
                 list.append(SessionAction(id: "wake", title: "Wake") { [self] in wake(live) })
             } else {
@@ -195,11 +213,28 @@ extension SessionStore {
             }
             list.append(SessionAction(id: "quit", title: "Quit Session") { [self] in requestQuit(live) })
         }
+        let savedQuick = QuickCommandsStore.matching(
+            store.remote.upgrades.quickCommands.list(),
+            project: openSession.map { project(of: $0.cwd) },
+            agent: openSession?.provider
+        )
+        if let live = openLive, let sid = live.sessionID {
+            list += savedQuick.map { cmd in
+                SessionAction(id: "quick-\(cmd.id)", title: "Quick: \(cmd.label)") { [self] in
+                    let existing = drafts[sid] ?? ""
+                    drafts[sid] = existing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? cmd.text : existing + "\n\n" + cmd.text
+                    desk.composerFocus += 1
+                }
+            }
+        }
         list += projectActions.map { action in
             SessionAction(id: "run-\(action.name)", title: "Run: \(action.name)", key: action.command) { [self] in run(action) }
         }
         if let open = openSession {
             list.append(SessionAction(id: "show", title: openLive == nil ? "Resume" : "Show in Terminal", key: "⌘T") { [self] in showOrResume(open) })
+            if let agent = Hosting.Agent(provider: open.provider), Hosting.supportsFork(agent), !open.isCodex || openLive == nil {
+                list.append(SessionAction(id: "fork", title: "Branch into a New Session") { [self] in resume(open, fork: true, in: usualTerminal) })
+            }
             list.append(SessionAction(id: "pin", title: isPinned(open.id) ? "Unpin" : "Pin", key: "⌥⌘P") { [self] in pin(open.id) })
             list.append(SessionAction(id: "rename", title: "Rename…", key: "⌥⌘R") { [self] in renaming = open })
             if openLive == nil {
@@ -208,6 +243,11 @@ extension SessionStore {
             list.append(SessionAction(id: "copy", title: "Copy Session ID") { SessionStore.copy(open.id) })
             list.append(SessionAction(id: "find", title: "Find in Conversation", key: "⌘F") { [self] in finding = true })
         }
+        list.append(SessionAction(id: "board", title: desk.viewMode == .board ? "Switch to Sessions View" : "Switch to Board View", key: "⌘B") { [self] in
+            desk.viewMode = desk.viewMode == .board ? .sessions : .board
+        })
+        list.append(SessionAction(id: "cleanup", title: "Clean Up Worktrees & Sessions…") { [self] in desk.cleanupOpen = true })
+        list.append(SessionAction(id: "doctor", title: "Side A Doctor…") { [self] in desk.doctorOpen = true })
         list.append(SessionAction(id: "sidebar", title: desk.sidebarHidden ? "Show Sidebar" : "Hide Sidebar", key: "⌘0") { [self] in desk.sidebarHidden.toggle() })
         return list
     }

@@ -17,7 +17,16 @@ struct ComputersSection: View {
                     Button("Unlink") { unlinking = computer }
                         .accessibilityLabel("Unlink \(computer.name)")
                 } label: {
-                    Label(computer.name, systemImage: "desktopcomputer")
+                    Label {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(computer.name)
+                            if let subtitle = Self.subtitle(for: computer) {
+                                Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    } icon: {
+                        Image(systemName: Self.symbol(for: computer.endpoint.kind))
+                    }
                 }
             }
             if remote.computers.all.isEmpty {
@@ -50,6 +59,24 @@ struct ComputersSection: View {
                 .settingsRow(.standby)
             }
         }
+    }
+
+    nonisolated static func symbol(for kind: HostOS) -> String {
+        switch kind {
+        case .macos: "desktopcomputer"
+        case .windows, .wsl: "pc"
+        default: "server.rack"
+        }
+    }
+
+    nonisolated static func subtitle(for computer: LinkedComputer) -> String? {
+        let directHost = computer.endpoint.addresses
+            .compactMap { $0.host() }
+            .first { !$0.isEmpty && $0 != RemoteController.relayHost }
+        let address = directHost ?? (computer.endpoint.relay != nil ? "Relay" : nil)
+        let os = computer.endpoint.kind.isMac ? nil : computer.endpoint.kind.platformName
+        let parts = [os, address].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }
 

@@ -68,10 +68,23 @@ struct NewSessionOptions: View {
     var body: some View {
         Menu {
             if hosts.count > 1 {
+                let anyOnline = hosts.contains { !$0.mac.shown.isOffline }
                 Section(noun) {
-                    ForEach(hosts, id: \.macID) { mac in
-                        Toggle(mac.mac.name, systemImage: mac.mac.symbol,
-                               isOn: Binding { current.macID == mac.macID } set: { if $0 { form.macID = mac.macID } })
+                    ForEach(MacPanel.ordered(hosts), id: \.macID) { mac in
+                        let title = Self.hostTitle(mac.mac)
+                        if mac.mac.shown.isOffline, current.macID != mac.macID {
+                            // A menu's toggle shows one line; a button shows the offline reason underneath.
+                            // Disable offline choices while another host is reachable; allow switching when all are offline.
+                            Button { form.macID = mac.macID } label: {
+                                Label(title, systemImage: mac.mac.symbol)
+                                Text(mac.mac.shown.title)
+                            }
+                            .disabled(anyOnline)
+                        } else {
+                            let label = mac.mac.shown.isOffline ? "\(title) (\(mac.mac.shown.title))" : title
+                            Toggle(label, systemImage: mac.mac.symbol,
+                                   isOn: Binding { current.macID == mac.macID } set: { if $0 { form.macID = mac.macID } })
+                        }
                     }
                 }
             }
@@ -79,6 +92,22 @@ struct NewSessionOptions: View {
                 Section {
                     if canWorktree {
                         Toggle("New Worktree", systemImage: "arrow.triangle.branch", isOn: $form.worktree)
+                        let supportsParallel = (form.provider.agent == .claude || form.provider.agent == .codex)
+                            && form.provider.instanceID == nil
+                            && current.tools.launchProviders.contains { $0.id == RemoteProvider(.claude) && $0.installed }
+                            && current.tools.launchProviders.contains { $0.id == RemoteProvider(.codex) && $0.installed }
+                        if current.tools.can(.hostedBaseBranch), let branches = form.project?.branches, !branches.isEmpty,
+                           form.worktree || (supportsParallel && form.choices.launchBoth) {
+                            Menu("Base Branch: \(form.choices.baseBranch ?? form.project?.branch ?? "HEAD")", systemImage: "point.topleft.down.to.point.bottomright.curvepath") {
+                                Toggle("Current (HEAD)", isOn: Binding { form.choices.baseBranch == nil } set: { if $0 { form.choices.baseBranch = nil } })
+                                ForEach(branches, id: \.self) { branch in
+                                    Toggle(branch, isOn: Binding { form.choices.baseBranch == branch } set: { if $0 { form.choices.baseBranch = branch } })
+                                }
+                            }
+                        }
+                        if supportsParallel {
+                            Toggle("Claude + Codex (2 Worktrees)", systemImage: "square.split.2x1", isOn: $form.choices.launchBoth)
+                        }
                     }
                     if canOpenTab {
                         Toggle("Tab on \(current.mac.kind.titleNoun)", systemImage: "macwindow", isOn: $opensTab)
@@ -118,6 +147,11 @@ struct NewSessionOptions: View {
     /// When an account that is out has room again.
     static func out(_ gauge: AccountGauge) -> String {
         gauge.back.map { "Out, back \(Formatting.until($0, now: .now))" } ?? "Out"
+    }
+
+    static func hostTitle(_ mac: MacConnection) -> String {
+        if let label = mac.tagLabel { return "\(mac.name) · \(label)" }
+        return mac.name
     }
 
     /// The choices that aren't the default, for VoiceOver on ⋯.
@@ -178,21 +212,26 @@ struct NewSessionConnection: View {
     @State private var pairingAgain = false
     @State private var now = Date.now
 
-    private var tried: Date? { ConnectionTries.shared.at[model.macID] }
+    private var tried: Date? { model.mac.lastTriedAt }
 
     var body: some View {
-        if case .offline(let reason) = model.mac.shown,
-           let notice = ConnectionNotice(model.mac.shown, mac: model.mac.name, now: now, tried: tried) {
-            ComposerNotice(symbol: notice.symbol, title: notice.title, detail: detail(notice, comesBack: reason.comesBack),
+        if !ConnectionNotice.takesAnswers(model.mac.shown, now: now, tried: tried),
+           let notice = ConnectionNotice(model.mac.shown, mac: model.mac.name, host: model.mac.kind, now: now, tried: tried) {
+            let comesBack: Bool = switch model.mac.shown {
+            case .offline(let reason): reason.comesBack
+            case .reconnecting: true
+            default: false
+            }
+            ComposerNotice(symbol: notice.symbol, title: notice.title, detail: detail(notice, comesBack: comesBack),
                            action: notice.action.map { action in (title: action.title, perform: { perform(action) }) })
                 .pairAgain($pairingAgain, mac: model.mac.name)
                 .modifier(ConnectionClock(state: model.mac.shown, tried: tried, now: $now))
         }
     }
 
-    /// A computer that comes back takes the start then, which is what the round button's tray says.
+    /// Explains that the draft stays safe while the computer is offline instead of promising an offline start.
     private func detail(_ notice: ConnectionNotice, comesBack: Bool) -> String? {
-        if comesBack { return "Starts when it's back" }
+        if comesBack { return "Draft kept — reconnect to start" }
         if case .hint(let hint) = notice.detail { return hint }
         return nil
     }

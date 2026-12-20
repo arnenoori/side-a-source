@@ -136,10 +136,15 @@ extension AppModel {
 
     static func offersChoice(_ offered: [Delivery]) -> Bool { offered.count > 1 }
 
+    static func defaultDelivery(in offered: [Delivery], preferQueue: Bool) -> Delivery? {
+        if preferQueue, offered.contains(.afterTurn) { return .afterTurn }
+        return offered.first { $0 != .afterTurn && $0 != .interrupt } ?? offered.first
+    }
+
     func delivery(_ id: SessionKey) -> Delivery? {
         let offered = deliveries(id)
         guard Self.offersChoice(offered) else { return nil }
-        return pickedDelivery(id) ?? (offered.contains(.afterTurn) ? .afterTurn : offered.first)
+        return pickedDelivery(id) ?? Self.defaultDelivery(in: offered, preferQueue: tips.workingDelivery == .queue)
     }
 
     func sendsAs(_ id: SessionKey) -> Delivery? {
@@ -153,6 +158,19 @@ extension AppModel {
 
     func chooseDelivery(_ delivery: Delivery, for id: SessionKey) {
         deliveryChoices.pick(delivery, for: id, turn: sessions.session(id)?.turnID)
+    }
+
+    func canCancelHeld(_ turn: String) -> Bool {
+        transcripts.heldTurns.contains(turn) && link?.flights.hasHeld(turn: turn) == true
+    }
+
+    /// Cancels a reply held during a brief drop before it reached the Mac, optionally restoring its text to the draft.
+    func cancelHeld(_ turn: String, in session: SessionKey, restoreDraft: Bool) {
+        guard link?.flights.cancelHeld(turn: turn) == true else {
+            transcripts.notice("Already sending.", in: session)
+            return
+        }
+        transcripts.withdraw(turn, in: session, restoring: restoreDraft)
     }
 
     func steer(_ steer: Steer, _ id: SessionKey, note: () -> Void) {

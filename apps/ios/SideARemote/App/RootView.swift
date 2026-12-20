@@ -68,6 +68,13 @@ enum DeepLink: Equatable {
     case session(SessionKey, mac: String), request(RequestID, mac: String), mac(String), accounts, account(String), search, history, settings
     case compose(SessionKey, mac: String)
 
+    var targetMac: String? {
+        switch self {
+        case .session(_, let mac), .compose(_, let mac), .request(_, let mac), .mac(let mac): mac
+        case .accounts, .account, .search, .history, .settings: nil
+        }
+    }
+
     init?(_ url: URL) {
         guard url.scheme == "sidea-remote", let host = url.host() else { return nil }
         let parts = url.pathComponents.filter { $0 != "/" }
@@ -312,7 +319,7 @@ struct MainTabs: View {
 
     /// The first page of a session this phone just quit: that page and whatever is pushed over it go, back to the list.
     private var endedIndex: Int? {
-        GoneSessions.firstEnded(in: sessionsPath) { id, mac in (root.model(for: mac) ?? model).sessions.ended.contains(id) }
+        GoneSessions.firstEnded(in: sessionsPath) { id, mac in root.model(for: mac)?.sessions.ended.contains(id) == true }
     }
 
     private var commands: RemoteCommandActions {
@@ -352,16 +359,17 @@ struct MainTabs: View {
         case .deep(let deep): link = deep
         case .none: return
         }
+        if let target = link.targetMac, root.model(for: target) == nil { return }
         let landing = link.landing(mac: model.macID)
         tab = landing.tab
         sheet = landing.sheet
         if let path = landing.sessions { sessionsPath = path }
         if let path = landing.accounts { accountsPath = path }
         if landing.searching { keys.search = true }
-        awaited = link.awaiting { id, mac in (root.model(for: mac) ?? model).requests.request(id) != nil }
+        awaited = link.awaiting { id, mac in root.model(for: mac)?.requests.request(id) != nil }
         switch link {
         case .request(let id, let mac):
-            if let request = (root.model(for: mac) ?? model).requests.request(id) { show(request, mac: mac) }
+            if let request = root.model(for: mac)?.requests.request(id) { show(request, mac: mac) }
         case .mac(let id):
             if root.macs.count > 1, root.model(for: id) != nil { root.shown = id }
         case .compose(let session, let mac):
@@ -390,7 +398,7 @@ struct MainTabs: View {
     private func awaitRequest() async {
         guard case .request(let id, let mac) = awaited else { return }
         for _ in 0..<50 {
-            if let request = (root.model(for: mac) ?? model).requests.request(id) {
+            if let request = root.model(for: mac)?.requests.request(id) {
                 show(request, mac: mac)
                 break
             }

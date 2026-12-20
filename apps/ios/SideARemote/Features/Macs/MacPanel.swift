@@ -22,7 +22,7 @@ struct MacsMenu: View {
 
     var body: some View {
         Button { open = true } label: {
-            MacChipLabel(state: state, symbol: chosen?.mac.symbol ?? "display.2", namesState: namesState, tried: tried) {
+            MacChipLabel(state: state, symbol: chosen?.mac.symbol ?? "display.2", namesState: namesState, tried: tried, tint: chosen?.mac.tagColor?.color) {
                 MacChipName(name: chosen?.mac.name ?? "All \(kinds.titlePlural)", inSidebar: sidebarSelection != nil)
                     .contentTransition(.opacity)
                 if state == .connecting, slow {
@@ -45,7 +45,7 @@ struct MacsMenu: View {
             slow = true
         }
         .macPanel(isPresented: $open, zoom: zoom)
-        .accessibilityLabel(chosen.map { "\($0.mac.name), \(MacCardStatus($0).title)" } ?? "All \(kinds.titlePlural)")
+        .accessibilityLabel(chosen.map { [ $0.mac.name, $0.mac.tagLabel ?? "", MacCardStatus($0).title ].filter { !$0.isEmpty }.joined(separator: ", ") } ?? "All \(kinds.titlePlural)")
         .accessibilityHint(root.macs.count > 1 ? "Chooses which \(kinds.plural) to show" : "Shows \(kinds.the(chosen?.mac.name))'s status")
         #if DEBUG
         .task { if DemoMacPanel.takeOpen() { open = true } }
@@ -53,7 +53,7 @@ struct MacsMenu: View {
     }
 
     /// The latest Try Now among the computers shown: the chip reads as trying while the capsule does.
-    private var tried: Date? { root.visible.compactMap { ConnectionTries.shared.at[$0.macID] }.max() }
+    private var tried: Date? { root.visible.compactMap(\.mac.lastTriedAt).max() }
 
     private var state: MacConnection.State {
         let states = root.visible.map(\.mac.shown)
@@ -69,6 +69,7 @@ struct MacChipLabel<Name: View>: View {
     let symbol: String
     var namesState = true
     var tried: Date?
+    var tint: Color?
     @ViewBuilder var name: Name
     @State private var now = Date.now
 
@@ -79,7 +80,9 @@ struct MacChipLabel<Name: View>: View {
                 ConnectionGlyph(symbol: ConnectionNotice.tryingSymbol, trying: true).font(.footnote.weight(.medium))
                 Text(ConnectionNotice.reconnecting).font(.subheadline.weight(.medium)).lineLimit(1)
             } else {
-                Image(systemName: symbol).font(.footnote.weight(.medium)).foregroundStyle(.secondary)
+                Image(systemName: symbol)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(tint.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.secondary))
                 name
                 ConnectionDot(state: state, tried: tried)
             }
@@ -100,6 +103,7 @@ struct MacPanel: View {
     /// The cards' height, measured before the sheet opened so it opens at its size rather than settling into it.
     var fitted: CGFloat?
     var popover = false
+    var onPairAnother: () -> Void = {}
     @Environment(AppRoot.self) private var root
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -121,7 +125,8 @@ struct MacPanel: View {
         NavigationStack(path: $path) {
             ScrollViewReader { proxy in
                 ScrollView {
-                    MacPanelCards(pick: pick) { path.append(.mac($0)) }
+                    MacPanelCards(pick: pick, details: { path.append(.mac($0)) }, customize: { path.append(.name($0)) },
+                                  testConnection: { path.append(.test($0)) }, pairAnother: { onPairAnother() })
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
                         .animation(Motion.smooth(reduceMotion), value: root.macs.map(\.mac.shown))
                         .animation(Motion.smooth(reduceMotion), value: root.shown)
@@ -146,7 +151,13 @@ struct MacPanel: View {
         .presentationBackground { Color(.systemGroupedBackground).opacity(fading && !faded ? 0 : 1) }
         .sensoryFeedback(.selection, trigger: picks)
         #if DEBUG
-        .task { if let id = DemoMacPanel.detail(in: root) { path = [.mac(id)] } }
+        .task {
+            if let id = DemoMacPanel.detail(in: root) {
+                path = [.mac(id)]
+            } else if let id = DemoMacPanel.nameEditor(in: root) {
+                path = [.mac(id), .name(id)]
+            }
+        }
         #endif
     }
 
@@ -193,16 +204,37 @@ struct MacPanel: View {
     /// A card shows its memory, battery and Keep Awake while it's the one shown or the only one; the rest keep to a
     /// line or two, so a switcher of several fits without scrolling.
     static func expands(_ id: String, among count: Int, shown: String?) -> Bool { count == 1 || shown == id }
+
+    /// Reachable computers appear before offline ones, keeping pairing order within each group.
+    static func ordered(_ macs: [AppModel]) -> [AppModel] {
+        guard macs.count > 1 else { return macs }
+        let online = macs.filter { !$0.mac.shown.isOffline }
+        let offline = macs.filter { $0.mac.shown.isOffline }
+        return online + offline
+    }
 }
 
-/// The panel's cards: "All Macs" when there are several, then each computer.
+/// The panel's cards: "All Macs" when there are several, then each computer (online first), and a Pair Another action.
 struct MacPanelCards: View {
     let pick: (String?) -> Void
     let details: (String) -> Void
+    var customize: (String) -> Void = { _ in }
+    var testConnection: (String) -> Void = { _ in }
+    var pairAnother: () -> Void = {}
     @Environment(AppRoot.self) private var root
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var showsLabelTip: Bool {
+        root.macs.count > 1
+            && !root.macs.contains { $0.mac.tagLabel != nil || $0.mac.tagColor != nil }
+            && !root.tips.isDismissed(.labelComputers)
+    }
 
     var body: some View {
         let many = root.macs.count > 1
+        let ordered = MacPanel.ordered(root.macs)
+        let mixedOS = Set(root.macs.map(\.mac.kind)).count > 1
+        let kinds = root.macs.map(\.mac.kind).shared
         VStack(spacing: Space.s) {
             // This phone's own trouble, said once rather than on every card.
             if root.macs.contains(where: { $0.mac.shown == .offline(.noNetwork) }) {
@@ -212,13 +244,36 @@ struct MacPanelCards: View {
                     .padding(.horizontal, Space.xs)
                     .padding(.bottom, Space.xxs)
             }
+            if showsLabelTip, let first = ordered.first {
+                InlineTipBanner(symbol: "tag.fill", title: "Label \(kinds.plural) to tell them apart", actionTitle: "Label") {
+                    withAnimation(Motion.snappy(reduceMotion)) { root.tips.dismiss(.labelComputers) }
+                    customize(first.macID)
+                } onDismiss: {
+                    withAnimation(Motion.snappy(reduceMotion)) { root.tips.dismiss(.labelComputers) }
+                }
+                .transition(.opacity)
+            }
             if many { AllMacsChoice(selected: root.shown == nil) { pick(nil) } }
-            ForEach(root.macs, id: \.macID) { mac in
+            ForEach(ordered, id: \.macID) { mac in
                 MacCard(selectable: many, selected: many && root.shown == mac.macID,
                         expanded: MacPanel.expands(mac.macID, among: root.macs.count, shown: root.shown),
-                        select: { pick(mac.macID) }, details: { details(mac.macID) })
+                        mixedOS: mixedOS,
+                        select: { pick(mac.macID) }, details: { details(mac.macID) },
+                        customize: { customize(mac.macID) }, testConnection: { testConnection(mac.macID) })
                     .environment(mac)
                     .id(mac.macID)
+            }
+            if !root.reviewing {
+                Button(action: pairAnother) {
+                    Label("Pair Another \(kinds.titleNoun)", systemImage: "plus")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.tint)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 13)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .macCard(selected: false)
             }
         }
         .padding(.horizontal, Space.m)
@@ -240,11 +295,14 @@ private struct MacPanelPresenter: ViewModifier {
     @Binding var isPresented: Bool
     let focus: String?
     let zoom: Namespace.ID?
+    @Environment(AppRoot.self) private var root
     @Environment(\.windowSize) private var window
     @Environment(\.sidebarSelection) private var sidebarSelection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var fitted: CGFloat?
     @State private var shown = false
+    @State private var pairing = false
+    @State private var wantsPair = false
 
     /// A sheet short of full height floats in from the screen's edges by this much.
     private static let inset: CGFloat = 9
@@ -277,21 +335,39 @@ private struct MacPanelPresenter: ViewModifier {
                 if open, window.width <= 200 { shown = true }
                 if !open { shown = false }
             }
-            .sheet(isPresented: Binding { shown && !popover } set: { if !$0 { shown = false; isPresented = false } }) {
+            .sheet(isPresented: Binding { shown && !popover } set: { if !$0 { shown = false; isPresented = false } },
+                   onDismiss: presentPendingPairing) {
                 // Under Reduce Motion the system's own sheet, which fades in, rather than a zoom it would drop to a cut.
                 if let zoom, !reduceMotion {
-                    MacPanel(focus: focus, fitted: fitted).navigationTransition(.zoom(sourceID: MacPanel.zoomID, in: zoom))
+                    MacPanel(focus: focus, fitted: fitted, onPairAnother: requestPairAnother)
+                        .navigationTransition(.zoom(sourceID: MacPanel.zoomID, in: zoom))
                 } else {
-                    MacPanel(focus: focus, fitted: fitted)
+                    MacPanel(focus: focus, fitted: fitted, onPairAnother: requestPairAnother)
                 }
             }
             // Under Reduce Motion the sheet goes up still and the panel fades in on it. It goes down the system's way: a
             // sheet taken down without its animation stays on screen.
             .transaction(value: shown) { [shown] in if reduceMotion && !popover && shown { $0.disablesAnimations = true } }
-            .popover(isPresented: Binding { shown && popover } set: { if !$0 { shown = false; isPresented = false } },
+            .popover(isPresented: Binding { shown && popover } set: { if !$0 { shown = false; isPresented = false; presentPendingPairing() } },
                      arrowEdge: .top) {
-                MacPanel(focus: focus, fitted: fitted, popover: true)
+                MacPanel(focus: focus, fitted: fitted, popover: true, onPairAnother: requestPairAnother)
             }
+            .fullScreenCover(isPresented: $pairing) {
+                ScannerScreen(title: "Pair Another \(root.macs.map(\.mac.kind).shared.titleNoun)")
+            }
+    }
+
+    private func requestPairAnother() {
+        wantsPair = true
+        shown = false
+        isPresented = false
+        if popover { presentPendingPairing() }
+    }
+
+    private func presentPendingPairing() {
+        guard wantsPair else { return }
+        wantsPair = false
+        pairing = true
     }
 }
 

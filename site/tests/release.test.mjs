@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { downloadableRelease, latestDownloadableRelease, latestSideadRelease, releasesURL, sideadRelease } from '../src/release.mjs';
 function fixture() {
-  return { tag_name: 'v0.3.1', published_at: '2026-09-06', assets: ['SideA-0.3.1-macOS-universal.dmg', 'SHA256SUMS.txt'].map(name => ({ name, state: 'uploaded', size: 12345, browser_download_url: `${releasesURL}/download/v0.3.1/${name}` })) };
+  return { tag_name: 'v0.3.1', published_at: '2026-09-06', assets: ['SideA-0.3.1-macOS-universal.dmg', 'SHA256SUMS.txt'].map(name => ({ name, state: 'uploaded', size: 12_345, browser_download_url: `${releasesURL}/download/v0.3.1/${name}` })) };
 }
 test('only a published release with DMG and checksum enables the download', () => { assert.equal(downloadableRelease(fixture()).version, '0.3.1'); });
 test('drafts, previews, and incomplete uploads stay unavailable', () => {
@@ -24,7 +24,7 @@ test('the release list cannot turn drafts, incomplete data, or malformed respons
 
 function sideadFixture(version = '0.1.0') {
   const names = ['SHA256SUMS.txt', ...['amd64', 'arm64'].flatMap(arch => [`side-a-daemon-${version}-linux-${arch}.tar.gz`, `side-a-daemon_${version}_${arch}.deb`])];
-  return { tag_name: `sidead-v${version}`, published_at: '2026-11-25', assets: names.map(name => ({ name, state: 'uploaded', size: 29380445, browser_download_url: `${releasesURL}/download/sidead-v${version}/${name}` })) };
+  return { tag_name: `sidead-v${version}`, published_at: '2026-11-25', assets: names.map(name => ({ name, state: 'uploaded', size: 29_380_445, browser_download_url: `${releasesURL}/download/sidead-v${version}/${name}` })) };
 }
 test('a published sidead release with both architectures and sums enables the Linux download', () => {
   const release = sideadRelease(sideadFixture());
@@ -58,7 +58,7 @@ test('the Linux and Windows pages offer the one-liner the site really serves, an
     assert.match(page, /id="release-status" role="status">Coming soon</);
     assert.match(page, /connect-src 'self' https:\/\/api\.github\.com;/);
     assert.match(page, new RegExp(`og:image" content="https://getsidea\\.com/social-${name}\\.jpg"`));
-    assert.ok(readFileSync(new URL(`../public/social-${name}.jpg`, import.meta.url)).length > 20000, 'the share image exists');
+    assert.ok(readFileSync(new URL(`../public/social-${name}.jpg`, import.meta.url)).length > 20_000, 'the share image exists');
   }
   const windows = read('../windows/index.html');
   assert.match(windows, /Not yet tried on a Windows PC/);

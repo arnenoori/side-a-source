@@ -28,6 +28,13 @@ struct TranscriptView: View {
     /// Nothing scrolls the page, the reader or an animated scroll to a row or the end.
     @State private var scrollIdle = true
     @State private var showsInfo = false
+    @State private var showsPR = false
+    @State private var showsQuickCommands = false
+    @State private var showsFiles = false
+    @State private var browsedFilePath: String?
+    @State private var showsFind = false
+    @State private var findQuery = ""
+    @State private var findIndex = 0
     @State private var choosingModel = false
     @State private var reviewingHandoff = false
     @State private var seenCount = 0
@@ -215,7 +222,10 @@ struct TranscriptView: View {
             finishes += 1
         }
         .sensoryFeedback(.impact(weight: .light), trigger: finishes)
-        .onAppear { watching = true }
+        .onAppear {
+            watching = true
+            model.tools.acknowledgeRead(sessionID)
+        }
         .onDisappear { watching = false }
         // Rows that join above the ones shown (the open reaching back, or the earlier-messages pill) are nothing new below. Until
         // the reader scrolls, the end stays in view: a first page shorter than the screen sits at the top, and the bottom anchor
@@ -229,24 +239,7 @@ struct TranscriptView: View {
                 position.scrollTo(edge: .bottom)
             }
         }
-        .safeAreaBar(edge: .top) {
-            VStack(spacing: 0) {
-                if let usage {
-                    Text(usage)
-                        .contentTransition(.numericText())
-                        .animation(Motion.smooth(reduceMotion), value: usage)
-                    .font(.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal, Space.m)
-                    .padding(.bottom, Space.xs)
-                    .background(Rectangle().fill(.bar).ignoresSafeArea(edges: .top))
-                    .transition(.opacity)
-                }
-            }
-            .animation(Motion.smooth(reduceMotion), value: usage == nil)
-        }
+        .safeAreaBar(edge: .top) { topMetaBar }
         .safeAreaBar(edge: .bottom) { bottomBar(count: items.count).readableWidth() }
         .navigationTitle(title)
         .navigationSubtitle(subtitle)
@@ -257,7 +250,9 @@ struct TranscriptView: View {
             } else if let past {
                 Button("Copy Conversation ID", systemImage: "doc.on.doc") { UIPasteboard.general.string = past.id }
             } else {
-                TranscriptTitleMenu(sessionID: sessionID, session: session, showsInfo: $showsInfo)
+                TranscriptTitleMenu(sessionID: sessionID, session: session, showsInfo: $showsInfo) {
+                    withAnimation(Motion.smooth(reduceMotion)) { showsFind = true }
+                }
             }
         }
         .toolbar { if past == nil, subagent == nil { toolbarContent } }
@@ -266,6 +261,16 @@ struct TranscriptView: View {
         .sheet(isPresented: $showsInfo) {
             if let session { SessionInfoSheet(session: session) }
         }
+        .modifier(TranscriptUpgradeSheets(
+            sessionID: sessionID,
+            session: session,
+            watching: watching,
+            showsPR: $showsPR,
+            showsQuickCommands: $showsQuickCommands,
+            showsFiles: $showsFiles,
+            browsedFilePath: $browsedFilePath,
+            onInsert: { text, inline in insertIntoDraft(text, inline: inline) }
+        ))
         .sensoryFeedback(.error, trigger: model.transcripts.notices[sessionID]) { _, new in new != nil }
         .sensoryFeedback(trigger: answered.count) { old, new in
             guard new > old, let last = answered.last, ApprovalSheet.felt.remove(last.id) == nil else { return nil }
@@ -358,7 +363,8 @@ struct TranscriptView: View {
     private func composer(count: Int) -> some View {
         SessionComposer(sessionID: sessionID, focused: $composerFocused, showsFollow: !endInView && !hold.quiet && !following, follow: followBadge(count: count),
                         onFollow: { scrollToBottom(count: count) }, lastTitle: lastTitle, lastSession: lastSession, replaced: $replaced,
-                        onNote: { presenter.note = NoteTarget(session: sessionID) }, choosingModel: $choosingModel) {
+                        onNote: { presenter.note = NoteTarget(session: sessionID) }, choosingModel: $choosingModel,
+                        onQuickCommands: model.tools.can(.quickCommands) ? { showsQuickCommands = true } : nil) {
             Task { @MainActor in
                 await Task.yield()
                 scrollToBottom(count: layout().count)
@@ -561,6 +567,121 @@ struct TranscriptView: View {
         return session.backgroundTasks.flatMap { $0 > 0 ? "\($0) running" : nil }
     }
 
+    private var findMatchMessages: [TranscriptMessage] {
+        let needle = findQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard showsFind, !needle.isEmpty else { return [] }
+        let messages = model.transcripts.messages[sessionID] ?? []
+        return messages.filter { message in
+            guard let text = message.shownText?.lowercased() else { return false }
+            return text.contains(needle)
+        }
+    }
+
+    private func jumpToFindMatch(delta: Int) {
+        let matches = findMatchMessages
+        guard !matches.isEmpty else { return }
+        findIndex = (findIndex + delta + matches.count) % matches.count
+        let message = matches[findIndex]
+        let target = message.role == .user ? echoes.id(of: TranscriptItem.user(message)) : "m-\(message.seq)"
+        for case .turn(let fold) in layout() where fold.holds(message: message.seq) {
+            unfolded.insert(fold.id)
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(80))
+            withAnimation(Motion.smooth(reduceMotion)) {
+                position.scrollTo(id: target, anchor: .center)
+            }
+            withAnimation(.easeOut(duration: 0.15)) { flashed = target }
+            try? await Task.sleep(for: .seconds(1.2))
+            if flashed == target {
+                withAnimation(.easeOut(duration: 0.5)) { flashed = nil }
+            }
+        }
+    }
+
+    @ViewBuilder private var topMetaBar: some View {
+        let hasBar = usage != nil || session?.pullRequest != nil || session?.cache != nil
+        VStack(spacing: 0) {
+            if hasBar {
+                HStack(spacing: Space.s) {
+                    if let pull = session?.pullRequest {
+                        if model.tools.can(.pullRequestDetails) {
+                            Button { showsPR = true } label: {
+                                PullRequestBadge(pull: pull, compact: false)
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            PullRequestBadge(pull: pull, compact: false)
+                        }
+                    }
+                    if let usage {
+                        Text(usage)
+                            .contentTransition(.numericText())
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    if let cache = session?.cache {
+                        CacheTimerBadge(cache: cache, compact: true)
+                    }
+                }
+                .padding(.horizontal, Space.m)
+                .padding(.vertical, Space.xxs)
+                .background(Rectangle().fill(.bar).ignoresSafeArea(edges: .top))
+                .transition(.opacity)
+            }
+            if showsFind {
+                let matches = findMatchMessages
+                HStack(spacing: Space.xs) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Find in conversation", text: $findQuery)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.search)
+                        .onSubmit { jumpToFindMatch(delta: 0) }
+                        .onChange(of: findQuery) { _, _ in
+                            findIndex = 0
+                            if !findMatchMessages.isEmpty { jumpToFindMatch(delta: 0) }
+                        }
+                    if !findQuery.isEmpty {
+                        Text(matches.isEmpty ? "0" : "\(min(findIndex + 1, matches.count))/\(matches.count)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        Button { jumpToFindMatch(delta: -1) } label: { Image(systemName: "chevron.up") }
+                            .disabled(matches.isEmpty)
+                        Button { jumpToFindMatch(delta: 1) } label: { Image(systemName: "chevron.down") }
+                            .disabled(matches.isEmpty)
+                    }
+                    Button("Done") {
+                        withAnimation(Motion.smooth(reduceMotion)) {
+                            showsFind = false
+                            findQuery = ""
+                            flashed = nil
+                        }
+                    }
+                    .font(.subheadline.weight(.medium))
+                }
+                .padding(.horizontal, Space.m)
+                .padding(.vertical, Space.xs)
+                .background(Rectangle().fill(.bar))
+                .transition(.opacity)
+            }
+        }
+        .animation(Motion.smooth(reduceMotion), value: hasBar)
+        .animation(Motion.smooth(reduceMotion), value: showsFind)
+    }
+
+    private func insertIntoDraft(_ text: String, inline: Bool = false) {
+        let existing = model.transcripts.drafts[sessionID] ?? ""
+        if existing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            model.transcripts.drafts[sessionID] = text
+        } else {
+            model.transcripts.drafts[sessionID] = existing + (inline ? " " : "\n\n") + text
+        }
+        composerFocused = true
+    }
+
     private func scrollToBottom(count: Int) {
         // Until the page is there, a second tap where the button was lands on nothing, not on a row the scroll brought under it.
         following = true
@@ -584,8 +705,49 @@ struct TranscriptView: View {
             ToolbarItem(placement: .topBarTrailing) { ScreenButton(hosted: session?.hosted) }
         }
         ToolbarItem(placement: .topBarTrailing) {
-            TranscriptMoreMenu(sessionID: sessionID, session: session, terminalInMore: terminalInMore)
+            TranscriptMoreMenu(
+                sessionID: sessionID,
+                session: session,
+                terminalInMore: terminalInMore,
+                onQuickCommands: { showsQuickCommands = true },
+                onBrowseFiles: { showsFiles = true },
+                onPullRequest: { showsPR = true }
+            )
         }
+    }
+}
+
+private struct TranscriptUpgradeSheets: ViewModifier {
+    let sessionID: SessionKey
+    let session: RemoteSession?
+    let watching: Bool
+    @Binding var showsPR: Bool
+    @Binding var showsQuickCommands: Bool
+    @Binding var showsFiles: Bool
+    @Binding var browsedFilePath: String?
+    let onInsert: (String, Bool) -> Void
+    @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: session?.lastReplyAt) { _, _ in
+                if watching, scenePhase == .active { model.tools.acknowledgeRead(sessionID) }
+            }
+            .sheet(isPresented: $showsPR) {
+                if let pull = session?.pullRequest {
+                    PullRequestSheet(sessionID: sessionID, pull: pull) { onInsert($0, false) }
+                }
+            }
+            .sheet(isPresented: $showsQuickCommands) {
+                QuickCommandsSheet(sessionID: sessionID, project: session?.project, agent: session?.agent) { onInsert($0.text, false) }
+            }
+            .sheet(isPresented: $showsFiles) {
+                FileExplorerSheet(sessionID: sessionID, onMention: { onInsert($0, true) }, onOpenFile: { browsedFilePath = $0 })
+            }
+            .navigationDestination(item: $browsedFilePath) { path in
+                FilePage(sessionID: sessionID, tool: nil, path: path)
+            }
     }
 }
 

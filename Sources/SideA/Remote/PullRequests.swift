@@ -69,7 +69,6 @@ final class PullRequests {
 
     nonisolated static func parse(_ data: Data, url: String) -> PullRequest? {
         struct Item: Decodable { let status: String?; let conclusion: String?; let state: String? }
-        // swiftlint:disable:next discouraged_optional_boolean -- gh leaves isDraft out for a pull request that was never a draft
         struct View: Decodable { let number: Int?; let title: String?; let state: String?; let isDraft: Bool?; let statusCheckRollup: [Item]? }
         guard let view = try? JSONDecoder().decode(View.self, from: data) else { return nil }
         let state: PullRequest.State? = switch view.state?.uppercased() {

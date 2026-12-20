@@ -44,7 +44,7 @@ for (let i = 0; i < 100 && !page; i++) {
 const socket = new WebSocket(page.webSocketDebuggerUrl);
 await new Promise(resolve => socket.addEventListener('open', resolve));
 socket.send(JSON.stringify({ id: 1, method: 'Page.navigate', params: { url: 'http://127.0.0.1:4181/tools/bake-poster.html' } }));
-const timeout = setTimeout(() => { console.error('Bake timed out'); chrome.kill(); process.exit(1); }, 180000);
+const timeout = setTimeout(() => { console.error('Bake timed out'); chrome.kill(); process.exit(1); }, 180_000);
 const { width, height } = await saved;
 clearTimeout(timeout);
 socket.close();

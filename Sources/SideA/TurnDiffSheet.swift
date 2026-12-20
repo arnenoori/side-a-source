@@ -5,16 +5,23 @@ import SwiftUI
 struct ChangesChip: View {
     let model: SessionStore
     let live: LiveSession
-    @State private var open = false
 
     var body: some View {
         let row = WireBuilders.session(live, store: model.store, finished: [])
         let turn = row.abilities.contains(.turnDiff) ? row.turnID : nil
         if turn != nil || live.cwd != nil {
-            Button { open = true } label: { ChipLabel(symbol: "plus.forwardslash.minus", text: "Changes") }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Changes")
-                .sheet(isPresented: $open) { ChangesSheet(model: model, live: live, turnID: turn) }
+            Button {
+                withAnimation(Ink.glide) { model.desk.changesInspectorOpen.toggle() }
+            } label: {
+                ChipLabel(symbol: "plus.forwardslash.minus", text: "Changes")
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(model.desk.changesInspectorOpen ? Color.accentColor.opacity(0.6) : .clear, lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+            .help("Toggle Changes Inspector (⌥⌘0)")
+            .accessibilityLabel("Changes")
         }
     }
 }
@@ -27,6 +34,8 @@ struct ChangesSheet: View {
     let model: SessionStore
     let live: LiveSession
     let turnID: String?
+    var embedded = false
+    var onClose: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var source: Source
     @State private var files: [FileDiff]?
@@ -35,12 +44,13 @@ struct ChangesSheet: View {
     @State private var failure: String?
     @State private var commits: [GitChanges.Commit] = []
     @State private var comments: [DiffComment] = []
+    @State private var viewed: Set<String> = []
     /// The line a remark is being typed for, and its words so far.
     @State private var writing: String?
     @State private var words = ""
 
-    init(model: SessionStore, live: LiveSession, turnID: String?) {
-        self.model = model; self.live = live; self.turnID = turnID
+    init(model: SessionStore, live: LiveSession, turnID: String?, embedded: Bool = false, onClose: (() -> Void)? = nil) {
+        self.model = model; self.live = live; self.turnID = turnID; self.embedded = embedded; self.onClose = onClose
         _source = State(initialValue: turnID == nil ? .uncommitted : .turn)
     }
 
@@ -66,9 +76,18 @@ struct ChangesSheet: View {
                     Text(summary).font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit()
                 }
                 Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                if embedded {
+                    Button { onClose?() } label: {
+                        Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Close Changes Inspector (⌥⌘0)")
+                    .accessibilityLabel("Close changes inspector")
+                } else {
+                    Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                }
             }
-            .padding(.horizontal, 18).padding(.vertical, 12)
+            .padding(.horizontal, embedded ? 12 : 18).padding(.vertical, embedded ? 10 : 12)
             Divider()
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
             if !comments.isEmpty {
@@ -80,10 +99,10 @@ struct ChangesSheet: View {
                     Button("Add to Message") { hand() }.keyboardShortcut(.return, modifiers: .command).buttonStyle(.borderedProminent)
                         .disabled(live.sessionID == nil)
                 }
-                .padding(.horizontal, 18).padding(.vertical, 10)
+                .padding(.horizontal, embedded ? 12 : 18).padding(.vertical, 10)
             }
         }
-        .frame(minWidth: 620, idealWidth: 780, minHeight: 440, idealHeight: 660)
+        .frame(minWidth: embedded ? 340 : 620, idealWidth: embedded ? 420 : 780, minHeight: embedded ? 0 : 440, idealHeight: embedded ? nil : 660)
         .task(id: Stamp(source: source, status: live.status, turn: live.turnID)) { await load() }
         .onChange(of: source) { files = nil; failure = nil; writing = nil }
     }
@@ -113,7 +132,9 @@ struct ChangesSheet: View {
                     LazyVStack(alignment: .leading, spacing: 14) {
                         if let note { Label(note, systemImage: "info.circle").font(.system(size: 11.5)).foregroundStyle(.secondary) }
                         ForEach(files, id: \.path) { file in
-                            ReviewDiffCard(file: file, comments: comments.filter { $0.path == file.path && $0.scope == scope }, writing: $writing, words: $words,
+                            ReviewDiffCard(file: file, viewed: viewed.contains(file.path),
+                                           toggleViewed: { toggleViewed(file.path) },
+                                           comments: comments.filter { $0.path == file.path && $0.scope == scope }, writing: $writing, words: $words,
                                            add: add, remove: { id in comments.removeAll { $0.id == id } })
                         }
                     }
@@ -142,6 +163,16 @@ struct ChangesSheet: View {
     }
 
     private var scope: String { "\(source)" }
+
+    private func toggleViewed(_ path: String) {
+        if viewed.contains(path) { viewed.remove(path) } else { viewed.insert(path) }
+        let key = WireBuilders.key(live)
+        let store = model.store.remote.upgrades.diffReviews
+        var state = store.state(for: key)
+        state.viewed = Array(viewed).sorted()
+        // swiftlint:disable:next swallowed_try -- best-effort local persistence of viewed checkmark
+        _ = try? store.save(state, for: key)
+    }
 
     private func add(_ comment: DiffComment) {
         var comment = comment
@@ -185,6 +216,8 @@ struct ChangesSheet: View {
                 found = try await GitChanges.commit(shown.id, in: live.cwd ?? "")
             }
             guard asked == source else { return }
+            let synced = model.store.remote.upgrades.diffReviews.state(for: WireBuilders.key(live))
+            viewed = Set(synced.viewed)
             (files, running, note, failure) = (found, runs, says, nil)
         } catch let error as SessionCommands.Failure {
             if asked == source, files == nil { failure = error.macMessage }
@@ -203,6 +236,8 @@ private extension Array {
 /// One file's diff. A line takes a remark when clicked, and shows the remarks made on it.
 struct ReviewDiffCard: View {
     let file: FileDiff
+    var viewed = false
+    var toggleViewed: () -> Void = {}
     let comments: [DiffComment]
     @Binding var writing: String?
     @Binding var words: String
@@ -212,6 +247,13 @@ struct ReviewDiffCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
+                Button(action: toggleViewed) {
+                    Image(systemName: viewed ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(viewed ? .green : .secondary)
+                        .font(.system(size: 12))
+                }
+                .buttonStyle(.plain)
+                .help(viewed ? "Mark not viewed" : "Mark viewed (syncs with iPhone)")
                 Image(systemName: icon).foregroundStyle(.secondary).font(.system(size: 11))
                 Text(file.oldPath.map { "\($0) → \(file.path)" } ?? file.path)
                     .font(.system(size: 12, weight: .medium, design: .monospaced)).lineLimit(1).truncationMode(.head)
@@ -221,21 +263,27 @@ struct ReviewDiffCard: View {
             }
             .font(.system(size: 11.5)).monospacedDigit()
             .padding(.horizontal, 10).padding(.vertical, 7)
-            Divider()
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(file.hunks.enumerated()), id: \.offset) { index, hunk in
-                    if index > 0 { Text("⋯").foregroundStyle(.tertiary).padding(.horizontal, 10).padding(.vertical, 2) }
-                    ForEach(Array(hunk.lines.enumerated()), id: \.offset) { row, line in self.line(line, row, in: hunk, index) }
-                }
-                if file.truncated {
-                    Label("Cut short", systemImage: "scissors").font(.system(size: 11)).foregroundStyle(.secondary)
-                        .padding(.horizontal, 10).padding(.vertical, 6)
+            if !viewed {
+                Divider()
+                ScrollView(.horizontal, showsIndicators: true) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(file.hunks.enumerated()), id: \.offset) { index, hunk in
+                            if index > 0 { Text("⋯").foregroundStyle(.tertiary).padding(.horizontal, 10).padding(.vertical, 2) }
+                            ForEach(Array(hunk.lines.enumerated()), id: \.offset) { row, line in self.line(line, row, in: hunk, index) }
+                        }
+                        if file.truncated {
+                            Label("Cut short", systemImage: "scissors").font(.system(size: 11)).foregroundStyle(.secondary)
+                                .padding(.horizontal, 10).padding(.vertical, 6)
+                        }
+                    }
+                    .frame(minWidth: 560, alignment: .leading)
+                    .padding(.vertical, 4)
                 }
             }
-            .padding(.vertical, 4)
         }
         .background(Ink.field, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Ink.line))
+        .opacity(viewed ? 0.65 : 1)
     }
 
     @ViewBuilder private func line(_ text: String, _ row: Int, in hunk: DiffHunk, _ index: Int) -> some View {
@@ -247,14 +295,20 @@ struct ReviewDiffCard: View {
             guard place != nil else { return }
             words = ""; writing = writing == key ? nil : key
         } label: {
-            Text(text.isEmpty ? " " : text)
-                .font(.system(size: 11.5, design: .monospaced))
-                .foregroundStyle(sign == "\\" ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary))
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 10).padding(.vertical, 0.5)
-                .background(tint.map { $0.opacity(0.12) } ?? .clear)
-                .contentShape(.rect)
+            HStack(spacing: 8) {
+                Text(place.map { String($0.line) } ?? "")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 34, alignment: .trailing)
+                Text(text.isEmpty ? " " : text)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(sign == "\\" ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary))
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10).padding(.vertical, 0.5)
+            .background(tint.map { $0.opacity(0.12) } ?? .clear)
+            .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(place.map { "Line \($0.line): \(text)" } ?? text)

@@ -170,8 +170,15 @@ public actor SyncEngine {
     private var pendingReads = 0
     private var expiry: Task<Void, Never>?
     private var flushing = false
-    /// Started and not stopped by its owner: a loop that ended on its own comes back with the foreground.
-    private var started = false
+    /// Explicit lifecycle state: prevents background/network callbacks from reviving terminal states.
+    private enum Lifecycle: Equatable {
+        case stopped
+        case running
+        case terminal(Connection)
+    }
+
+    private var lifecycle: Lifecycle = .stopped
+    var isRunningLifecycle: Bool { lifecycle == .running }
     /// Which connection `socket` is; a late pong failure from an earlier one changes nothing.
     var socketGeneration = 0
     private var relayRefusals = 0
@@ -186,6 +193,10 @@ public actor SyncEngine {
     private var networkUp = true
     private var resetLadder = false
     var probe: Task<Void, Never>?
+    var stallWatch: Task<Void, Never>?
+    var stallWatchGeneration: UInt64 = 0
+    private var flushTask: Task<Void, Never>?
+    private var flushGeneration: UInt64 = 0
 
     /// Without a transport, one that pins `endpoint.serverKeyHash` on every connection.
     public init(endpoint: Endpoint, credentials: any CredentialStore, outbox: Outbox, transport: (any Transport)? = nil,
@@ -198,34 +209,60 @@ public actor SyncEngine {
     public var state: RemoteState { stored }
 
     public func start() {
-        started = true; watchStalls()
+        lifecycle = .running; watchStalls()
         guard run == nil else { return }
         run = Task { await self.loop() }
     }
 
     public func stop() {
-        started = false
+        lifecycle = .stopped
         expiry?.cancel()
         halt()
     }
 
-    private func halt() {
+    private func halt(to finalConnection: Connection = .idle) {
         run?.cancel()
         run = nil
         waiting?.cancel()
         probe?.cancel()
+        stallWatchGeneration &+= 1
+        stallWatch?.cancel()
+        stallWatch = nil
+        flushGeneration &+= 1
+        flushTask?.cancel()
+        flushTask = nil
+        let hadPendingFlush = flushing
+        flushing = false
         socketGeneration += 1
         socket?.close(code: 1000, reason: nil)
         socket = nil
         drainRetry?.cancel()
         drainRetry = nil
         cause = .unknown
-        set(.idle)
+        if stored.connection != finalConnection {
+            stored.connection = finalConnection
+            recon.project()
+            flush()
+        } else if hadPendingFlush {
+            recon.project()
+            flush()
+        }
     }
 
-    public func reconnectNow() {
+    public func reconnectNow(fromTerminal: Bool = true) async {
+        switch lifecycle {
+        case .stopped: return
+        case .terminal(.keyChanged): return
+        case .terminal where !fromTerminal: return
+        case .running, .terminal: break
+        }
         resetLadder = true
-        if run == nil { if started { start() } } else { waiting?.cancel() }
+        await client.transport.resetBackoff()
+        if run == nil {
+            start()
+        } else {
+            waiting?.cancel()
+        }
     }
 
     public func setNetwork(_ up: Bool) {
@@ -241,11 +278,15 @@ public actor SyncEngine {
         backgroundedAt = foreground ? nil : now()
         if foreground {
             if run == nil {
-                if started { start() }
+                if case .terminal(let connection) = lifecycle, connection != .keyChanged {
+                    await reconnectNow(fromTerminal: true)
+                } else if lifecycle == .running {
+                    start()
+                }
             } else if stored.connection.isLive {
                 checkSocket(away: away)
-            } else {
-                reconnectNow()
+            } else if lifecycle == .running {
+                await reconnectNow()
             }
         }
         await sendPresence()
@@ -367,9 +408,12 @@ public actor SyncEngine {
     /// `GET /v1/state`: a complete snapshot, so it replaces everything and sets `epoch` and `seq`,
     /// unless the stream is already further along in the same epoch.
     public func refresh() async throws {
+        let asked = stored.epoch
         let snapshot: StateSnapshot = try await client.get("/v1/state")
-        guard recon.refreshed(snapshot) else { return }
+        let wasCaughtUp = stored.caughtUp
+        guard recon.refreshed(snapshot, askedEpoch: asked) else { return }
         publish()
+        if !wasCaughtUp, stored.caughtUp { Task { await self.drain() } }
     }
 
     public func refreshRequests() async throws {
@@ -424,19 +468,30 @@ public actor SyncEngine {
     private func loop() async {
         var attempt = 0
         var keyChanged = 0
+        var triedInRound = 0
         var refused = false
         var immediate = 0
         while !Task.isCancelled {
             await reloadPending()
             let token: String?
-            do { token = try await client.credentials.token(for: endpoint.macID) } catch { token = nil }
+            do {
+                token = try await client.credentials.token(for: endpoint.macID)
+            } catch {
+                if Task.isCancelled { return }
+                let delay = timing.backoff(attempt)
+                attempt += 1
+                offline(retryAt: now() + delay, reason: "Waiting for Keychain access")
+                await sleepBackoff(delay, attempt: &attempt)
+                continue
+            }
             if Task.isCancelled { return }
-            guard token != nil else { run = nil; return set(.unpaired) }
+            guard token != nil else { lifecycle = .terminal(.unpaired); run = nil; return set(.unpaired) }
             if !stored.connection.isLive, !stored.connection.isTerminal, stored.connection.cause == .unknown { set(.connecting) }
             let opened = now()
             let next: Next
             if let greeted = await greet() { next = greeted } else {
                 keyChanged = 0
+                triedInRound = 0
                 next = await connect()
             }
             // Halted while awaiting: `socket`, `run` and the connection may already be the next run's.
@@ -454,6 +509,7 @@ public actor SyncEngine {
                 set(.needsUpdate(mac: true))
                 delay = timing.updateCheck
             case .stop(let connection):
+                lifecycle = connection.isTerminal ? .terminal(connection) : .stopped
                 run = nil
                 // A normal close after a goodbye for sleep: the loop ends, and the Mac is still asleep.
                 if connection == .idle, cause != .unknown { return set(.offline(retryAt: now(), reason: "Side A on the Mac closed", cause: cause)) }
@@ -465,36 +521,51 @@ public actor SyncEngine {
                 attempt += 1
                 offline(retryAt: now() + delay, reason: "Connection kept dropping")
             case .nextAddress(let reason, let changed, let turnedAway):
-                if changed { keyChanged += 1 }
-                if turnedAway { refused = true }
-                addressIndex += 1
-                client = client.at(endpoint.addresses[addressIndex % endpoint.addresses.count])
-                if !addressIndex.isMultiple(of: endpoint.addresses.count) { continue }
-                // One stray network can sit in the middle; every address saying so means the Mac's key is new.
-                if keyChanged == endpoint.addresses.count { run = nil; return set(.keyChanged) }
-                keyChanged = 0
-                relayRefusals = refused ? relayRefusals + 1 : 0
-                refused = false
-                if relayRefusals >= Self.refusalsToOfferPairing, cause == .unknown { cause = .relayRefused }
-                delay = timing.backoff(attempt)
-                attempt += 1
-                offline(retryAt: now() + delay, reason: reason)
+                if client.transport.routesInternally {
+                    if changed { lifecycle = .terminal(.keyChanged); run = nil; return set(.keyChanged) }
+                    relayRefusals = turnedAway ? relayRefusals + 1 : 0
+                    if relayRefusals >= Self.refusalsToOfferPairing, cause == .unknown { cause = .relayRefused }
+                    delay = timing.backoff(attempt)
+                    attempt += 1
+                    offline(retryAt: now() + delay, reason: reason)
+                } else {
+                    if changed { keyChanged += 1 }
+                    if turnedAway { refused = true }
+                    triedInRound += 1
+                    addressIndex += 1
+                    client = client.at(endpoint.addresses[addressIndex % endpoint.addresses.count])
+                    if triedInRound < endpoint.addresses.count { continue }
+                    // One stray network can sit in the middle; every address saying so means the Mac's key is new.
+                    if keyChanged == endpoint.addresses.count { lifecycle = .terminal(.keyChanged); run = nil; return set(.keyChanged) }
+                    keyChanged = 0
+                    triedInRound = 0
+                    relayRefusals = refused ? relayRefusals + 1 : 0
+                    refused = false
+                    if relayRefusals >= Self.refusalsToOfferPairing, cause == .unknown { cause = .relayRefused }
+                    delay = timing.backoff(attempt)
+                    attempt += 1
+                    offline(retryAt: now() + delay, reason: reason)
+                }
             case .after(let seconds, let reason): delay = seconds; offline(retryAt: now() + seconds, reason: reason)
             case .backoff(let reason):
                 delay = dropped ? timing.firstLoss * Double.random(in: 0.5...1) : timing.backoff(attempt)
                 attempt += 1
                 offline(retryAt: now() + delay, reason: reason)
             }
-            let seconds = networkUp ? delay : max(delay, timing.noNetworkRecheck)
-            // A reconnectNow() while the attempt ran found no wait to cancel; it skips this one instead.
-            let asked = resetLadder
-            let wait = Task { if !asked { _ = try? await Task.sleep(for: .seconds(seconds)) } }
-            waiting = wait
-            await wait.value
-            if resetLadder {
-                resetLadder = false
-                attempt = 0
-            }
+            await sleepBackoff(delay, attempt: &attempt)
+        }
+    }
+
+    private func sleepBackoff(_ delay: Double, attempt: inout Int) async {
+        let seconds = networkUp ? delay : max(delay, timing.noNetworkRecheck)
+        // A reconnectNow() while the attempt ran found no wait to cancel; it skips this one instead.
+        let asked = resetLadder
+        let wait = Task { if !asked { _ = try? await Task.sleep(for: .seconds(seconds)) } }
+        waiting = wait
+        await wait.value
+        if resetLadder {
+            resetLadder = false
+            attempt = 0
         }
     }
 
@@ -525,7 +596,7 @@ public actor SyncEngine {
         }
         guard !Task.isCancelled else { return .stop(.idle) }
         stored.hello = hello
-        stored.address = client.address
+        stored.address = await client.transport.activeAddress() ?? client.address
         answered()
         relayRefusals = 0
         // A trusted hello's addresses (a LAN one learned after pairing) join the rotation now, not at next launch. Only
@@ -589,7 +660,7 @@ public actor SyncEngine {
 
     static func next(after closed: SocketClosed, bye: String?) -> Next {
         switch closed.code {
-        case 1000: .stop(.idle)
+        case 1000: .backoff(bye.map { "Side A on the Mac closed (\($0))" } ?? "Connection closed (1000)")
         case 4008: .now
         case 4401: .stop(.unpaired)
         case 4426: .stop(.needsUpdate(mac: closed.reason?.contains("mac") ?? false))
@@ -607,14 +678,16 @@ public actor SyncEngine {
             cause = .unknown
             welcomed = true
             liveSince = now()
-            set(.live(since: liveSince))
             if welcome.snapshotOverREST {
                 do {
                     let snapshot = try await client.get("/v1/state", as: StateSnapshot.self)
                     guard !Task.isCancelled else { return .stop(.idle) }
                     recon.apply(snapshot)
                 } catch { return .backoff(error.localizedDescription) }
+                set(.live(since: liveSince))
                 publish()
+            } else if !recon.awaitingSnapshot {
+                set(.live(since: liveSince))
             }
             var cursors: [SessionKey: Cursor?] = [:]
             for (key, feed) in feeds {
@@ -622,14 +695,31 @@ public actor SyncEngine {
                 await feed.reloadNow()
             }
             guard !Task.isCancelled else { return .stop(.idle) }
-            await subscribe(cursors)
-            await sendPresence()
-            drainAttempt = 0
-            Task { await self.drain() }
+            if !recon.awaitingSnapshot {
+                await subscribe(cursors)
+                await sendPresence()
+                drainAttempt = 0
+                Task { await self.drain() }
+            }
             return nil
         case .snapshot(let snapshot):
+            let wasAwaiting = recon.awaitingSnapshot
+            let wasCaughtUp = stored.caughtUp
             recon.apply(snapshot)
+            let becameLive = !stored.connection.isLive
+            if becameLive || wasAwaiting { set(.live(since: liveSince)) }
             publish()
+            if becameLive || wasAwaiting {
+                var cursors: [SessionKey: Cursor?] = [:]
+                for (key, feed) in feeds { cursors[key] = await feed.cursor }
+                await subscribe(cursors)
+                await sendPresence()
+                drainAttempt = 0
+                Task { await self.drain() }
+            } else if !wasCaughtUp, stored.caughtUp {
+                drainAttempt = 0
+                Task { await self.drain() }
+            }
             return nil
         case .bye(let reason):
             bye = reason
@@ -644,13 +734,18 @@ public actor SyncEngine {
         case .unknown(type: CallUpdateFrame.type): return direct(text)
         default: break
         }
+        let wasCaughtUp = stored.caughtUp
         switch recon.receive(seq: envelope.seq, event) {
-        case .ignored, .reflected: return nil
+        case .ignored: return nil
+        case .reflected:
+            if !wasCaughtUp && stored.caughtUp { Task { await self.drain() } }
+            return nil
         // A skipped event: reconnect with lastSeq and let the server repair from its ring or a snapshot.
         case .gap: return .now
         case .applied(let effects):
             settle(effects)
             publish()
+            if !wasCaughtUp && stored.caughtUp { Task { await self.drain() } }
             return nil
         }
     }
@@ -667,7 +762,7 @@ public actor SyncEngine {
     }
 
     func drain() async {
-        guard stored.connection.isLive, client.stalls.stall == nil else { return }
+        guard stored.connection.isLive, stored.caughtUp, client.stalls.stall == nil else { return }
         guard !draining else {
             drainAgain = true
             return
@@ -688,7 +783,7 @@ public actor SyncEngine {
                 }
             }
         }
-        while stored.connection.isLive, client.stalls.stall == nil {
+        while stored.connection.isLive, stored.caughtUp, client.stalls.stall == nil {
             // Claimed in one transaction, so another process (a notification action, an intent) never posts it too.
             guard var item = await outbox.claim(for: endpoint.macID, by: owner, now: now(), skipping: held) else {
                 await afterEmptyClaim?()
@@ -702,29 +797,31 @@ public actor SyncEngine {
                 continue
             }
             if item.deadline <= now() {
-                await finish(item, .notDelivered)
+                _ = await finishOrHold(item, .notDelivered, held: &held, retryIn: &retryIn)
                 continue
             }
             do {
                 var request = try await client.request(item.method, item.path, body: item.body.isEmpty ? nil : item.body, idempotencyKey: item.idempotencyKey)
                 if let confirm = item.confirm { request.setValue(confirm, forHTTPHeaderField: ConfirmSignature.header) }
-                await finish(item, .delivered(try await client.send(request).0))
-                drainAttempt = 0
+                if await finishOrHold(item, .delivered(try await client.send(request).0), held: &held, retryIn: &retryIn) {
+                    drainAttempt = 0
+                }
             } catch let failure as RemoteFailure where failure.status == 401
                         && [.confirmRequired, .confirmInvalid].contains(failure.error.code) {
                 // The answer needed a signature it didn't carry (or one that ran out): the device is still paired.
-                await finish(item, .failed(failure.error))
+                _ = await finishOrHold(item, .failed(failure.error), held: &held, retryIn: &retryIn)
             } catch let failure as RemoteFailure where failure.status == 401 {
                 await outbox.release(item.id)
-                halt()
-                set(.unpaired)
+                guard lifecycle == .running else { return }
+                lifecycle = .terminal(.unpaired)
+                halt(to: .unpaired)
                 return
             } catch let failure as RemoteFailure where failure.status == 409 && failure.error.code == .alreadyResolved {
-                await finish(item, .answeredElsewhere(nil))
+                _ = await finishOrHold(item, .answeredElsewhere(nil), held: &held, retryIn: &retryIn)
             } catch let failure as RemoteFailure where failure.status == 409 && failure.error.code == .outcomeUnknown {
-                await finish(item, .unknown)
+                _ = await finishOrHold(item, .unknown, held: &held, retryIn: &retryIn)
             } catch let failure as RemoteFailure where !failure.retryable {
-                await finish(item, .failed(failure.error))
+                _ = await finishOrHold(item, .failed(failure.error), held: &held, retryIn: &retryIn)
             } catch {
                 item.attempts += 1
                 item.lastError = (error as? RemoteFailure)?.error ?? APIError(code: ErrorCode(rawValue: "network"), message: error.localizedDescription, retryable: true)
@@ -743,19 +840,40 @@ public actor SyncEngine {
         if emptied, stored.connection.isLive, retryIn == nil, !stored.pending.isEmpty { retryIn = timing.claimRecheck }
     }
 
+    private func finishOrHold(_ item: Outbox.Item, _ outcome: OutboxOutcome, held: inout Set<String>, retryIn: inout Double?) async -> Bool {
+        if await finish(item, outcome) { return true }
+        held.insert(item.target)
+        if retryIn == nil {
+            retryIn = timing.backoff(drainAttempt)
+            drainAttempt += 1
+        }
+        return false
+    }
+
     func setAfterEmptyClaim(_ hook: (@Sendable () async -> Void)?) { afterEmptyClaim = hook }
     func setAfterQueueRead(_ hook: (@Sendable () async -> Void)?) { afterQueueRead = hook }
+    func markCaughtUpForTest() {
+        lifecycle = .running
+        stored.caughtUp = true
+    }
+    func installSocketForTest(_ testSocket: any SocketConnection) { socket = testSocket }
 
-    private func finish(_ item: Outbox.Item, _ outcome: OutboxOutcome) async {
+    @discardableResult
+    private func finish(_ item: Outbox.Item, _ outcome: OutboxOutcome) async -> Bool {
         // Taken, or already settled: the Mac no longer has it open, whichever of the response and its event comes first.
         switch outcome {
         case .delivered, .answeredElsewhere: if let request = item.answering { recon.closed(request) }
         default: break
         }
-        await outbox.remove(item.id)
+        var removed = await outbox.remove(item.id)
+        if !removed {
+            removed = await outbox.remove(item.id)
+            if !removed { KitLog.log(.sync, "outbox remove failed twice for \(item.id)") }
+        }
         settled[item.id] = item
         record(item.id, outcome)
         await reloadPending()
+        return removed
     }
 
     private func reloadPending() async {
@@ -819,14 +937,18 @@ public actor SyncEngine {
         recon.project()
         guard !flushing else { return }
         flushing = true
-        Task {
+        flushGeneration &+= 1
+        let generation = flushGeneration
+        flushTask = Task {
             if timing.coalesce > 0 { try? await Task.sleep(for: .seconds(timing.coalesce)) }
+            guard !Task.isCancelled, generation == self.flushGeneration else { return }
             flush()
         }
     }
 
     private func flush() {
         flushing = false
+        flushTask = nil
         continuation.yield(stored)
         for observer in observers.values { observer.yield(stored) }
     }

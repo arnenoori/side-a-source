@@ -1,5 +1,9 @@
+import CryptoKit
 import Foundation
+import os
 @testable import SideA
+import SideACore
+import SideAProtocol
 import Testing
 
 private func temporary() -> URL {
@@ -100,4 +104,42 @@ private func refusal(_ code: String, reason: String? = nil) -> Data {
         let reopened = IdempotencyStore(url: url)
         #expect(await reopened.begin(device: "d", key: "done", method: "POST", path: "/p", body: Data(), now: base) == .replay(status: 204, contentType: nil, body: Data()))
     }
+}
+
+@Test func aResentSignedAnswerReplaysItsResultBeforeAnySignatureCheck() async throws {
+    let keychain = try TestKeychain()
+    let identity = try #require(try keychain.store.identity())
+    let unlock = P256.Signing.PrivateKey()
+    let runs = OSAllocatedUnfairLock(initialState: 0)
+    let keys: [String: ConfirmGate.Keys] = ["d1": .init(confirm: nil, unlock: unlock.publicKey.x963Representation.base64URL),
+                                            "d2": .init(confirm: nil, unlock: P256.Signing.PrivateKey().publicKey.x963Representation.base64URL)]
+    let replay = ConfirmGate.ReplayCache()
+    let server = RemoteServer(identity: identity, epoch: "e1") { request, caller in
+        runs.withLock { $0 += 1 }
+        let device = caller.device ?? ""
+        if let refusal = RemoteServer.confirm(request.headers[ConfirmSignature.header], macID: "mac", device: device, purpose: .allow,
+                                              subject: "r1:allow", needs: .unlock, keys: keys[device] ?? .init(confirm: nil, unlock: nil),
+                                              replay: replay) { return refusal }
+        return HTTPResponse.json(200, Data(#"{"done":true}"#.utf8))
+    }
+    let one = DeviceToken.make(), two = DeviceToken.make()
+    server.setDevices([(id: "d1", hash: DeviceToken.hash(one)), (id: "d2", hash: DeviceToken.hash(two))])
+    defer { server.stop() }
+    let port = try await listening(server)
+    let at = Int(Date().timeIntervalSince1970)
+    let text = try ConfirmMessage.text(macID: "mac", deviceID: "d1", purpose: .allow, subject: "r1:allow", at: at)
+    let signature = ConfirmSignature(at: at, signer: .unlock, signature: try unlock.signature(for: Data(text.utf8)).derRepresentation).headerValue
+    func post(_ token: String, _ body: String = "{}") async -> String {
+        let client = PinnedClient(port: port, pin: identity.spkiHash)
+        defer { client.close() }
+        client.send("POST /v1/requests/r1/answer HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nAuthorization: Bearer \(token)\r\nIdempotency-Key: k1\r\n"
+                    + "\(ConfirmSignature.header): \(signature)\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)")
+        return await client.text(until: "}", within: 10)
+    }
+    #expect(await post(one).hasPrefix("HTTP/1.1 200") && runs.withLock { $0 } == 1)
+    let again = await post(one)
+    #expect(again.hasPrefix("HTTP/1.1 200") && again.contains("Idempotent-Replay: true") && runs.withLock { $0 } == 1)
+    let other = await post(two)
+    #expect(other.hasPrefix("HTTP/1.1 401") && !other.contains("Idempotent-Replay") && runs.withLock { $0 } == 2)
+    #expect(await post(one, #"{"x":1}"#).hasPrefix("HTTP/1.1 422") && runs.withLock { $0 } == 2)
 }

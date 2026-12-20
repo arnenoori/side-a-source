@@ -36,18 +36,20 @@ struct ResumeBar: View {
         if model.tools.can(.hosted), past.cwd != nil, past.agent != .custom, past.agent != .unknown {
             GlassEffectContainer(spacing: Space.xs) {
                 HStack(spacing: Space.xs) {
-                    if actions.isBusy(past.id) {
+                    if actions.isBusy(.resume(past.id)) {
                         ProgressView()
                             .frame(maxWidth: .infinity, minHeight: 50)
                             .glassEffect(.regular, in: .capsule)
                     } else {
                         start("Resume", systemImage: "play.fill", fork: false)
                             .buttonStyle(.glassProminent)
+                            .needsMac()
                         if past.agent.supportsLegacyActions {
                             start("Fork", systemImage: "arrow.triangle.branch", fork: true)
                                 .buttonStyle(.glass)
+                                .needsMac()
                         }
-                        if hasOptions { moreMenu }
+                        if hasOptions { moreMenu.needsMac() }
                     }
                 }
                 .controlSize(.large)

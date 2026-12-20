@@ -29,7 +29,6 @@ final class ScreenCanvas: UIScrollView, UIScrollViewDelegate, UIGestureRecognize
     private var fitted = CGSize.zero
     private let scroller = UIPanGestureRecognizer()
     private let holder = UILongPressGestureRecognizer()
-    // swiftlint:disable:next discouraged_optional_boolean -- nil until a gesture's first move says whether it scrolls
     private var scrolling: Bool?
     private var zoomAtStart: CGFloat = 1
     private var lastTranslation = CGPoint.zero

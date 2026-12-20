@@ -57,7 +57,7 @@ export const FEATURES = ['activity.focus'];
 export const ACTIVITY_DONE_SOUND = 'Silence.caf';
 
 interface Common {
-  devices: string[];
+  devices: Array<string>;
   priority: 5 | 10;
   expiresIn: number;
 }
@@ -111,7 +111,7 @@ export const isObject = (value: unknown): value is Record<string, unknown> =>
 const isCount = (value: unknown, max = 10_000) => Number.isInteger(value) && (value as number) >= 0 && (value as number) <= max;
 const isTime = (value: unknown) => isCount(value, 2 ** 32);
 
-function only(value: Record<string, unknown>, keys: string[], what: string) {
+function only(value: Record<string, unknown>, keys: Array<string>, what: string) {
   for (const key of Object.keys(value)) if (!keys.includes(key)) fail(`${what}: unknown field ${key}`);
 }
 
@@ -136,7 +136,7 @@ function contentState(value: unknown): ContentState {
   if (focusSince != null && (typeof focusSince !== 'number' || !Number.isInteger(focusSince) || focusSince < 0 || focusSince > LAST_FOCUS_SINCE)) {
     fail('contentState: focusSince is a whole number of seconds since 2001');
   }
-  return value as unknown as ContentState;
+  return value as unknown as ContentState; // oxlint-disable-line quality/no-chained-type-assertions -- every field is checked above
 }
 
 function liveActivity(value: Record<string, unknown>, common: Common): LiveActivity {
@@ -162,13 +162,13 @@ export function parseSend(value: unknown): Send {
   if (!isObject(value)) return fail('body: not an object');
   const { devices, kind } = value;
   if (!Array.isArray(devices) || devices.length === 0 || devices.length > MAX_DEVICES) fail(`devices: 1 to ${MAX_DEVICES}`);
-  if (!(devices as unknown[]).every(id => typeof id === 'string' && ID.test(id))) fail('devices: not device ids');
-  if (new Set(devices).size !== (devices as string[]).length) fail('devices: duplicates');
+  if (!(devices as Array<unknown>).every(id => typeof id === 'string' && ID.test(id))) fail('devices: not device ids');
+  if (new Set(devices).size !== (devices as Array<string>).length) fail('devices: duplicates');
   const priority = value.priority ?? (kind === 'alert' ? 10 : 5);
   if (priority !== 5 && priority !== 10) fail('priority: 5 or 10');
   const expiresIn = value.expiresIn ?? 3600;
   if (!isCount(expiresIn, 86_400)) fail('expiresIn: 0 to 86400 seconds');
-  const common = { devices: devices as string[], priority: priority as 5 | 10, expiresIn: expiresIn as number };
+  const common = { devices: devices as Array<string>, priority: priority as 5 | 10, expiresIn: expiresIn as number };
 
   if (kind === 'alert') {
     only(value, ['devices', 'kind', 'category', 'collapseId', 'priority', 'expiresIn', 'sound', 'level', 'sealed'], 'alert');
@@ -230,10 +230,10 @@ export function quietRequest(kind: Quiet, macID: string, now: number, bundle = D
   }
   const collapseId = `${QUIET_COLLAPSE}-${macID}`;
   const aps = {
-    alert: { 'loc-key': QUIET[kind] }, category: QUIET_CATEGORY, 'thread-id': collapseId, sound: 'default', 'interruption-level': 'active',
+    alert: { 'loc-key': QUIET[kind] }, category: QUIET_CATEGORY, 'thread-id': collapseId, 'interruption-level': 'passive',
   };
   return {
-    pushType: 'alert', topic: bundle, priority: 10, collapseId, expiration: now + 6 * 3600, payload: JSON.stringify({ aps, q: macID }),
+    pushType: 'alert', topic: bundle, priority: 5, collapseId, expiration: now + 6 * 3600, payload: JSON.stringify({ aps, q: macID }),
   };
 }
 

@@ -3,10 +3,31 @@ import Observation
 import SideACore
 import SideAProtocol
 
+enum SessionsViewMode: String, Equatable, CaseIterable {
+    case sessions
+    case board
+
+    var title: String {
+        switch self {
+        case .sessions: "Sessions"
+        case .board: "Board"
+        }
+    }
+}
+
+enum MacOnboardingTip: String, CaseIterable, Hashable {
+    case queueDefault
+    case boardView
+}
+
 /// What the Sessions window remembers between uses: the sidebar's width, and the New Session sheet's last choices.
 struct SessionPrefs {
     static let sidebarWidthKey = "sessionsSidebarWidth"
     static let sidebarHiddenKey = "sessionsSidebarHidden"
+    static let viewModeKey = "sessionsViewMode"
+    static let inspectorOpenKey = "sessionsChangesInspectorOpen"
+    static let queueByDefaultKey = "sessionsQueueByDefault"
+    static let dismissedTipsKey = "sessionsDismissedTips"
     static let startKey = "sessionsLastStart"
     static let sidebarRange: ClosedRange<Double> = 240...520
     static let sidebarDefault: Double = 320
@@ -93,6 +114,26 @@ struct SessionPrefs {
         nonmutating set { defaults.set(newValue, forKey: Self.sidebarHiddenKey) }
     }
 
+    var viewMode: SessionsViewMode {
+        get { defaults.string(forKey: Self.viewModeKey).flatMap(SessionsViewMode.init(rawValue:)) ?? .sessions }
+        nonmutating set { defaults.set(newValue.rawValue, forKey: Self.viewModeKey) }
+    }
+
+    var changesInspectorOpen: Bool {
+        get { defaults.bool(forKey: Self.inspectorOpenKey) }
+        nonmutating set { defaults.set(newValue, forKey: Self.inspectorOpenKey) }
+    }
+
+    var queueByDefault: Bool {
+        get { defaults.bool(forKey: Self.queueByDefaultKey) }
+        nonmutating set { defaults.set(newValue, forKey: Self.queueByDefaultKey) }
+    }
+
+    var dismissedTips: Set<MacOnboardingTip> {
+        get { Set((defaults.stringArray(forKey: Self.dismissedTipsKey) ?? []).compactMap(MacOnboardingTip.init(rawValue:))) }
+        nonmutating set { defaults.set(newValue.map(\.rawValue).sorted(), forKey: Self.dismissedTipsKey) }
+    }
+
     var start: Start {
         get { defaults.data(forKey: Self.startKey).flatMap { try? JSONDecoder().decode(Start.self, from: $0) } ?? Start() }
         nonmutating set {
@@ -107,6 +148,7 @@ struct SessionPrefs {
 @MainActor @Observable
 final class SessionDesk {
     @ObservationIgnored let prefs: SessionPrefs
+    @ObservationIgnored let persist: Bool
 
     /// Raised to hand the keyboard to the composer or the list. A view acts on a change, never on the value.
     var composerFocus = 0
@@ -123,8 +165,22 @@ final class SessionDesk {
     /// The last focus request the composer acted on.
     @ObservationIgnored var composerTaken = 0
 
-    var sidebarWidth: Double { didSet { prefs.sidebarWidth = sidebarWidth } }
-    var sidebarHidden: Bool { didSet { prefs.sidebarHidden = sidebarHidden } }
+    var sidebarWidth: Double { didSet { if persist { prefs.sidebarWidth = sidebarWidth } } }
+    var sidebarHidden: Bool { didSet { if persist { prefs.sidebarHidden = sidebarHidden } } }
+    var viewMode: SessionsViewMode {
+        didSet {
+            if persist { prefs.viewMode = viewMode }
+            if viewMode == .board { dismissTip(.boardView) }
+        }
+    }
+    var changesInspectorOpen: Bool { didSet { if persist { prefs.changesInspectorOpen = changesInspectorOpen } } }
+    var queueByDefault: Bool {
+        didSet {
+            if persist { prefs.queueByDefault = queueByDefault }
+            if queueByDefault { dismissTip(.queueDefault) }
+        }
+    }
+    private(set) var dismissedTips: Set<MacOnboardingTip>
 
     /// Sessions being started from this Mac, newest first.
     var launches: [Launch] = []
@@ -161,6 +217,10 @@ final class SessionDesk {
 
     /// ⌘K is up.
     var switching = false
+    /// Environment Doctor sheet is up.
+    var doctorOpen = false
+    /// Worktree & session Clean Up sheet is up.
+    var cleanupOpen = false
     /// Rows picked with ⌘ or ⇧ click, to act on together. Empty while only the open conversation is chosen.
     var picked: Set<String> = []
     var undo: ListUndo?
@@ -187,10 +247,22 @@ final class SessionDesk {
     /// Conversations opened in this window, oldest first, for Back and Forward.
     private(set) var trail = Trail()
 
-    init(prefs: SessionPrefs = SessionPrefs()) {
+    init(prefs: SessionPrefs = SessionPrefs(), persist: Bool = true) {
         self.prefs = prefs
-        sidebarWidth = prefs.sidebarWidth
-        sidebarHidden = prefs.sidebarHidden
+        self.persist = persist
+        sidebarWidth = persist ? prefs.sidebarWidth : SessionPrefs.sidebarDefault
+        sidebarHidden = persist ? prefs.sidebarHidden : false
+        viewMode = persist ? prefs.viewMode : .sessions
+        changesInspectorOpen = persist ? prefs.changesInspectorOpen : false
+        queueByDefault = persist ? prefs.queueByDefault : false
+        dismissedTips = persist ? prefs.dismissedTips : []
+    }
+
+    func isTipDismissed(_ tip: MacOnboardingTip) -> Bool { dismissedTips.contains(tip) }
+
+    func dismissTip(_ tip: MacOnboardingTip) {
+        guard dismissedTips.insert(tip).inserted else { return }
+        if persist { prefs.dismissedTips = dismissedTips }
     }
 
     func visited(_ id: String?) { if let id { trail.visit(id) } }

@@ -19,6 +19,25 @@ final class SessionActions {
         var id: String { model.name }
     }
 
+    enum BusyKey: Hashable {
+        case session(SessionKey)
+        case show(String)
+        case quitIdle
+        case pin(SessionKey)
+        case snooze(SessionKey)
+        case archive(SessionKey)
+        case compact(SessionKey)
+        case review(SessionKey)
+        case settings(SessionKey)
+        case rename(SessionKey)
+        case stopPort(Port)
+        case fork(SessionKey)
+        case resume(String)
+        case cancelMove(String)
+        case checkMove(String)
+        case copy(String)
+    }
+
     var terminal: Terminal?
     var restarting: RemoteSession?
     var continuing: RemoteSession?
@@ -35,7 +54,7 @@ final class SessionActions {
     var failure: String? { didSet { if failure != nil { failures += 1 } } }
     private(set) var failureTitle = "Couldn't Do That"
     private(set) var failures = 0
-    private(set) var busy: Set<String> = []
+    private(set) var busy: Set<BusyKey> = []
 
     @ObservationIgnored weak var host: AppModel?
     @ObservationIgnored private(set) weak var mac: AppModel?
@@ -56,8 +75,10 @@ final class SessionActions {
         }
     }
 
-    func run(_ key: String, working: String? = nil, failed: String? = nil, _ work: @escaping (MacTools) async throws -> Void) {
-        guard let tools, !busy.contains(key) else { return }
+    func run(_ key: BusyKey, on target: AppModel? = nil, working: String? = nil, failed: String? = nil,
+             _ work: @escaping (MacTools, AppModel) async throws -> Void) {
+        guard let target = target ?? model, !busy.contains(key) else { return }
+        let tools = target.tools
         busy.insert(key)
         let pill = working.map { Pill.working($0) }
         Task {
@@ -65,17 +86,17 @@ final class SessionActions {
                 busy.remove(key)
                 if let pill { Pill.end(pill) }
             }
-            do { try await work(tools) } catch ToolError.cancelled {} catch {
+            do { try await work(tools, target) } catch ToolError.cancelled {} catch {
                 failureTitle = failed ?? "Couldn't Do That"
-                failure = MacTools.message(error)
+                failure = MacTools.message(error, host: target.mac.kind)
             }
         }
     }
 
-    func isBusy(_ key: String) -> Bool { busy.contains(key) }
+    func isBusy(_ key: BusyKey) -> Bool { busy.contains(key) }
 
     func continueOnPhone(_ session: RemoteSession) {
-        run(session.id) { tools in
+        run(.session(session.id)) { tools, _ in
             let hosted = try await tools.continueOnPhone(session.id)
             self.successes += 1
             self.started = hosted
@@ -83,10 +104,10 @@ final class SessionActions {
     }
 
     func showOnMac(_ name: String) {
-        run("show-\(name)") { tools in
+        run(.show(name)) { tools, model in
             try await tools.showOnMac(name)
             self.successes += 1
-            Pill.show("Open on \(self.model?.mac.name ?? "the Mac")")
+            Pill.show("Open on \(model.mac.name)")
         }
     }
 
@@ -113,12 +134,11 @@ final class SessionActions {
     }
 
     func quit(_ session: RemoteSession) {
-        let model = model
-        run(session.id) { tools in
-            let wasEnded = model?.sessions.ended.contains(session.id) ?? false
-            model?.sessions.markEnded([session.id])
+        run(.session(session.id)) { tools, model in
+            let wasEnded = model.sessions.ended.contains(session.id)
+            model.sessions.markEnded([session.id])
             do { try await tools.quit(session.id) } catch {
-                model?.sessions.restoreEnded(session.id, wasEnded: wasEnded)
+                model.sessions.restoreEnded(session.id, wasEnded: wasEnded)
                 throw error
             }
             self.successes += 1
@@ -128,23 +148,22 @@ final class SessionActions {
 
     /// A row's ask quits exactly its own sessions, each as its own Quit does; the Mac page's asks the Mac to quit by its rule.
     func quitIdle(_ ask: QuitIdleAsk) {
-        let model = model
         switch ask.scope {
         case .listed(let sessions, _):
-            run(Self.quitIdleKey, working: sessions.count > 1 ? "Quitting" : nil) { tools in
-                let done = await Self.quitEach(sessions, current: { model?.sessions.session($0) }, quit: { try await tools.quit($0) })
+            run(.quitIdle, working: sessions.count > 1 ? "Quitting" : nil) { tools, model in
+                let done = await Self.quitEach(sessions, current: { model.sessions.session($0) }, quit: { try await tools.quit($0) })
                 if !done.quit.isEmpty {
                     self.successes += 1
-                    model?.sessions.markEnded(done.quit)
+                    model.sessions.markEnded(done.quit)
                     Pill.show(Self.quitIdleDone(done.quit.count))
                 }
                 if let failure = done.failure { throw failure }
             }
         case .mac:
-            run(Self.quitIdleKey) { tools in
+            run(.quitIdle) { tools, model in
                 let quit = try await tools.quitIdle(olderThanMinutes: Self.idleMinutes)
                 self.successes += 1
-                model?.sessions.markEnded(quit)
+                model.sessions.markEnded(quit)
                 Pill.show(Self.quitIdleDone(quit.count))
             }
         }
@@ -152,18 +171,17 @@ final class SessionActions {
 
     func setPinned(_ session: RemoteSession, _ pinned: Bool, undoable: Bool = true) {
         guard let conversation = session.conversationID else { return }
-        let model = model
-        run("pin-\(session.id)") { tools in
+        run(.pin(session.id)) { tools, model in
             _ = try await tools.change(conversation, HistoryChange(pinned: pinned), seed: session.historySeed)
-            guard undoable, let model else { return }
+            guard undoable else { return }
             Pill.undoable(pinned ? "Pinned" : "Unpinned") { self.on(model).setPinned(session, !pinned, undoable: false) }
         }
     }
 
     func snooze(_ session: RemoteSession, _ choice: SessionSnooze.Choice?, until: Date? = nil, undoable: Bool = true) {
-        guard let model, let tools else { return }
+        guard let tools else { return }
         let before = tools.snooze(of: session)
-        run("snooze-\(session.id)", failed: choice == nil ? "Couldn't Wake It" : "Couldn't Snooze It") { tools in
+        run(.snooze(session.id), failed: choice == nil ? "Couldn't Wake It" : "Couldn't Snooze It") { tools, model in
             try await tools.snooze(session, choice, until: until ?? choice?.until())
             guard undoable else { return }
             // An older Mac answers a snooze it drops at once with none; there is nothing to undo then.
@@ -178,12 +196,12 @@ final class SessionActions {
 
     /// Out of History, as there; the Mac unpins what it archives, so Undo pins it again when it was pinned.
     func archive(_ session: RemoteSession) {
-        guard let conversation = session.conversationID, let model, let tools else { return }
+        guard let conversation = session.conversationID, let tools else { return }
         let wasPinned = tools.isPinned(session)
-        run("archive-\(session.id)", failed: "Couldn't Archive It") { tools in
+        run(.archive(session.id), failed: "Couldn't Archive It") { tools, model in
             _ = try await tools.change(conversation, HistoryChange(archived: true), seed: session.historySeed)
             Pill.undoable("Archived") {
-                self.on(model).run("archive-\(session.id)") { tools in
+                self.run(.archive(session.id), on: model) { tools, _ in
                     _ = try await tools.change(conversation, wasPinned ? HistoryChange(pinned: true) : HistoryChange(archived: false), seed: session.historySeed)
                 }
             }
@@ -191,7 +209,7 @@ final class SessionActions {
     }
 
     func compact(_ session: RemoteSession) {
-        run("compact-\(session.id)", working: "Compacting", failed: "Couldn't Compact") { tools in
+        run(.compact(session.id), working: "Compacting", failed: "Couldn't Compact") { tools, _ in
             try await tools.compact(session.id)
             self.successes += 1
             Pill.show("Compacted")
@@ -199,7 +217,7 @@ final class SessionActions {
     }
 
     func review(_ session: RemoteSession) {
-        run("review-\(session.id)", working: "Starting review", failed: "Couldn't Start the Review") { tools in
+        run(.review(session.id), working: "Starting review", failed: "Couldn't Start the Review") { tools, _ in
             try await tools.review(session.id)
             self.successes += 1
             Pill.show("Review started")
@@ -207,23 +225,23 @@ final class SessionActions {
     }
 
     func change(_ session: RemoteSession, _ change: SettingsChange, title: String) {
-        run("settings-\(session.id)") { tools in
+        run(.settings(session.id)) { tools, model in
             let result = try await tools.change(session, change, title: title)
             self.successes += 1
-            if result.nextTurn { self.model?.transcripts.notice("\(title.prefix(1).uppercased() + title.dropFirst()) from its next turn.", in: session.id) }
+            if result.nextTurn { model.transcripts.notice("\(title.prefix(1).uppercased() + title.dropFirst()) from its next turn.", in: session.id) }
         }
     }
 
     func rename(_ session: RemoteSession, to title: String) {
         guard let conversation = session.conversationID else { return }
-        run("rename-\(session.id)") { tools in
+        run(.rename(session.id)) { tools, _ in
             _ = try await tools.change(conversation, HistoryChange(title: title.trimmingCharacters(in: .whitespacesAndNewlines)), seed: session.historySeed)
             self.successes += 1
         }
     }
 
     func stopServer(_ port: Port) {
-        run(port.id) { tools in
+        run(.stopPort(port)) { tools, _ in
             try await tools.stopServer(port.session, port: port.port)
             self.successes += 1
             Pill.show("Stopped :\(String(port.port))")
@@ -231,7 +249,7 @@ final class SessionActions {
     }
 
     func fork(_ session: RemoteSession) {
-        run("fork-\(session.id)", working: "Forking", failed: "Couldn't Fork") { tools in
+        run(.fork(session.id), working: "Forking", failed: "Couldn't Fork") { tools, _ in
             let hosted = try await tools.fork(session)
             self.successes += 1
             Pill.show("Forked")
@@ -256,7 +274,7 @@ final class SessionActions {
         guard let cwd = past.cwd else { return }
         let start = StartHosted(cwd: cwd, agent: past.agent, model: choice.model, worktree: choice.worktree,
                                 accountID: choice.accountID, resume: past.id, fork: choice.fork)
-        run(past.id) { tools in
+        run(.resume(past.id)) { tools, _ in
             let hosted = try await tools.start(start, key: UUID().uuidString.lowercased())
             self.successes += 1
             if let then { then(hosted) } else { self.started = hosted }

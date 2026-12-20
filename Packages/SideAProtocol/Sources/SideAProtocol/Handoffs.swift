@@ -15,13 +15,10 @@ public struct HandoffLink: Codable, Hashable, Sendable {
     /// Set only when the old mode had no equivalent and the default stood in.
     public let permissionMode: PermissionMode?
     /// The old session wouldn't end, so both run.
-    // swiftlint:disable:next discouraged_optional_boolean -- absent from a Mac that never keeps both
     public var kept: Bool?
     /// It went back to the earlier conversation of that agent rather than starting a new one.
-    // swiftlint:disable:next discouraged_optional_boolean -- absent from a Mac without the going-back handoff
     public var resumed: Bool?
     public init(id: String, conversationID: String, agent: AgentProvider, model: String? = nil, at: Timestamp, prompt: Bool = true,
-                // swiftlint:disable:next discouraged_optional_boolean -- the initialiser mirrors the optional fields
                 permissionMode: PermissionMode? = nil, kept: Bool? = nil, resumed: Bool? = nil) {
         self.id = id; self.conversationID = conversationID; self.agent = agent; self.model = model; self.at = at; self.prompt = prompt
         self.permissionMode = permissionMode; self.kept = kept; self.resumed = resumed

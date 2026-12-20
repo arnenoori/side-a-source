@@ -66,17 +66,26 @@ enum ComposerSend: Equatable { case now, afterTurn, note }
         return hosted || terminal ? .now : (claude && abilities.contains(.note) ? .nextStep : nil)
     }
 
-    var placeholder: String {
+    var placeholder: String { placeholder(queueByDefault: false) }
+
+    func placeholder(queueByDefault: Bool) -> String {
         if waiter { return "Next task for this session…" }
+        if queues, queueByDefault { return "Send after this turn…" }
         if becomesNote { return "Add a note…" }
         if arrivesAsNote { return "Reply · arrives as a note" }
         return working ? "Message…" : "Reply…"
     }
 
-    var hint: String {
+    var hint: String { hint(queueByDefault: false) }
+
+    func hint(queueByDefault: Bool) -> String {
         if waiter { return "It finished. What you send starts its next turn right away." }
         if ready != nil, live == nil || abilities.isDisjoint(with: [.type, .replyInbox, .replyTerminal]) {
             return "It finished. Your reply is copied and its terminal comes forward."
+        }
+        if queues, queueByDefault {
+            let stop = interrupt != nil ? "  ·  esc stops it" : ""
+            return "↩ queues after this turn  ·  ⌥↩ sends now\(stop)"
         }
         if terminal { return working ? "↩ steers this turn  ·  ⌥↩ sends it after this turn" : "Shows in its terminal as your message." }
         if hosted, !claude, working { return "↩ steers this turn  ·  ⌥↩ sends it after this turn  ·  esc stops it" }
@@ -132,7 +141,8 @@ extension SessionStore {
         case .now: break
         case .note: message.mode = .note
         case .afterTurn:
-            if target.hosted || target.terminal { message.submit = .queue } else { message.mode = .followUp }
+            // Hosted Claude submits Enter on `.queue` (next step); only Codex queues inside its terminal.
+            if target.terminal || (target.hosted && !target.claude) { message.submit = .queue } else { message.mode = .followUp }
         }
         message.replaces = replaces
         message.promotes = promotes

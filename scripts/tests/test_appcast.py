@@ -1,4 +1,4 @@
-"""Reject mismatched releases and rollback feeds before publication."""
+"""Reject mismatched releases, invalid deltas, and rollback feeds before publication."""
 import base64
 import importlib.util
 from pathlib import Path
@@ -22,33 +22,66 @@ class AppcastTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         folder = Path(self.temporary.name)
         metadata = plistlib.loads((ROOT / "scripts/Info.plist").read_bytes())
-        version = metadata["CFBundleShortVersionString"]
-        self.installer = folder / f"SideA-{version}-macOS-universal.dmg"
-        self.installer.write_bytes(b"fixture installer")
+        self.version = metadata["CFBundleShortVersionString"]
+        self.build = int(metadata["CFBundleVersion"])
+        self.installer = folder / f"SideA-{self.version}-macOS-universal.tar.xz"
+        self.installer.write_bytes(b"fixture tar.xz archive")
+        self.delta = folder / f"SideA{self.build}-{self.build - 1}.delta"
+        self.delta.write_bytes(b"fixture binary delta")
         self.feed = folder / "appcast.xml"
-        self.xml = ET.fromstring(f'''<rss xmlns:sparkle="{NS}"><channel><item>
-          <sparkle:version>{metadata['CFBundleVersion']}</sparkle:version>
-          <sparkle:shortVersionString>{version}</sparkle:shortVersionString>
-          <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-          <enclosure url="https://github.com/arnenoori/side-a-releases/releases/download/v{version}/{self.installer.name}"
-            length="{self.installer.stat().st_size}" sparkle:edSignature="{base64.b64encode(bytes(64)).decode()}"/>
-        </item></channel></rss>''')
+        sig = base64.b64encode(bytes(64)).decode()
+        self.xml = ET.fromstring(f'''<rss xmlns:sparkle="{NS}"><channel>
+          <item>
+            <sparkle:version>{self.build}</sparkle:version>
+            <sparkle:shortVersionString>{self.version}</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <enclosure url="https://github.com/arnenoori/side-a-releases/releases/download/v{self.version}/{self.installer.name}"
+              length="{self.installer.stat().st_size}" sparkle:edSignature="{sig}"/>
+            <sparkle:deltas>
+              <enclosure url="https://github.com/arnenoori/side-a-releases/releases/download/v{self.version}/{self.delta.name}"
+                length="{self.delta.stat().st_size}" sparkle:deltaFrom="{self.build - 1}" sparkle:edSignature="{sig}"/>
+            </sparkle:deltas>
+          </item>
+          <item>
+            <sparkle:version>{self.build - 1}</sparkle:version>
+            <sparkle:shortVersionString>0.5.74</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <enclosure url="https://github.com/arnenoori/side-a-releases/releases/download/v0.5.74/SideA-0.5.74-macOS-universal.tar.xz"
+              length="100" sparkle:edSignature="{sig}"/>
+          </item>
+        </channel></rss>''')
 
     def verify(self):
         self.feed.write_bytes(ET.tostring(self.xml))
         return subprocess.run(["python3", str(ROOT / "scripts/verify-appcast.py"), str(self.feed), str(self.installer)],
                               capture_output=True, check=False).returncode
 
-    def test_matching_metadata_passes(self):
+    def test_matching_multi_version_and_delta_metadata_passes(self):
         self.assertEqual(self.verify(), 0)
+        enclosures = publisher.latest_enclosures(ET.tostring(self.xml))
+        self.assertEqual([name for name, _ in enclosures], [self.installer.name, self.delta.name])
 
-    def test_wrong_download_or_length_rejected(self):
+    def test_wrong_download_or_length_or_delta_rejected(self):
         enclosure = self.xml.find("./channel/item/enclosure")
-        for key, value in (("url", "https://example.com/installer.dmg"), ("length", "0"), (f"{{{NS}}}edSignature", "invalid")):
+        for key, value in (("url", "https://example.com/installer.tar.xz"), ("length", "0"), (f"{{{NS}}}edSignature", "invalid")):
             previous = enclosure.get(key)
             enclosure.set(key, value)
             self.assertNotEqual(self.verify(), 0)
             enclosure.set(key, previous)
+
+        delta = self.xml.find(f"./channel/item/{{{NS}}}deltas/enclosure")
+        for key, value in (
+            (f"{{{NS}}}deltaFrom", str(self.build)),
+            ("length", "99999"),
+            (f"{{{NS}}}edSignature", "bad"),
+            ("url", "https://example.com/bad.delta"),
+            ("url", f"https://github.com/arnenoori/side-a-releases/releases/download/v{self.version}/missing.delta"),
+            ("url", f"https://github.com/arnenoori/side-a-releases/releases/download/v{self.version}/Side%20A{self.build}-{self.build - 1}.delta"),
+        ):
+            previous = delta.get(key)
+            delta.set(key, value)
+            self.assertNotEqual(self.verify(), 0)
+            delta.set(key, previous)
 
     def test_wrong_build_rejected(self):
         self.xml.find(f"./channel/item/{{{NS}}}version").text = "99999"

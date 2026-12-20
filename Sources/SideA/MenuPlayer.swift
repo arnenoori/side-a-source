@@ -58,20 +58,41 @@ struct MenuPlayer: View {
                     .font(.system(size: 11)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
             if let error = store.error {
-                Text(error).font(.system(size: 11)).foregroundStyle(.red).lineLimit(4)
-                    .onTapGesture { store.error = nil }
+                HStack(alignment: .top, spacing: 6) {
+                    Text(error).font(.system(size: 11)).foregroundStyle(.red).lineLimit(4)
+                    Spacer(minLength: 4)
+                    Button { store.error = nil } label: {
+                        Image(systemName: "xmark").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Dismiss error")
+                }
             }
             switch updates.notice() {
-            case .available(let version, let failed):
+            case .ready(let version):
                 Button { updates.install() } label: {
-                    Label("Update to \(version)", systemImage: "arrow.down.circle.fill").font(.system(size: 11, weight: .medium))
-                }.buttonStyle(.borderless).disabled(!updates.canUpdate).help("Restart Side A with the new version")
-                if failed { downloadLink }
+                    Label("Quit & Refresh to \(version)", systemImage: "arrow.clockwise.circle.fill").font(.system(size: 11, weight: .medium))
+                }.buttonStyle(.borderless).disabled(!updates.canUpdate).help("Restart Side A with \(version)")
+            case .refreshing(let version):
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text("Refreshing to \(version)…").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                }
+            case .needsRelocation:
+                Button { updates.check() } label: {
+                    Label("Move to Applications to Update", systemImage: "folder.badge.gearshape").font(.system(size: 11, weight: .medium))
+                }.buttonStyle(.borderless).help("Move Side A to Applications so updates install automatically")
+            case .needsWritableFolder:
+                Button { updates.chooseWritableFolderAndRelocate() } label: {
+                    Label("Choose Applications Folder…", systemImage: "folder").font(.system(size: 11, weight: .medium))
+                }.buttonStyle(.borderless).help("Pick a writable folder so Side A can update itself")
+            case .rolledBack(let kept, let skipped):
+                Label("Kept \(kept) (skipped \(skipped))", systemImage: "arrow.uturn.backward.circle")
+                    .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
             case .updated(let version):
                 Link(destination: UpdateHistory.notes(version)) {
                     Label("Updated to \(version)", systemImage: "checkmark.circle").font(.system(size: 11, weight: .medium))
                 }.buttonStyle(.borderless).foregroundStyle(.secondary).help("What's new in \(version)")
-            case .failed: downloadLink
             case nil: EmptyView()
             }
             Divider()
@@ -98,12 +119,6 @@ struct MenuPlayer: View {
             store.showSessions = { openWindow(id: "sessions") }
         }
     }
-    private var downloadLink: some View {
-        // swiftlint:disable:next force_unwrapping -- a literal URL
-        Link(destination: URL(string: "https://getsidea.com")!) {
-            Label("Update didn't install · Download it", systemImage: "exclamationmark.arrow.circlepath").font(.system(size: 11, weight: .medium))
-        }.help("Download the latest Side A and replace this copy")
-    }
 
     @ViewBuilder private var usage: some View {
         if let report = store.report, !report.days.isEmpty {
@@ -121,28 +136,33 @@ struct MenuPlayer: View {
         }
     }
 
-    /// One line at most, so the menu never stacks banners; the rest stay visible in Sessions.
+    /// Shows the waiting count and, when present, a critical memory or outage warning alongside it.
     @ViewBuilder private var statusLine: some View {
         let waiting = store.island.pending.count, finished = store.island.ready.count
-        if waiting > 0 {
-            status("hand.raised.fill", .orange, finished > 0 ? "\(waiting) waiting for you · \(finished) finished" : "\(waiting) waiting for you",
-                   help: "Answer or reply in Sessions", action: openSessions)
-        } else if let warning = store.memoryWarning {
-            status("memorychip", .orange, warning,
-                   help: "macOS reports memory pressure. See what each session holds and quit idle ones in Sessions.", action: openSessions)
-        } else if let outage = store.outage {
-            status("exclamationmark.icloud", outage.major ? .red : .orange, "Claude: \(outage.name)",
-                   help: "Open status.claude.com. Errors in sessions right now may be Anthropic's, not your accounts'.") { openURL(AccountStore.statusPage) }
-        } else if finished > 0 {
-            status("checkmark.circle.fill", .green, "\(finished) finished", help: "Reply in Sessions", action: openSessions)
-        } else if let awake = store.keepAwake.line {
-            status("cup.and.saucer.fill", .secondary, awake, help: "Keep awake while agents work, in Settings > General",
-                   label: store.keepAwake.accessibilityLine) { store.openSettings(at: .keepAwake) }
-                .foregroundStyle(.secondary)
-        } else if !store.config.smartMode {
-            status("pause.circle", .secondary, "Autopilot is off", help: "Turn it on in Settings > Autopilot") {
-                store.openSettings(at: .autopilot)
-            }.foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 6) {
+            if waiting > 0 {
+                status("hand.raised.fill", .orange, finished > 0 ? "\(waiting) waiting for you · \(finished) finished" : "\(waiting) waiting for you",
+                       help: "Answer or reply in Sessions", action: openSessions)
+            }
+            if let warning = store.memoryWarning {
+                status("memorychip", .orange, warning,
+                       help: "macOS reports memory pressure. See what each session holds and quit idle ones in Sessions.", action: openSessions)
+            } else if let outage = store.outage {
+                status("exclamationmark.icloud", outage.major ? .red : .orange, "Claude: \(outage.name)",
+                       help: "Open status.claude.com. Errors in sessions right now may be Anthropic's, not your accounts'.") { openURL(AccountStore.statusPage) }
+            } else if waiting == 0 {
+                if finished > 0 {
+                    status("checkmark.circle.fill", .green, "\(finished) finished", help: "Reply in Sessions", action: openSessions)
+                } else if let awake = store.keepAwake.line {
+                    status("cup.and.saucer.fill", .secondary, awake, help: "Keep awake while agents work, in Settings > General",
+                           label: store.keepAwake.accessibilityLine) { store.openSettings(at: .keepAwake) }
+                        .foregroundStyle(.secondary)
+                } else if !store.config.smartMode {
+                    status("pause.circle", .secondary, "Autopilot is off", help: "Turn it on in Settings > Autopilot") {
+                        store.openSettings(at: .autopilot)
+                    }.foregroundStyle(.secondary)
+                }
+            }
         }
     }
     private func status(_ symbol: String, _ tint: Color, _ text: String, help: String, label: String? = nil, action: @escaping () -> Void) -> some View {

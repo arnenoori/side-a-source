@@ -7,5 +7,5 @@ for tool in actionlint shellcheck; do
   command -v "$tool" >/dev/null || { echo "lint-scripts.sh: $tool is not installed, so this change can't be checked. Install it with: brew install $tool" >&2; exit 1; }
 done
 actionlint
-shellcheck scripts/*.sh .githooks/* Daemon/Packaging/*.sh
+shellcheck scripts/*.sh scripts/sidea .githooks/* Daemon/Packaging/*.sh
 shellcheck -s sh site/public/install.sh

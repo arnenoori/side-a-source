@@ -21,7 +21,7 @@ private final class DeviceControl: NSAccessibilityElement, @unchecked Sendable {
     var press: (() -> Void)?
     nonisolated override func accessibilityPerformPress() -> Bool {
         if Thread.isMainThread { return MainActor.assumeIsolated { press?(); return true } }
-        DispatchQueue.main.async { self.press?() }
+        Task { @MainActor in self.press?() }
         return true
     }
 

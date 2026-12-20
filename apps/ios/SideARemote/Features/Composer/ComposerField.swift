@@ -165,7 +165,7 @@ struct ComposerField: UIViewRepresentable {
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// UIKit doesn't see SwiftUI's tint: the user's accent comes from here.
-    @AppStorage(Accent.key, store: SharedStorage.defaults) private var accent = Accent.blue
+    @Environment(\.accent) private var accent
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 

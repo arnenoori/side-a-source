@@ -92,7 +92,7 @@ All JSON, all under `/v1`, bodies capped at 8 KB.
 | | |
 |---|---|
 | `POST /device/verify` | `{challenge}` (16 bytes, base64url): proves this phone receives pushes at the registered token. |
-| `PUT /device/tokens` | `{apnsToken?, pushToStartToken?}` when iOS rotates a token and the Mac is out of reach. A new APNs token starts unverified. |
+| `PUT /device/tokens` | `{apnsToken?, pushToStartToken?, notifyQuiet?}` when iOS rotates a token or toggles "Mac goes quiet" while the Mac is out of reach. A new APNs token starts unverified; updating `notifyQuiet` alone leaves verification intact. |
 | `PUT /device/activities/{activityId}` | `{updateToken}`: the per-activity token iOS issues after a push-to-start. |
 | `DELETE /device/activities/{activityId}` | The activity ended on the phone. |
 | `DELETE /device` | Unpair from the phone while the Mac is unreachable. |
@@ -216,8 +216,7 @@ What the Mac says as it leaves decides what happens:
 | Leaves with | Alert |
 |---|---|
 | Nothing: a crash, a power cut, a dropped network | After 10 minutes: `PUSH_MAC_QUIET` |
-| `goodbye: sleep` (`NSWorkspace.willSleepNotification`) | After 24 hours asleep: `PUSH_MAC_ASLEEP`. A night and a working day are not news |
-| `goodbye: quit` (app quit, logout, shutdown) or `off` (Remote or Anywhere turned off) | Never: the owner did it |
+| `goodbye: sleep` (`NSWorkspace.willSleepNotification`), `quit` (app quit, logout, shutdown), or `off` (Remote or Anywhere turned off) | Never: intentional sleep and shutdown do not alert |
 
 A goodbye counts only if the Mac's last word came within 2 minutes after it, so one followed by hours of
 pings was withdrawn. A Mac shut out because the relay's day budget for it ran out doesn't count as quiet
@@ -227,13 +226,12 @@ minutes; each alert is a send for those limits. **Never alerted:** an install th
 (no row), and a Mac that never said `watch` (an older app), so a relay deployed ahead of the Macs says nothing
 about their sleep.
 
-Who is told: only devices the Mac registered with `notifyQuiet: true` (`PUT /v1/devices/{id}`; the phone's
-"Mac goes quiet" switch, on by default, travels in `NotificationPrefs.macQuiet`). A device left as `false`
+Who is told: only devices with `notifyQuiet: true` (via the Mac's `PUT /v1/devices/{id}` or directly from the phone's `PUT /v1/device/tokens`; the phone's "Mac goes quiet" switch is opt-in and off by default, traveling in `NotificationPrefs.macQuiet`). A device left as `false`
 or never named is not told; an older Mac that doesn't send the field changes nothing.
 
-The words are the relay's, as for every push: `aps.alert` is a `loc-key` (`PUSH_MAC_QUIET`,
-`PUSH_MAC_ASLEEP`), category `MAC_QUIET`, `thread-id` and `apns-collapse-id` `mac-quiet-<macID>` (one per Mac),
-`"q": "<macID>"` for the tap, no `e` and no `mutable-content`. The alert is priority 10, sound, active, and
+The words are the relay's, as for every push: `aps.alert` is a `loc-key` (`PUSH_MAC_QUIET`),
+category `MAC_QUIET`, `thread-id` and `apns-collapse-id` `mac-quiet-<macID>` (one per Mac),
+`"q": "<macID>"` for the tap, no `e` and no `mutable-content`. The alert is priority 5, passive, silent, and
 expires after 6 hours; the all-clear is a background push (`content-available`, priority 5, no alert, no collapse id,
 expires after 1 hour) with `"back": "<macID>"`; the app removes that Mac's delivered alert and shows
 nothing. The all-clear is sent only if the alert was. The relay knows no name for the Mac, so the alert can't

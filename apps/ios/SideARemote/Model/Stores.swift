@@ -159,7 +159,7 @@ final class SessionsStore {
             byKey[key, default: []].append(row)
         }
         if sortBy != .newest { order.sort { $0.localizedStandardCompare($1) == .orderedAscending } }
-        return order.map { ($0, byKey[$0]!) }
+        return order.map { ($0, byKey[$0] ?? []) }
     }
 
     func matches(_ session: RemoteSession, _ query: String) -> Bool {
@@ -237,8 +237,8 @@ final class RequestsStore {
         DeliveredRequests.clear([id])
         onAnswer?(request, answer, mode, confirm)
         let outcome: RequestOutcome = switch answer {
-        case .allow where mode != nil: .allowedSwitching(mode!)
-        case .allow, .always: .allowed
+        case .allow: mode.map(RequestOutcome.allowedSwitching) ?? .allowed
+        case .always: .allowed
         case .approvePlan(let acceptEdits): .approvedPlan(acceptEdits: acceptEdits)
         case .deny, .terminal: .denied
         case .answers(let answers): .answered(answers.flatMap { $0.picked.map(IslandQuestion.Option.titleOf) + ($0.other.map { [$0] } ?? []) }
@@ -399,6 +399,8 @@ final class TranscriptStore {
     }
 
     var outgoing: [SessionKey: [Outgoing]] = [:]
+    /// Outgoing turn IDs currently held locally before ever reaching the outbox (observed by `OutgoingBubble` menus).
+    var heldTurns: Set<String> = []
     var unsent: [SessionKey: Unsent] = [:]
     /// A queued message being edited in a session's composer, kept here so leaving the session doesn't end the edit.
     var editing: [SessionKey: Editing] = [:]

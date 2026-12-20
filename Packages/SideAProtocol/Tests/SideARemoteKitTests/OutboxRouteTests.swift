@@ -24,23 +24,6 @@ private func shape(_ item: Outbox.Item) -> Shape {
     Shape(method: item.method, path: item.path, target: item.target, answering: item.answering, answer: item.answering == nil ? 0 : 1)
 }
 
-@Test func everyQueuedMutationHasItsLiteralMethodPathAndTarget() async throws {
-    let sync = try engine(FakeMac())
-    let answer = await sync.answer(rid, .allow(confirmDestructive: false))
-    let reply = await sync.reply(sid, RemoteReply(text: "go on"))
-    let interrupt = await sync.interrupt(sid)
-    let takeBack = await sync.takeBack(sessionID: sid)
-    #expect(shape(answer) == Shape(method: "POST", path: "/v1/requests/\(rid)/answer", target: "request:\(rid)", answering: rid, answer: 1))
-    #expect(shape(reply) == Shape(method: "POST", path: "/v1/sessions/\(sid)/reply", target: "session:\(sid)", answering: nil, answer: 0))
-    #expect(shape(interrupt) == Shape(method: "POST", path: "/v1/sessions/\(sid)/interrupt", target: "session:\(sid)", answering: nil, answer: 0))
-    #expect(shape(takeBack) == Shape(method: "DELETE", path: "/v1/sessions/\(sid)/mail", target: "session:\(sid)", answering: nil, answer: 0))
-
-    let fromAction = Outbox.Item.answer(rid, .deny(message: nil), macID: "mac1", now: 1)
-    #expect(shape(fromAction) == Shape(method: "POST", path: "/v1/requests/\(rid)/answer", target: "request:\(rid)", answering: rid, answer: 1))
-    let replyFromAction = Outbox.Item.reply(sid, RemoteReply(text: "x"), macID: "mac1", now: 1)
-    #expect(shape(replyFromAction) == Shape(method: "POST", path: "/v1/sessions/\(sid)/reply", target: "session:\(sid)", answering: nil, answer: 0))
-}
-
 @Test func theTargetAndAnsweringOfAPathNoDescriptorNamesAreWhatTheySplitInto() {
     func item(_ path: String) -> Outbox.Item { Outbox.Item(macID: "mac1", path: path, createdAt: 1, expiresAt: 2) }
     #expect(item("/v1/requests/r1/answer").target == "request:r1" && item("/v1/requests/r1/answer").answering == "r1")

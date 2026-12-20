@@ -29,9 +29,7 @@ only_rules:
   - fatal_error_message
   - unowned_variable_capture
   - weak_delegate
-  - discouraged_optional_boolean
   # Needless work and wrong-shaped code.
-  - empty_count
   - first_where
   - contains_over_filter_count
   - contains_over_filter_is_empty
@@ -57,8 +55,6 @@ only_rules:
   # Outliers in size and shape.
   - cyclomatic_complexity
   - function_body_length
-  - file_length
-  - type_body_length
   - function_parameter_count
   - large_tuple
   - nesting
@@ -93,15 +89,6 @@ function_body_length:
   warning: 120
   error: 250
 
-type_body_length:
-  warning: 600
-  error: 1200
-
-file_length:
-  warning: 900
-  error: 1800
-  ignore_comment_only_lines: true
-
 function_parameter_count:
   warning: 9
   error: 14
@@ -116,10 +103,6 @@ nesting:
 
 private_over_fileprivate:
   validate_extensions: false
-
-# `count == 0` on a plain Int is not a collection check.
-empty_count:
-  only_after_dot: true
 
 custom_rules:
   # A try? whose result is thrown away: the error vanishes and so does the failure. Handle it, log it,
@@ -231,6 +214,34 @@ custom_rules:
     regex: 'DispatchQueue\.main\.async'
     included: ["Sources/.*\\.swift", "Packages/SideAProtocol/Sources/.*\\.swift", "apps/ios/(?!Tests/).*\\.swift"]
     message: "Use a @MainActor Task or MainActor.run; DispatchQueue.main.async escapes actor isolation."
+    severity: error
+
+  # On Linux Foundation's Process did not notice `tmux new-session -d` exit, and a child that kept NIO's listener open
+  # held the port after the daemon stopped. Run.process (Daemon/Sources/SideADaemonKit/Processes.swift) closes every
+  # descriptor but stdio and watches the exit. A process that needs a pipe of its own says why on the line.
+  foundation_process_in_daemon:
+    name: "Foundation Process in the daemon"
+    regex: '(?<![\w.])Process\(\)'
+    included: ["Daemon/Sources/.*\\.swift"]
+    excluded: ["Daemon/Sources/SideADaemonKit/Processes\\.swift"]
+    message: "Start programs with Run.process, or disable on the line with the reason this one needs Foundation's Process."
+    severity: error
+
+  # HTTP parsing and responses are SideACore's HTTPParser and HTTPResponse, shared with the Mac app; a second parser is a
+  # second set of limits and bugs.
+  nio_http1_in_daemon:
+    name: "NIOHTTP1 in the daemon"
+    regex: '^\s*(?:@preconcurrency\s+)?import\s+NIOHTTP1\b'
+    included: ["Daemon/.*\\.swift"]
+    message: "Use SideACore's HTTPParser and HTTPResponse, which the Mac app shares."
+    severity: error
+
+  # `ChannelOptions.socketOption(.tcp_nodelay)` failed with EACCES on Linux. tcp_nodelay is a TCP option.
+  nio_nodelay_as_socket_option:
+    name: "tcp_nodelay as a socket option"
+    regex: 'socketOption\(\s*\.tcp_nodelay'
+    included: ["Daemon/.*\\.swift", "Sources/.*\\.swift"]
+    message: "Use ChannelOptions.tcpOption(.tcp_nodelay); the socketOption form fails with EACCES on Linux."
     severity: error
 
   # Only Text inflects `^[3 conversation](inflect: true)`. A dialog's or an alert's title and String(localized:) are

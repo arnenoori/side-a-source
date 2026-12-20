@@ -55,7 +55,7 @@ function surfaceAlong(sample, dx, dy, dz, guess) {
     if (Math.abs(f) < 1e-9) break;
     if (f < 0) inside = r; else outside = r;
     const slope = gx * dx + gy * dy + gz * dz;
-    let next = slope > 0 ? r - f / slope : NaN;
+    let next = slope > 0 ? r - f / slope : Number.NaN;
     if (!(next > inside && next < outside)) next = (inside + outside) / 2;
     if (Math.abs(next - r) < 1e-7) { r = next; break; }
     r = next;

@@ -10,6 +10,7 @@ final class WaitingNotifier {
     private let store: AccountStore
     private var watcher: FolderWatcher?
     private var waiting: Set<String> = []
+    private var liveWaiting: Set<String> = []
     private var pending: Task<Void, Never>?
     private var sweep: Task<Void, Never>?
     private let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/sessions")
@@ -97,15 +98,50 @@ final class WaitingNotifier {
         }
     }
 
+    /// Extends Mac waiting notifications beyond `~/.claude/sessions` to Codex, Antigravity, and ACP live sessions,
+    /// routed through `AttentionPolicy` so muted, active-window, and coordinator-owned workers stay quiet.
+    func syncLiveSessions(_ live: [LiveSession]) {
+        guard Self.enabled || Island.on, Bundle.main.bundleURL.pathExtension == "app" else {
+            liveWaiting = []
+            return
+        }
+        let nonClaudeWaiting = live.filter { $0.provider != .claude && $0.status.isWaiting }
+        let nowIDs = Set(nonClaudeWaiting.map { WireBuilders.key($0) })
+        for session in nonClaudeWaiting {
+            let id = WireBuilders.key(session)
+            guard !liveWaiting.contains(id) else { continue }
+            post(Waiting(id: id, pid: session.pid, cwd: session.cwd, reason: session.waitingFor,
+                         name: session.sessionID.flatMap { store.sessions.names[$0] } ?? session.title ?? session.name))
+        }
+        let cleared = liveWaiting.subtracting(nowIDs)
+        if Self.enabled, !cleared.isEmpty {
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: cleared.map { "waiting-" + $0 })
+        }
+        liveWaiting = nowIDs
+    }
+
     private func post(_ session: Waiting) {
-        if NSApp.isActive && store.sessionsOpen { return }
+        let meta = store.remote.upgrades.sessionMeta.entry(for: session.id)
+        let snoozed = store.sessions.live.first { $0.sessionID == session.id || WireBuilders.key($0) == session.id }
+            .flatMap { store.sessions.snooze(of: $0) } != nil
+        let decision = AttentionPolicy.evaluate(.init(
+            status: .waiting,
+            muted: meta?.muted == true,
+            snoozed: snoozed,
+            coordinatorOwned: meta?.parentSessionID != nil,
+            viewedOnMac: store.sessions.selectedID == session.id && store.sessions.desk.viewMode == .sessions,
+            macForeground: NSApp.isActive && store.sessionsOpen
+        ))
+        guard decision.deliverNotch || decision.deliverMacBanner else { return }
         let folder = session.cwd.map { URL(fileURLWithPath: $0).lastPathComponent }
         let title = store.sessions.title(of: session.id) ?? session.name ?? folder ?? "Claude Code"
         let body = session.reason.map { "Waiting for \($0)" } ?? "Waiting for you"
         // A permission request already open in the island needs no second alert.
         if store.island.pending.contains(where: { $0.request.sessionID == session.id }) { return }
-        store.island.show(.waiting, title, body, pid: session.pid, cwd: session.cwd)
-        guard Self.enabled else { return }
+        if decision.deliverNotch {
+            store.island.show(.waiting, title, body, pid: session.pid, cwd: session.cwd)
+        }
+        guard Self.enabled, decision.deliverMacBanner else { return }
         Self.deliver(id: session.id, title: title, subtitle: title == folder ? nil : folder, body: body)
     }
 

@@ -37,6 +37,7 @@ public enum HostInfo {
         guard FileManager.default.createFile(atPath: output.path, contents: nil, attributes: [.posixPermissions: 0o600]),
               let sink = try? FileHandle(forWritingTo: output) else { return TailscaleStatus(state: .stopped) }
         defer { try? FileManager.default.removeItem(at: output) }
+        // swiftlint:disable:next foundation_process_in_daemon -- a read-only `tailscale status` with a deadline, not a session
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = ["status", "--json"]

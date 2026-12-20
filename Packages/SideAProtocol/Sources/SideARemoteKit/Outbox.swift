@@ -97,7 +97,8 @@ public actor Outbox {
     }
 
     /// A claim older than this is free again: its process died or was suspended mid-send.
-    public static let claimLifetime: Double = 30
+    /// Exceeds worst-case routed HTTP retry so a second process cannot reclaim an in-flight delivery.
+    public static let claimLifetime: Double = 90
 
     private final class Handle: @unchecked Sendable {
         let pointer: OpaquePointer
@@ -219,7 +220,8 @@ public actor Outbox {
         attempt("release") { try run("UPDATE outbox SET claimedBy = NULL, claimedAt = NULL WHERE id = ?", .text(id)) }
     }
 
-    public func remove(_ id: String) {
+    @discardableResult
+    public func remove(_ id: String) -> Bool {
         attempt("remove") { try run("DELETE FROM outbox WHERE id = ?", .text(id)) }
     }
 
@@ -261,10 +263,17 @@ public actor Outbox {
 
     public func flights(for macID: String) -> [String: ReplyFlight] {
         var flights: [String: ReplyFlight] = [:]
-        try? run("SELECT item, flight FROM reply_flight WHERE mac = ?", .text(macID)) { statement in
-            if let flight = try? JSONDecoder().decode(ReplyFlight.self, from: Self.blob(statement, 1)) {
-                flights[String(cString: sqlite3_column_text(statement, 0))] = flight
+        do {
+            try run("SELECT item, flight FROM reply_flight WHERE mac = ?", .text(macID)) { statement in
+                do {
+                    let flight = try JSONDecoder().decode(ReplyFlight.self, from: Self.blob(statement, 1))
+                    flights[String(cString: sqlite3_column_text(statement, 0))] = flight
+                } catch {
+                    KitLog.log(.sync, "outbox flight decode failed: \(KitLog.describe(error))")
+                }
             }
+        } catch {
+            KitLog.log(.sync, "outbox flights read failed: \(error)")
         }
         return flights
     }
@@ -284,8 +293,12 @@ public actor Outbox {
     /// Unacked input frames of one terminal view, with the epoch they were sent under; oldest first.
     public func terminalInput(viewer: String) -> [(seq: UInt32, epoch: String, bytes: Data)] {
         var rows: [(UInt32, String, Data)] = []
-        try? run("SELECT seq, epoch, bytes FROM terminal_input WHERE viewer = ? ORDER BY seq", .text(viewer)) { statement in
-            rows.append((UInt32(sqlite3_column_int64(statement, 0)), String(cString: sqlite3_column_text(statement, 1)), Self.blob(statement, 2)))
+        do {
+            try run("SELECT seq, epoch, bytes FROM terminal_input WHERE viewer = ? ORDER BY seq", .text(viewer)) { statement in
+                rows.append((UInt32(sqlite3_column_int64(statement, 0)), String(cString: sqlite3_column_text(statement, 1)), Self.blob(statement, 2)))
+            }
+        } catch {
+            KitLog.log(.sync, "outbox terminal input read failed: \(error)")
         }
         return rows
     }
@@ -314,7 +327,12 @@ public actor Outbox {
     }
 
     private static func item(_ statement: OpaquePointer, _ column: Int32) -> Item? {
-        try? JSONDecoder().decode(Item.self, from: blob(statement, column))
+        do {
+            return try JSONDecoder().decode(Item.self, from: blob(statement, column))
+        } catch {
+            KitLog.log(.sync, "outbox item decode failed: \(KitLog.describe(error))")
+            return nil
+        }
     }
 
     /// One short write transaction, rolled back and thrown if any step of it fails; the body never awaits.

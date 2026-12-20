@@ -14,7 +14,7 @@ if [[ -n "${SIGNING_KEYCHAIN:-}" ]]; then signing_args+=(--keychain "$SIGNING_KE
 ./scripts/sign-framework.sh "$app_path/Contents/Frameworks/Sparkle.framework" "${signing_args[@]}"
 ./scripts/sign-helper.sh "$app_path" "${signing_args[@]}"
 codesign "${signing_args[@]}" "$app_path"
-for code in "$app_path" "$app_path/Contents/MacOS/SideAKeepAwake" "$app_path/Contents/MacOS/SideAPool" "$app_path/Contents/Helpers/tmux"; do
+for code in "$app_path" "$app_path/Contents/MacOS/SideAKeepAwake" "$app_path/Contents/MacOS/SideAPool" "$app_path/Contents/Helpers/SideARecovery" "$app_path/Contents/Helpers/tmux"; do
   details="$(codesign --display --verbose=4 "$code" 2>&1)"
   [[ "$details" == *"TeamIdentifier=$APPLE_TEAM_ID"* ]] || { echo "Wrong signing team: $code" >&2; exit 1; }
   [[ "$details" == *"runtime"* && "$details" == *"Timestamp="* ]] || { echo "Missing hardened runtime or timestamp: $code" >&2; exit 1; }
@@ -31,9 +31,12 @@ xcrun stapler staple "$app_path"
 xcrun stapler validate "$app_path"
 spctl --assess --type execute --verbose=2 "$app_path"
 python3 scripts/verify-bundle.py "$app_path" --architectures arm64 x86_64
-# The downloadable ZIP must contain the stapled app, not the pre-notarization copy.
+# The downloadable ZIP and update TAR.XZ must contain the stapled app, not the pre-notarization copy.
 rm "$archive"
 ditto -c -k --keepParent "$app_path" "$archive"
+txz="$PWD/dist/SideA-$version-macOS-universal.tar.xz"
+rm -f "$txz"
+COPYFILE_DISABLE=1 tar --no-xattrs -cJf "$txz" -C "$(dirname "$app_path")" "$(basename "$app_path")"
 ./scripts/build-dmg.sh
 dmg="$PWD/dist/SideA-$version-macOS-universal.dmg"
 dmg_signing_args=(--force --sign "$SIGNING_IDENTITY" --timestamp)
@@ -46,4 +49,4 @@ xcrun stapler validate "$dmg"
 codesign --verify --strict "$dmg"
 spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
 .build/dmg-tools/bin/python scripts/verify-dmg.py "$dmg"
-(cd dist && shasum -a 256 "$(basename "$archive")" "$(basename "$dmg")" > SHA256SUMS.txt)
+(cd dist && shasum -a 256 "$(basename "$archive")" "$(basename "$dmg")" "$(basename "$txz")" > SHA256SUMS.txt)

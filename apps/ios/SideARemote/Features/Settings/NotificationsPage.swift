@@ -42,11 +42,12 @@ struct NotificationsPage: View {
         .onChange(of: scenePhase) { if $1 != .active { report() } }
     }
 
-    /// The Mac sends only what its switches say, so it hears them once they're set.
+    /// The Mac sends only what its switches say, so it hears them once they're set; `macQuiet` also syncs directly to
+    /// the relay so turning it off takes effect even while the computer is offline.
     private func report() {
         guard dirty else { return }
         dirty = false
-        mac?.link?.reportPush()
+        mac?.link?.reportNotificationPrefs()
     }
 }
 
@@ -134,7 +135,10 @@ struct NotificationGroups: View {
             PrefToggle(.liveActivity, host: host, mac: macID) { changed(); PushRegistrar.shared.endActivitiesIfOff() }
         }
         Section(host.titleNoun) {
-            PrefToggle(.macQuiet, host: host, mac: macID, changed: changed)
+            PrefToggle(.macQuiet, host: host, mac: macID) {
+                changed()
+                PushRegistrar.shared.noteQuietChanged(macID: macID)
+            }
         }
     }
 }

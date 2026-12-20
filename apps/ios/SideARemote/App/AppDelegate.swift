@@ -19,6 +19,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                           + " paired \(PairedMac.all().map { "\($0.endpoint.name) at \($0.endpoint.addresses.map(\.absoluteString).joined(separator: ", "))" }.joined(separator: "; "))")
             Task { await PushRegistrar.shared.registerIfAllowed() }
             PushRegistrar.shared.watchActivities()
+            PushRegistrar.shared.reportOwed()
         }
         return true
     }
@@ -97,10 +98,19 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        let shown = ForegroundPresentation.of(PushPayload(userInfo: notification.request.content.userInfo),
+        let content = notification.request.content
+        if content.categoryIdentifier == PushCategory.macQuiet.rawValue {
+            return Self.quietPresentation(active: UIApplication.shared.applicationState == .active)
+        }
+        let shown = ForegroundPresentation.of(PushPayload(userInfo: content.userInfo),
                                               active: UIApplication.shared.applicationState == .active, live: LiveLink.liveMacs, front: InFront.current)
         shown.haptic?.play()
         return shown.options
+    }
+
+    /// Quiet/offline relay notices never chime in-app: suppressed while active and silent banner otherwise.
+    static func quietPresentation(active: Bool) -> UNNotificationPresentationOptions {
+        active ? [] : [.banner, .list]
     }
 
     private func open(_ payload: PushPayload) {

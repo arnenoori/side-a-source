@@ -6,13 +6,35 @@ import SideARemoteShared
 extension ReplyFlights {
     static func holds(_ connection: Connection) -> Bool {
         switch connection {
-        case .connecting, .offline: true
+        case .idle, .connecting, .offline: true
         default: false
         }
     }
 
     static let catchUpLimit: Double = 20
     var catchingUpNotice: String { "Not sent yet: Side A Remote is still catching up with \(mac.endpoint.kind.the(mac.endpoint.name)). It sends once it has." }
+
+    /// True only for a reply that has never left the phone (excludes `.unanswered` flights that were already posted).
+    static func isLocallyHeld(_ flight: ReplyFlight) -> Bool {
+        flight.phase == .waiting && flight.key == nil && flight.queuedAt == nil
+    }
+
+    func hasHeld(turn: String) -> Bool {
+        flights.values.contains { $0.turn == turn && Self.isLocallyHeld($0) }
+    }
+
+    /// Cancels a reply still held locally before it ever reached the outbox, returning any photos to the tray.
+    @discardableResult
+    func cancelHeld(turn: String) -> Bool {
+        guard let (item, flight) = flights.first(where: { $0.value.turn == turn && Self.isLocallyHeld($0.value) }) else { return false }
+        model?.tools.attachments.giveBack(flight.body.attachments, of: flight.turn, to: flight.session)
+        setFlight(nil, item: item)
+        if !flights.values.contains(where: { $0.session == flight.session && $0.phase == .waiting }),
+           model?.transcripts.notices[flight.session] == catchingUpNotice {
+            model?.transcripts.notice(nil, in: flight.session)
+        }
+        return true
+    }
 
     func hold(_ body: RemoteReply, turn: String, session: SessionKey, needs: ConfirmLevel?, key: String? = nil, wire: String? = nil,
                       since: String?? = nil, ceiling: ConfirmLevel? = nil) {
@@ -71,20 +93,29 @@ extension ReplyFlights {
                 let confirm: String?
                 switch await signature(body, session: flight.session, level: flight.needs, ceiling: flight.ceiling) {
                 case .declined where !inFront:
+                    guard link?.stopped != true, flights[item] != nil else { continue }
                     flights[item]?.move(.deferred)
                     setFlight(flights[item], item: item)
                     blocked.insert(flight.session)
                     continue
                 case .declined:
+                    guard link?.stopped != true else { continue }
                     settleUnsent(item, reason: "Not confirmed.")
                     continue
                 case .needsFaceID:
+                    guard link?.stopped != true else { continue }
                     settleNeedingFaceID(item)
                     continue
                 case .notRequired: confirm = nil
                 case .signed(let header): confirm = header
                 }
-                guard let turn = flights[item]?.turn else { continue }
+                guard link?.stopped != true, let turn = flights[item]?.turn else { continue }
+                guard state.connection.isLive, state.caughtUp else {
+                    flights[item]?.move(.deferred)
+                    setFlight(flights[item], item: item)
+                    blocked.insert(flight.session)
+                    continue
+                }
                 // Face ID can take a while, and the session may move on meanwhile.
                 if let reason = unsendable(flight) {
                     settleUnsent(item, reason: reason)
@@ -99,6 +130,7 @@ extension ReplyFlights {
                                       carryAt: flight.carryAt),
                           item: key)
                 await flightWrites?.value
+                guard link?.stopped != true, flights[key] != nil else { continue }
                 await engine.reply(flight.session, body, confirm: confirm, id: key, key: flight.key)
             }
             // Read before settling what went, which asks too: only an ask from elsewhere while this ran (a reply held

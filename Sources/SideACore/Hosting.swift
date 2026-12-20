@@ -177,7 +177,7 @@ public enum Hosting {
             case .codex: return line.plain.hasPrefix("› ") && isOption(String(line.plain.dropFirst(2)))
             case .antigravity: return antigravityDialog(text)
             }
-        }
+        } || (agent == .claude && (accountPrompt(screen: screen) != nil || limitPrompt(screen: screen) != nil))
     }
 
     public enum Trust: Equatable, Sendable { case trustSelected, otherSelected }

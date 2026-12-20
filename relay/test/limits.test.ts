@@ -70,7 +70,7 @@ describe('rate limits', () => {
   it('turns a flood from one network away before it wakes an install', async () => {
     const mac = await newMac();
     const phone = newPhone(mac);
-    const keys: string[] = [];
+    const keys: Array<string> = [];
     const flooded = {
       ...env,
       REQUEST_LIMIT: { limit: async ({ key }: { key: string }) => (keys.push(key), { success: false }) },

@@ -14,6 +14,18 @@ public enum SharedStorage {
     public static var database: URL? { container?.appendingPathComponent("shared.sqlite") }
 }
 
+public enum KeychainRead: Equatable, Sendable {
+    case found(Data)
+    case missing
+    case unavailable(OSStatus)
+}
+
+public struct KeychainUnavailableError: Error, Equatable, Sendable {
+    public let status: OSStatus
+
+    public init(status: OSStatus) { self.status = status }
+}
+
 public struct SharedKeychain: Sendable {
     public static let shared = SharedKeychain()
 
@@ -30,13 +42,26 @@ public struct SharedKeychain: Sendable {
         return group
     }()
 
-    public func data(_ account: String) -> Data? {
+    public func read(_ account: String) -> KeychainRead {
         var query = base(account)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else { return nil }
-        return result as? Data
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        switch status {
+        case errSecSuccess:
+            guard let data = result as? Data else { return .unavailable(errSecInternalError) }
+            return .found(data)
+        case errSecItemNotFound:
+            return .missing
+        default:
+            return .unavailable(status)
+        }
+    }
+
+    public func data(_ account: String) -> Data? {
+        guard case .found(let data) = read(account) else { return nil }
+        return data
     }
 
     /// Nil deletes. Readable after first unlock, so a notification action can answer on a locked phone.

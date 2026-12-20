@@ -30,30 +30,57 @@ enum DemoMacPanel {
         return root.macs[index].macID
     }
 
+    static func nameEditor(in root: AppRoot) -> String? {
+        guard let index = value(after: "--mac-panel-name").flatMap(Int.init), root.macs.indices.contains(index) else { return nil }
+        return root.macs[index].macID
+    }
+
     static func apply(to root: AppRoot) {
         let macs = root.macs
         // `--mac-shown <n>`: the list, and the chip, show the n-th computer alone.
         if let index = value(after: "--mac-shown").flatMap(Int.init), macs.indices.contains(index) { root.shown = macs[index].macID }
+        // `--mac-names "A,B"`, `--mac-routes relay,wifi`, `--mac-kinds macos,linux`, `--mac-tags "Work:blue,Server:orange"`,
+        // and `--mac-nicknames "Work,,Build"` configure each computer in order; `--mac-laptops` makes every Mac a laptop.
+        let names = value(after: "--mac-names")?.split(separator: ",", omittingEmptySubsequences: false).map(String.init) ?? []
+        let routes = value(after: "--mac-routes")?.split(separator: ",", omittingEmptySubsequences: false).map(String.init) ?? []
+        let kinds = value(after: "--mac-kinds")?.split(separator: ",", omittingEmptySubsequences: false).map(String.init) ?? []
+        let tags = value(after: "--mac-tags")?.split(separator: ",", omittingEmptySubsequences: false).map(String.init) ?? []
+        let nicknames = value(after: "--mac-nicknames")?.split(separator: ",", omittingEmptySubsequences: false).map(String.init) ?? []
+        for (index, model) in macs.enumerated() {
+            if index < names.count, !names[index].isEmpty { model.mac.reportedName = names[index] }
+            if index < routes.count { model.mac.route = route(routes[index]) ?? model.mac.route }
+            if index < kinds.count, let kind = kind(kinds[index]) { model.mac.kind = kind }
+            if index < nicknames.count, !nicknames[index].isEmpty { model.mac.nickname = nicknames[index] }
+            if index < tags.count, !tags[index].isEmpty { applyTag(tags[index], to: model.mac) }
+            if arguments.contains("--mac-laptops"), model.mac.kind.isMac { model.mac.portable = true }
+        }
         for model in macs where !model.mac.kind.isMac {
             model.mac.onPower = nil
             model.mac.memoryUsed = nil
             model.mac.memoryTotal = nil
             model.mac.keepAwake = nil
         }
-        // `--mac-names "A,B"` and `--mac-routes relay,wifi` name and route each computer in order; `--mac-laptops` makes
-        // every one a laptop, for two that look alike.
-        let names = value(after: "--mac-names")?.split(separator: ",").map(String.init) ?? []
-        let routes = value(after: "--mac-routes")?.split(separator: ",").map(String.init) ?? []
-        for (index, model) in macs.enumerated() {
-            if index < names.count { model.mac.reportedName = names[index] }
-            if index < routes.count { model.mac.route = route(routes[index]) ?? model.mac.route }
-            if arguments.contains("--mac-laptops") { model.mac.portable = true }
-        }
         guard let mac = macs.last?.mac else { return }
         mac.route = value(after: "--mac-route").flatMap(route) ?? mac.route
         applyVitals(to: mac)
         applyState(to: mac)
         if let days = value(after: "--mac-unseen-days").flatMap(Double.init) { mac.lastSeen = .now.addingTimeInterval(-days * 86_400) }
+    }
+
+    private static func kind(_ name: String) -> HostOS? {
+        switch name.lowercased() {
+        case "macos", "mac": .macos
+        case "linux": .linux
+        case "wsl": .wsl
+        case "windows": .windows
+        default: nil
+        }
+    }
+
+    private static func applyTag(_ spec: String, to mac: MacConnection) {
+        let parts = spec.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        if !parts[0].isEmpty { mac.tagLabel = parts[0] }
+        if parts.count > 1, let color = MacTagColor(rawValue: parts[1].lowercased()) { mac.tagColor = color }
     }
 
     private static func route(_ name: String) -> MacConnection.Route? {

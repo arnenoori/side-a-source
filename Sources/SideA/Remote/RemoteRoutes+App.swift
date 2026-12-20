@@ -25,7 +25,7 @@ extension RemoteRoutes {
         Route("GET", "v1/accounts", accounts),
         Route("POST", "v1/uploads", upload),
     ] + transcriptRoutes + hostedRoutes + setupRoutes + pushRoutes + previewRoutes + extraRoutes + transcribeRoutes + snoozeRoutes + moveRoutes + computerRoutes
-        + callRoutes + callReportRoutes + callSetupRoutes
+        + callRoutes + callReportRoutes + callSetupRoutes + workspaceUpgradeRoutes
 
     static let notReady = response(.notReady)
     static let noSession = response(.noSession)

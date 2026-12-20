@@ -123,7 +123,6 @@ public struct PushPayload: Codable, Hashable, Sendable {
     public let quiet: Bool?
     /// finished: a reply to this session takes Face ID (`ConfirmPolicy.session`), so the phone's Reply opens the app
     /// rather than sending one the Mac would refuse. Nil from a Mac that never says.
-    // swiftlint:disable:next discouraged_optional_boolean -- absent from a Mac that never says
     public let faceID: Bool?
 
     public var kind: PushKind { PushKind(rawValue: t) }
@@ -132,7 +131,6 @@ public struct PushPayload: Codable, Hashable, Sendable {
                 subtitle: String? = nil, body: String? = nil, gate: AllowGate? = nil, risk: IslandRisk? = nil, riskReason: String? = nil,
                 agent: AgentProvider? = nil, questions: [IslandQuestion]? = nil, plan: String? = nil, full: Bool? = nil,
                 turnID: String? = nil, summary: String? = nil, account: String? = nil, window: String? = nil, percent: Int? = nil,
-                // swiftlint:disable:next discouraged_optional_boolean -- the initialiser mirrors the optional fields
                 resetsAt: Timestamp? = nil, quiet: Bool? = nil, faceID: Bool? = nil) {
         v = 1; self.t = t; self.mac = mac; self.sent = sent; self.rid = rid; self.sid = sid; self.title = title
         self.subtitle = subtitle; self.body = body; self.gate = gate; self.risk = risk; self.riskReason = riskReason

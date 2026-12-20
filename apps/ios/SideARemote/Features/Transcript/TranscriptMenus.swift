@@ -8,20 +8,35 @@ struct TranscriptTitleMenu: View {
     let sessionID: SessionKey
     let session: RemoteSession?
     @Binding var showsInfo: Bool
+    var onFind: (() -> Void)?
     @Environment(AppModel.self) private var model
+
+    private var disconnected: Bool {
+        !ConnectionNotice.takesAnswers(model.mac.state, now: .now, tried: model.mac.lastTriedAt)
+    }
 
     var body: some View {
         Section {
-            RenameButton(session: session)
-            PinButton(session: session)
+            RenameButton(session: session).disabled(disconnected)
+            PinButton(session: session).disabled(disconnected)
+            if let session, model.tools.can(.attentionSync) {
+                let muted = session.muted == true
+                Button(muted ? "Unmute Notifications" : "Mute Notifications", systemImage: muted ? "bell" : "bell.slash") {
+                    model.tools.setMuted(session.id, muted: !muted)
+                }
+                .disabled(disconnected)
+            }
+            if let onFind, model.transcripts.messages[sessionID]?.isEmpty == false {
+                Button("Find in Conversation", systemImage: "magnifyingglass", action: onFind)
+            }
             Button("Session Info", systemImage: "info.circle") { showsInfo = true }
         }
         Section {
-            ForkButton(session: session)
-            MoveButton(session: session)
-            RestartButton(session: session)
-            ContinueButton(session: session)
-            ShowOnMacButton(name: session?.hosted)
+            ForkButton(session: session).disabled(disconnected)
+            MoveButton(session: session).disabled(disconnected)
+            RestartButton(session: session).disabled(disconnected)
+            ContinueButton(session: session).disabled(disconnected)
+            ShowOnMacButton(name: session?.hosted).disabled(disconnected)
         }
         // Markdown, as before; a page with nothing loaded has nothing to copy.
         if model.transcripts.messages[sessionID]?.isEmpty == false {
@@ -32,7 +47,7 @@ struct TranscriptTitleMenu: View {
             }
         }
         Section {
-            QuitButton(session: session)
+            QuitButton(session: session).disabled(disconnected)
         }
     }
 }
@@ -43,8 +58,17 @@ struct TranscriptMoreMenu: View {
     let sessionID: SessionKey
     let session: RemoteSession?
     let terminalInMore: Bool
+    var onQuickCommands: () -> Void = {}
+    var onBrowseFiles: () -> Void = {}
+    var onPullRequest: () -> Void = {}
     @Environment(AppModel.self) private var model
     @Environment(ApprovalPresenter.self) private var presenter
+
+    private static func canReply(_ session: RemoteSession) -> Bool {
+        session.abilities.contains(.followUp) || session.abilities.contains(.type)
+            || session.abilities.contains(.replyTerminal) || session.abilities.contains(.replyInbox)
+            || session.abilities.contains(.replyTyped)
+    }
 
     /// Whether the menu holds anything. With nothing to act on the ⋯ is dimmed rather than gone, so the bar doesn't shift
     /// each time a turn starts or ends.
@@ -52,10 +76,14 @@ struct TranscriptMoreMenu: View {
         guard let session else { return false }
         let terminal = terminalInMore && session.hosted != nil && tools.can(.terminal)
         let steers = !Steer.available(for: session).isEmpty || session.mail != nil
-        let turn = (session.turnID != nil && session.abilities.contains(.turnDiff)) || session.abilities.contains(.review)
-            || session.abilities.contains(.compact)
+        let changes = (session.turnID != nil && session.abilities.contains(.turnDiff))
+            || (session.cwd != nil && tools.can(.sessionChanges))
+        let turn = changes || session.abilities.contains(.review) || session.abilities.contains(.compact)
         let ports = session.ports?.isEmpty == false && tools.can(.ports)
-        return terminal || steers || turn || ports
+        let extras = (tools.can(.quickCommands) && canReply(session))
+            || (tools.can(.sessionTree) && session.cwd != nil)
+            || (session.pullRequest != nil && tools.can(.pullRequestDetails))
+        return terminal || steers || turn || ports || extras
     }
 
     var body: some View {
@@ -78,9 +106,24 @@ struct TranscriptMoreMenu: View {
                 }
             }
             Section {
-                if let session, let turn = session.turnID, session.abilities.contains(.turnDiff) {
-                    NavigationLink(value: Route.turnDiff(session.id, turn: turn)) {
-                        Label("Changes", systemImage: "plus.forwardslash.minus")
+                if let session {
+                    if model.tools.can(.sessionChanges) && (session.cwd != nil || (session.turnID != nil && session.abilities.contains(.turnDiff))) {
+                        NavigationLink(value: Route.changes(session.id, turn: session.abilities.contains(.turnDiff) ? session.turnID : nil)) {
+                            Label("Changes", systemImage: "plus.forwardslash.minus")
+                        }
+                    } else if let turn = session.turnID, session.abilities.contains(.turnDiff) {
+                        NavigationLink(value: Route.turnDiff(session.id, turn: turn)) {
+                            Label("Changes", systemImage: "plus.forwardslash.minus")
+                        }
+                    }
+                    if session.pullRequest != nil, model.tools.can(.pullRequestDetails) {
+                        Button("Pull Request & CI", systemImage: "arrow.triangle.pull", action: onPullRequest)
+                    }
+                    if model.tools.can(.quickCommands), Self.canReply(session) {
+                        Button("Quick Commands", systemImage: "bolt", action: onQuickCommands)
+                    }
+                    if model.tools.can(.sessionTree), session.cwd != nil {
+                        Button("Browse Files", systemImage: "folder", action: onBrowseFiles)
                     }
                 }
                 ReviewButton(session: session)
@@ -91,6 +134,7 @@ struct TranscriptMoreMenu: View {
             }
         }
         .disabled(!Self.offers(session, tools: model.tools, terminalInMore: terminalInMore))
+        .needsMac()
     }
 
     private func steer(_ steer: Steer) {

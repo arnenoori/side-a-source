@@ -40,6 +40,12 @@ struct SettingsView: View {
                 AppIconStrip()
             }
             Section("Sessions") {
+                Picker("While Working", selection: Binding(
+                    get: { root.tips.workingDelivery },
+                    set: { root.tips.setWorkingDelivery($0) }
+                )) {
+                    ForEach(WorkingDeliveryDefault.allCases) { Text($0.title).tag($0) }
+                }
                 Picker("Group By", selection: choice(\.groupBy)) {
                     ForEach(GroupBy.allCases) { Text($0.title).tag($0) }
                 }
@@ -161,11 +167,14 @@ private struct MacRow: View {
     var body: some View {
         HStack(spacing: Space.s) {
             Image(systemName: mac.symbol)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(mac.tagColor.map { AnyShapeStyle($0.color) } ?? AnyShapeStyle(.secondary))
                 .frame(width: 28)
                 .overlay(alignment: .bottomTrailing) { ConnectionDot(state: mac.shown).offset(x: 2, y: 2) }
             VStack(alignment: .leading, spacing: 2) {
-                Text(mac.name)
+                HStack(spacing: Space.xs) {
+                    Text(mac.name).lineLimit(1).truncationMode(.middle).layoutPriority(1)
+                    if let label = mac.tagLabel { MacTagBadge(label: label, color: mac.tagColor) }
+                }
                 Text(mac.shown == .live ? mac.status : Self.offlineSubtitle(mac))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -175,37 +184,205 @@ private struct MacRow: View {
 }
 
 struct MacNameView: View {
+    private enum Field: Hashable { case name, label }
+
     let mac: MacConnection
     let macID: String
-    @Environment(\.dismiss) private var dismiss
-    @State private var text = ""
-    @FocusState private var focused: Bool
+    var persist = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var text: String
+    @State private var initialName: String
+    @State private var nameEdited = false
+    @State private var label: String
+    @State private var color: MacTagColor?
+    @State private var presetTaps = 0
+    @FocusState private var field: Field?
+
+    init(mac: MacConnection, macID: String, persist: Bool = true) {
+        self.mac = mac
+        self.macID = macID
+        self.persist = persist
+        _text = State(initialValue: mac.name)
+        _initialName = State(initialValue: mac.name)
+        _label = State(initialValue: mac.tagLabel ?? "")
+        _color = State(initialValue: mac.tagColor)
+    }
+
+    private var canResetName: Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return mac.isNicknamed || (nameEdited && !trimmed.isEmpty && trimmed != mac.reportedName)
+    }
 
     var body: some View {
         Form {
-            HStack {
-                TextField(mac.reportedName, text: $text)
-                    .focused($focused)
-                    .submitLabel(.done)
-                    .onSubmit { dismiss() }
-                if !text.isEmpty {
-                    Button("Clear", systemImage: "xmark.circle.fill") { text = "" }
+            Section("Name") {
+                HStack {
+                    TextField(mac.reportedName, text: $text)
+                        .focused($field, equals: .name)
+                        .submitLabel(.done)
+                        .onSubmit { field = nil }
+                    if !text.isEmpty {
+                        Button("Clear", systemImage: "xmark.circle.fill") {
+                            text = ""
+                            nameEdited = true
+                        }
                         .labelStyle(.iconOnly)
                         .foregroundStyle(.tertiary)
                         .buttonStyle(.borderless)
+                    }
+                }
+                if mac.isNicknamed {
+                    LabeledContent("Reported Name", value: mac.reportedName)
+                }
+                if canResetName {
+                    Button("Use Reported Name") {
+                        text = mac.reportedName
+                        nameEdited = false
+                        mac.rename(nil, macID: macID, persist: persist)
+                        refreshWidgetsIfRenamed()
+                    }
                 }
             }
+            Section("Label") {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: Space.xs) {
+                        ForEach(MacTags.presets, id: \.self) { preset in
+                            let chosen = label.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(preset) == .orderedSame
+                            Button {
+                                presetTaps += 1
+                                withAnimation(Motion.smooth(reduceMotion)) { label = chosen ? "" : preset }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    if chosen {
+                                        if let color {
+                                            MacColorDot(color: color, size: 7)
+                                        } else {
+                                            Image(systemName: "checkmark").font(.caption2.weight(.bold)).foregroundStyle(.tint)
+                                        }
+                                    }
+                                    Text(preset).font(.subheadline.weight(chosen ? .semibold : .medium)).foregroundStyle(.primary)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(
+                                    chosen
+                                        ? (color.map { AnyShapeStyle($0.color.opacity(0.18)) } ?? AnyShapeStyle(.tint.opacity(0.16)))
+                                        : AnyShapeStyle(Color(.tertiarySystemFill)),
+                                    in: .capsule
+                                )
+                                .overlay {
+                                    if chosen {
+                                        Capsule().strokeBorder(color.map { AnyShapeStyle($0.color) } ?? AnyShapeStyle(.tint), lineWidth: 1.5)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(chosen ? .isSelected : [])
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                .sensoryFeedback(.selection, trigger: presetTaps)
+                HStack {
+                    TextField("Custom label", text: $label)
+                        .focused($field, equals: .label)
+                        .submitLabel(.done)
+                        .onSubmit { field = nil }
+                    if !label.isEmpty {
+                        Button("Clear Label", systemImage: "xmark.circle.fill") { label = "" }
+                            .labelStyle(.iconOnly)
+                            .foregroundStyle(.tertiary)
+                            .buttonStyle(.borderless)
+                    }
+                }
+            }
+            Section("Color") {
+                MacColorPicker(selection: $color)
+            }
         }
-        .navigationTitle("Name")
+        .navigationTitle("Name & Label")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear {
-            text = mac.name
-            focused = true
+        .onChange(of: text) { old, next in
+            if old != next { nameEdited = true }
         }
-        .onDisappear {
-            let before = mac.name
-            mac.rename(text == mac.reportedName ? nil : text, macID: macID)
-            if mac.name != before { WidgetPublisher.shared.refresh() }
+        .onChange(of: label) { _, next in
+            if next.count > MacTags.maxLabelLength {
+                label = String(next.prefix(MacTags.maxLabelLength))
+            }
         }
+        .onChange(of: color) { _, next in
+            mac.setTagColor(next, macID: macID, persist: persist)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { save() }
+        }
+        .onDisappear { save() }
+    }
+
+    private func save() {
+        if nameEdited {
+            mac.rename(text == mac.reportedName ? nil : text, macID: macID, persist: persist)
+            nameEdited = false
+        }
+        mac.setTagLabel(label, macID: macID, persist: persist)
+        mac.setTagColor(color, macID: macID, persist: persist)
+        refreshWidgetsIfRenamed()
+    }
+
+    private func refreshWidgetsIfRenamed() {
+        guard mac.name != initialName else { return }
+        initialName = mac.name
+        WidgetPublisher.shared.refresh()
+    }
+}
+
+private struct MacColorPicker: View {
+    @Binding var selection: MacTagColor?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private let columns = [GridItem(.adaptive(minimum: 40), spacing: 0)]
+
+    var body: some View {
+        LazyVGrid(columns: columns, spacing: Space.xxs) {
+            swatch(nil)
+            ForEach(MacTagColor.allCases) { option in
+                swatch(option)
+            }
+        }
+        .sensoryFeedback(.selection, trigger: selection)
+    }
+
+    private func swatch(_ option: MacTagColor?) -> some View {
+        let picked = selection == option
+        let ringColor = option?.color ?? Color(.secondaryLabel)
+        return Button {
+            withAnimation(Motion.smooth(reduceMotion)) { selection = option }
+        } label: {
+            Group {
+                if let option {
+                    Circle()
+                        .fill(option.color.gradient)
+                        .overlay {
+                            if picked {
+                                Image(systemName: "checkmark").font(.caption2.weight(.bold)).foregroundStyle(.white)
+                            }
+                        }
+                } else {
+                    Circle()
+                        .fill(Color(.tertiarySystemFill))
+                        .overlay {
+                            Image(systemName: "slash.circle").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        }
+                }
+            }
+            .frame(width: 28, height: 28)
+            .padding(3)
+            .overlay { if picked { Circle().strokeBorder(ringColor, lineWidth: 2) } }
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(option?.name ?? "None")
+        .accessibilityAddTraits(picked ? .isSelected : [])
     }
 }

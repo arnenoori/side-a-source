@@ -177,7 +177,7 @@ struct RecentSessions: View {
             .buttonStyle(.plain)
             .accessibilityLabel("\(past.title), \(facts)")
             if pick.mac.tools.can(.hosted), past.cwd != nil {
-                if actions.isBusy(past.id) {
+                if actions.isBusy(.resume(past.id)) {
                     ProgressView().frame(minWidth: 44)
                 } else {
                     Button("Continue") { actions.on(pick.mac).resume(past) }

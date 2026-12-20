@@ -19,9 +19,9 @@ const metadata = meshes.map(({ vertices, normals, indices, ...mesh }) => {
   const count = positionsList.length / 3;
   const min = [0, 1, 2].map(axis => Math.min(...positionsList.filter((_, i) => i % 3 === axis)));
   const max = [0, 1, 2].map(axis => Math.max(...positionsList.filter((_, i) => i % 3 === axis)));
-  const positions = Uint16Array.from(positionsList, (value, i) => { const range = max[i % 3] - min[i % 3]; return range ? Math.round((value - min[i % 3]) / range * 65535) : 0; });
-  const normalData = Int16Array.from(normalsList, value => Math.round(Math.max(-1, Math.min(1, value)) * 32767));
-  const wide = count > 65535;
+  const positions = Uint16Array.from(positionsList, (value, i) => { const range = max[i % 3] - min[i % 3]; return range ? Math.round((value - min[i % 3]) / range * 65_535) : 0; });
+  const normalData = Int16Array.from(normalsList, value => Math.round(Math.max(-1, Math.min(1, value)) * 32_767));
+  const wide = count > 65_535;
   const indexData = wide ? Uint32Array.from(indexList) : Uint16Array.from(indexList);
   const pad = bytes => Buffer.concat([bytes, Buffer.alloc((4 - bytes.length % 4) % 4)]);
   const parts = [pad(Buffer.from(positions.buffer)), pad(Buffer.from(normalData.buffer)), pad(Buffer.from(indexData.buffer))];

@@ -132,6 +132,30 @@ enum WireBuilders {
         row.handoffFrom = links.link(conversation: live.sessionID, hosted: live.hosted)
         row.pullRequest = store.remote.pulls.pull(live.prUrl)
         row.failure = failure(live, status: status, account: row.accountName)
+        let poolOn = store.pool != nil && accountID != nil
+        let replyMoment = row.lastReplyAt ?? row.statusAt
+        row.cache = PromptCache.info(agent: agent, status: status, lastReplyAt: replyMoment, poolMode: poolOn, subscriber: accountID != nil)
+        let meta = store.remote.upgrades.sessionMeta.entry(for: key)
+        row.checkpoint = meta?.checkpoint
+        row.parentSessionID = meta?.parentSessionID
+        if let tasks = live.backgroundTasks, !tasks.isEmpty {
+            row.subagents = tasks.enumerated().map { idx, task in
+                let raw = (task.status ?? "").lowercased()
+                let isFailed = raw == "failed" || raw == "killed"
+                let taskStatus: SessionStatus
+                if isFailed || raw == "completed" || raw == "stopped" || raw == "cancelled" {
+                    taskStatus = .finished
+                } else if raw == "running" || raw == "working" || raw == "in_progress" || raw == "busy" || raw == "pending" {
+                    taskStatus = .working
+                } else {
+                    taskStatus = .unknown
+                }
+                return SubagentSummary(id: task.id ?? "task-\(idx)", name: task.description ?? task.type ?? "Subagent",
+                                       status: taskStatus, failed: isFailed)
+            }
+        }
+        row.unread = store.remote.upgrades.sessionMeta.isUnread(session: key, lastReplyAt: replyMoment, status: status)
+        row.muted = meta?.muted == true ? true : nil
         // Last: what wakes it reads the rest of the row.
         row.snooze = store.remote.snoozes.current(row, prompt: live.promptAt)
         return row

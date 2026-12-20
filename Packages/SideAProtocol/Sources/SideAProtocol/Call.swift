@@ -122,10 +122,8 @@ public struct CallStart: Codable, Hashable, Sendable {
     public var voice: String?
     /// Capability `call.handsFree`: this call's instructions to this session go without Face ID each. Signed by the confirm
     /// key over `ConfirmMessage.subject(callSession:offer:handsFree:)`.
-    // swiftlint:disable:next discouraged_optional_boolean -- absent: a plain start, as every phone sent before the grant
     public var handsFree: Bool?
 
-    // swiftlint:disable:next discouraged_optional_boolean -- see `handsFree`
     public init(sdp: String, voice: String? = nil, handsFree: Bool? = nil) { self.sdp = sdp; self.voice = voice; self.handsFree = handsFree }
 }
 
@@ -135,10 +133,8 @@ public struct CallStarted: Codable, Hashable, Sendable {
     public let sdp: String
     public let leaseSeconds: Int
     public var maxSeconds: Int?
-    // swiftlint:disable:next discouraged_optional_boolean -- absent: no grant (not asked, the Mac doesn't read the session as running without asking, or an older Mac)
     public var handsFree: Bool?
 
-    // swiftlint:disable:next discouraged_optional_boolean -- see `handsFree`
     public init(callID: String, sdp: String, leaseSeconds: Int, maxSeconds: Int? = nil, handsFree: Bool? = nil) {
         self.callID = callID; self.sdp = sdp; self.leaseSeconds = leaseSeconds; self.maxSeconds = maxSeconds; self.handsFree = handsFree
     }
@@ -223,11 +219,9 @@ public struct CallProposal: Codable, Hashable, Sendable, Identifiable {
     public var reason: String?
     /// The Mac takes these words without Face ID under the call's hands-free grant: the phone that holds the grant sends
     /// them at once, signed by the unlock key and naming this proposal (`RemoteReply.call`).
-    // swiftlint:disable:next discouraged_optional_boolean -- absent: no grant covers it, and the phone reads `ConfirmPolicy.reply` as before
     public var handsFree: Bool?
 
     public init(id: String, text: String, delivery: CallDelivery, turnID: String? = nil, seen: String? = nil, state: CallProposalState = .proposed,
-                // swiftlint:disable:next discouraged_optional_boolean -- the initialiser mirrors the optional field
                 reason: String? = nil, handsFree: Bool? = nil) {
         self.id = id; self.text = text; self.delivery = delivery; self.turnID = turnID; self.seen = seen; self.state = state; self.reason = reason
         self.handsFree = handsFree
@@ -274,10 +268,8 @@ public struct CallUpdate: Codable, Hashable, Sendable {
     /// With `state` ended.
     public var ended: CallEndReason?
     /// The call's hands-free grant holds.
-    // swiftlint:disable:next discouraged_optional_boolean -- absent: none, or it ended (turned off, the mode became unknown, the call ended), or an older Mac
     public var handsFree: Bool?
 
-    // swiftlint:disable:next discouraged_optional_boolean -- see `handsFree`
     public init(callID: String, sessionID: SessionKey, state: CallState, proposal: CallProposal? = nil, ended: CallEndReason? = nil, handsFree: Bool? = nil) {
         self.callID = callID; self.sessionID = sessionID; self.state = state; self.proposal = proposal; self.ended = ended; self.handsFree = handsFree
     }

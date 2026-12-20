@@ -88,7 +88,7 @@ struct MovedRow: View {
     @ViewBuilder private var button: some View {
         if offers.checks {
             Button("Check Again") { actions.on(model).checkMove(record) }
-                .disabled(actions.isBusy("check-\(record.id)"))
+                .disabled(actions.isBusy(.checkMove(record.id)))
                 .capsule()
         } else if record.state == .away, paired {
             Button("Open") { if let route = offers.open { openSession?(route) } }
@@ -144,7 +144,7 @@ struct MoveStatusLine: View {
                 } else if offers.checks {
                     Button("Check Again") { actions.on(model).checkMove(record) }
                         .buttonStyle(.glass)
-                        .disabled(actions.isBusy("check-\(record.id)"))
+                        .disabled(actions.isBusy(.checkMove(record.id)))
                 }
             }
             .controlSize(.large)

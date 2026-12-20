@@ -35,9 +35,9 @@ struct MacChipName: View {
 
     var body: some View {
         if inSidebar || !compact {
-            // A long name ends in an ellipsis rather than pushing the bar's own buttons into an overflow menu.
+            // Middle-truncate long names so distinguishing suffixes like "(Work)" / "(Home)" stay visible.
             CappedWidth(cap: Self.cap) {
-                Text(name).font(.subheadline.weight(.medium)).lineLimit(1)
+                Text(name).font(.subheadline.weight(.medium)).lineLimit(1).truncationMode(.middle)
             }
         }
     }

@@ -95,9 +95,21 @@ struct SessionRow: View {
 
     private var titleLine: some View {
         HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
+            if session.unread == true {
+                Circle()
+                    .fill(Color.accentColor)
+                    .frame(width: 7, height: 7)
+                    .accessibilityHidden(true)
+            }
             Text(title)
                 .font(.body.weight(.semibold))
                 .lineLimit(2)
+            if session.muted == true {
+                Image(systemName: "bell.slash")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .accessibilityLabel("Muted")
+            }
             Spacer(minLength: Space.xs)
             trailing
         }
@@ -174,6 +186,8 @@ struct SessionRow: View {
     }
 
     @ViewBuilder private func badges(_ marks: Marks, wordy: Bool) -> some View {
+        if let subagents = session.subagents, !subagents.isEmpty { SubagentsBadge(subagents: subagents) }
+        if let cache = session.cache { CacheTimerBadge(cache: cache, compact: !wordy) }
         if let pull = marks.pull { PullRequestBadge(pull: pull, compact: !wordy).foregroundStyle(.secondary) }
         if let meter = marks.meter { ContextMeterView(meter: meter) }
     }

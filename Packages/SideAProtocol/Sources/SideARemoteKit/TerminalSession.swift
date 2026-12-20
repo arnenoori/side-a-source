@@ -79,7 +79,11 @@ public actor TerminalSession {
 
     public func resize(cols: Int, rows: Int) async {
         guard let socket else { return }
-        try? await send(.resize(cols: cols, rows: rows), on: socket)
+        do {
+            try await send(.resize(cols: cols, rows: rows), on: socket)
+        } catch {
+            KitLog.log(.transport, "terminal resize failed: \(KitLog.describe(error))")
+        }
     }
 
     /// Sends keys or a paste, split into frames of at most 16 KiB. False when the view must stop
@@ -95,7 +99,11 @@ public actor TerminalSession {
             unacked.append((seq, epoch, part))
             await outbox.addTerminalInput(viewer: viewer, seq: seq, epoch: epoch, bytes: part)
             nextSeq = seq &+ 1
-            try? await socket.send(.data(frame.data))
+            do {
+                try await socket.send(.data(frame.data))
+            } catch {
+                KitLog.log(.transport, "terminal input send failed: \(KitLog.describe(error))")
+            }
         }
         return true
     }
@@ -122,6 +130,8 @@ public actor TerminalSession {
             continuation.yield(.closed(code: closed.code))
         } catch {
             guard connection == current else { return }
+            self.socket = nil
+            isReady = false
             continuation.yield(.closed(code: 1006))
         }
     }

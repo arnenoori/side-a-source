@@ -134,6 +134,16 @@ public struct SharedPreferences {
     private static func wins(_ theirs: Entry, over mine: Entry) -> Bool {
         if theirs.imported != mine.imported { return mine.imported }
         if theirs.at != mine.at { return theirs.at > mine.at }
-        return (theirs.by ?? "") > (mine.by ?? "")
+        let theirAuthor = theirs.by ?? "", myAuthor = mine.by ?? ""
+        if theirAuthor != myAuthor { return theirAuthor > myAuthor }
+        return canonical(theirs.value) > canonical(mine.value)
+    }
+
+    private static func canonical(_ value: Any) -> String {
+        guard JSONSerialization.isValidJSONObject([value]),
+              let data = try? JSONSerialization.data(withJSONObject: [value], options: [.sortedKeys]) else {
+            return String(describing: value)
+        }
+        return String(decoding: data, as: UTF8.self)
     }
 }

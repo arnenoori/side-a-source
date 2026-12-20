@@ -21,10 +21,23 @@ struct SessionComposer: View {
     private var text: Binding<String> { Binding(get: { model.drafts[id] ?? "" }, set: { model.drafts[id] = $0 }) }
     private var empty: Bool { (model.drafts[id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photos.isEmpty }
     private var photos: [Upload] { model.attachments[id] ?? [] }
+    private var queuesByDefault: Bool { target.queues && model.desk.queueByDefault }
+    private var defaultSendHow: ComposerSend { queuesByDefault ? .afterTurn : .now }
+    private var showsQueueTip: Bool { target.queues && !model.desk.queueByDefault && !model.desk.isTipDismissed(.queueDefault) }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let queued = model.queued(id)
         VStack(alignment: .leading, spacing: 6) {
+            if showsQueueTip {
+                MacInlineTip(symbol: "text.append", title: "Use queues as your default", actionTitle: "Use Queue") {
+                    withAnimation(reduceMotion ? nil : Ink.ease) { model.desk.queueByDefault = true }
+                } onDismiss: {
+                    withAnimation(reduceMotion ? nil : Ink.ease) { model.desk.dismissTip(.queueDefault) }
+                }
+                .padding(.leading, 30)
+                .transition(reduceMotion ? .opacity : Ink.rise(4))
+            }
             if !queued.isEmpty { QueuedList(model: model, id: id, replies: queued).padding(.leading, 30).padding(.trailing, 32) }
             if !photos.isEmpty { chips.padding(.leading, 30) }
             HStack(alignment: .bottom, spacing: 8) {
@@ -43,7 +56,7 @@ struct SessionComposer: View {
                     .accessibilityLabel("Stashed messages, \(model.desk.stash.count)")
                     .popover(isPresented: $stashing, arrowEdge: .top) { StashList(model: model, id: id) { stashing = false } }
                 }
-                ComposerField(text: text, height: $height, placeholder: target.placeholder, onKey: key,
+                ComposerField(text: text, height: $height, placeholder: target.placeholder(queueByDefault: model.desk.queueByDefault), onKey: key,
                               onImages: { images in
                                   model.attach(images, to: id)
                                   return true
@@ -136,13 +149,15 @@ struct SessionComposer: View {
             .help(when == .now ? "Stop its current turn (⎋)" : "Stop before its next step (⎋)")
             .accessibilityLabel(when == .now ? "Stop now" : "Stop before its next step")
         } else {
-            Button { model.compose(id, how: .now) } label: {
-                Image(systemName: "arrow.up.circle.fill").font(.system(size: 24))
+            Button { model.compose(id, how: defaultSendHow) } label: {
+                Image(systemName: queuesByDefault ? "text.append" : "arrow.up.circle.fill")
+                    .font(.system(size: queuesByDefault ? 16 : 24, weight: .semibold))
+                    .frame(width: 24, height: 24)
             }
             .buttonStyle(.plain).foregroundStyle(Color.accentColor)
             .disabled(empty)
-            .help("Send (↩)")
-            .accessibilityLabel("Send")
+            .help(queuesByDefault ? "Queue after this turn (↩)" : "Send (↩)")
+            .accessibilityLabel(queuesByDefault ? "Queue after this turn" : "Send")
             .contextMenu { sendMenu }
             .overlay(alignment: .bottomTrailing) {
                 if target.queues || offersNote {
@@ -163,7 +178,14 @@ struct SessionComposer: View {
 
     @ViewBuilder private var sendMenu: some View {
         Button("Send Now") { model.compose(id, how: .now) }
-        if target.queues { Button("Send After This Turn") { model.compose(id, how: .afterTurn) } }
+        if target.queues {
+            Button("Send After This Turn") { model.compose(id, how: .afterTurn) }
+            Divider()
+            Toggle("Use Queues as Default", isOn: Binding(
+                get: { model.desk.queueByDefault },
+                set: { model.desk.queueByDefault = $0 }
+            ))
+        }
         if offersNote { Button("Send as Note") { model.compose(id, how: .note) } }
     }
 
@@ -229,8 +251,9 @@ struct SessionComposer: View {
         }
         switch key {
         case .other:
-            // The other way to send, where there is one: after this turn, or as a note.
-            model.compose(id, how: target.queues ? .afterTurn : offersNote ? .note : .now)
+            // The other way to send, where there is one: flips Queue/Now when queuing, or sends as a note.
+            let alternate: ComposerSend = target.queues ? (model.desk.queueByDefault ? .now : .afterTurn) : (offersNote ? .note : .now)
+            model.compose(id, how: alternate)
             return true
         case .up, .down:
             guard let step = PromptRecall.step(key == .up ? 1 : -1, draft: model.drafts[id] ?? "", at: recalled, prompts: model.desk.prompts(id)) else { return false }
@@ -238,10 +261,10 @@ struct SessionComposer: View {
             recalled = step.index
             return true
         case .send:
-            model.compose(id, how: .now)
+            model.compose(id, how: defaultSendHow)
             return true
         case .queue:
-            model.compose(id, how: target.queues ? .afterTurn : .now)
+            model.compose(id, how: target.queues ? (model.desk.queueByDefault ? .now : .afterTurn) : .now)
             return true
         case .escape:
             guard target.interrupt != nil else { return false }
@@ -280,7 +303,7 @@ struct SessionComposer: View {
         } else if let outcome = model.outcomes[id], case .sent(let delivery) = outcome.result {
             Label(Self.label(delivery, target: target), systemImage: Self.symbol(delivery)).foregroundStyle(.secondary)
         } else {
-            Text(target.hint).foregroundStyle(.secondary)
+            Text(target.hint(queueByDefault: model.desk.queueByDefault)).foregroundStyle(.secondary)
         }
     }
 
@@ -361,5 +384,47 @@ struct SuggestionList: View {
         .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Commands")
+    }
+}
+
+/// Compact macOS inline tip strip placed directly above the composer or session list.
+struct MacInlineTip: View {
+    let symbol: String
+    let title: String
+    let actionTitle: String
+    let onAction: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 4)
+            Button(actionTitle, action: onAction)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 20, height: 20)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .help("Dismiss tip")
+            .accessibilityLabel("Dismiss tip")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Ink.line))
+        .accessibilityElement(children: .contain)
     }
 }

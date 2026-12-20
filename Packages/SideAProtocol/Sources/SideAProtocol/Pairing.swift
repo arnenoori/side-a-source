@@ -65,9 +65,7 @@ public struct MacInfo: Codable, Hashable, Sendable {
     /// What kind of computer this is. Absent from a Mac that predates it, and then it is `.macos`; read `kind`.
     public let os: HostOS?
     /// A host with no screen or windows of its own (a Linux daemon). Absent means false.
-    // swiftlint:disable:next discouraged_optional_boolean -- absent from a host that predates it
     public let headless: Bool?
-    // swiftlint:disable:next discouraged_optional_boolean -- the same absent-means-false field
     public init(id: String, name: String, os: HostOS? = nil, headless: Bool? = nil) {
         self.id = id; self.name = name; self.os = os; self.headless = headless
     }
@@ -241,11 +239,9 @@ public struct NotificationPrefs: Codable, Hashable, Sendable {
     /// ROTATION pushes: Autopilot moved sessions, or every account is out. Nil from a phone that predates it, which gets none.
     public let rotation: Bool?
     /// The relay's word that this phone's Mac has gone quiet. Nil from a phone that predates it, which doesn't know its words.
-    // swiftlint:disable:next discouraged_optional_boolean -- nil is a phone that predates it, which must get none
     public let macQuiet: Bool?
     public init(requests: Bool = true, questions: Bool = true, plans: Bool = true, finished: Bool = true, limits: Bool = true,
                 timeSensitiveRequests: Bool = true, liveActivity: Bool = true, suppressWhileWatching: Bool = true, health: Bool = true,
-                // swiftlint:disable:next discouraged_optional_boolean -- as the property
                 macQuiet: Bool? = nil,
                 rotation: Bool? = nil) {
         self.rotation = rotation

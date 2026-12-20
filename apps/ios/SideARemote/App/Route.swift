@@ -6,6 +6,7 @@ enum Route: Hashable {
     case step(SessionKey, TranscriptTool)
     case diff(FileDiff, sourceID: String, session: SessionKey? = nil)
     case turnDiff(SessionKey, turn: String)
+    case changes(SessionKey, turn: String?)
     case code(CodePayload)
     case file(SessionKey, TranscriptTool?, path: String)
     case images(SessionKey, [ImageRef], start: String)
@@ -19,7 +20,7 @@ enum Route: Hashable {
 
     var session: SessionKey? {
         switch self {
-        case .session(let id, _), .step(let id, _), .file(let id, _, _), .images(let id, _, _), .turnDiff(let id, _): id
+        case .session(let id, _), .step(let id, _), .file(let id, _, _), .images(let id, _, _), .turnDiff(let id, _), .changes(let id, _): id
         case .subagent(let ref): ref.parent
         case .diff(_, _, let id?): id
         default: nil
@@ -118,6 +119,7 @@ struct RoutePage: View {
         case .step(let session, let tool): ToolStepPage(sessionID: session, tool: tool).zoomDestination(tool.id)
         case .diff(let diff, let source, let session): DiffPage(diff: diff, sessionID: session).zoomDestination(source)
         case .turnDiff(let session, let turn): TurnDiffPage(sessionID: session, turnID: turn)
+        case .changes(let session, let turn): SessionChangesPage(sessionID: session, turnID: turn)
         case .code(let payload): CodePage(payload: payload).zoomDestination(payload.id)
         case .file(let session, let tool, let path): FilePage(sessionID: session, tool: tool, path: path).zoomDestination("file-\(tool?.id ?? path)")
         case .images(_, let images, let start): ImageViewer(images: images, start: start)

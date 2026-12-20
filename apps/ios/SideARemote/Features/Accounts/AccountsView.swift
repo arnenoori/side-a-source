@@ -127,7 +127,7 @@ private struct MacAccounts: View {
         if header {
             Section {} header: {
                 HStack(spacing: 6) {
-                    ConnectionDot(state: model.mac.shown, tried: ConnectionTries.shared.at[model.macID])
+                    ConnectionDot(state: model.mac.shown, tried: model.mac.lastTriedAt)
                     Text(model.mac.name)
                 }
                 .foregroundStyle(.primary)

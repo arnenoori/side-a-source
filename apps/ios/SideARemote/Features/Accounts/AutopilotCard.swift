@@ -9,7 +9,7 @@ struct AutopilotCard: View {
     /// Some provider has another account to move to; without one, Autopilot has nothing to do and only waits are shown.
     var canMove = true
     @Environment(AppModel.self) private var model
-    @AppStorage(Accent.key, store: SharedStorage.defaults) private var accent = Accent.blue
+    @Environment(\.accent) private var accent
     @State private var confirming = false
     @State private var moving = false
     @State private var turningOn = false

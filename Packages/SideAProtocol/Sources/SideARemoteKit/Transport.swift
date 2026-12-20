@@ -27,10 +27,19 @@ public protocol Transport: Sendable {
     func socket(_ request: URLRequest) -> any SocketConnection
     /// The Mac reported these addresses in a hello over the pinned key.
     func learned(_ endpoints: Endpoints) async
+    /// True when the transport picks among addresses/relay itself (e.g. `RoutedTransport`), so `SyncEngine` shouldn't spin its own address rotation.
+    var routesInternally: Bool { get }
+    /// Clears any transport-level quiet backoff so an explicit user retry probes immediately.
+    func resetBackoff() async
+    /// The actual destination URL currently selected by the transport, when it routes internally.
+    func activeAddress() async -> URL?
 }
 
 extension Transport {
     public func learned(_ endpoints: Endpoints) async {}
+    public var routesInternally: Bool { false }
+    public func resetBackoff() async {}
+    public func activeAddress() async -> URL? { nil }
 }
 
 /// The Mac answered with a TLS key other than the one pinned at pairing. Nothing was sent: the
@@ -180,9 +189,37 @@ final class URLSessionSocket: SocketConnection, @unchecked Sendable {
     /// URLSession can call a ping's handler a second time when the socket closes under it, and a second resume traps: the
     /// first answer is the ping's.
     static func answered(_ start: (@escaping @Sendable (Error?) -> Void) -> Void) async throws {
-        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
-            let once = Once(done)
-            start { error in if let error { once.resume(throwing: error) } else { once.resume() } }
+        final class Slot: @unchecked Sendable {
+            private let lock = NSLock()
+            private var once: Once<Void>?
+            private var cancelled = false
+
+            func install(_ once: Once<Void>) -> Bool {
+                lock.withLock {
+                    if cancelled { return false }
+                    self.once = once
+                    return true
+                }
+            }
+
+            func cancel() {
+                let target = lock.withLock { () -> Once<Void>? in
+                    cancelled = true
+                    defer { once = nil }
+                    return once
+                }
+                target?.resume(throwing: CancellationError())
+            }
+        }
+        let slot = Slot()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+                let once = Once(done)
+                guard slot.install(once) else { return once.resume(throwing: CancellationError()) }
+                start { error in if let error { once.resume(throwing: error) } else { once.resume() } }
+            }
+        } onCancel: {
+            slot.cancel()
         }
     }
 

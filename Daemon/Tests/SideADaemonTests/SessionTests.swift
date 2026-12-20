@@ -182,8 +182,10 @@ private func call(_ connection: TestConnection, _ method: String, _ path: String
                 || ((try? FileManager.default.contentsOfDirectory(atPath: rig.home.appendingPathComponent(".claude/sessions").path)) ?? []).isEmpty)
         let sessions = try await call(connection, "GET", "/v1/sessions", token: token).json(SessionList.self)
         let live = try #require(sessions.sessions.first { $0.hosted == hosted.name })
-        let page = try await call(connection, "GET", "/v1/sessions/\(live.id)/transcript", token: token).json(TranscriptPage.self)
-        #expect(page.messages.last?.text == "Echo: on the second account")
+        #expect(await eventually(10) {
+            let page = try? await call(connection, "GET", "/v1/sessions/\(live.id)/transcript", token: token).json(TranscriptPage.self)
+            return page?.messages.last?.text == "Echo: on the second account"
+        })
         await connection.close()
     }
 }

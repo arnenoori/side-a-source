@@ -80,11 +80,12 @@ class SignReleaseTests(unittest.TestCase):
         self.assertEqual(list(self.root.glob("sidea-signing.*")), [])
 
     def test_the_keys_reach_their_files_intact(self):
-        self.script(self.root / "repo/scripts/notarize-app.sh", "#!/bin/bash\ncat \"$NOTARY_KEY_PATH\" > \"$REPORT.notary\"\n")
+        self.script(self.root / "repo/scripts/notarize-app.sh", "#!/bin/bash\ncat \"$NOTARY_KEY_PATH\" > \"$REPORT.notary\"\numask > \"$REPORT.umask\"\n")
         self.script(self.root / "repo/scripts/build-appcast.sh", "#!/bin/bash\ncat \"$SPARKLE_PRIVATE_KEY_FILE\" > \"$REPORT.sparkle\"\n")
         self.assertEqual(self.run_it().returncode, 0)
         self.assertEqual(Path(f"{self.report}.notary").read_text(), "fixture-notary")
         self.assertEqual(Path(f"{self.report}.sparkle").read_text(), "fixture-sparkle")
+        self.assertEqual(Path(f"{self.report}.umask").read_text().strip(), "0022")
 
 
 class WorkflowTests(unittest.TestCase):

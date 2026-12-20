@@ -18,7 +18,6 @@ final class HandoffLinks {
         let mode: String?
         var hosted: String?
         /// Going back resumes the earlier conversation; indexing that link would make each the other's parent.
-        // swiftlint:disable:next discouraged_optional_boolean -- records saved before going back existed have no such key
         var resumed: Bool?
     }
 

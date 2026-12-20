@@ -6,7 +6,7 @@ import { addSpin, createBoing, createFling, createSpin, createStory, isClick, ki
 function studio(renderer: THREE.WebGLRenderer) {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x121214);
-  const disposables: { dispose(): void }[] = [];
+  const disposables: Array<{ dispose(): void }> = [];
   const panel = (w: number, h: number, intensity: number, at: [number, number, number], tint = 0xffffff) => {
     const geometry = new THREE.PlaneGeometry(w, h);
     const material = new THREE.MeshBasicMaterial({ color: new THREE.Color(tint).multiplyScalar(intensity), side: THREE.DoubleSide });
@@ -87,7 +87,7 @@ export function createHeartStage(canvas: HTMLCanvasElement) {
   const viewHeight = 2 * camera.position.z * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
   const raycaster = new THREE.Raycaster();
   const pointer = new THREE.Vector2();
-  const hits: THREE.Intersection[] = [];
+  const hits: Array<THREE.Intersection> = [];
   const euler = new THREE.Euler();
   const base = new THREE.Quaternion();
   const turned = new THREE.Quaternion();
@@ -153,7 +153,7 @@ function fitInk(source: HTMLElement) {
   text.append(probe);
   const box = text.getBoundingClientRect(), cap = probe.getBoundingClientRect();
   probe.remove();
-  const capHeight = cap.height || 0.7 * parseFloat(getComputedStyle(text).fontSize);
+  const capHeight = cap.height || 0.7 * Number.parseFloat(getComputedStyle(text).fontSize);
   const shift = box.height / 2 - (cap.bottom - box.top - capHeight / 2);
   text.style.setProperty('--ink-shift', `${shift.toFixed(2)}px`);
 }

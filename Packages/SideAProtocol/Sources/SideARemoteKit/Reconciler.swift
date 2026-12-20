@@ -22,6 +22,9 @@ struct Reconciler {
     private var replacedOrder: [SessionKey] = []
     /// A welcome that can't replay came: events wait for the snapshot that follows it.
     var awaitingSnapshot = false
+    /// The epoch/seq named by the welcome we're waiting for a snapshot on, so stale REST refreshes from an older epoch can't satisfy it.
+    private var expectedEpoch: String?
+    private var expectedSeq: Int?
     /// The Mac's `seq` at a welcome that replays: `state.caughtUp` once events reach it.
     private var replayTo: Int?
 
@@ -39,6 +42,8 @@ struct Reconciler {
     mutating func welcomed(_ welcome: Welcome) {
         state.hello = welcome.hello
         awaitingSnapshot = !welcome.replay || welcome.epoch != state.epoch
+        expectedEpoch = awaitingSnapshot ? welcome.epoch : nil
+        expectedSeq = awaitingSnapshot ? welcome.seq : nil
         replayTo = awaitingSnapshot ? nil : welcome.seq
         state.caughtUp = !awaitingSnapshot && state.seq >= welcome.seq
     }
@@ -71,9 +76,26 @@ struct Reconciler {
         if state.seq == seq { state.seq = seq - 1 }
     }
 
-    /// A snapshot read over REST replaces everything, unless the stream is already further along in the same epoch.
-    mutating func refreshed(_ snapshot: StateSnapshot) -> Bool {
-        guard snapshot.epoch != state.epoch || snapshot.seq >= state.seq else { return false }
+    /// A snapshot read over REST replaces everything, unless the stream is already further along in the same epoch,
+    /// or the snapshot was requested in an older epoch and the stream has already moved to a newer epoch.
+    mutating func refreshed(_ snapshot: StateSnapshot, askedEpoch: String? = nil) -> Bool {
+        if awaitingSnapshot {
+            guard snapshot.epoch == expectedEpoch else { return false }
+            let floor = snapshot.epoch == state.epoch ? max(state.seq, expectedSeq ?? 0) : (expectedSeq ?? 0)
+            guard snapshot.seq >= floor else { return false }
+            apply(snapshot)
+            return true
+        }
+        if state.epoch == nil {
+            apply(snapshot)
+            return true
+        }
+        if snapshot.epoch == state.epoch {
+            guard snapshot.seq >= state.seq else { return false }
+            apply(snapshot)
+            return true
+        }
+        guard askedEpoch == state.epoch else { return false }
         apply(snapshot)
         return true
     }
@@ -96,7 +118,7 @@ struct Reconciler {
     /// epoch the state is in now: the lists carry no epoch, and a relaunched Mac's `seq` starts again, so an old one's
     /// answer could look newer than the snapshot that replaced it. Asked before any epoch was known, it can't tell.
     private mutating func fresher(_ seq: Int, _ slice: Slice, asked: String?, own: Bool = false) -> Bool {
-        guard asked == nil || asked == state.epoch else { return false }
+        guard asked == state.epoch else { return false }
         let held = max(state.seq, state.sliceSeq[slice] ?? -1)
         guard own ? seq >= held : seq > held else { return false }
         state.sliceSeq[slice] = seq
@@ -128,6 +150,8 @@ struct Reconciler {
 
     mutating func apply(_ snapshot: StateSnapshot) {
         awaitingSnapshot = false
+        expectedEpoch = nil
+        expectedSeq = nil
         replayTo = nil
         state.caughtUp = true
         state.seq = snapshot.seq

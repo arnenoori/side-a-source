@@ -26,6 +26,8 @@ final class PushRegistrar {
     }
     private static let tokenKey = "push.apnsToken"
     private static let relayOwedKey = "push.relayOwed"
+    private static let quietOwedKey = "push.quietOwed"
+    private static let quietMigratedKey = "push.quietDefaultOffMigrated"
 
     var apnsToken: String? { defaults.string(forKey: Self.tokenKey) }
 
@@ -38,6 +40,7 @@ final class PushRegistrar {
     private var activityMacs: [String: String] = [:]
     private var watching = false
     private var retrying: Task<Void, Never>?
+    private var quietSync: Task<Void, Never>?
 
     /// At launch: once notifications are allowed, iOS needs asking every launch to hand back the token.
     func registerIfAllowed() async {
@@ -58,6 +61,8 @@ final class PushRegistrar {
     }
 
     func reportOwed() {
+        migrateQuietDefaultIfNeeded()
+        reportQuietOwed()
         guard defaults.bool(forKey: Self.relayOwedKey), apnsToken != nil else { return }
         retrying?.cancel()
         retrying = Task {
@@ -71,6 +76,57 @@ final class PushRegistrar {
                 }
                 try? await Task.sleep(for: wait)
                 wait = min(wait * 2, .seconds(300))
+            }
+        }
+    }
+
+    /// Marks a computer's `macQuiet` preference as needing a direct relay sync and sends it right away under a
+    /// background task so toggling off and immediately locking the phone still silences the relay.
+    func noteQuietChanged(macID: String) {
+        var owed = Set(defaults.stringArray(forKey: Self.quietOwedKey) ?? [])
+        owed.insert(macID)
+        defaults.set(Array(owed), forKey: Self.quietOwedKey)
+        reportQuietOwed()
+    }
+
+    func forgetQuietOwed(macID: String) {
+        var owed = Set(defaults.stringArray(forKey: Self.quietOwedKey) ?? [])
+        guard owed.remove(macID) != nil else { return }
+        defaults.set(Array(owed), forKey: Self.quietOwedKey)
+    }
+
+    /// One-time migration for upgrades from when `macQuiet` defaulted on: any paired computer whose resolved switch is
+    /// now off gets reconciled with the relay directly even if that computer is currently offline.
+    func migrateQuietDefaultIfNeeded() {
+        guard !defaults.bool(forKey: Self.quietMigratedKey) else { return }
+        guard case .loaded(let macs) = PairedMac.allResult() else { return }
+        defaults.set(true, forKey: Self.quietMigratedKey)
+        let off = macs.map(\.endpoint.macID).filter { !NotificationPrefs.Key.macQuiet.value(mac: $0) }
+        guard !off.isEmpty else { return }
+        let owed = Set(defaults.stringArray(forKey: Self.quietOwedKey) ?? []).union(off)
+        defaults.set(Array(owed), forKey: Self.quietOwedKey)
+    }
+
+    func reportQuietOwed() {
+        let owed = Set(defaults.stringArray(forKey: Self.quietOwedKey) ?? [])
+        guard !owed.isEmpty else { return }
+        quietSync?.cancel()
+        quietSync = Task {
+            let taskID = UIApplication.shared.beginBackgroundTask(withName: "ReportQuietPref")
+            defer { if taskID != .invalid { UIApplication.shared.endBackgroundTask(taskID) } }
+            guard case .loaded(let macs) = PairedMac.allResult() else { return }
+            let byID = Dictionary(uniqueKeysWithValues: macs.map { ($0.endpoint.macID, $0) })
+            for macID in owed {
+                guard !Task.isCancelled else { return }
+                guard let mac = byID[macID], mac.relayInstallID != nil, mac.relayURL != nil else {
+                    forgetQuietOwed(macID: macID)
+                    continue
+                }
+                let wanted = NotificationPrefs.Key.macQuiet.value(mac: macID)
+                if await RelayDevice.reportQuiet(wanted, mac: mac),
+                   NotificationPrefs.Key.macQuiet.value(mac: macID) == wanted {
+                    forgetQuietOwed(macID: macID)
+                }
             }
         }
     }
@@ -106,7 +162,7 @@ final class PushRegistrar {
 
     private func watch(_ activity: Activity<MacActivityAttributes>) {
         let macID = activity.attributes.macID
-        if Self.ends(activity: macID, macs: PairedMac.all()) { return endActivitiesIfOff() }
+        if case .loaded(let macs) = PairedMac.allResult(), Self.ends(activity: macID, macs: macs) { return endActivitiesIfOff() }
         activityMacs[activity.id] = macID
         Task {
             for await token in activity.pushTokenUpdates {
@@ -127,7 +183,7 @@ final class PushRegistrar {
     }
 
     func endActivitiesIfOff() {
-        let macs = PairedMac.all()
+        guard case .loaded(let macs) = PairedMac.allResult() else { return }
         // The words go with the card: the store keeps a folder only for a Mac whose Live Activity is on.
         ActivityFocusCache.keep(macs: Set(macs.map(\.endpoint.macID).filter(ActivityFocusPublisher.liveActivityOn)))
         Task {
@@ -182,7 +238,7 @@ extension NotificationPrefs {
         case timeSensitive = "notify.timeSensitive", quietWhileWatching = "notify.quietWhileWatching"
         case liveActivity = "activity.enabled"
 
-        var fallback: Bool { self != .rotation }
+        var fallback: Bool { self != .rotation && self != .macQuiet }
         func key(mac: String) -> String { "\(rawValue).\(mac)" }
         func value(mac: String, in defaults: UserDefaults = .standard) -> Bool {
             defaults.object(forKey: key(mac: mac)) as? Bool ?? defaults.object(forKey: rawValue) as? Bool ?? fallback
@@ -227,10 +283,17 @@ enum RelayDevice {
 
     /// `PUT /v1/device/tokens` to each paired Mac's relay. False when one couldn't be reached, so it's owed for next launch;
     /// a relay that answers has had its say, even if that's a refusal the Mac's own registration will settle.
-    static func report(token: String, bundleID: String, environment: PushRegistration.Environment, macs: [PairedMac] = PairedMac.all(),
+    static func report(token: String, bundleID: String, environment: PushRegistration.Environment, macs: [PairedMac]? = nil,
                        send: Send = deliver) async -> Bool {
+        let targets: [PairedMac]
+        if let macs {
+            targets = macs
+        } else {
+            guard case .loaded(let loaded) = PairedMac.allResult() else { return false }
+            targets = loaded
+        }
         var reached = true
-        for mac in macs {
+        for mac in targets {
             guard var request = request("PUT", "device/tokens", mac: mac) else { continue }
             request.httpBody = try? JSONEncoder().encode(["apnsToken": token, "bundleID": bundleID, "apnsEnvironment": environment.rawValue])
             do {
@@ -242,6 +305,22 @@ enum RelayDevice {
             }
         }
         return reached
+    }
+
+    /// Updates the relay's quiet-alert preference directly from the phone so toggling it off silences alerts even while
+    /// the computer is offline.
+    @discardableResult
+    static func reportQuiet(_ notifyQuiet: Bool, mac: PairedMac, send: Send = deliver) async -> Bool {
+        guard var request = request("PUT", "device/tokens", mac: mac) else { return false }
+        request.httpBody = try? JSONEncoder().encode(["notifyQuiet": notifyQuiet])
+        do {
+            let status = try await send(request)
+            RemoteLog.log(.push, "relay notifyQuiet=\(notifyQuiet) for \(mac.endpoint.name) → \(status)")
+            return (200..<300).contains(status)
+        } catch {
+            RemoteLog.error(.push, "relay notifyQuiet for \(mac.endpoint.name) failed: \(KitLog.describe(error))")
+            return false
+        }
     }
 
     /// What a Live Activity's attributes call the Mac, which the relay derives from its install: no paired id says it.

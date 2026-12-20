@@ -1296,10 +1296,12 @@ export SIDE_A_PIN=studio; rm '%s'/studio; show
         named=session(23,[error('rate_limit',"You've hit your 5-hour limit · resets 5:30pm (America/Los_Angeles)")])
         session(24,[error('server_error','API Error: The response stopped arriving.'),reply])
         session(25,[error('invalid_request','API Error: prompt is too long')])
+        refused=session(27,[reply,{'type':'assistant','apiError':'stored_login_refused','timestamp':at,
+                                   'message':{'model':'<synthetic>','content':[{'type':'text','text':'This session belongs to another account, so nothing was sent.'}]}}])
         with patch.object(Path,'home',return_value=home):
             when=bridge.epoch(at)
-            self.assertEqual(bridge.stalled_sessions({21:'mac',22:'mac',23:'mac',24:'mac',25:'mac',26:'mac'}),
-                             {pool:{'error':'rate_limit','at':when},slept:{'error':'server_error','at':when}})
+            self.assertEqual(bridge.stalled_sessions({21:'mac',22:'mac',23:'mac',24:'mac',25:'mac',26:'mac',27:'mac'}),
+                             {pool:{'error':'rate_limit','at':when},slept:{'error':'server_error','at':when},refused:{'error':'stored_login_refused','at':when}})
             self.assertEqual(bridge.stalled_sessions(None),{})
             # Claude Code's newer wording for the 5-hour limit is the account's own limit, not a stall.
             self.assertEqual(bridge.session_limit(named),{'limit':'five_hour','at':when})

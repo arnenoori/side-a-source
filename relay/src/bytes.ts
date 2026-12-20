@@ -4,13 +4,13 @@ export function b64url(data: ArrayBuffer | Uint8Array | string): string {
   const bytes = typeof data === 'string' ? utf8(data) : new Uint8Array(data);
   let binary = '';
   for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 }
 
 // Returns null for anything that isn't strict, unpadded base64url.
 export function fromB64url(text: string): Uint8Array | null {
   if (!/^[A-Za-z0-9_-]*$/.test(text) || text.length % 4 === 1) return null;
-  const binary = atob(text.replace(/-/g, '+').replace(/_/g, '/'));
+  const binary = atob(text.replaceAll('-', '+').replaceAll('_', '/'));
   return Uint8Array.from(binary, char => char.charCodeAt(0));
 }
 

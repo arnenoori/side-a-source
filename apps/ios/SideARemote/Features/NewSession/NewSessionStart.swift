@@ -10,10 +10,14 @@ enum NewSessionStart {
     static func request(project: RemoteProject, choices: NewSessionChoices, models: [ModelOption], accounts: [String], prompt: String,
                         photos: [String], opensTab: Bool, canOpenTab: Bool) -> StartHosted {
         let choice = choices.offered(models: models, accounts: accounts).current
+        let parallelEligible = choices.launchBoth && choices.providerID == nil && (choices.agent == .claude || choices.agent == .codex)
+        let useWorktree = (choices.worktree || parallelEligible) && project.gitRoot != nil
         return StartHosted(cwd: project.path, agent: choices.agent, model: choice.modelID, effort: choice.effort?.rawValue,
-                           worktree: choices.worktree && project.gitRoot != nil, accountID: choice.accountID,
+                           worktree: useWorktree, accountID: choice.accountID,
                            prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines), attachments: photos,
-                           providerID: choices.providerID, permissionMode: choice.permissionMode, openOnMac: canOpenTab && opensTab ? true : nil)
+                           providerID: choices.providerID, permissionMode: choice.permissionMode,
+                           openOnMac: canOpenTab && opensTab ? true : nil,
+                           baseBranch: useWorktree ? choices.baseBranch : nil)
     }
 
     /// The model chip a started session's composer shows until the computer lists the session and says its own.

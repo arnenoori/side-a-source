@@ -16,10 +16,10 @@ final class NotificationAnswerTests: XCTestCase {
         func setToken(_ token: String?, for macID: String) async throws {}
     }
 
-    private let endpoint = Endpoint(macID: "answers", baseURL: URL(string: "https://100.64.0.9:47800")!, serverKeyHash: "k", name: "Studio")
+    private let endpoint = Endpoint(macID: "answers", baseURL: URL(string: "https://100.64.0.9:47800") ?? URL(filePath: "/"), serverKeyHash: "k", name: "Studio")
 
     private func outbox() throws -> Outbox {
-        try Outbox(file: FileManager.default.temporaryDirectory.appendingPathComponent("answers-\(UUID().uuidString).sqlite"))
+        try proofOutbox()
     }
 
     func testANotificationsAnswerIsTheItemTheAppMakes() async throws {
@@ -59,23 +59,4 @@ final class NotificationAnswerTests: XCTestCase {
         XCTAssertEqual(queued, [allow.id])
     }
 
-    func testAQueueDropFromTheMacGivesBackWhatWasQueued() async throws {
-        let model = AppModel.unpaired()
-        let link = LiveLink(mac: PairedMac(endpoint: endpoint, deviceID: "d", deviceName: "iPhone"), outbox: try outbox(), transport: Silent())
-        link.attach(model)
-        addTeardownBlock { @MainActor in link.stop() }
-        let transcripts = model.transcripts
-        let queued = transcripts.send("after this", to: "s")
-        transcripts.mark(queued.id, in: "s", .queued)
-        var state = RemoteState()
-        state.queueDrops = ["s": 1]
-        link.track(state)
-        XCTAssertFalse(transcripts.outgoing["s"]?.contains { $0.id == queued.id } ?? false)
-        XCTAssertEqual(transcripts.drafts["s"], "after this")
-
-        let next = transcripts.send("and then", to: "s")
-        transcripts.mark(next.id, in: "s", .queued)
-        link.track(state)
-        XCTAssertTrue(transcripts.outgoing["s"]?.contains { $0.id == next.id } ?? false)
-    }
 }

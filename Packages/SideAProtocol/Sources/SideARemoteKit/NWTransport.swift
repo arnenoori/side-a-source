@@ -188,7 +188,13 @@ public final class NWTransport: Transport, @unchecked Sendable {
     /// `request` names the first request in the connection's log line; without one it's a GET of `url`.
     func open(_ url: URL, timeout: TimeInterval, for request: URLRequest? = nil) async throws -> HTTPStream {
         guard let host = url.host else { throw URLError(.badURL) }
-        let endpoint = dial?(url) ?? .hostPort(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: UInt16(url.port ?? 443)) ?? 443)
+        let endpoint: NWEndpoint
+        if let dial {
+            guard let routed = dial(url) else { throw URLError(.cannotConnectToHost) }
+            endpoint = routed
+        } else {
+            endpoint = .hostPort(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: UInt16(url.port ?? 443)) ?? 443)
+        }
         let seen = SeenKey()
         let stream = HTTPStream(connection: NWConnection(to: endpoint, using: parameters(seen)), queue: queue)
         do { try await stream.ready(timeout: timeout, mismatch: { seen.mismatch(self.trust.mode) }) } catch {
@@ -265,8 +271,9 @@ final class HTTPStream: @unchecked Sendable {
             // Both handlers run on `queue`.
             let denied = Flag()
             // Weak: the connection keeps this handler, and a strong capture would keep the connection.
-            connection.stateUpdateHandler = { [weak connection] state in
-                guard let connection else { return }
+            let conn = self.connection
+            conn.stateUpdateHandler = { [weak conn] state in
+                guard let connection = conn else { return }
                 switch state {
                 case .ready: once.resume()
                 case .waiting(let error):

@@ -40,19 +40,14 @@ extension DaemonMoves {
 
     /// Ids arrive from the other computer and name folders here, so only the shapes Side A makes are taken (the Mac's
     /// `Moves.wellFormed`): `mv-` and lowercase hex for a move.
-    static func wellFormed(move id: String) -> Bool {
-        id.hasPrefix("mv-") && (9...40).contains(id.count) && id.dropFirst(3).allSatisfy { $0.isASCII && ($0.isNumber || ("a"..."f").contains($0)) }
-    }
+    static func wellFormed(move id: String) -> Bool { MoveTransfer.wellFormed(move: id) }
 
-    static func wellFormed(conversation id: String) -> Bool {
-        (1...64).contains(id.count) && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
-    }
+    static func wellFormed(conversation id: String) -> Bool { MoveTransfer.wellFormed(conversation: id) }
 
     /// What a session may run with on arrival. Modes that ask before acting arrive as they were; anything that lets the
     /// agent act unasked arrives asking, because the sender does not decide that for this computer.
     static func arrival(_ mode: PermissionMode?, agent: AgentProvider) -> String {
-        guard agent == .claude, let mode, [.default, .plan, .acceptEdits].contains(mode) else { return "default" }
-        return mode.rawValue
+        MoveTransfer.arrival(mode, agent: agent)
     }
 
     /// Accept Sessions is off (`sidead config accept-sessions off`): the Mac's sentence, and how to turn it on here.
@@ -101,24 +96,19 @@ extension DaemonMoves {
 
     /// Piece `index` of the part `name` of the move or checkpoint `id`, into `folder`. `id` has been checked already.
     func write(_ data: Data, piece index: Int, of name: String, for id: String, into folder: URL) throws {
-        guard Self.partNames.contains(name), data.count <= Self.chunk, index >= 0 else { throw MoveFailure.refused("That move isn't being received here.") }
-        let next = received[id]?[name] ?? 0
-        if index == next - 1 { return }
-        guard index == next else { throw MoveFailure.refused("A piece of the session arrived out of order.") }
-        guard index * Self.chunk + data.count <= Self.maxPart else { throw MoveFailure.refused("The session is larger than \(me().name) takes.") }
-        let url = folder.appendingPathComponent(name)
-        if index == 0 {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            guard FileManager.default.createFile(atPath: url.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
-                throw MoveFailure.refused("\(me().name) couldn't store the session.")
-            }
-        } else {
-            let handle = try FileHandle(forWritingTo: url)
-            defer { try? handle.close() }
-            try handle.seekToEnd()
-            try handle.write(contentsOf: data)
+        var counts = received[id] ?? [:]
+        do {
+            try MoveTransfer.writePart(data, piece: index, of: name, into: folder, received: &counts)
+            received[id] = counts
+        } catch MoveTransfer.PartError.invalidPart {
+            throw MoveFailure.refused("That move isn't being received here.")
+        } catch MoveTransfer.PartError.outOfOrder {
+            throw MoveFailure.refused("A piece of the session arrived out of order.")
+        } catch MoveTransfer.PartError.tooLarge {
+            throw MoveFailure.refused("The session is larger than \(me().name) takes.")
+        } catch MoveTransfer.PartError.storageFailed {
+            throw MoveFailure.refused("\(me().name) couldn't store the session.")
         }
-        received[id, default: [:]][name] = next + 1
     }
 
     /// Checks what arrived and puts it in place: the workspace in a new checkout and the conversation where the CLI finds
@@ -180,10 +170,7 @@ extension DaemonMoves {
 
     /// Whether the files in `folder` are the ones `stage` lists, by size and hash.
     static func intact(_ stage: MoveStage, in folder: URL) -> Bool {
-        stage.parts.allSatisfy { part in
-            let url = folder.appendingPathComponent(part.name)
-            return partNames.contains(part.name) && (try? size(url)) == part.size && (try? sha256(url)) == part.sha256
-        }
+        MoveTransfer.intact(stage, in: folder)
     }
 
     /// Starts the session, once. A repeated request after it started gets the same answer and starts nothing.

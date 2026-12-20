@@ -24,37 +24,51 @@ extension SyncEngine {
                 set(.offline(retryAt: retryAt, reason: reason, cause: .notResponding))
             }
             publish()
-            Task { await self.watchStall() }
+            if stallWatch == nil {
+                stallWatchGeneration &+= 1
+                let generation = stallWatchGeneration
+                stallWatch = Task { await self.watchStall(generation: generation) }
+            }
             return
         }
         KitLog.log(.sync, client.stalls.endedRunning ? "\(endpoint.name) runs again" : "\(endpoint.name) went quiet while stuck")
         if cause == .notResponding { cause = .unknown }
         if case .offline(let retryAt, let reason, .notResponding) = stored.connection { set(.offline(retryAt: retryAt, reason: reason)) }
         publish()
-        if stored.connection.isLive { Task { await self.drain() } }
+        if stored.connection.isLive, stored.caughtUp, client.stalls.endedRunning { Task { await self.drain() } }
     }
 
     /// Pings until the stall ends. One that ends in an answer reconnects at once rather than after the backoff.
-    func watchStall() async {
+    func watchStall(generation: UInt64) async {
+        defer { if stallWatchGeneration == generation { stallWatch = nil } }
         guard client.stalls.claimWatch() else { return }
         defer { client.stalls.releaseWatch() }
         while client.stalls.stall != nil, stored.connection != .idle, !stored.connection.isTerminal {
             try? await Task.sleep(for: .seconds(client.stalls.retryAfter ?? timing.stallRecheck))
             guard client.stalls.stall != nil, !Task.isCancelled else { return }
             await pingMac()
-            if client.stalls.stall == nil, client.stalls.endedRunning, !stored.connection.isLive { reconnectNow() }
+            if client.stalls.stall == nil, client.stalls.endedRunning, !stored.connection.isLive { await reconnectNow(fromTerminal: false) }
         }
     }
 
     /// Asks `ping`; what it says lands in `client.stalls`, and from there in the state. Nil when it went unanswered.
     @discardableResult func pingMac() async -> Ping? {
+        let wasStalled = client.stalls.stall != nil
         do {
             let ping = try await client.ping(within: timing.pingWithin)
             stallChanged()
             return ping
         } catch {
+            if Task.isCancelled { return nil }
             KitLog.log(.sync, "ping failed: \(KitLog.describe(error))")
             client.stalls.heard(.unknown)
+            if wasStalled, stored.connection.isLive, let socket {
+                // Never flip a stalled live connection back to green "Connected" on a failed ping: force re-verification.
+                stored.stall = nil
+                cause = .notResponding
+                lost(socket, socketGeneration)
+                return nil
+            }
             stallChanged()
             return nil
         }

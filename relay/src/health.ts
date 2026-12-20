@@ -28,7 +28,7 @@ export async function probe(env: ApnsKey, environment: Environment, now: number)
 }
 
 export class Health extends DurableObject<Env> {
-  async record(probes: Probe[]): Promise<Record<string, number>> {
+  async record(probes: Array<Probe>): Promise<Record<string, number>> {
     const streaks: Record<string, number> = {};
     for (const { environment, ok } of probes) {
       const key = `failures:${environment}`;

@@ -125,7 +125,9 @@ public struct RemoteClient: Sendable {
 
     public func request(_ method: String, _ path: String, query: [URLQueryItem] = [], body: Data? = nil,
                         contentType: String = "application/json", idempotencyKey: String? = nil, socket: Bool = false) async throws -> URLRequest {
-        var components = URLComponents(url: address, resolvingAgainstBaseURL: false)!
+        guard var components = URLComponents(url: address, resolvingAgainstBaseURL: false) else {
+            throw URLError(.badURL)
+        }
         if socket { components.scheme = components.scheme == "http" ? "ws" : "wss" }
         components.path = (components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path) + path
         components.percentEncodedPath = components.path.split(separator: "/", omittingEmptySubsequences: false)
@@ -135,7 +137,8 @@ public struct RemoteClient: Sendable {
             // URLComponents leaves "+" as it is, and the Mac reads one in a query as a space.
             components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         }
-        var request = URLRequest(url: components.url!)
+        guard let url = components.url else { throw URLError(.badURL) }
+        var request = URLRequest(url: url)
         request.httpMethod = method
         request.timeoutInterval = 30
         request.setValue(String(ProtocolVersion.current), forHTTPHeaderField: "X-SideA-Protocol")

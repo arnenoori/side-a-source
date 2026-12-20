@@ -105,10 +105,13 @@ class ReleaseSafetyTests(unittest.TestCase):
         archive.write_bytes(b"fixture archive")
         installer = dist / f"SideA-{self.version}-macOS-universal.dmg"
         installer.write_bytes(b"fixture installer")
+        txz = dist / f"SideA-{self.version}-macOS-universal.tar.xz"
+        txz.write_bytes(b"fixture tar.xz archive")
+        delta = dist / "SideA83-82.delta"
+        delta.write_bytes(b"fixture delta")
         import hashlib
-        checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
-        installer_checksum = hashlib.sha256(installer.read_bytes()).hexdigest()
-        (dist / "SHA256SUMS.txt").write_text(f"{checksum}  {archive.name}\n{installer_checksum}  {installer.name}\n")
+        lines = [f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}" for p in (archive, installer, txz, delta)]
+        (dist / "SHA256SUMS.txt").write_text("\n".join(lines) + "\n")
         if corrupt:
             archive.write_bytes(b"changed after validation")
         binaries = self.root / "bin"

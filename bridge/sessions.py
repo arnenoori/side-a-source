@@ -2591,8 +2591,8 @@ def tail_facts(lines, plan=None, board=None, previous=None):
         if entry["type"] == "assistant":
             # Claude Code writes an API error as a reply of its own; the Mac classifies its words. A real reply after it
             # means Claude got past it.
-            if entry.get("isApiErrorMessage"):
-                error = {"text": part_text(content)[:ERROR_TEXT], "code": entry.get("error"), "at": epoch(entry.get("timestamp"))}
+            if entry.get("isApiErrorMessage") or entry.get("apiError") == "stored_login_refused":
+                error = {"text": part_text(content)[:ERROR_TEXT], "code": entry.get("error") or entry.get("apiError"), "at": epoch(entry.get("timestamp"))}
             elif any(part.get("type") == "tool_use" or (part.get("type") == "text" and part.get("text", "").strip()) for part in parts):
                 error = None
             usage = message.get("usage") or {}

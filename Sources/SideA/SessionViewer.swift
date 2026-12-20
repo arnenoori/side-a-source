@@ -17,18 +17,35 @@ struct SessionViewer: View {
             if let launch = model.desk.selected {
                 LaunchPane(model: model, launch: launch).id(launch.id).transition(.opacity)
             } else if let detail = model.detail, detail.session.id == model.selectedID || model.loading {
-                VStack(spacing: 0) {
-                    header(detail)
-                    Rectangle().fill(Ink.line).frame(height: 1)
-                    // Find, a page opened at a search hit and a fork's copied history are still the old view's.
-                    if !classic, !model.finding, model.focus == nil, detail.focus == nil, (detail.later ?? 0) == 0, let window = model.desk.wire[detail.session.id], !window.messages.isEmpty {
-                        WireConversation(model: model, session: detail.session, window: window, working: model.liveByID[detail.session.id]?.status.isWorking == true,
-                                         forks: Dictionary(grouping: detail.forks, by: { $0.forkPoint ?? "" }), onResend: resend)
-                    } else {
-                        conversation(detail)
+                let live = model.liveByID[detail.session.id] ?? model.live.first { $0.sessionID == detail.session.id }
+                let row = live.map { WireBuilders.session($0, store: model.store, finished: []) }
+                let turnID = row.flatMap { $0.abilities.contains(.turnDiff) ? $0.turnID : nil }
+                let canInspect = live != nil && (turnID != nil || live?.cwd != nil)
+                HStack(spacing: 0) {
+                    VStack(spacing: 0) {
+                        header(detail)
+                        Rectangle().fill(Ink.line).frame(height: 1)
+                        // Find, a page opened at a search hit and a fork's copied history are still the old view's.
+                        if !classic, !model.finding, model.focus == nil, detail.focus == nil, (detail.later ?? 0) == 0, let window = model.desk.wire[detail.session.id], !window.messages.isEmpty {
+                            WireConversation(model: model, session: detail.session, window: window, working: model.liveByID[detail.session.id]?.status.isWorking == true,
+                                             forks: Dictionary(grouping: detail.forks, by: { $0.forkPoint ?? "" }), onResend: resend)
+                        } else {
+                            conversation(detail)
+                        }
+                        SessionActions(model: model, sessionID: detail.session.id)
                     }
-                    SessionActions(model: model, sessionID: detail.session.id)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if model.desk.changesInspectorOpen, canInspect, let live {
+                        Divider()
+                        ChangesSheet(model: model, live: live, turnID: turnID, embedded: true) {
+                            withAnimation(Ink.glide) { model.desk.changesInspectorOpen = false }
+                        }
+                        .frame(minWidth: 340, idealWidth: 420, maxWidth: 520, maxHeight: .infinity)
+                        .background(.background)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
                 }
+                .animation(Ink.glide, value: model.desk.changesInspectorOpen)
                 .id(detail.session.id)
                 .opacity(detail.session.id == model.selectedID ? 1 : 0.55)
                 .transition(.asymmetric(insertion: Ink.rise(8), removal: .opacity))
@@ -43,13 +60,19 @@ struct SessionViewer: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: .bottom) {
             if let error = model.error {
-                Label(error, systemImage: "exclamationmark.circle").font(.callout)
-                    .padding(.horizontal, 14).padding(.vertical, 9)
-                    .background(.regularMaterial, in: Capsule())
-                    .overlay(Capsule().strokeBorder(Ink.line))
-                    .padding(16)
-                    .onTapGesture { model.error = nil }
-                    .transition(Ink.reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                HStack(spacing: 8) {
+                    Label(error, systemImage: "exclamationmark.circle").font(.callout)
+                    Button { model.error = nil } label: {
+                        Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Dismiss error")
+                }
+                .padding(.horizontal, 14).padding(.vertical, 9)
+                .background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(Ink.line))
+                .padding(16)
+                .transition(Ink.reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
         }
         .animation(Ink.ease, value: model.error)
@@ -109,6 +132,14 @@ struct SessionViewer: View {
                         Button { model.resume(session, fork: true, in: app) } label: { Label("Branch into a New Session", systemImage: "arrow.triangle.branch") }
                     }
                     Button { model.renaming = session } label: { Label("Rename…", systemImage: "pencil") }
+                    let metaKey = live.map { WireBuilders.key($0) } ?? session.id
+                    let muted = model.store.remote.upgrades.sessionMeta.entry(for: metaKey)?.muted == true
+                    Button {
+                        model.store.remote.upgrades.sessionMeta.setMuted(!muted, for: metaKey)
+                        model.store.remote.events?.liveChanged()
+                    } label: {
+                        Label(muted ? "Unmute Notifications" : "Mute Notifications", systemImage: muted ? "bell" : "bell.slash")
+                    }
                     Button { model.toggleArchive(session.id) } label: {
                         Label(model.isArchived(session.id) ? "Unarchive" : "Archive", systemImage: "archivebox")
                     }
@@ -143,10 +174,27 @@ struct SessionViewer: View {
             }
             .disabled(stale)
             if let live {
+                let pull = model.store.remote.pulls.pull(live.prUrl)
+                let replyAt = live.since.map { $0 > 1e11 ? $0 / 1000 : $0 }
+                let hasAccount = model.accountID(of: live) != nil
+                let cache = PromptCache.info(
+                    agent: live.provider,
+                    status: live.status.wire,
+                    lastReplyAt: replyAt,
+                    poolMode: model.store.pool != nil && hasAccount,
+                    subscriber: hasAccount
+                )
                 ChipFlow {
                     SettingsChip(model: model, live: live)
                     ChangesChip(model: model, live: live)
                     RunChip(model: model)
+                    MacQuickCommandsChip(model: model, live: live)
+                    if let pull {
+                        MacPullRequestChip(model: model, live: live, pull: pull)
+                    }
+                    if let cache {
+                        MacCacheTimerChip(cache: cache)
+                    }
                 }
             }
             if detail.parent != nil || !detail.forks.isEmpty { Lineage(model: model, detail: detail) }
@@ -484,13 +532,7 @@ struct MessageView: View {
                             if segment.kind == .table {
                                 MarkdownTable(rows: segment.rows)
                             } else if segment.kind == .code {
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    Text(segment.text).font(.callout.monospaced()).lineSpacing(3).fixedSize()
-                                        .padding(.horizontal, 12).padding(.vertical, 10)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Ink.field.opacity(0.7), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Ink.line))
+                                MacCodeBlockView(text: segment.text)
                             } else {
                                 Text(MessageText.marking(segment.text, highlight)).font(.body).lineSpacing(3)
                                     .frame(maxWidth: .infinity, alignment: .leading)

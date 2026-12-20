@@ -1,0 +1,23 @@
+name: PR text
+
+# One or two lines and the before/after evidence on top, the rest inside <details>.
+# The check lives in arnenoori/pr-text; this file only calls it. Re-runs when the body is edited.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+concurrency:
+  group: pr-text-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  pr-text:
+    name: PR text
+    # GitHub's runner unless the PR_TEXT_RUNNER repo variable names another, as a JSON list.
+    runs-on: ${{ fromJSON(vars.PR_TEXT_RUNNER || '"ubuntu-latest"') }}
+    timeout-minutes: 5
+    steps:
+      - uses: arnenoori/pr-text@v1

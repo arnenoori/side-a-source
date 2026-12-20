@@ -58,11 +58,11 @@ function open(path, authorization) {
   const queue = [];
   const waiting = [];
   const push = item => (waiting.length ? waiting.shift()(item) : queue.push(item));
-  ws.onmessage = event => push({ data: event.data });
-  ws.onclose = event => push({ closed: event.code });
+  ws.addEventListener('message', event => push({ data: event.data }));
+  ws.addEventListener('close', event => push({ closed: event.code }));
   const opened = new Promise(resolve => {
-    ws.onopen = () => resolve(true);
-    ws.onerror = () => resolve(false);
+    ws.addEventListener('open', () => resolve(true));
+    ws.addEventListener('error', () => resolve(false));
   });
   const next = (ms = 5000) => new Promise(resolve => {
     if (queue.length) return resolve(queue.shift());

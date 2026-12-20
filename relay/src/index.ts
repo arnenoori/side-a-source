@@ -39,7 +39,7 @@ const unkeyed = (env: Env) => env.RATE_KEY ? undefined : failure(503, 'not_confi
 async function readBody(request: Request): Promise<Uint8Array | null> {
   if (Number(request.headers.get('content-length') ?? 0) > MAX_BODY) return null;
   if (!request.body) return new Uint8Array();
-  const chunks: Uint8Array[] = [];
+  const chunks: Array<Uint8Array> = [];
   let size = 0;
   const reader = request.body.getReader();
   for (;;) {
@@ -191,8 +191,10 @@ function phoneOp(method: string, path: string, body: Json, env: Env): PhoneOp | 
   if (path === '/v1/device/tokens' && method === 'PUT') {
     const apnsToken = body.apnsToken == null ? undefined : token(body.apnsToken, 'apnsToken');
     const pushToStartToken = body.pushToStartToken == null ? undefined : token(body.pushToStartToken, 'pushToStartToken');
-    if (!apnsToken && !pushToStartToken) throw new Invalid('apnsToken or pushToStartToken');
-    return { op: 'tokens', apnsToken, pushToStartToken, route: apnsRoute(body, env) };
+    const quiet = body.notifyQuiet == null ? undefined : typeof body.notifyQuiet === 'boolean' ? body.notifyQuiet : undefined;
+    if (body.notifyQuiet != null && quiet === undefined) throw new Invalid('notifyQuiet: boolean');
+    if (!apnsToken && !pushToStartToken && quiet === undefined) throw new Invalid('apnsToken, pushToStartToken or notifyQuiet');
+    return { op: 'tokens', apnsToken, pushToStartToken, quiet, route: apnsRoute(body, env) };
   }
   if (path === '/v1/device/verify' && method === 'POST') {
     const proof = typeof body.challenge === 'string' ? fromB64url(body.challenge) : null;
@@ -200,12 +202,9 @@ function phoneOp(method: string, path: string, body: Json, env: Env): PhoneOp | 
     return { op: 'verify', challenge: proof };
   }
   if (path === '/v1/device' && method === 'DELETE') return { op: 'unpair' };
-  const activity = path.match(/^\/v1\/device\/activities\/([^/]+)$/);
-  const activityId = activity?.[1];
+  const activityId = path.match(/^\/v1\/device\/activities\/([^/]+)$/)?.[1];
   if (activityId && OPAQUE.test(activityId)) {
-    if (method === 'PUT') {
-      return { op: 'putActivity', activityId, updateToken: token(body.updateToken, 'updateToken'), route: apnsRoute(body, env) };
-    }
+    if (method === 'PUT') return { op: 'putActivity', activityId, updateToken: token(body.updateToken, 'updateToken'), route: apnsRoute(body, env) };
     if (method === 'DELETE') return { op: 'deleteActivity', activityId };
   }
   return null;
@@ -246,7 +245,7 @@ async function push(env: Env, target: Target, now: number): Promise<Report> {
   return { target, outcome: await deliver(env, target.delivery, { now: Math.floor(now / 1000), log }) };
 }
 
-async function send(env: Env, stub: DurableObjectStub<Install>, devices: string[], plan: Plan, now: number): Promise<Reply> {
+async function send(env: Env, stub: DurableObjectStub<Install>, devices: Array<string>, plan: Plan, now: number): Promise<Reply> {
   if (!configured(env)) return failure(503, 'not_configured', 'The relay has no APNs key');
   const reports = await Promise.all(plan.targets.map(target => push(env, target, now)));
   const settle = reports.filter(({ outcome }) => outcome.result === 'ok' || outcome.result === 'gone');

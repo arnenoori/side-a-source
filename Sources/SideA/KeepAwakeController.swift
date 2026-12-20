@@ -105,6 +105,9 @@ final class KeepAwakeController {
 
     func handOff() { handingOff = true }
 
+    /// Reverts `handOff()` when an update apply aborts or fails before Side A terminates.
+    func cancelHandOff() { handingOff = false }
+
     func check(now: Double = Date().timeIntervalSince1970) {
         guard let system else { return }
         state.observe(working: settings.enabled ? system.workingAgents() : 0, now: now)

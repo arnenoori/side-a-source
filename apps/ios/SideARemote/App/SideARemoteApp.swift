@@ -45,6 +45,7 @@ struct SideARemoteApp: App {
                 .onChange(of: lock.covered, initial: true) { LockWindow.shared.update(lock) }
                 .dynamicTypeSize(...DynamicTypeSize.xxLarge)
                 // Switches too: one colour of their own would disagree with every other control.
+                .environment(\.accent, accent)
                 .tint(accent.color)
                 .preferredColorScheme(theme.scheme)
         }
@@ -62,9 +63,10 @@ struct SideARemoteApp: App {
 final class AppRoot {
     nonisolated deinit {}
 
-    private(set) var macs: [AppModel] { didSet { publishWidgets() } }
+    private(set) var macs: [AppModel] { didSet { attachTips(); publishWidgets() } }
     var shown: String? { didSet { if shown != oldValue, !model.isDemo { ListPrefsStore.setShown(shown) } } }
     var newSession = NewSessionForm()
+    private(set) var tips: OnboardingTipState
     private(set) var epoch = 0
     /// A demo opened on the phone, which Leave Demo ends.
     private(set) var reviewing = false
@@ -78,6 +80,9 @@ final class AppRoot {
         }
     }
     private let unpaired = AppModel.unpaired()
+    /// True when the Keychain was locked at launch so paired computers could not be read yet.
+    private(set) var pairingsUnavailable = false
+    @ObservationIgnored private let loadPairings: () -> PairedMac.LoadResult
     /// The phone's one call, which a Mac leaving the app ends. Tests give their own.
     @ObservationIgnored var calls = Calls.shared
 
@@ -105,14 +110,17 @@ final class AppRoot {
         macs.first { $0.sessions.session(session) != nil } ?? macs.first { $0.transcripts.messages[session] != nil }
     }
 
-    init(arguments: [String] = []) {
+    init(arguments: [String] = [], loadPairings: @escaping () -> PairedMac.LoadResult = { PairedMac.allResult() }) {
+        self.loadPairings = loadPairings
         #if DEBUG
         let demo = arguments.contains("--demo")
         #else
         let demo = false
         #endif
+        tips = OnboardingTipState(persist: !demo)
         if demo {
-            macs = [.demo()]
+            tips = OnboardingTipState(persist: false)
+        macs = [.demo()]
             #if DEBUG
             if let index = arguments.firstIndex(of: "--demo-macs"), index + 1 < arguments.count, ["2", "3"].contains(arguments[index + 1]) {
                 macs.append(.demoSecond())
@@ -161,9 +169,17 @@ final class AppRoot {
             DemoNoSessions.apply(to: macs[0], arguments: arguments)
             #endif
         } else {
-            macs = PairedMac.all().map(AppModel.live)
-            shown = Self.storedShown(in: macs)
+            switch loadPairings() {
+            case .loaded(let list):
+                macs = list.map(AppModel.live)
+                shown = Self.storedShown(in: macs)
+                pairingsUnavailable = false
+            case .unavailable:
+                macs = []
+                pairingsUnavailable = true
+            }
         }
+        attachTips()
         WidgetPublisher.shared.sources = { [weak self] in self?.macs ?? [] }
         Launch.afterFirstFrame { [weak self] in self?.publishWidgets() }
         Launch.mark("models ready", "\(macs.count) Mac\(macs.count == 1 ? "" : "s")")
@@ -173,7 +189,12 @@ final class AppRoot {
         ListPrefsStore.shown().flatMap { id in macs.contains { $0.macID == id } ? id : nil }
     }
 
+    private func attachTips() {
+        for mac in macs where mac.tips !== tips { mac.tips = tips }
+    }
+
     private func publishWidgets() {
+        guard !pairingsUnavailable else { return }
         if model.isDemo || !macs.isEmpty {
             WidgetPublisher.shared.refresh()
         } else {
@@ -197,9 +218,20 @@ final class AppRoot {
         }
     }
 
-    /// A Mac whose outbox wouldn't open (a launch before the first unlock) stays connecting for good; now the app is
-    /// in front, its model is built again.
+    /// A launch before first unlock can miss either the Keychain pairings list or the App Group outbox; when the app
+    /// comes forward, retry loading both so paired computers never stay hidden or stuck connecting for the process lifetime.
     private func relinkMacs() {
+        if pairingsUnavailable && !model.isDemo {
+            if case .loaded(let list) = loadPairings() {
+                pairingsUnavailable = false
+                if !list.isEmpty {
+                    macs = list.map(AppModel.live)
+                    shown = Self.storedShown(in: macs)
+                    epoch += 1
+                    return
+                }
+            }
+        }
         for index in macs.indices where macs[index].link == nil && !macs[index].isDemo {
             guard let pairing = macs[index].pairing else { continue }
             macs[index] = .live(pairing)
@@ -207,14 +239,24 @@ final class AppRoot {
     }
 
     func paired(_ mac: PairedMac) {
+        let wasUnavailable = pairingsUnavailable
+        pairingsUnavailable = false
         let id = mac.endpoint.macID
-        if model.isDemo {
+        let leftDemo = model.isDemo
+        if leftDemo {
             if reviewing { ReviewDemo.end() }
             reviewing = false
             for mac in macs { calls.macGone(mac.macID) }
             showsLockScreen = false
+            tips = OnboardingTipState(persist: true)
             macs = []
             epoch += 1
+        }
+        if wasUnavailable || leftDemo, case .loaded(let existing) = loadPairings() {
+            let others = existing.filter { $0.endpoint.macID != id }
+            if !others.isEmpty {
+                macs = others.map(AppModel.live)
+            }
         }
         if let index = macs.firstIndex(where: { $0.macID == id }) {
             // Its model goes, and nothing could show or end a call on it. Its cache stays, drafts and cached transcripts
@@ -229,7 +271,11 @@ final class AppRoot {
             // A list still filtered to another computer would hide the one just paired.
             shown = nil
         }
-        macs.first { $0.macID == id }?.link?.setForeground(true)
+        if wasUnavailable || leftDemo {
+            for existing in macs { existing.link?.setForeground(true) }
+        } else {
+            macs.first { $0.macID == id }?.link?.setForeground(true)
+        }
         for stale in macs where stale.macID != id && stale.tools.answersAs == id { forget(stale.macID) }
     }
 
@@ -239,6 +285,7 @@ final class AppRoot {
             calls.macGone(mac.macID)
             mac.link?.stop()
         }
+        tips = OnboardingTipState(persist: false)
         macs = [.demo()]
         shown = nil
         reviewing = true
@@ -252,8 +299,16 @@ final class AppRoot {
         reviewing = false
         for mac in macs { calls.macGone(mac.macID) }
         showsLockScreen = false
-        macs = PairedMac.all().map(AppModel.live)
-        shown = Self.storedShown(in: macs)
+        tips = OnboardingTipState(persist: true)
+        switch loadPairings() {
+        case .loaded(let list):
+            pairingsUnavailable = false
+            macs = list.map(AppModel.live)
+            shown = Self.storedShown(in: macs)
+        case .unavailable:
+            pairingsUnavailable = true
+            macs = []
+        }
         epoch += 1
         for mac in macs { mac.link?.setForeground(true) }
     }
@@ -268,8 +323,11 @@ final class AppRoot {
         if macs.isEmpty { epoch += 1 }
         StateCache.remove(macID)
         NotificationPrefs.forget(macID: macID)
+        PushRegistrar.shared.forgetQuietOwed(macID: macID)
         ListPrefsStore.forget(mac: macID)
+        SettledDropsStore.forget(mac: macID)
         MacNicknames.set(nil, for: macID)
+        MacTags.forget(mac: macID)
         guard let link = gone.link else { return }
         link.flights.forgetFlights()
         link.mac.forget()

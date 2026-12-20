@@ -22,13 +22,14 @@ public final class TunnelMux: @unchecked Sendable {
 
     public let queue: DispatchQueue
     private let tuning: Tuning
-    private let output: @Sendable (TunnelFrame) -> Void
+    /// Sends one frame on the tunnel socket; called on `queue`.
+    public var output: @Sendable (TunnelFrame) -> Void
     private var streams: [UInt32: Stream] = [:]
     /// A stream ended, either way.
     public var ended: ((UInt32) -> Void)?
 
     /// `output` sends one frame on the tunnel socket; it's called on `queue`.
-    public init(queue: DispatchQueue, tuning: Tuning = Tuning(), output: @escaping @Sendable (TunnelFrame) -> Void) {
+    public init(queue: DispatchQueue, tuning: Tuning = Tuning(), output: @escaping @Sendable (TunnelFrame) -> Void = { _ in }) {
         self.queue = queue; self.tuning = tuning; self.output = output
     }
 

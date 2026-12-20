@@ -185,6 +185,12 @@ if touches '^(scripts|\.github|\.githooks|\.gitattributes)'; then
   python3 -m unittest discover -s scripts/tests
   ran=1; gates+=(actionlint shellcheck script-tests)
 fi
+# Guidance and docs name each other by path: a deleted or renamed doc must not leave a pointer behind. (A scripts change runs this
+# with every script test above.)
+if [[ -f scripts/tests/test_agent_guidance.py ]] && touches '\.md$|^docs/' && ! touches '^(scripts|\.github|\.githooks|\.gitattributes)'; then
+  python3 -m unittest scripts/tests/test_agent_guidance.py
+  ran=1; gates+=(doc-links)
+fi
 if [[ -n "$changed" ]]; then
   public="$(mktemp -d "${TMPDIR:-/tmp}/sidea-public.XXXXXX")"
   trap 'rm -rf "$public"' EXIT

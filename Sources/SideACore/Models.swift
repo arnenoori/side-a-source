@@ -52,12 +52,11 @@ public struct Configuration: Codable, Equatable, Sendable {
     public var liveLimits: Bool?
     /// The 5-hour or weekly percentage at which Autopilot moves off an account. Nil means `defaultMoveAt`.
     public var swapAt: Double?
-    public static let defaultMoveAt = 95.0
+    public static let defaultMoveAt = 97.0
     public var moveAt: Double { swapAt ?? Self.defaultMoveAt }
     /// A question with a recommended choice, or a plan, is answered after a minute unanswered. Nil means off.
     public var answerRecommended: Bool?
     /// A session a limit stopped is sent "Please continue" once an account can answer it again. Nil means on.
-    // swiftlint:disable:next discouraged_optional_boolean -- configs saved before this setting have no such key
     public var continueStopped: Bool?
     /// Claude Code in Terminal goes through Side A's local proxy, which picks an account per conversation. Nil means off.
     public var pool: Bool?
@@ -328,9 +327,10 @@ public struct WeekForecast: Equatable, Sendable {
 }
 
 /// Decides which account should hold the Mac-wide login, and which idle windows to start.
-/// Weekly quota is what expires unused, so the account that must burn quota fastest
-/// before its weekly reset goes first; among near-ties, the 5-hour window that resets
-/// soonest is used before it refills.
+/// Switching now interrupts Claude Code sessions, so an active account stays in use until it
+/// reaches `Move at` (or a higher-priority tier is free). When a move is needed, accounts with
+/// real room left (at least a quarter of the most on offer) are ranked by soonest weekly reset
+/// so expiring quota is spent before quota that keeps.
 public enum Planner {
     /// Accounts Autopilot could use if they were signed in.
     public static func signedOut(_ accounts: [Account], except id: String, health: [String: LoginHealth]) -> [Account] {
@@ -383,6 +383,14 @@ public enum Planner {
         return max((full - last.1) / perMinute - since, 0)
     }
 
+    /// How much work an account has left before a limit, in Pro-plan percent.
+    /// Plans without a 5-hour limit are bounded only by their weekly window.
+    public static func room(_ usage: AccountUsage, now: Double) -> Double {
+        let five = 100 - (live(usage.fiveHour, now)?.percent ?? 0)
+        let week = 100 - (live(usage.weekly, now)?.percent ?? 0)
+        return min(five, week) * (usage.capacity ?? 1)
+    }
+
     public static func best(_ candidates: [Account], usage: [String: AccountUsage], health: [String: LoginHealth] = [:], active: String?, full: Double, now: Double) -> String? {
         let usable = candidates.filter { account in
             guard account.ready, account.allowAuto, health[account.id]?.takesWork != false,
@@ -399,18 +407,21 @@ public enum Planner {
         }
         var eligible = usable.filter { roomy($0, true) }
         if eligible.isEmpty { eligible = usable.filter { roomy($0, false) } }
-        // Priority before urgency: a Last account waits even when its week is the one about to lapse.
+        // Priority before room: a Last account waits even when its week is the one about to lapse.
         let rank = { (account: Account) in (account.priority ?? .normal).rank }
         if let tier = eligible.map(rank).min() { eligible = eligible.filter { rank($0) == tier } }
-        guard let top = eligible.map({ urgency(usage[$0.id]!, now: now) }).max() else { return nil }
-        let pick = eligible.filter { urgency(usage[$0.id]!, now: now) >= top * 0.75 }
-            .min { (live(usage[$0.id]!.fiveHour, now)?.resetsAt ?? .infinity) < (live(usage[$1.id]!.fiveHour, now)?.resetsAt ?? .infinity) }
-        // Hysteresis: keep a usable active account unless the pick is clearly more urgent.
-        if let active, let current = eligible.first(where: { $0.id == active }), let pick, pick.id != active,
-           urgency(usage[pick.id]!, now: now) < urgency(usage[current.id]!, now: now) * 1.5 {
-            return active
+        // Keep the active account until it reaches Move at (unless a higher-priority tier opened up).
+        if let active, eligible.contains(where: { $0.id == active }) { return active }
+        let roomOf = { (account: Account) in usage[account.id].map { room($0, now: now) } ?? 0 }
+        guard let most = eligible.map(roomOf).max() else { return nil }
+        let order = { (account: Account) -> (Double, Double, Double) in
+            let value = usage[account.id]
+            return (live(value?.weekly, now)?.resetsAt ?? .infinity,
+                    live(value?.fiveHour, now)?.resetsAt ?? .infinity,
+                    -roomOf(account))
         }
-        return pick?.id
+        return eligible.filter { roomOf($0) >= most / 4 }
+            .min { order($0) < order($1) }?.id
     }
 
     /// A move only for priority, off an account with room, waits this long after the login's last move, so

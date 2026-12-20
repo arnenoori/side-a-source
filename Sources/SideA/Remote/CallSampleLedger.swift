@@ -31,7 +31,7 @@ import SideACore
     func refusal(_ voice: String, at now: Date, retry: Bool) -> Refusal? {
         prune(now)
         if !retry, let failed = kept.failed[voice], now.timeIntervalSince(failed) < LiveCall.liveSampleCoolDown { return .resting }
-        if kept.starts.count { now.timeIntervalSince($0) < 3600 } >= LiveCall.liveSamplesAnHour { return .hour }
+        if kept.starts.count(where: { now.timeIntervalSince($0) < 3600 }) >= LiveCall.liveSamplesAnHour { return .hour }
         if kept.starts.count >= LiveCall.liveSamplesADay { return .day }
         return nil
     }

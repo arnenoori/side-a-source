@@ -48,41 +48,48 @@ extension SyncEngine {
     }
 
     static func ping(_ socket: any SocketConnection, within seconds: Double) async -> Bool {
-        (try? await withCheckedThrowingContinuation { (done: CheckedContinuation<Bool, Error>) in
-            let once = Once(done)
-            let timeout = Task {
+        await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
                 try? await Task.sleep(for: .seconds(seconds))
-                once.resume(returning: false)
+                return false
             }
-            Task {
-                do { try await socket.sendPing(); once.resume(returning: true) } catch { once.resume(returning: false) }
-                timeout.cancel()
+            group.addTask {
+                do { try await socket.sendPing(); return true } catch { return false }
             }
-        }) ?? false
+            let result = await group.next() ?? false
+            group.cancelAll()
+            return result
+        }
     }
 
     /// iOS can kill a suspended app's socket without a close, so a socket that looks live has to prove it.
+    /// Keeps `.live` while verifying so healthy foreground resumes don't trigger false disconnect/reconnect effects.
     func checkSocket(away: Double) {
         guard let socket else { return }
         let generation = socketGeneration
         let silence = now() - heardAt
         if silence >= timing.macForgets { return lost(socket, generation) }
         let unproven = silence > timing.provenFor
-        if unproven { set(.connecting) }
         let deadline = unproven || away >= timing.longAway ? timing.resumePong : timing.foregroundPong
         let before = heard
         probe?.cancel()
         probe = Task {
-            let alive = (try? await withCheckedThrowingContinuation { (done: CheckedContinuation<Bool, Error>) in
-                let once = Once(done)
-                Task { once.resume(returning: await Self.ping(socket, within: deadline)) }
-                Task { if await self.silentWhileMacAnswers(since: before, generation) { once.resume(returning: false) } }
-            }) ?? false
+            let alive = await withTaskGroup(of: Bool?.self) { group in
+                group.addTask { await Self.ping(socket, within: deadline) }
+                group.addTask {
+                    await self.silentWhileMacAnswers(since: before, generation) ? false : nil
+                }
+                for await outcome in group {
+                    if let outcome {
+                        group.cancelAll()
+                        return outcome
+                    }
+                }
+                return false
+            }
             guard !Task.isCancelled, generation == socketGeneration else { return }
             guard alive || heard > before else { return lost(socket, generation) }
             proven(socket: generation)
-            guard unproven, stored.connection == .connecting else { return }
-            set(.live(since: liveSince))
             await sendPresence()
             Task { await self.drain() }
         }
@@ -90,11 +97,13 @@ extension SyncEngine {
 
     func silentWhileMacAnswers(since before: Int, _ generation: Int) async -> Bool {
         let start = now()
-        try? await Task.sleep(for: .seconds(timing.silentCheck))
-        guard heard == before, generation == socketGeneration, await hostAnswers() else { return false }
+        do { try await Task.sleep(for: .seconds(timing.silentCheck)) } catch { return false }
+        guard !Task.isCancelled, heard == before, generation == socketGeneration, await hostAnswers() else { return false }
         let left = timing.silentFor - (now() - start)
-        if left > 0 { try? await Task.sleep(for: .seconds(left)) }
-        return heard == before && generation == socketGeneration
+        if left > 0 {
+            do { try await Task.sleep(for: .seconds(left)) } catch { return false }
+        }
+        return !Task.isCancelled && heard == before && generation == socketGeneration
     }
 
     /// A Mac with `ping` answers it off its main thread: a stall there, not a dead socket, is why the socket went quiet.

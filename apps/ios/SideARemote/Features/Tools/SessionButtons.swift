@@ -25,7 +25,7 @@ struct ShowOnMacButton: View {
             Button(model.tools.onMac(name) ? "Show on \(model.mac.name)" : "Open on \(model.mac.name)", systemImage: "macwindow") {
                 actions.on(model).showOnMac(name)
             }
-            .disabled(actions.isBusy("show-\(name)"))
+            .disabled(actions.isBusy(.show(name)))
         }
     }
 }
@@ -38,7 +38,7 @@ struct ContinueButton: View {
     var body: some View {
         if let session, session.hosted == nil, session.abilities.contains(.continueOnPhone), model.tools.can(.continueOnPhone) {
             Button("Continue on \(ThisDevice.kind)", systemImage: ThisDevice.symbol) { actions.on(model).continuing = session }
-                .disabled(actions.isBusy(session.id))
+                .disabled(actions.isBusy(.session(session.id)))
         }
     }
 }
@@ -77,7 +77,7 @@ struct QuitButton: View {
         if let session, !session.headless, model.tools.can(.quit) {
             Button(title, systemImage: "xmark.circle", role: Self.role(swipe: swipe)) { actions.on(model).requestQuit(session, fromRow: inRow) }
                 .tint(swipe ? .red : nil)
-                .disabled(actions.isBusy(session.id))
+                .disabled(actions.isBusy(.session(session.id)))
         }
     }
 }
@@ -160,7 +160,7 @@ struct QuitIdleButton: View {
             }
             .tint(swipe ? .red : nil)
             .listItemTint(Color.destructive)
-            .disabled(actions.isBusy(SessionActions.quitIdleKey))
+            .disabled(actions.isBusy(.quitIdle))
             if isRow { button.modifier(QuitIdleConfirmation(actions: actions, model: model, row: model.macID)) } else { button }
         }
     }
@@ -206,7 +206,7 @@ struct ForkButton: View {
     var body: some View {
         if let session, SessionActions.canFork(session, tools: model.tools) {
             Button("Fork", systemImage: "arrow.triangle.branch") { actions.on(model).fork(session) }
-                .disabled(actions.isBusy("fork-\(session.id)"))
+                .disabled(actions.isBusy(.fork(session.id)))
         }
     }
 }
@@ -221,7 +221,7 @@ struct ForkFromHereButton: View {
         if let session = model.sessions.session(sessionID), SessionActions.canFork(session, tools: model.tools),
            model.transcripts.messages[sessionID]?.last?.seq == message.seq {
             Button("Fork from Here", systemImage: "arrow.triangle.branch") { actions.on(model).fork(session) }
-                .disabled(actions.isBusy("fork-\(session.id)"))
+                .disabled(actions.isBusy(.fork(session.id)))
         }
     }
 }
@@ -247,7 +247,7 @@ struct PinButton: View {
         if let session, session.conversationID != nil, model.tools.can(.history) {
             let pinned = model.tools.isPinned(session)
             Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") { actions.on(model).setPinned(session, !pinned) }
-                .disabled(actions.isBusy("pin-\(session.id)"))
+                .disabled(actions.isBusy(.pin(session.id)))
         }
     }
 }
@@ -275,7 +275,7 @@ struct ReviewButton: View {
     var body: some View {
         if let session, session.abilities.contains(.review) {
             Button("Review Changes", systemImage: "text.magnifyingglass") { actions.on(model).review(session) }
-                .disabled(actions.isBusy("review-\(session.id)"))
+                .disabled(actions.isBusy(.review(session.id)))
         }
     }
 }
@@ -288,7 +288,7 @@ struct CompactButton: View {
     var body: some View {
         if let session, session.abilities.contains(.compact) {
             Button("Compact", systemImage: "arrow.down.right.and.arrow.up.left") { actions.on(model).compact(session) }
-                .disabled(actions.isBusy("compact-\(session.id)"))
+                .disabled(actions.isBusy(.compact(session.id)))
         }
     }
 }

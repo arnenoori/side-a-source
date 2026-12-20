@@ -1300,7 +1300,7 @@ def slot_processes(root, config):
 # checked in this order: a monthly spend cap reply names the plan limit after it.
 LIMIT_PHRASES = (("model:fable", "fable limit"), ("seven_day", "weekly limit"), ("five_hour", "session limit"),
                  ("five_hour", "5-hour limit"))
-STALL_ERRORS = ("rate_limit", "server_error")
+STALL_ERRORS = ("rate_limit", "server_error", "stored_login_refused")
 
 
 ClaudeTail = namedtuple("ClaudeTail", "path mtime model model_at limit stall")
@@ -1329,14 +1329,15 @@ def active_tail(path, stamp, reach=8 << 20):
                 model_at = epoch(entry.get("timestamp"))
             break
     limit, stall = None, None
-    if reply and reply.get("isApiErrorMessage") and reply.get("error") in STALL_ERRORS and reply.get("timestamp"):
+    code = (reply.get("error") or reply.get("apiError")) if reply else None
+    if reply and (reply.get("isApiErrorMessage") or code == "stored_login_refused") and code in STALL_ERRORS and reply.get("timestamp"):
         with contextlib.suppress(ValueError, AttributeError, TypeError):
             at = epoch(reply["timestamp"])
-            window = named_limit(reply) if reply["error"] == "rate_limit" else None
+            window = named_limit(reply) if code == "rate_limit" else None
             if window:
                 limit = {"limit": window, "at": at}
             else:
-                stall = {"error": reply["error"], "at": at}
+                stall = {"error": code, "at": at}
     return ClaudeTail(path, stamp.st_mtime, model, model_at, limit, stall)
 
 

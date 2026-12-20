@@ -37,8 +37,7 @@ final class EventHub: @unchecked Sendable {
         var gzip = false
         /// Its `hello` came; the welcome follows a main-actor hop, and a second `hello` meanwhile gets none.
         var greeted = false
-        var subscriptions: [SessionKey: Cursor?] = [:]
-        var order: [SessionKey] = []
+        var subscriptions = EventSubscriptions()
         var presence: Presence?
         init(peer: WebSocketPeer) { self.peer = peer }
     }
@@ -55,7 +54,7 @@ final class EventHub: @unchecked Sendable {
         for (id, client) in clients {
             snapshot.subscriptions.formUnion(client.subscriptions.keys)
             if client.ready {
-                for (session, cursor) in client.subscriptions {
+                for (session, cursor) in client.subscriptions.cursors {
                     snapshot.cursors[session, default: [:]][id] = .some(cursor)
                 }
             }
@@ -120,16 +119,11 @@ final class EventHub: @unchecked Sendable {
             greeted?(client.peer.device, capabilities)
             welcome(client, epoch: epoch, lastSeq: lastSeq)
         case .subscribe(let sessions):
-            for (session, cursor) in sessions {
-                if !client.subscriptions.keys.contains(session) { client.order.append(session) }
-                client.subscriptions[session] = .some(cursor)
-            }
-            while client.order.count > Self.maxSubscriptions { client.subscriptions.removeValue(forKey: client.order.removeFirst()) }
+            client.subscriptions.subscribe(sessions, limit: Self.maxSubscriptions)
             publishClients()
             subscribed?(id, sessions)
         case .unsubscribe(let sessions):
-            for session in sessions { client.subscriptions.removeValue(forKey: session) }
-            client.order.removeAll { sessions.contains($0) }
+            client.subscriptions.unsubscribe(sessions)
             publishClients()
         case .presence(let foreground, let viewing):
             client.presence = Presence(foreground: foreground, viewing: viewing, at: Date())
@@ -176,7 +170,7 @@ final class EventHub: @unchecked Sendable {
         client.ready = true
         guard !client.subscriptions.isEmpty else { return }
         publishClients()
-        subscribed?(client.peer.id, client.subscriptions)
+        subscribed?(client.peer.id, client.subscriptions.cursors)
     }
 
     private func send(_ client: Client, _ event: ServerEvent, seq: Int? = nil) {
@@ -220,7 +214,7 @@ final class EventHub: @unchecked Sendable {
     /// From the main actor: the sends happen on the hub's queue, where sockets attach and go.
     func transcript(_ events: [ServerEvent], to ids: [UInt64], session: SessionKey, from: Cursor, advanceTo: Cursor? = nil) {
         queue.async { [self] in
-            let targets = ids.compactMap { clients[$0] }.filter { $0.ready && $0.subscriptions[session] == .some(from) }
+            let targets = ids.compactMap { clients[$0] }.filter { $0.ready && $0.subscriptions.cursor(for: session) == .some(from) }
             guard !targets.isEmpty else { return }
             for event in events {
                 guard let data = Self.encode(EventEnvelope(seq: nil, at: Date().timeIntervalSince1970, event: event)) else { continue }
@@ -232,7 +226,7 @@ final class EventHub: @unchecked Sendable {
                 for client in targets { deliver(data, to: client, packed: packed, prepared: true) }
             }
             if let advanceTo {
-                for client in targets where clients[client.peer.id] != nil { client.subscriptions[session] = .some(advanceTo) }
+                for client in targets where clients[client.peer.id] != nil { client.subscriptions.advance(session: session, from: from, to: advanceTo) }
                 publishClients()
             }
         }
@@ -253,9 +247,9 @@ final class EventHub: @unchecked Sendable {
 
     func advance(_ ids: [UInt64], session: SessionKey, from: Cursor?, to: Cursor) {
         queue.async { [self] in
-            let targets = ids.compactMap { clients[$0] }.filter { $0.subscriptions[session] == .some(from) }
+            let targets = ids.compactMap { clients[$0] }.filter { $0.subscriptions.cursor(for: session) == .some(from) }
             guard !targets.isEmpty else { return }
-            for client in targets { client.subscriptions[session] = .some(to) }
+            for client in targets { client.subscriptions.advance(session: session, from: from, to: to) }
             publishClients()
         }
     }

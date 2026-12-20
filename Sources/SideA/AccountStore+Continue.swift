@@ -33,6 +33,8 @@ extension AccountStore {
         for (session, stall) in stalls {
             switch stall.error {
             case "server_error": if Online.shared.value, now - stall.at >= StoppedSessions.retry, now - stall.at < StoppedSessions.interrupted { lifted[session] = stall.at }
+            // Handled by continueOnThisLogin, which answers Claude's account dialog in tmux and re-submits.
+            case "stored_login_refused": break
             // A 429 that names no limit is the pool's, this Mac's or the one it joined, with every account out.
             default: if poolAnswers(now: now) { lifted[session] = stall.at }
             }
@@ -49,6 +51,7 @@ extension AccountStore {
 
     func continueStopped(now: Double) async {
         guard config.continueStopped != false else { return }
+        Task { await continueOnThisLogin() }
         // Before the sessions are listed, nothing is known to have gone.
         if !sessions.live.isEmpty {
             let commands = SessionCommands(store: self)

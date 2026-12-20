@@ -58,7 +58,7 @@ public final class RelayBridge: @unchecked Sendable {
     let queue = DispatchQueue(label: "com.arnenoori.sidea.relay-bridge")
     private let authorization: @Sendable () async -> String?
     private let session: URLSession
-    private var mux: TunnelMux!
+    private let mux: TunnelMux
     private var listener: NWListener?
     private var listenerPort: UInt16?
     private var portWaiters: [CheckedContinuation<UInt16, Error>] = []
@@ -69,7 +69,8 @@ public final class RelayBridge: @unchecked Sendable {
     private var openWaiters: [(Bool) -> Void] = []
     private var queued: [(connection: NWConnection, initial: Data)] = []
     private var pending = 0
-    private var lastHeard = Date.distantPast
+    private var lastHeard: ContinuousClock.Instant?
+    private var openingSocket = false
     private(set) var state: State = .idle
     /// The new state, then the one before it.
     public var stateChanged: (@Sendable (State, State) -> Void)?
@@ -77,13 +78,16 @@ public final class RelayBridge: @unchecked Sendable {
     /// `authorization` is the whole header value: `Bearer d1.…` or `SideA-Pair <install>.<ticket>`.
     public init(route: RelayRoute, session: URLSession = .shared, authorization: @escaping @Sendable () async -> String?) {
         self.route = route; self.session = session; self.authorization = authorization
-        mux = TunnelMux(queue: queue) { [weak self] frame in self?.send(.data(frame.encoded)) }
+        self.mux = TunnelMux(queue: queue)
+        mux.output = { [weak self] frame in self?.send(.data(frame.encoded)) }
         mux.ended = { [weak self] _ in self?.next() }
     }
 
     deinit {
         listener?.cancel()
         socket?.cancel(with: .goingAway, reason: nil)
+        for waiter in portWaiters { waiter.resume(throwing: CancellationError()) }
+        for waiter in openWaiters { waiter(false) }
     }
 
     /// The proxy's port, listening from the first call on. A listener that failed, or that `relisten` replaced, has a
@@ -184,10 +188,10 @@ public final class RelayBridge: @unchecked Sendable {
         pending += 1
         connection.start(queue: queue)
         let settled = Flag()
-        func settle() -> Bool {
-            guard !settled.value else { return false }
+        let settle: @Sendable () -> Bool = { [weak self] in
+            guard let self, !settled.value else { return false }
             settled.value = true
-            pending -= 1
+            self.pending -= 1
             return true
         }
         connection.receive(minimumIncompleteLength: 1, maximumLength: TunnelFrame.maxPayload) { [weak self] data, _, _, _ in
@@ -240,11 +244,12 @@ public final class RelayBridge: @unchecked Sendable {
     private func whenOpen(_ then: @escaping (Bool) -> Void) {
         if case .open(let mac) = state { return then(mac) }
         openWaiters.append(then)
-        guard socket == nil else { return }
+        guard !openingSocket, socket == nil else { return }
         openSocket()
     }
 
     private func openSocket() {
+        openingSocket = true
         generation += 1
         let generation = generation
         set(.connecting)
@@ -282,11 +287,11 @@ public final class RelayBridge: @unchecked Sendable {
                     let refused = status == 401 || task.closeCode.rawValue == 4401
                     self.dropSocket(refused ? .refused : .failed(status.map { "The relay answered \($0)" } ?? "The relay connection ended"))
                 case .success(.string(let text)):
-                    self.lastHeard = Date()
+                    self.lastHeard = .now
                     if let control = TunnelControl(text: text), control.type == "mac", let online = control.online { self.macChanged(online, task) }
                     self.receive(task, generation)
                 case .success(.data(let data)):
-                    self.lastHeard = Date()
+                    self.lastHeard = .now
                     if let frame = TunnelFrame(data) { self.mux.received(frame) }
                     self.receive(task, generation)
                 case .success: self.receive(task, generation)
@@ -296,6 +301,7 @@ public final class RelayBridge: @unchecked Sendable {
     }
 
     private func macChanged(_ online: Bool, _ task: URLSessionWebSocketTask) {
+        openingSocket = false
         // Streams were with a Mac socket that is gone; URLSession sees its connections fail and asks again.
         if !online { mux.drop() }
         if pinger == nil { startPinging(task) }
@@ -306,6 +312,7 @@ public final class RelayBridge: @unchecked Sendable {
     }
 
     private func dropSocket(_ next: State) {
+        openingSocket = false
         generation += 1
         pinger?.cancel(); pinger = nil
         socket = nil
@@ -331,11 +338,17 @@ public final class RelayBridge: @unchecked Sendable {
 
     /// The relay answers `ping` itself, without waking the object; anything heard after it counts.
     private func ping(within: TimeInterval) {
+        if state == .connecting, let task = socket {
+            // A network change mid-handshake: drop the socket on the gone interface so the next stream dials fresh.
+            task.cancel(with: .goingAway, reason: nil)
+            dropSocket(.failed("The network changed while connecting to the relay"))
+            return
+        }
         guard let task = socket, case .open = state else { return }
-        let sent = Date()
+        let sent = ContinuousClock.now
         send(.string("ping"))
         queue.asyncAfter(deadline: .now() + within) { [weak self] in
-            guard let self, self.socket === task, self.lastHeard < sent else { return }
+            guard let self, self.socket === task, self.lastHeard.map({ $0 < sent }) ?? true else { return }
             KitLog.log(.transport, "relay didn't answer a ping within \(Int(within)) s")
             task.cancel(with: .goingAway, reason: nil)
             self.dropSocket(.failed("The relay stopped answering"))

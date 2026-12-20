@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import os
 import SideACore
@@ -177,6 +178,9 @@ struct WireConversation: View {
                         .opacity(0.55)
                         .accessibilityLabel("Sending: \(sent.text)")
                 }
+                if working, let live = model.liveByID[session.id] {
+                    WireLiveFooter(model: model, live: live)
+                }
             }
             .frame(maxWidth: 700)
             .padding(.horizontal, 32).padding(.top, 24).padding(.bottom, 40)
@@ -207,8 +211,7 @@ struct WireConversation: View {
         case .tool(let tool), .thinking(let tool), .subagent(let tool):
             return AnyView(WireStep(tool: tool, open: open.contains(item.id)) { toggle(item.id) })
         case .images(let tool):
-            return AnyView(Label(tool.images.count == 1 ? "1 image" : "\(tool.images.count) images", systemImage: "photo")
-                .font(.callout).foregroundStyle(.secondary).padding(.leading, 22))
+            return AnyView(WireImageStrip(images: tool.images, model: model))
         case .file(let tool, let path, let bytes):
             return AnyView(WireFile(tool: tool, path: path, bytes: bytes))
         case .diff(_, let diff):
@@ -442,6 +445,113 @@ struct ClassicMarkers {
                 if at.map({ ts - $0 > 3600 }) ?? true { days[index] = WireConversation.day(Date(timeIntervalSince1970: ts)) }
                 at = ts
             }
+        }
+    }
+}
+
+/// Real clickable image thumbnails inside Mac `WireConversation`, replacing dead `"1 image"` labels.
+struct WireImageStrip: View {
+    let images: [ImageRef]
+    let model: SessionStore
+    @State private var loaded: [String: NSImage] = [:]
+    @State private var previewing: NSImage?
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(images, id: \.id) { ref in
+                    Button {
+                        if let img = loaded[ref.id] { previewing = img }
+                    } label: {
+                        if let img = loaded[ref.id] {
+                            Image(nsImage: img)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: 112, height: 84)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Ink.line))
+                        } else {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Color.primary.opacity(0.05))
+                                .frame(width: 112, height: 84)
+                                .overlay(Image(systemName: "photo").foregroundStyle(.tertiary))
+                                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Ink.line))
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .help("Click to inspect image")
+                    .task(id: ref.id) { await fetch(ref) }
+                }
+            }
+            .padding(.leading, 22)
+        }
+        .sheet(isPresented: Binding(get: { previewing != nil }, set: { if !$0 { previewing = nil } })) {
+            if let img = previewing {
+                VStack(spacing: 0) {
+                    HStack {
+                        Text("Image Preview").font(.headline)
+                        Spacer()
+                        Button("Copy") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.writeObjects([img])
+                        }
+                        .controlSize(.small)
+                        Button("Done") { previewing = nil }.keyboardShortcut(.cancelAction)
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    Divider()
+                    ScrollView([.horizontal, .vertical]) {
+                        Image(nsImage: img).resizable().scaledToFit().padding(16)
+                    }
+                }
+                .frame(minWidth: 520, idealWidth: 720, minHeight: 400, idealHeight: 540)
+            }
+        }
+    }
+
+    private func fetch(_ ref: ImageRef) async {
+        guard loaded[ref.id] == nil, RemoteImages.isID(ref.id) else { return }
+        guard let reply = try? await model.remoteReply(["image", "--", ref.id]),
+              let location = try? SessionBridge.decode(reply, as: RemoteImages.Location.self),
+              location.error == nil,
+              let data = await Task.detached(operation: { RemoteImages.read(location, id: ref.id) }).value,
+              let image = NSImage(data: data) else { return }
+        loaded[ref.id] = image
+    }
+}
+
+/// Live ticking working-turn footer at the bottom of Mac `WireConversation` with a 1-click Stop control.
+struct WireLiveFooter: View {
+    let model: SessionStore
+    let live: LiveSession
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let since = live.since.map { $0 > 1e11 ? $0 / 1000 : $0 }
+            let elapsed = since.map { max(0, Int(context.date.timeIntervalSince1970 - $0)) }
+            HStack(spacing: 8) {
+                WorkingMark()
+                Text(live.activity?.isEmpty == false ? (live.activity ?? "Working") : "Working")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if let elapsed {
+                    Text(String(format: "%d:%02d", elapsed / 60, elapsed % 60))
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
+                Spacer()
+                Button {
+                    model.stop(live, now: true)
+                } label: {
+                    Label("Stop", systemImage: "stop.fill")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Stop current turn (⌘.)")
+            }
+            .padding(.top, 4)
         }
     }
 }

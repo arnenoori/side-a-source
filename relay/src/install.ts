@@ -69,7 +69,7 @@ export type MacOp =
   | { op: 'send'; send: Send };
 
 export type PhoneOp =
-  | { op: 'tokens'; apnsToken?: string; pushToStartToken?: string; route: Partial<ApnsRoute> }
+  | { op: 'tokens'; apnsToken?: string; pushToStartToken?: string; quiet?: boolean; route: Partial<ApnsRoute> }
   | { op: 'verify'; challenge: Uint8Array }
   | { op: 'putActivity'; activityId: string; updateToken: string; route: Partial<ApnsRoute> }
   | { op: 'deleteActivity'; activityId: string }
@@ -99,8 +99,8 @@ export type DeviceResult =
   | { device: string; result: 'rejected'; reason: string };
 
 export interface Plan {
-  targets: Target[];
-  results: DeviceResult[];
+  targets: Array<Target>;
+  results: Array<DeviceResult>;
 }
 
 export interface Answer {
@@ -188,7 +188,7 @@ export class Install extends DurableObject<Env> {
 
   override async webSocketClose(ws: WebSocket, code: number) {
     await this.tunnel.closed(ws);
-    try { ws.close(code === 1005 || code === 1006 ? 1000 : code, ''); } catch {}
+    try { ws.close(code === 1005 || code === 1006 ? 1000 : code, ''); } catch { /* already closed */ }
   }
 
   override async webSocketError(ws: WebSocket) {
@@ -213,7 +213,7 @@ export class Install extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY, data TEXT);`);
   }
 
-  private quietDevices(): string[] {
+  private quietDevices(): Array<string> {
     this.sql.exec('CREATE TABLE IF NOT EXISTS quiet_devices(id TEXT PRIMARY KEY)');
     return this.sql.exec<{ id: string }>('SELECT id FROM quiet_devices').toArray().map(row => row.id);
   }
@@ -311,8 +311,7 @@ export class Install extends DurableObject<Env> {
       case 'deleteDevice':
         this.sql.exec('DELETE FROM activities WHERE device_id = ?', op.deviceId);
         this.sql.exec('DELETE FROM devices WHERE id = ?', op.deviceId);
-        this.quietDevices();
-        this.sql.exec('DELETE FROM quiet_devices WHERE id = ?', op.deviceId);
+        this.setQuiet(op.deviceId, false);
         return answer({ status: 204 });
       case 'send':
         return this.plan(state, op.send, now, macID);
@@ -321,17 +320,18 @@ export class Install extends DurableObject<Env> {
     }
   }
 
+  private setQuiet(id: string, quiet: boolean) {
+    this.quietDevices();
+    this.sql.exec(quiet ? 'INSERT OR IGNORE INTO quiet_devices VALUES (?)' : 'DELETE FROM quiet_devices WHERE id = ?', id);
+  }
+
   private putDevice(state: State, installId: string, id: string, input: DeviceInput, now: number, fresh: Fresh): Answer {
     const existing = this.device(id);
     if (!existing && this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM devices').one().n >= MAX_DEVICES) {
       return answer(error(409, 'too_many_devices', `An install has at most ${MAX_DEVICES} devices`));
     }
     const sameToken = existing?.apns_token === input.apnsToken && existing.bundle === input.bundle && existing.environment === input.environment;
-    if (input.quiet !== undefined) {
-      this.quietDevices();
-      if (input.quiet) this.sql.exec('INSERT OR IGNORE INTO quiet_devices VALUES (?)', id);
-      else this.sql.exec('DELETE FROM quiet_devices WHERE id = ?', id);
-    }
+    if (input.quiet !== undefined) this.setQuiet(id, input.quiet);
     this.sql.exec(
       `INSERT OR REPLACE INTO devices(id, apns_token, bundle, environment, secret_hash, push_to_start, app_version, token_updated,
                                       gone_at, gone_reason, verified, challenge_hash, challenge_sent, challenge_route)
@@ -427,7 +427,7 @@ export class Install extends DurableObject<Env> {
     return plan;
   }
 
-  async settle(reports: Report[], now = Date.now()) {
+  async settle(reports: Array<Report>, now = Date.now()) {
     if (!this.exists()) return;
     const { last_send: lastSend } = this.install();
     if (reports.some(({ target, outcome }) => outcome.result === 'ok' && target.kind !== 'challenge') && now - (lastSend ?? 0) > DAY) {
@@ -473,25 +473,8 @@ export class Install extends DurableObject<Env> {
   private phoneOp(state: State, device: DeviceRow, op: ReadyPhoneOp, now: number): Answer {
     const deviceId = device.id;
     switch (op.op) {
-      case 'tokens': {
-        const bundle = op.route.bundle ?? device.bundle;
-        const environment = op.route.environment ?? device.environment;
-        const newToken = (op.apnsToken !== undefined && op.apnsToken !== device.apns_token)
-          || bundle !== device.bundle || environment !== device.environment;
-        this.sql.exec(
-          `UPDATE devices SET apns_token = COALESCE(?1, apns_token),
-                              push_to_start = CASE WHEN ?6 THEN ?2 ELSE COALESCE(?2, push_to_start) END, bundle = ?3,
-                              environment = ?4, token_updated = ?5,
-                              gone_at = CASE WHEN ?6 THEN NULL ELSE gone_at END, gone_reason = CASE WHEN ?6 THEN NULL ELSE gone_reason END,
-                              verified = CASE WHEN ?6 THEN 0 ELSE verified END, challenge_hash = CASE WHEN ?6 THEN NULL ELSE challenge_hash END,
-                              challenge_sent = CASE WHEN ?6 THEN NULL ELSE challenge_sent END,
-                              challenge_route = CASE WHEN ?6 THEN NULL ELSE challenge_route END
-           WHERE id = ?7`,
-          op.apnsToken ?? null, op.pushToStartToken ?? null, bundle, environment, now, newToken ? 1 : 0, deviceId);
-        if (newToken) this.sql.exec('DELETE FROM activities WHERE device_id = ?', deviceId);
-        const challenge = newToken ? this.challenge(state, this.install().install_id, deviceId, now, op.fresh) : undefined;
-        return answer({ status: 200, body: { verified: !newToken && device.verified === 1 } }, challenge);
-      }
+      case 'tokens':
+        return this.putTokens(state, device, op, now);
       case 'verify': {
         const expected = device.challenge_hash && new Uint8Array(device.challenge_hash);
         const current = device.challenge_sent !== null && now - device.challenge_sent < LIMITS.challengeLifetime
@@ -520,11 +503,28 @@ export class Install extends DurableObject<Env> {
       case 'unpair':
         this.sql.exec('DELETE FROM activities WHERE device_id = ?', deviceId);
         this.sql.exec('DELETE FROM devices WHERE id = ?', deviceId);
-        this.quietDevices();
-        this.sql.exec('DELETE FROM quiet_devices WHERE id = ?', deviceId);
+        this.setQuiet(deviceId, false);
         this.tunnel.forget(deviceId);
         return answer({ status: 204 });
     }
+  }
+
+  private putTokens(state: State, device: DeviceRow, op: Extract<ReadyPhoneOp, { op: 'tokens' }>, now: number): Answer {
+    const bundle = op.route.bundle ?? device.bundle, environment = op.route.environment ?? device.environment;
+    const newToken = (op.apnsToken !== undefined && op.apnsToken !== device.apns_token) || bundle !== device.bundle || environment !== device.environment;
+    if (op.quiet !== undefined) this.setQuiet(device.id, op.quiet);
+    if (op.apnsToken !== undefined || op.pushToStartToken !== undefined || newToken) {
+      this.sql.exec(
+        `UPDATE devices SET apns_token = COALESCE(?1, apns_token), push_to_start = CASE WHEN ?6 THEN ?2 ELSE COALESCE(?2, push_to_start) END,
+                            bundle = ?3, environment = ?4, token_updated = ?5, gone_at = CASE WHEN ?6 THEN NULL ELSE gone_at END,
+                            gone_reason = CASE WHEN ?6 THEN NULL ELSE gone_reason END, verified = CASE WHEN ?6 THEN 0 ELSE verified END,
+                            challenge_hash = CASE WHEN ?6 THEN NULL ELSE challenge_hash END, challenge_sent = CASE WHEN ?6 THEN NULL ELSE challenge_sent END,
+                            challenge_route = CASE WHEN ?6 THEN NULL ELSE challenge_route END WHERE id = ?7`,
+        op.apnsToken ?? null, op.pushToStartToken ?? null, bundle, environment, now, newToken ? 1 : 0, device.id);
+    }
+    if (newToken) this.sql.exec('DELETE FROM activities WHERE device_id = ?', device.id);
+    return answer({ status: 200, body: { verified: !newToken && device.verified === 1 } },
+      newToken ? this.challenge(state, this.install().install_id, device.id, now, op.fresh) : undefined);
   }
 
   // A Mac that has gone quiet, found by the alarm, and a word to the phones that asked: once per outage, one push each, through
@@ -554,7 +554,7 @@ export class Install extends DurableObject<Env> {
     this.save(state, now);
     if (wait) return null;
     const seconds = Math.floor(now / 1000);
-    const targets: Target[] = rows.flatMap(device => device.apns_token === null ? [] : [{
+    const targets: Array<Target> = rows.flatMap(device => device.apns_token === null ? [] : [{
       deviceId: device.id, kind: 'device' as const,
       delivery: { token: device.apns_token, environment: device.environment, request: quietRequest(kind, macID, seconds, device.bundle), canFlip: true },
     }]);

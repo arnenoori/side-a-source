@@ -91,6 +91,7 @@ public actor SessionBridge {
     private func start() throws -> Process {
         if let process { return process }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        // swiftlint:disable:next foundation_process_in_daemon -- a long-lived child with a stdin and stdout pipe of its own
         let process = Process()
         process.executableURL = URL(fileURLWithPath: location.python)
         process.arguments = [location.script, "--root", root.path, "sessions", "serve"]

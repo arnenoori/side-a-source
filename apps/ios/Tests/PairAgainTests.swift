@@ -22,10 +22,10 @@ final class PairAgainTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        defer { for account in accounts { keychain.set(saved[account], for: account) } }
         for root in roots { for mac in root.macs { mac.link?.stop() } }
         try await drainCache()
-        for id in ids { if let url = StateCache.url(id) { try? FileManager.default.removeItem(at: url) } }
-        for account in accounts { keychain.set(saved[account], for: account) }
+        for id in ids { try removeCache(id) }
     }
 
     /// A Mac no pairing on this simulator has a token for: its link reaches nothing.
@@ -55,6 +55,11 @@ final class PairAgainTests: XCTestCase {
         try JSONEncoder().encode(model.cache(finished: [:])).write(to: url)
     }
 
+    private func removeCache(_ id: String) throws {
+        guard let url = StateCache.url(id), cached(id) else { return }
+        try FileManager.default.removeItem(at: url)
+    }
+
     private func cached(_ id: String) -> Bool {
         StateCache.url(id).map { FileManager.default.fileExists(atPath: $0.path) } ?? false
     }
@@ -64,14 +69,14 @@ final class PairAgainTests: XCTestCase {
         let marker = "pair-again-drained"
         StateCache(sessions: [], finished: [:], accounts: [], transcripts: [:], savedAt: .now).save(marker)
         try await eventually("the cache's queue drains") { cached(marker) }
-        if let url = StateCache.url(marker) { try? FileManager.default.removeItem(at: url) }
+        try removeCache(marker)
     }
 
     private func eventually(_ what: String, _ condition: () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(10)
         while ContinuousClock.now < deadline {
             if condition() { return }
-            try await Task.sleep(for: .milliseconds(5))
+            await Task.yield()
         }
         XCTFail("never: \(what)")
     }
@@ -136,5 +141,113 @@ final class PairAgainTests: XCTestCase {
         XCTAssertEqual(root.macs.map(\.macID), ["pair-again-a", "pair-again-b"])
         XCTAssertFalse(other.flights.inFront, "another Mac stays where it was")
         XCTAssertTrue(try XCTUnwrap(try model("pair-again-a", in: root).link).flights.inFront)
+    }
+
+    private func model() -> AppModel {
+        AppModel(mac: MacConnection(name: "Mac", state: .connecting, lastSeen: .now), sessions: SessionsStore([]),
+                 requests: RequestsStore([]), transcripts: TranscriptStore([:]), accounts: AccountsStore([]),
+                 history: HistoryStore([]), isDemo: false, paired: true)
+    }
+
+    func testADraftSurvivesTheCacheRoundTrip() throws {
+        let before = model()
+        before.transcripts.drafts["a"] = "half a thought"
+        before.transcripts.drafts["b"] = "   "
+        let cache = before.cache(finished: [:])
+        XCTAssertEqual(cache.drafts, ["a": "half a thought"], "a blank field isn't a draft")
+
+        let after = model()
+        after.restore(try JSONDecoder().decode(StateCache.self, from: JSONEncoder().encode(cache)))
+        XCTAssertEqual(after.transcripts.drafts["a"], "half a thought")
+        XCTAssertNil(after.transcripts.drafts["b"])
+    }
+
+    func testACacheFromBeforeDraftsStillLoads() throws {
+        let old = #"{"sessions":[],"finished":{},"accounts":[],"transcripts":{},"savedAt":0}"#
+        let cache = try JSONDecoder().decode(StateCache.self, from: Data(old.utf8))
+        XCTAssertNil(cache.drafts)
+        let live = model()
+        live.transcripts.drafts["a"] = "typed since"
+        live.restore(cache)
+        XCTAssertEqual(live.transcripts.drafts["a"], "typed since")
+    }
+
+    func testARestoredDraftNeverReplacesWhatIsBeingTyped() {
+        let live = model()
+        live.transcripts.drafts["a"] = "new"
+        var cache = live.cache(finished: [:])
+        cache.drafts = ["a": "old", "b": "kept"]
+        live.restore(cache)
+        XCTAssertEqual(live.transcripts.drafts["a"], "new")
+        XCTAssertEqual(live.transcripts.drafts["b"], "kept")
+    }
+
+    private func session(_ id: String, at: Timestamp) -> RemoteSession {
+        RemoteSession(id: id, agent: .claude, title: id, project: "side-a", status: .working, statusAt: at)
+    }
+
+    private func messages(_ range: Range<Int>) -> [TranscriptMessage] {
+        range.map { TranscriptMessage(seq: $0, uuid: "\($0)", role: .assistant, at: 0, text: "m\($0)") }
+    }
+
+    func testKeepsTheNewestPageOfTheMostRecentSessions() throws {
+        let live = model()
+        let sessions = (0..<20).map { session("s\($0)", at: Timestamp($0)) }
+        live.sessions.replace(sessions, finished: [:])
+        for session in sessions { live.transcripts.set(messages(0..<100), hasEarlier: false, for: session.id) }
+        let cache = live.cache(finished: [:])
+        XCTAssertEqual(cache.transcripts.count, StateCache.keptTranscripts)
+        XCTAssertNotNil(cache.transcripts["s19"])
+        XCTAssertNil(cache.transcripts["s0"])
+        XCTAssertEqual(cache.transcripts["s19"]?.map(\.seq), Array(40..<100))
+
+        let decoded = try JSONDecoder().decode(StateCache.self, from: JSONEncoder().encode(cache))
+        let restored = model()
+        restored.restore(decoded)
+        XCTAssertEqual(restored.sessions.sessions.count, 20)
+        XCTAssertEqual(restored.transcripts.messages["s19"]?.first?.seq, 40)
+        XCTAssertEqual(restored.transcripts.earlier["s19"], 40)
+        XCTAssertTrue(restored.requests.open.isEmpty)
+    }
+
+    func testAPairingSavedBeforeHostsSaidIsAMacAndKeepsItsKindThroughAHello() throws {
+        let old = Endpoint(macID: "m", baseURL: try XCTUnwrap(URL(string: "https://100.1.2.3:47800")), serverKeyHash: "k", name: "Studio")
+        XCTAssertNil(old.os)
+        XCTAssertEqual(old.kind, .macos)
+        let saved = try JSONEncoder().encode(old)
+        XCTAssertEqual(try JSONDecoder().decode(Endpoint.self, from: saved), old)
+        XCTAssertEqual(old.updated(os: nil), old)
+        let linux = old.updated(os: .linux)
+        XCTAssertEqual(linux.kind, .linux)
+        XCTAssertEqual(linux.updated(os: nil).kind, .linux)
+        XCTAssertEqual(try JSONDecoder().decode(Endpoint.self, from: JSONEncoder().encode(linux)).os, .linux)
+        XCTAssertEqual(linux.updated(with: Endpoints(tailnet: "100.9.9.9:47800")).os, .linux)
+    }
+
+    func testEditingAQueuedMessageKeepsTheDraftThroughLeavingAndAKill() {
+        let model = AppModel.demo()
+        let session = DemoData.ID.ship
+        model.transcripts.drafts[session] = "and then the docs"
+        let queued = QueuedReply(id: "q1", text: "Run the full check")
+        model.transcripts.edit(queued, in: session)
+        XCTAssertEqual(model.transcripts.drafts[session], "Run the full check", "the field holds the queued words")
+
+        // Leaving the session: a composer opened on it again is still editing, with the draft set aside.
+        XCTAssertEqual(model.transcripts.editing[session]?.reply, queued)
+
+        // Killed while editing: what's kept for next time is the draft, never the queued words to send twice.
+        let cache = model.cache(finished: [:])
+        XCTAssertEqual(cache.drafts?[session], "and then the docs")
+        let relaunched = AppModel.demo()
+        relaunched.transcripts.drafts[session] = nil
+        relaunched.restore(cache)
+        XCTAssertEqual(relaunched.transcripts.drafts[session], "and then the docs")
+        XCTAssertNil(relaunched.transcripts.editing[session])
+
+        // Editing another while one is open keeps the first draft; Cancel puts it back.
+        model.transcripts.edit(QueuedReply(id: "q2", text: "Then open a pull request"), in: session)
+        model.transcripts.stopEditing(session)
+        XCTAssertEqual(model.transcripts.drafts[session], "and then the docs")
+        XCTAssertNil(model.transcripts.editing[session])
     }
 }

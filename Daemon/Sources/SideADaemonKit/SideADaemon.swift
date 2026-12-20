@@ -85,7 +85,7 @@ public struct RouteContext: Sendable {
 
 /// The daemon: the paired devices, the pairing, the events hub and the REST routes, over one TLS listener.
 public final class SideADaemon: Sendable {
-    public static let version = "0.2.0"
+    public static let version = "0.2.1"
 
     public let config: DaemonConfig
     public let store: any SecretStore
@@ -239,7 +239,6 @@ public final class SideADaemon: Sendable {
 
     // MARK: What the phone is told
 
-    // swiftlint:disable:next discouraged_optional_boolean -- nil: the caller showed no token, so it is neither paired nor refused.
     static func makeHello(config: DaemonConfig, identity: DaemonIdentity, epoch: String, capabilities: Set<Capability>, state: State?, paired: Bool?,
                           port: Int = 0) -> Hello {
         let known = paired == true
@@ -265,7 +264,6 @@ public final class SideADaemon: Sendable {
 
     static func hostPort(_ address: String, _ port: Int) -> String { address.contains(":") ? "[\(address)]:\(port)" : "\(address):\(port)" }
 
-    // swiftlint:disable:next discouraged_optional_boolean -- as makeHello.
     public func hello(paired: Bool?) -> Hello {
         Self.makeHello(config: config, identity: identity, epoch: epoch, capabilities: Self.capabilities(services, relay: relay != nil), state: state, paired: paired, port: port)
     }

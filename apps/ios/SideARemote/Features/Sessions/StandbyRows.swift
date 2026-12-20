@@ -36,7 +36,7 @@ struct StandbyRow: View {
     /// The session rows' glyph column, so a checkpoint's title starts where theirs do.
     @ScaledMetric(relativeTo: .body) private var glyph: CGFloat = 22
 
-    private var busy: Bool { actions.isBusy(SessionActions.copyKey(copy)) }
+    private var busy: Bool { actions.isBusy(.copy(copy.conversationID)) }
     private var taken: Date { Date(timeIntervalSince1970: copy.at) }
 
     var body: some View {
@@ -102,14 +102,11 @@ struct StandbyRow: View {
 }
 
 extension SessionActions {
-    static func copyKey(_ copy: StandbyCopy) -> String { "copy-\(copy.conversationID)" }
-
     /// Face ID, then the copy, which opens the way a started session does: as soon as this host lists it.
     func continueCopy(_ copy: StandbyCopy) {
-        let standby = model
-        run(Self.copyKey(copy), working: "Continuing", failed: "Couldn't Continue") { tools in
+        run(.copy(copy.conversationID), working: "Continuing", failed: "Couldn't Continue") { tools, standby in
             self.started = try await tools.continueCopy(copy)
-            await standby?.refreshSessions()
+            await standby.refreshSessions()
         }
     }
 }

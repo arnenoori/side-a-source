@@ -34,14 +34,19 @@ final class MultiMacTests: XCTestCase {
     }
 
     private func mac(_ id: String, tailnet: String?, relay: Bool = false) -> PairedMac {
-        PairedMac(endpoint: Endpoint(macID: id, baseURL: URL(string: "https://100.64.0.\(id.suffix(1)):47800")!, serverKeyHash: "k\(id)",
+        PairedMac(endpoint: Endpoint(macID: id, baseURL: URL(string: "https://100.64.0.\(id.suffix(1)):47800") ?? URL(filePath: "/"), serverKeyHash: "k\(id)",
                                      name: id == "m1" ? "MacBook Pro" : "Mac mini"),
                   deviceID: "d\(id)", deviceName: "iPhone", relayInstallID: relay ? "i\(id)" : nil,
                   relayURL: relay ? "https://relay.example" : nil, tailnet: tailnet)
     }
 
     private func store(_ macs: [PairedMac]) {
-        keychain.set(try? JSONEncoder().encode(macs), for: "macs")
+        do {
+            let data = try JSONEncoder().encode(macs)
+            XCTAssertTrue(keychain.set(data, for: "macs"))
+        } catch {
+            XCTFail("Pairing fixture could not be encoded: \(error)")
+        }
     }
 
     func testTheOneMacPairedBeforeMultiMacMovesIntoTheList() throws {
@@ -129,24 +134,169 @@ final class MultiMacTests: XCTestCase {
         XCTAssertNil(PairedMac.matching(another))
     }
 
-    func testWidgetsAddUpEveryMacAndLinkEachRowToItsMac() {
-        let first = AppModel.demo(), second = AppModel.demoSecond()
-        let snapshot = WidgetSnapshot([first, second])
-        XCTAssertEqual(snapshot.macName, "2 Macs")
-        XCTAssertEqual(snapshot.working, first.sessions.rows(.working).count + second.sessions.rows(.working).count)
-        let mini = try? XCTUnwrap(snapshot.sessions.first { $0.id == "mini-backup" })
-        XCTAssertEqual(mini?.mac, "demo-2")
-        XCTAssertEqual(snapshot.sessionURL("mini-backup"), URL(string: "sidea-remote://session/demo-2/mini-backup"))
-        XCTAssertEqual(snapshot.accounts.filter { $0.id == "work" }.count, 1)
+    /// A host that answers each path with a fixed reply and remembers what it was asked.
+    private final class Host: Transport, @unchecked Sendable {
+        private let lock = NSLock()
+        private var seen: [URLRequest] = []
+        private let replies: [String: (status: Int, body: Data)]
+        var requests: [URLRequest] { lock.withLock { seen } }
+
+        init(_ replies: [String: (status: Int, body: Data)]) { self.replies = replies }
+
+        func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+            lock.withLock { seen.append(request) }
+            let reply = replies[request.url?.path ?? ""] ?? (404, Data())
+            guard let url = request.url, let response = HTTPURLResponse(url: url, statusCode: reply.status, httpVersion: nil, headerFields: nil) else {
+                throw URLError(.badURL)
+            }
+            return (reply.body, response)
+        }
+
+        func socket(_ request: URLRequest) -> any SocketConnection { fatalError("no socket") }
     }
 
-    func testTheRootFindsEachSessionsMac() {
-        let root = AppRoot(arguments: ["--demo", "--demo-macs", "2"])
-        XCTAssertEqual(root.macs.count, 2)
-        XCTAssertEqual(root.model(owning: "mini-backup")?.mac.name, "Mac mini")
-        XCTAssertEqual(root.model(owning: DemoData.ID.syncTest)?.mac.name, "MacBook Pro")
-        root.shown = "demo-2"
-        XCTAssertEqual(root.visible.map(\.macID), ["demo-2"])
-        XCTAssertEqual(root.current.mac.name, "Mac mini")
+    private struct Signed: Equatable {
+        let signer: DeviceKeys.Signer
+        let purpose: ConfirmPurpose
+        let subject: String
+    }
+
+    private func tools(_ host: Host, sign: @escaping (Signed) -> String?) throws -> MacTools {
+        let endpoint = Endpoint(macID: "moves", baseURL: try XCTUnwrap(URL(string: "https://100.64.0.9:47800")), serverKeyHash: "k", name: "MacBook Pro")
+        let outbox = try proofOutbox()
+        let engine = SyncEngine(endpoint: endpoint, credentials: KeychainCredentials(), outbox: outbox, transport: host)
+        return MacTools(.live(.init(engine: engine, paired: PairedMac(endpoint: endpoint, deviceID: "d", deviceName: "iPhone"), outbox: outbox) {
+            signer, purpose, subject, _ in sign(Signed(signer: signer, purpose: purpose, subject: subject))
+        }))
+    }
+
+    private func record(_ state: MoveRecord.State, conversation: String, to computer: String = "demo-2", named name: String = "Mac mini",
+                        session: String? = nil) -> MoveRecord {
+        MoveRecord(id: "mv-\(conversation)", conversationID: conversation, agent: .claude, title: "Fix the login redirect", project: "app",
+                   state: state, computer: computer, computerName: name, at: 1_800_000_000, session: session)
+    }
+
+    func testAMoveIsSignedWithTheFaceIDKeyOverTheSessionAndWhereItGoes() async throws {
+        let host = Host(["/v1/sessions/s/move": (202, try JSONEncoder().encode(record(.moving, conversation: "c", to: "mini")))])
+        var asked: [Signed] = []
+        let tools = try tools(host) { signed in
+            asked.append(signed)
+            return "v1.1.c.AAAA"
+        }
+        let session = RemoteSession(id: "s", conversationID: "c", agent: .claude, title: "t", project: "p", status: .idle, abilities: [.move])
+        let started = try await tools.move(session, to: RemoteComputer(id: "mini", name: "Mac mini"), key: "key-1")
+
+        let subject = try ConfirmMessage.subject(action: .moveSession, target: "s", body: MoveRequest(computer: "mini"))
+        XCTAssertEqual(asked, [Signed(signer: .confirm, purpose: .action, subject: subject)])
+        let sent = try XCTUnwrap(host.requests.last)
+        XCTAssertEqual(sent.httpMethod, "POST")
+        XCTAssertEqual(sent.url?.path, "/v1/sessions/s/move")
+        XCTAssertEqual(sent.value(forHTTPHeaderField: ConfirmSignature.header), "v1.1.c.AAAA")
+        XCTAssertEqual(sent.value(forHTTPHeaderField: "Idempotency-Key"), "key-1")
+        XCTAssertEqual(try JSONDecoder().decode(MoveRequest.self, from: XCTUnwrap(sent.httpBody)), MoveRequest(computer: "mini"))
+        XCTAssertEqual(started.state, .moving)
+        XCTAssertEqual(tools.moves.record(started.id)?.state, .moving)
+    }
+
+    func testACancelledFaceIDSendsNoMove() async throws {
+        let host = Host([:])
+        var asked: [DeviceKeys.Signer] = []
+        let tools = try tools(host) { signed in
+            asked.append(signed.signer)
+            return nil
+        }
+        let session = RemoteSession(id: "s", conversationID: "c", agent: .claude, title: "t", project: "p", status: .idle, abilities: [.move])
+        do {
+            _ = try await tools.move(session, to: RemoteComputer(id: "mini", name: "Mac mini"), key: "key-1")
+            XCTFail("moved without Face ID")
+        } catch ToolError.cancelled {}
+        XCTAssertEqual(asked, [.confirm], "never the unlock key")
+        XCTAssertTrue(host.requests.isEmpty)
+    }
+
+    private let copy = StandbyCopy(conversationID: "c", agent: .claude, title: "Fix the login redirect", project: "app", computer: "book",
+                                   computerName: "MacBook", at: 1_800_000_000)
+    private let running = MoveState(id: "sb-1", status: .live, session: "sa-app-1a2b", folder: "/Users/you/Side A Sessions/app/.sidea-worktrees/sa-app-1a2b")
+
+    func testACopyIsSignedWithTheFaceIDKeyOverTheConversation() async throws {
+        let host = Host(["/v1/standby/c/copy": (201, try JSONEncoder().encode(running))])
+        var asked: [Signed] = []
+        let tools = try tools(host) { signed in
+            asked.append(signed)
+            return "v1.1.c.AAAA"
+        }
+        let started = try await tools.continueCopy(copy)
+
+        XCTAssertEqual(asked, [Signed(signer: .confirm, purpose: .action, subject: ConfirmMessage.subject(action: .copyStandby, target: "c"))])
+        let sent = try XCTUnwrap(host.requests.last)
+        XCTAssertEqual(sent.httpMethod, "POST")
+        XCTAssertEqual(sent.url?.path, "/v1/standby/c/copy")
+        XCTAssertEqual(sent.value(forHTTPHeaderField: ConfirmSignature.header), "v1.1.c.AAAA")
+        XCTAssertFalse(sent.value(forHTTPHeaderField: "Idempotency-Key")?.isEmpty ?? true)
+        XCTAssertNil(sent.httpBody)
+        XCTAssertEqual(started.name, "sa-app-1a2b", "found by the hosted name once the host lists it")
+        XCTAssertEqual(started.cwd, running.folder)
+        XCTAssertEqual(started.agent, .claude)
+    }
+
+    func testACancelledFaceIDSendsNoCopy() async throws {
+        let host = Host([:])
+        var asked: [DeviceKeys.Signer] = []
+        let tools = try tools(host) { signed in
+            asked.append(signed.signer)
+            return nil
+        }
+        do {
+            _ = try await tools.continueCopy(copy)
+            XCTFail("copied without Face ID")
+        } catch ToolError.cancelled {}
+        XCTAssertEqual(asked, [.confirm], "never the unlock key")
+        XCTAssertTrue(host.requests.isEmpty)
+    }
+
+    func testAPairingForAnIdTheMacNoLongerAnswersToAsksToPairAgain() async throws {
+        let old = Endpoint(macID: "old", baseURL: try XCTUnwrap(URL(string: "https://100.64.0.1:47800")), serverKeyHash: "k", name: "Studio")
+        let outbox = try proofOutbox()
+        let engine = SyncEngine(endpoint: old, credentials: KeychainCredentials(), outbox: outbox, transport: Host([:]))
+        let tools = MacTools(.live(.init(engine: engine, paired: PairedMac(endpoint: old, deviceID: "d", deviceName: "iPhone"), outbox: outbox)))
+        func answering(_ id: String) -> RemoteState {
+            var state = RemoteState()
+            state.hello = Hello(app: "1", build: 1, mac: MacInfo(id: id, name: "Studio"), capabilities: [.confirmSigned], epoch: "e", serverTime: 0,
+                                endpoints: Endpoints(tailnet: "x"), keyID: "k")
+            return state
+        }
+        tools.apply(answering("old"))
+        XCTAssertNil(tools.answersAs)
+        tools.apply(answering("new"))
+        XCTAssertEqual(tools.answersAs, "new")
+        XCTAssertTrue(tools.needsKeys)
+    }
+
+    func testTheSignedMoveAndThePreviewCarryWhen() async throws {
+        let mini = RemoteComputer(id: "mini", name: "alex")
+        let preview = MovePreview(computer: mini, landing: "/Users/you/Coding/app")
+        let host = Host(["/v1/sessions/s/move": (202, try JSONEncoder().encode(record(.waiting, conversation: "c", to: "mini"))),
+                         "/v1/sessions/s/move/preview": (200, try JSONEncoder().encode(preview))])
+        var asked: [Signed] = []
+        let tools = try tools(host) { signed in
+            asked.append(signed)
+            return "v1.1.c.AAAA"
+        }
+        tools.take([.moves, .movesWhen])
+        let working = RemoteSession(id: "s", conversationID: "c", agent: .claude, title: "alex", project: "app", status: .working, abilities: [.move])
+
+        _ = try await tools.movePreview(working.id, to: mini, when: .now)
+        let previewed = try XCTUnwrap(host.requests.last { $0.url?.path == "/v1/sessions/s/move/preview" }?.httpBody)
+        XCTAssertEqual(try JSONDecoder().decode(MoveRequest.self, from: previewed), MoveRequest(computer: "mini", when: .now))
+
+        let started = try await tools.move(working, to: mini, when: .afterTurn, key: "key-1")
+        let subject = try ConfirmMessage.subject(action: .moveSession, target: "s", body: MoveRequest(computer: "mini", when: .afterTurn))
+        XCTAssertEqual(asked, [Signed(signer: .confirm, purpose: .action, subject: subject)])
+        XCTAssertNotEqual(subject, try ConfirmMessage.subject(action: .moveSession, target: "s", body: MoveRequest(computer: "mini")),
+                          "a host that drops when computes another subject and refuses")
+        let sent = try XCTUnwrap(host.requests.last { $0.url?.path == "/v1/sessions/s/move" })
+        XCTAssertEqual(try JSONDecoder().decode(MoveRequest.self, from: XCTUnwrap(sent.httpBody)), MoveRequest(computer: "mini", when: .afterTurn))
+        XCTAssertEqual(started.state, .waiting)
+        XCTAssertEqual(tools.moves.waiting(for: working), started)
     }
 }

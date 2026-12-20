@@ -15,15 +15,37 @@ struct PairedMac: Codable, Hashable {
     /// the signature covers the body, so an older Mac refuses one it doesn't know.
     var capabilities: Set<Capability>?
 
+    enum LoadResult: Equatable {
+        case loaded([PairedMac])
+        case unavailable(OSStatus)
+    }
+
     /// Keychain accounts: `macs`, every paired Mac in the order they were paired, then `token.`, `secret.`
     /// and `pushKey.` with each Mac's id. A phone paired before multi-Mac kept its one Mac under `mac`.
-    static func all(_ keychain: SharedKeychain = .shared) -> [PairedMac] {
-        if let data = keychain.data("macs") {
-            return ((try? JSONDecoder().decode([PairedMac].self, from: data)) ?? []).map(\.withRelay)
+    static func allResult(_ keychain: SharedKeychain = .shared) -> LoadResult {
+        switch keychain.read("macs") {
+        case .found(let data):
+            return .loaded(((try? JSONDecoder().decode([PairedMac].self, from: data)) ?? []).map(\.withRelay))
+        case .unavailable(let status):
+            return .unavailable(status)
+        case .missing:
+            break
         }
-        guard let old = keychain.data("mac"), let mac = try? JSONDecoder().decode(PairedMac.self, from: old) else { return [] }
-        if store([mac], keychain) { keychain.set(nil, for: "mac") }
-        return [mac.withRelay]
+        switch keychain.read("mac") {
+        case .found(let old):
+            guard let mac = try? JSONDecoder().decode(PairedMac.self, from: old) else { return .loaded([]) }
+            if store([mac], keychain) { keychain.set(nil, for: "mac") }
+            return .loaded([mac.withRelay])
+        case .unavailable(let status):
+            return .unavailable(status)
+        case .missing:
+            return .loaded([])
+        }
+    }
+
+    static func all(_ keychain: SharedKeychain = .shared) -> [PairedMac] {
+        guard case .loaded(let macs) = allResult(keychain) else { return [] }
+        return macs
     }
 
     static func load(_ macID: String, keychain: SharedKeychain = .shared) -> PairedMac? {
@@ -68,7 +90,7 @@ struct PairedMac: Codable, Hashable {
 
     @discardableResult
     private static func upsert(_ mac: PairedMac, _ keychain: SharedKeychain) -> Bool {
-        var macs = all(keychain)
+        guard case .loaded(var macs) = allResult(keychain) else { return false }
         if let index = macs.firstIndex(where: { $0.endpoint.macID == mac.endpoint.macID }) { macs[index] = mac } else { macs.append(mac) }
         return store(macs, keychain)
     }
@@ -132,22 +154,35 @@ struct PairedMac: Codable, Hashable {
 
     /// Removes this Mac only. Its credentials stay until the Mac has heard the phone is gone (`Revocations`).
     func forget(keychain: SharedKeychain = .shared) {
-        PairedMac.store(PairedMac.all(keychain).filter { $0.endpoint.macID != endpoint.macID }, keychain)
+        guard case .loaded(let macs) = PairedMac.allResult(keychain),
+              PairedMac.store(macs.filter { $0.endpoint.macID != endpoint.macID }, keychain) else { return }
         keychain.set(nil, for: "pushKey.\(endpoint.macID)")
         Revocations.add(self, keychain: keychain)
     }
 }
 
 struct KeychainCredentials: CredentialStore {
+    private let keychain: SharedKeychain
+
+    init(keychain: SharedKeychain = .shared) { self.keychain = keychain }
+
     func token(for macID: String) async throws -> String? {
-        SharedKeychain.shared.data("token.\(macID)").flatMap { String(data: $0, encoding: .utf8) }
+        switch keychain.read("token.\(macID)") {
+        case .found(let data): return String(data: data, encoding: .utf8)
+        case .missing: return nil
+        case .unavailable(let status): throw KeychainUnavailableError(status: status)
+        }
     }
 
     func setToken(_ token: String?, for macID: String) async throws {
-        SharedKeychain.shared.set(token.map { Data($0.utf8) }, for: "token.\(macID)")
+        keychain.set(token.map { Data($0.utf8) }, for: "token.\(macID)")
     }
 
     func relaySecret(for macID: String) async throws -> Data? {
-        SharedKeychain.shared.data("secret.\(macID)")
+        switch keychain.read("secret.\(macID)") {
+        case .found(let data): return data
+        case .missing: return nil
+        case .unavailable(let status): throw KeychainUnavailableError(status: status)
+        }
     }
 }

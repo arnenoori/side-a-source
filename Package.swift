@@ -13,6 +13,7 @@ let appTargets: [Target] = [
     .target(name: "CSideAPTY"),
     .executableTarget(name: "SideAKeepAwake", dependencies: ["SideAKeepAwakeCore"]),
     .executableTarget(name: "SideAPool", dependencies: ["SideACore"]),
+    .executableTarget(name: "SideARecovery", dependencies: ["SideACore"]),
     .executableTarget(name: "SideA", dependencies: ["SideACore", "SideAKeepAwakeCore", "CSideAPTY", .product(name: "Sparkle", package: "Sparkle"),
                                                     .product(name: "SideARemoteKit", package: "SideAProtocol"),
                                                     .product(name: "SideASessionKit", package: "SideAProtocol")],
@@ -27,6 +28,7 @@ let appProducts: [Product] = [
     .executable(name: "SideA", targets: ["SideA"]),
     .executable(name: "SideAKeepAwake", targets: ["SideAKeepAwake"]),
     .executable(name: "SideAPool", targets: ["SideAPool"]),
+    .executable(name: "SideARecovery", targets: ["SideARecovery"]),
 ]
 #else
 let platformDependencies: [Package.Dependency] = [.package(url: "https://github.com/apple/swift-crypto.git", from: "3.15.1")]

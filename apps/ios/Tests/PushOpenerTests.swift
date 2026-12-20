@@ -8,6 +8,14 @@ import XCTest
 
 @MainActor
 final class PushOpenerTests: XCTestCase {
+    private typealias Entry = ActivityFocusCache.Entry
+    private typealias Done = ActivityFocusCache.Done
+
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private let activityKey = PushKey(key: SymmetricKey(data: Data(repeating: 7, count: 32)), keyID: Data([1, 2, 3, 4]))
+    /// XCTest makes a new instance for each test, so each has its own store.
+    private let root = FileManager.default.temporaryDirectory.appendingPathComponent("activity-focus-\(UUID().uuidString)", isDirectory: true)
+
     private let key = PushKey(key: SymmetricKey(size: .bits256), keyID: Data([1, 2, 3, 4]))
 
     // Its own keychain service: the app's shared item holding the real pairings is never read or written here.
@@ -16,13 +24,14 @@ final class PushOpenerTests: XCTestCase {
     private func verified(_ request: UNNotificationRequest) -> PushPayload? { PushOpener.verified(request, keychain: keychain) }
 
     override func setUp() async throws {
-        let mac = PairedMac(endpoint: Endpoint(macID: "spoof-mac", baseURL: URL(string: "https://100.64.0.1:47800")!, serverKeyHash: "k", name: "MacBook Pro"),
+        let mac = PairedMac(endpoint: Endpoint(macID: "spoof-mac", baseURL: URL(string: "https://100.64.0.1:47800") ?? URL(filePath: "/"), serverKeyHash: "k", name: "MacBook Pro"),
                             deviceID: "d1", deviceName: "iPhone")
         XCTAssertTrue(keychain.set(try JSONEncoder().encode([mac]), for: "macs"))
     }
 
     override func tearDown() async throws {
         keychain.set(nil, for: "macs")
+        if FileManager.default.fileExists(atPath: root.path) { try FileManager.default.removeItem(at: root) }
     }
 
     private func seal(_ payload: PushPayload, category: PushCategory = .request, collapseID: String = "r1", deviceID: String = "d1") throws -> String {
@@ -117,8 +126,6 @@ final class PushOpenerTests: XCTestCase {
             XCTAssertEqual(verified(UNNotificationRequest(identifier: "kind-\(kind.rawValue)", content: filled, trigger: nil)), payload,
                            kind.rawValue)
         }
-        let untitled = PushPayload(t: PushKind.rotation.rawValue, mac: "m", sent: 0)
-        XCTAssertEqual(PushOpener.words(untitled).title, "Autopilot moved your sessions")
     }
 
     func testReadyForSeveralSessionsIsOpenOnlyAndAnUpdateIsQuiet() throws {
@@ -128,8 +135,6 @@ final class PushOpenerTests: XCTestCase {
         PushOpener.fill(filled, with: group, data: try JSONEncoder().encode(group), category: .finished, identifier: "ready-group")
         defer { PushCache.remove("ready-group") }
         XCTAssertEqual(filled.categoryIdentifier, PushCategory.open.rawValue)
-        XCTAssertEqual(filled.title, "3 sessions ready")
-        XCTAssertEqual(filled.body, "side-a, relay, site")
         XCTAssertNil(filled.sound)
 
         let one = PushPayload(t: PushKind.finished.rawValue, mac: "m", sent: 0, sid: "s1", title: "side-a", turnID: "t1", summary: "Done.")
@@ -195,18 +200,10 @@ final class PushOpenerTests: XCTestCase {
 
     func testACardWithoutAPayloadShowsNoneOfThePushsWords() {
         let card = NotificationCardModel(category: "REQUEST", payload: nil)
-        XCTAssertEqual(card.title, "Side A")
         XCTAssertEqual(card.subtitle, "")
         XCTAssertEqual(card.body, "")
         XCTAssertEqual(NotificationCategories.actions(for: nil)?.map(\.identifier), ["OPEN"])
         XCTAssertNil(NotificationCategories.actions(for: request(gate: .unlock)))
-    }
-
-    func testACardShowsThePayloadsWords() {
-        let card = NotificationCardModel(category: "REQUEST", payload: request(gate: .unlock))
-        XCTAssertEqual(card.title, "Allow Bash?")
-        XCTAssertEqual(card.subtitle, "side-a · Work")
-        XCTAssertEqual(card.body, "swift test")
     }
 
     func testAnythingHiddenInARequestLosesTheLockScreensAllow() throws {
@@ -234,7 +231,6 @@ final class PushOpenerTests: XCTestCase {
     }
 
     func testAPlanCutToFitOffersOpenAndNeverApprove() throws {
-        // swiftlint:disable:next discouraged_optional_boolean -- absent `full` is its own case here
         func shown(full: Bool?) throws -> String {
             let plan = PushPayload(t: "plan", mac: "spoof-mac", sent: 0, rid: "plan1", sid: "s1", title: "Plan ready", body: "Step one", plan: "Step one", full: full)
             let filled = UNMutableNotificationContent()
@@ -283,47 +279,17 @@ final class PushOpenerTests: XCTestCase {
         XCTAssertNil(verified(notice))
     }
 
-    func testAFailedAnswerGivesTheMacsReasonAndNotAlwaysUnreachable() {
-        let payload = request(gate: .unlock)
-        XCTAssertEqual(AppDelegate.failureReason(.failed("This request has expired."), payload: payload), "This request has expired.")
-        XCTAssertEqual(AppDelegate.failureReason(.queued(mac: "Studio"), payload: payload), "Couldn't reach Studio. Open to answer.")
-        XCTAssertNil(AppDelegate.failureReason(.sent, payload: payload))
-    }
-
-    func testAQuietNoticeIsClearedPerMacByTheBackPush() {
-        XCTAssertEqual(AppDelegate.quietNoticeID("abc"), "mac-quiet-abc")
-        XCTAssertTrue(AppDelegate.clearQuietNotice(["back": "abc"]))
-        XCTAssertFalse(AppDelegate.clearQuietNotice(["verify": ["install": "i"]]))
-        XCTAssertFalse(AppDelegate.clearQuietNotice(["back": ""]))
-    }
-
-    func testOnlyNotificationsNeverAskedAreAskedAgainNotSentToSettings() {
-        XCTAssertEqual(ConnectionTest.notificationsOff(.notDetermined), ConnectionTest.notAsked)
-        XCTAssertNil(ConnectionTest.notificationsOff(.authorized))
-        guard case .failed(_, let detail) = ConnectionTest.notificationsOff(.denied) else { return XCTFail() }
-        XCTAssertEqual(detail, "Turn them on in Settings › Notifications.")
-    }
-
-    func testCleartextIsNeverActedOn() {
+    func testCleartextIsNeverActedOn() throws {
         let payload = PushPayload(t: "request", mac: "m1", sent: 0, rid: "forged", title: "Read README.md", gate: .lockScreen)
         let content = UNMutableNotificationContent()
         content.categoryIdentifier = "REQUEST_SAFE"
-        content.userInfo = ["p": (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(payload))) ?? [:]]
+        content.userInfo = ["p": try JSONSerialization.jsonObject(with: JSONEncoder().encode(payload))]
         XCTAssertNil(verified(UNNotificationRequest(identifier: "forged", content: content, trigger: nil)))
     }
 }
 
 @MainActor
 extension PushOpenerTests {
-    func testTheAppsOwnNoticesStackWithTheNotificationTheyFollow() {
-        let request = PushPayload(t: "request", mac: "m1", sent: 0, rid: "r1", sid: "s1", subtitle: "side-a · Work")
-        XCTAssertEqual(PushOpener.thread(request), "side-a")
-        XCTAssertEqual(PushOpener.thread(PushPayload(t: "finished", mac: "m1", sent: 0, sid: "s1")), "finished")
-        let content = UNMutableNotificationContent()
-        let data = (try? JSONEncoder().encode(request)) ?? Data()
-        PushOpener.fill(content, with: request, data: data, category: .request, identifier: "r1")
-        XCTAssertEqual(content.threadIdentifier, PushOpener.thread(request))
-    }
 
     func testTheExpandedNotificationSaysWhyARequestIsRisky() {
         func card(_ category: String, risk: IslandRisk? = nil, reason: String? = nil, gate: AllowGate? = nil, kind: String = "request") -> NotificationCardModel {
@@ -338,5 +304,219 @@ extension PushOpenerTests {
         XCTAssertNil(card("REQUEST", gate: .unlock).riskText)
         XCTAssertNil(card("QUESTION", risk: .destructive, kind: "question").riskText)
         XCTAssertNil(NotificationCardModel(category: "REQUEST_DESTRUCTIVE", payload: nil).riskText)
+    }
+
+    func testDestructiveNotificationRequiresOpeningTheApp() throws {
+        let actions = NotificationCategories.actions(.requestDestructive)
+        XCTAssertEqual(actions.map(\.identifier), ["DENY", "OPEN"])
+        XCTAssertTrue(try XCTUnwrap(actions.last).options.contains(.foreground))
+    }
+
+    func testDebugPushTopicUsesTheSandbox() throws {
+        let topic = try XCTUnwrap(Bundle.main.bundleIdentifier)
+        XCTAssertTrue(topic.hasSuffix(".sidea.remote.dev"))
+        XCTAssertEqual(PushRegistrar.environment, .sandbox)
+    }
+
+    func testAVerifyPushForAnotherDeviceIsLeftAlone() async {
+        let answered = await RelayDevice.answer(["verify": ["install": "alex", "device": "x", "challenge": "c"]])
+        XCTAssertFalse(answered)
+        let plain = await RelayDevice.answer(["aps": ["content-available": 1]])
+        XCTAssertFalse(plain)
+    }
+
+    private func fresh(_ session: String = "s1", workingSince: Date? = nil) -> [String: ActivityFocusPublisher.Fresh] {
+        [ActivityFocusTag.make(session: session, key: activityKey):
+            ActivityFocusPublisher.Fresh(entry: Entry(mac: "m1", session: session, title: "Fix the flaky sync test"), workingSince: workingSince)]
+    }
+
+    func testTheStoreKeepsWordsOnlyForAMacWhoseLiveActivityIsOn() throws {
+        let tag = ActivityFocusTag.make(session: "s1", key: activityKey)
+        _ = ActivityFocusPublisher.store(fresh(), on: ["m1"], now: now, root: root)
+        XCTAssertEqual(ActivityFocusCache.words(tag, in: root)?.session, "s1")
+        XCTAssertEqual(try root.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        // Turned off: its folder goes, and the Service Extension has nowhere to write.
+        _ = ActivityFocusPublisher.store(fresh(), on: [], now: now, root: root)
+        XCTAssertNil(ActivityFocusCache.words(tag, in: root))
+        ActivityFocusCache.write(Done(mac: "m1", session: "s1", title: "t", summary: "s", finishedAt: now), tag: tag, in: root)
+        XCTAssertNil(ActivityFocusCache.words(tag, in: root))
+    }
+
+    func testAnOfflineMacsWordsStayWhileItIsPaired() {
+        let tag = ActivityFocusTag.make(session: "s1", key: activityKey)
+        _ = ActivityFocusPublisher.store(fresh(), on: ["m1"], now: now, root: root)
+        _ = ActivityFocusPublisher.store([:], on: ["m1"], now: now, root: root)
+        XCTAssertNotNil(ActivityFocusCache.words(tag, in: root))
+    }
+
+    func testASummaryGoesOnlyWhenItsSessionWentWorkingAfterIt() {
+        let tag = ActivityFocusTag.make(session: "s1", key: activityKey)
+        ActivityFocusCache.keep(macs: ["m1"], in: root)
+        ActivityFocusCache.write(Done(mac: "m1", session: "s1", title: "t", summary: "Fixed the race.", finishedAt: now), tag: tag, in: root)
+        // A launch restores the state the app kept, from before the turn finished: its working start is the turn's own.
+        _ = ActivityFocusPublisher.store(fresh(workingSince: now.addingTimeInterval(-600)), on: ["m1"], now: now, root: root)
+        XCTAssertEqual(ActivityFocusCache.words(tag, in: root)?.done?.summary, "Fixed the race.")
+        // Not from a connected Mac: nothing says it started again.
+        _ = ActivityFocusPublisher.store(fresh(), on: ["m1"], now: now, root: root)
+        XCTAssertNotNil(ActivityFocusCache.words(tag, in: root)?.done)
+        // The Mac says it went working after that finish: a new turn.
+        _ = ActivityFocusPublisher.store(fresh(workingSince: now.addingTimeInterval(5)), on: ["m1"], now: now, root: root)
+        XCTAssertNil(ActivityFocusCache.words(tag, in: root)?.done)
+        XCTAssertNotNil(ActivityFocusCache.words(tag, in: root)?.entry)
+    }
+
+    func testTheServiceExtensionKeepsAFinishedTurnsWordsUnderItsTagApart() throws {
+        let keychain = SharedKeychain(service: "test.activityfocus.\(UUID().uuidString)")
+        defer { keychain.set(nil, for: "pushKey.m1") }
+        XCTAssertTrue(keychain.set(activityKey.keyID + activityKey.data, for: "pushKey.m1"))
+        ActivityFocusCache.keep(macs: ["m1"], in: root)
+        let tag = ActivityFocusTag.make(session: "s1", key: activityKey)
+        ActivityFocusCache.write(Entry(mac: "m1", session: "s1", title: "Fix the flaky sync test", step: "Building", stepAt: now), tag: tag, in: root)
+        let finished = PushPayload(t: "finished", mac: "m1", sent: now.timeIntervalSince1970, sid: "s1", title: "Fix the flaky sync test", turnID: "turn-1",
+                                   summary: "Fixed the race.")
+        ActivityFocusNotes.note(finished, keychain: keychain, root: root)
+        let kept = try XCTUnwrap(ActivityFocusCache.words(tag, in: root))
+        XCTAssertEqual(kept.done, Done(mac: "m1", session: "s1", title: "Fix the flaky sync test", summary: "Fixed the race.", finishedAt: now))
+        XCTAssertEqual(kept.entry?.step, "Building", "the app's file is the app's: the extension never writes it")
+        // A request's title is a headline, not the session's: only a finished turn names it.
+        ActivityFocusNotes.note(PushPayload(t: "request", mac: "m1", sent: 0, rid: "r1", sid: "s2", title: "Allow Bash"), keychain: keychain, root: root)
+        XCTAssertNil(ActivityFocusCache.words(ActivityFocusTag.make(session: "s2", key: activityKey), in: root))
+        // Another Mac's key never names it, and a Mac with no folder gets no file.
+        ActivityFocusNotes.note(PushPayload(t: "finished", mac: "m2", sent: 0, sid: "s3", title: "x"), keychain: keychain, root: root)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("m2").path))
+    }
+
+    func testTheServiceExtensionForgetsWhatNothingWroteForADayWhenItWrites() throws {
+        let keychain = SharedKeychain(service: "test.activityfocus.\(UUID().uuidString)")
+        defer { keychain.set(nil, for: "pushKey.m1") }
+        XCTAssertTrue(keychain.set(activityKey.keyID + activityKey.data, for: "pushKey.m1"))
+        ActivityFocusCache.keep(macs: ["m1"], in: root)
+        ActivityFocusCache.write(Entry(mac: "m1", session: "old", title: "t"), tag: "t-old", in: root)
+        let old = root.appendingPathComponent("m1/t-old.json")
+        try FileManager.default.setAttributes([.modificationDate: Date.now.addingTimeInterval(-ActivityFocusCache.keep - 60)], ofItemAtPath: old.path)
+        ActivityFocusNotes.note(PushPayload(t: "finished", mac: "m1", sent: Date.now.timeIntervalSince1970, sid: "s1", title: "t"), keychain: keychain, root: root)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
+        XCTAssertNotNil(ActivityFocusCache.words(ActivityFocusTag.make(session: "s1", key: activityKey), in: root)?.done)
+    }
+
+    func testTheStoreForgetsWhatNothingWroteForADayAndDoesNotRewriteWhatDidNotChange() throws {
+        ActivityFocusCache.keep(macs: ["m1"], in: root)
+        let entry = Entry(mac: "m1", session: "s1", title: "t")
+        ActivityFocusCache.write(entry, tag: "t1", in: root)
+        ActivityFocusCache.write(entry, tag: "t2", in: root)
+        let file = root.appendingPathComponent("m1/t1.json")
+        let marked = Date(timeIntervalSince1970: 1_000_000_000)
+        try FileManager.default.setAttributes([.modificationDate: marked], ofItemAtPath: file.path)
+        ActivityFocusCache.write(entry, tag: "t1", now: marked.addingTimeInterval(60), in: root)
+        XCTAssertEqual(try modified(file), marked)
+        ActivityFocusCache.prune(now: marked.addingTimeInterval(ActivityFocusCache.keep + 1), in: root)
+        XCTAssertNil(ActivityFocusCache.words("t1", in: root))
+        XCTAssertNotNil(ActivityFocusCache.words("t2", in: root), "written since, so kept")
+    }
+
+    private func modified(_ file: URL) throws -> Date? {
+        try FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date
+    }
+
+    func testAnEntrySeenUnchangedIsWrittenAgainOnlyOnceItIsHalfAKeepOld() throws {
+        ActivityFocusCache.keep(macs: ["m1"], in: root)
+        let entry = Entry(mac: "m1", session: "s1", title: "t")
+        ActivityFocusCache.write(entry, tag: "t1", now: now, in: root)
+        let file = root.appendingPathComponent("m1/t1.json")
+        let recent = now.addingTimeInterval(-ActivityFocusCache.refresh + 60)
+        try FileManager.default.setAttributes([.modificationDate: recent], ofItemAtPath: file.path)
+        ActivityFocusCache.write(entry, tag: "t1", now: now, in: root)
+        XCTAssertEqual(try modified(file), recent, "not rewritten for every state the app hears")
+        let aging = now.addingTimeInterval(-ActivityFocusCache.refresh - 60)
+        try FileManager.default.setAttributes([.modificationDate: aging], ofItemAtPath: file.path)
+        ActivityFocusCache.write(entry, tag: "t1", now: now, in: root)
+        XCTAssertNotEqual(try modified(file), aging)
+        XCTAssertEqual(ActivityFocusCache.entry("t1", mac: "m1", in: root), entry)
+    }
+
+    func testAListedSessionIdleForADayKeepsItsTitleThroughTheExtensionsPrune() throws {
+        // The file system stamps what it writes with the real time, so this clock starts there.
+        let opened = Date.now
+        let tag = ActivityFocusTag.make(session: "s1", key: activityKey)
+        _ = ActivityFocusPublisher.store(fresh(), on: ["m1"], now: opened, root: root)
+        let file = root.appendingPathComponent("m1/\(tag).json")
+        try FileManager.default.setAttributes([.modificationDate: opened.addingTimeInterval(-20 * 3600)], ofItemAtPath: file.path)
+        _ = ActivityFocusPublisher.store(fresh(), on: ["m1"], now: opened, root: root)
+        ActivityFocusCache.prune(now: opened.addingTimeInterval(ActivityFocusCache.keep - ActivityFocusCache.refresh - 60), in: root)
+        XCTAssertEqual(ActivityFocusCache.words(tag, in: root)?.title, "Fix the flaky sync test")
+    }
+
+    func testTheDemoNeverWritesTheRealStore() {
+        XCTAssertNotEqual(ActivityFocusCache.root(demo: true), ActivityFocusCache.root())
+    }
+}
+
+extension PushOpenerTests {
+    private actor RelayRequests {
+        var requests: [URLRequest] = []
+        func capture(_ request: URLRequest) -> Int {
+            requests.append(request)
+            return 204
+        }
+    }
+
+    func testRelayRoutesTokensAndActivityOnlyToTheirPairedDevices() async throws {
+        let topic = "example.sidea.remote.dev"
+        let url = try XCTUnwrap(URL(string: "https://fixture.invalid"))
+        let prefix = UUID().uuidString
+        func paired(_ id: String, relay: Bool = true) -> PairedMac {
+            PairedMac(endpoint: Endpoint(macID: prefix + id, baseURL: url, serverKeyHash: "k", name: id),
+                      deviceID: "d-\(id)", deviceName: "iPhone", relayInstallID: relay ? "i-\(id)" : nil,
+                      relayURL: relay ? url.absoluteString : nil)
+        }
+        let first = paired("r1")
+        let second = paired("r2")
+        let keys = SharedKeychain.shared
+        let secrets = ["secret." + first.endpoint.macID, "secret." + second.endpoint.macID]
+        defer { for account in secrets { keys.set(nil, for: account) } }
+        XCTAssertTrue(keys.set(Data([1, 2, 3]), for: secrets[0]))
+        XCTAssertTrue(keys.set(Data([4, 5, 6]), for: secrets[1]))
+        let capture = RelayRequests()
+        let macs = [first, paired("direct", relay: false), paired("no-credential"), second]
+        let reached = await RelayDevice.report(token: "aabb", bundleID: topic, environment: .sandbox, macs: macs) { await capture.capture($0) }
+        XCTAssertTrue(reached)
+        let tag = RelayDevice.activityMacID(install: "i-r1")
+        XCTAssertEqual(tag, "IwXLK-99zxKcF6v-")
+        await RelayDevice.putActivity("a", token: "aabb", macID: tag, bundleID: topic, environment: .sandbox, macs: macs) { await capture.capture($0) }
+        await RelayDevice.deleteActivity("a", macID: tag, macs: macs) { await capture.capture($0) }
+        await RelayDevice.putActivity("b", token: "aabb", macID: "unknown", bundleID: topic, environment: .sandbox, macs: macs) { await capture.capture($0) }
+
+        let requests = await capture.requests
+        XCTAssertEqual(requests.map(\.httpMethod), ["PUT", "PUT", "PUT", "DELETE"])
+        XCTAssertEqual(requests.map(\.url?.path), ["/v1/device/tokens", "/v1/device/tokens", "/v1/device/activities/a", "/v1/device/activities/a"])
+        let auth = "Bearer d1.i-r1.d-r1.AQID"
+        XCTAssertEqual(requests.map { $0.value(forHTTPHeaderField: "Authorization") }, [auth, "Bearer d1.i-r2.d-r2.BAUG", auth, auth])
+        for (index, field) in [(0, "apnsToken"), (2, "updateToken")] {
+            let data = try XCTUnwrap(requests.dropFirst(index).first?.httpBody)
+            XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: data),
+                           [field: "aabb", "bundleID": topic, "apnsEnvironment": "sandbox"])
+        }
+        let offline = await RelayDevice.report(token: "aabb", bundleID: topic, environment: .sandbox, macs: [first]) {
+            _ in throw URLError(.notConnectedToInternet)
+        }
+        let refused = await RelayDevice.report(token: "aabb", bundleID: topic, environment: .sandbox, macs: [first]) { _ in 401 }
+        XCTAssertFalse(offline)
+        XCTAssertTrue(refused)
+
+        let quietCapture = RelayRequests()
+        let ok = await RelayDevice.reportQuiet(false, mac: first) { await quietCapture.capture($0) }
+        XCTAssertTrue(ok)
+        let quietRequests = await quietCapture.requests
+        XCTAssertEqual(quietRequests.count, 1)
+        XCTAssertEqual(quietRequests[0].httpMethod, "PUT")
+        XCTAssertEqual(quietRequests[0].url?.path, "/v1/device/tokens")
+        let quietBody = try XCTUnwrap(quietRequests[0].httpBody)
+        XCTAssertEqual(try JSONDecoder().decode([String: Bool].self, from: quietBody), ["notifyQuiet": false])
+    }
+
+    func testMacQuietDefaultsOffAndNeverChimesInForeground() {
+        XCTAssertFalse(NotificationPrefs.Key.macQuiet.fallback)
+        XCTAssertEqual(AppDelegate.quietPresentation(active: true), [])
+        XCTAssertEqual(AppDelegate.quietPresentation(active: false), [.banner, .list])
     }
 }

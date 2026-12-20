@@ -47,18 +47,13 @@ extension Moves {
     /// What a session may run with on arrival. Modes that ask before acting arrive as they were; anything that
     /// lets the agent act unasked arrives asking, because the sender does not decide that for this computer.
     static func arrival(_ mode: PermissionMode?, agent: AgentProvider) -> String {
-        guard agent == .claude, let mode, [.default, .plan, .acceptEdits].contains(mode) else { return "default" }
-        return mode.rawValue
+        MoveTransfer.arrival(mode, agent: agent)
     }
 
     /// Ids arrive from the other computer and name folders here, so only the shapes this app makes are taken.
-    static func wellFormed(move id: String) -> Bool {
-        id.hasPrefix("mv-") && (9...40).contains(id.count) && id.dropFirst(3).allSatisfy { $0.isASCII && ($0.isNumber || ("a"..."f").contains($0)) }
-    }
+    static func wellFormed(move id: String) -> Bool { MoveTransfer.wellFormed(move: id) }
 
-    static func wellFormed(conversation id: String) -> Bool {
-        (1...64).contains(id.count) && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
-    }
+    static func wellFormed(conversation id: String) -> Bool { MoveTransfer.wellFormed(conversation: id) }
 
     func offered(_ offer: MoveOffer, from device: String) async throws -> MoveAnswer {
         guard Self.supportsMove(offer.agent) else { throw MoveFailure.refused("This provider’s sessions can’t move between computers.") }
@@ -95,42 +90,36 @@ extension Moves {
 
     /// One piece of a file, in order. The piece just written may arrive again (a retried request) and is ignored.
     func part(_ id: String, _ name: String, _ index: Int, _ data: Data) throws {
-        guard journal.status(id) == .staging else { throw MoveFailure.refused("That move isn't being received here.") }
+        guard Self.wellFormed(move: id), journal.status(id) == .staging else { throw MoveFailure.refused("That move isn't being received here.") }
         try write(data, piece: index, of: name, for: id, into: inbox(id))
     }
 
     func write(_ data: Data, piece index: Int, of name: String, for id: String, into folder: URL) throws {
-        guard Self.partNames.contains(name), data.count <= Self.chunk else { throw MoveFailure.refused("That move isn't being received here.") }
-        let next = received[id]?[name] ?? 0
-        if index == next - 1 { return }
-        guard index == next else { throw MoveFailure.refused("A piece of the session arrived out of order.") }
-        let url = folder.appendingPathComponent(name)
-        if index == 0 {
-            do { try PrivateFiles.writePrivate(data, to: url) } catch {
-                throw MoveFailure.refused("\(me().name) couldn't store the session.")
-            }
-        } else {
-            let handle = try FileHandle(forWritingTo: url)
-            defer { try? handle.close() }
-            try handle.seekToEnd()
-            try handle.write(contentsOf: data)
+        var counts = received[id] ?? [:]
+        do {
+            try MoveTransfer.writePart(data, piece: index, of: name, into: folder, received: &counts)
+            received[id] = counts
+        } catch MoveTransfer.PartError.invalidPart {
+            throw MoveFailure.refused("That move isn't being received here.")
+        } catch MoveTransfer.PartError.outOfOrder {
+            throw MoveFailure.refused("A piece of the session arrived out of order.")
+        } catch MoveTransfer.PartError.tooLarge {
+            throw MoveFailure.refused("The session is larger than \(me().name) takes.")
+        } catch MoveTransfer.PartError.storageFailed {
+            throw MoveFailure.refused("\(me().name) couldn't store the session.")
         }
-        received[id, default: [:]][name] = next + 1
     }
 
     /// Whether the files in `folder` are the ones `stage` lists, by size and hash.
     func intact(_ stage: MoveStage, in folder: URL) -> Bool {
-        stage.parts.allSatisfy { part in
-            let url = folder.appendingPathComponent(part.name)
-            return Self.partNames.contains(part.name) && (try? Self.size(url)) == part.size && (try? Self.sha256(url)) == part.sha256
-        }
+        MoveTransfer.intact(stage, in: folder)
     }
 
     /// Checks what arrived and puts it in place: the workspace in a new checkout and the conversation where the
     /// CLI finds it. Nothing is started. On any failure everything it made is removed and the move is dropped.
     func stage(_ id: String, _ stage: MoveStage) async throws -> MoveState {
         if journal.status(id) == .staged, let known = incoming[id] { return MoveState(id: id, status: .staged, folder: known.folder) }
-        guard journal.status(id) == .staging, var known = incoming[id] else { throw MoveFailure.refused("That move isn't being received here.") }
+        guard Self.wellFormed(move: id), journal.status(id) == .staging, var known = incoming[id] else { throw MoveFailure.refused("That move isn't being received here.") }
         do {
             for part in stage.parts {
                 let url = inbox(id).appendingPathComponent(part.name)
@@ -147,14 +136,12 @@ extension Moves {
             if stage.parts.contains(where: { $0.name == "extras.tar" }) { land["extras"] = inbox(id).appendingPathComponent("extras.tar").path }
             let landed = try await ask(land)
             known.name = name
-            known.repository = landed["repo"] as? String ?? known.repository
-            known.created = landed["created"] as? Bool ?? false
-            // Dropped while the work was landing (the sender gave up waiting): what landed is removed below.
-            guard journal.status(id) == .staging else { throw MoveFailure.refused("That move was dropped.") }
             known.folder = landed["folder"] as? String
             known.tree = landed["tree"] as? String
             known.repository = landed["repo"] as? String ?? known.repository
             known.created = landed["created"] as? Bool ?? false
+            // Dropped while the work was landing (the sender gave up waiting): what landed is removed below.
+            guard journal.status(id) == .staging else { throw MoveFailure.refused("That move was dropped.") }
             try keep(id, known)
             let imported = try await ask(["action": "import", "agent": known.offer.agent.rawValue, "session": known.offer.conversationID,
                                           "archive": inbox(id).appendingPathComponent("conversation.tar").path, "expected": expected,
@@ -180,6 +167,7 @@ extension Moves {
 
     /// Starts the session, once. A repeated request after it started gets the same answer and starts nothing.
     func commit(_ id: String, _ commit: MoveCommit = MoveCommit()) async throws -> MoveState {
+        guard Self.wellFormed(move: id) else { throw MoveFailure.refused("That move isn't waiting here.") }
         // The journal answers first: a session that started and has since moved on has no record left here, and
         // "it isn't waiting" would make the sender start it again.
         if [.live, .gone].contains(journal[id]?.step), incoming[id] == nil { return MoveState(id: id, status: .live, account: journal[id]?.login) }
@@ -289,7 +277,7 @@ extension Moves {
         }
         incoming[id] = nil
         received[id] = nil
-        try? FileManager.default.removeItem(at: place(id))
+        if Self.wellFormed(move: id) { try? FileManager.default.removeItem(at: place(id)) }
         return true
     }
 

@@ -84,7 +84,7 @@ test('/pair loads nothing that could record the pairing key in its fragment', ()
   assert.match(pair, /name="robots" content="noindex"/);
   assert.equal(pair.match(/<script /g).length, 1, 'only the styles entry');
   const entry = read('../src/doc.ts');
-  assert.doesNotMatch(entry.replace(/^\/\/.*$/gm, ''), /analytics|location|fetch|\.\/main|\.\/how/);
+  assert.doesNotMatch(entry.replaceAll(/^\/\/.*$/gm, ''), /analytics|location|fetch|\.\/main|\.\/how/);
   assert.deepEqual([...entry.matchAll(/^import '([^']+)';$/gm)].map(m => m[1]), ['./style.css', './doc.css']);
 });
 

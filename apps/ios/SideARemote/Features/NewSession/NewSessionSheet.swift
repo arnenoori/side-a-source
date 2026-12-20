@@ -74,13 +74,13 @@ struct NewSessionSheet: View {
     private var noFolders: Bool { tools.projects.isEmpty && !loading && project == nil }
     private var composerHidden: Bool { noFolders && launch == nil }
     private var hasPrompt: Bool { !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    /// A computer that won't come back by itself (removed, a new key, a version apart) can't take a start; one that sleeps
-    /// or is out of reach takes it when it's back.
-    private var unreachable: Bool {
-        if case .offline(let reason) = model.mac.shown { !reason.comesBack } else { false }
+    @State private var now = Date.now
+    /// Only live or briefly reconnecting hosts can start a new session; offline hosts keep the draft editable until back.
+    private var disconnected: Bool {
+        !ConnectionNotice.takesAnswers(model.mac.shown, now: now, tried: model.mac.lastTriedAt)
     }
     private var canStart: Bool {
-        project != nil && hasPrompt && launch == nil && !uploading && !dictation.isBusy && !unreachable && tools.launchProviders.contains { $0.id == form.provider && $0.installed }
+        project != nil && hasPrompt && launch == nil && !uploading && !dictation.isBusy && !disconnected && tools.launchProviders.contains { $0.id == form.provider && $0.installed }
     }
     private var attachments: ComposerAttachments { tools.attachments }
     private var canAttach: Bool { tools.canAttach(to: agent) }
@@ -127,11 +127,17 @@ struct NewSessionSheet: View {
         .sensoryFeedback(.error, trigger: error) { _, new in new != nil }
         .task(id: model.macID) { await load() }
         .onChange(of: model.macID) { project = nil; loading = true }
-        .onChange(of: form.provider) { keepOffered() }
+        .onChange(of: form.provider) {
+            if form.provider.instanceID != nil || (form.provider.agent != .claude && form.provider.agent != .codex) {
+                form.choices.launchBoth = false
+            }
+            keepOffered()
+        }
         .onChange(of: tools.options) { chooseAvailableProvider(); keepOffered() }
         .onChange(of: modelID) { keepOffered() }
         .onChange(of: prompt) { newDraftStarted() }
         .onAppear { focused = true }
+        .modifier(ConnectionClock(state: model.mac.shown, tried: model.mac.lastTriedAt, now: $now))
         .confirmationDialog(outTitle, isPresented: $confirmingOut, titleVisibility: .visible) { outChoices }
         #if DEBUG
         .task { await debugLaunch() }
@@ -258,7 +264,7 @@ struct NewSessionSheet: View {
                 }
                 ComposerField(text: Bindable(form).prompt, selection: $promptSelection, isFocused: $focused, placeholder: "What should \(providerName) do?",
                               label: "Prompt", minLines: 3, maxLines: maxLines, insets: UIEdgeInsets(top: 12, left: Space.m, bottom: 2, right: Space.m),
-                              field: attach.field, paste: attach.target, landing: dictation.landing)
+                              field: attach.field, paste: disconnected ? nil : attach.target, landing: dictation.landing)
                     .heldWhileDictating(dictation)
                     .mask {
                         VStack(spacing: 0) {
@@ -286,6 +292,7 @@ struct NewSessionSheet: View {
                 AttachButton(surface: attach, key: draft, tools: tools, diameter: 44, label: "Attach photos", bare: true)
                     .disabled(photoRoom == 0)
                     .needsMac()
+                    .opacity(disconnected ? 0.35 : 1)
             }
             if !models.isEmpty { modelChip }
         } trailing: {
@@ -323,16 +330,17 @@ struct NewSessionSheet: View {
     }
 
     private var startButton: some View {
-        let deferred = model.mac.isAway
+        let briefReconnect = !disconnected && model.mac.isAway
         return Button(action: tapStart) {
-            ComposerRound(symbol: deferred ? SendsWhenConnected.symbol : "arrow.up",
+            ComposerRound(symbol: briefReconnect ? SendsWhenConnected.symbol : "arrow.up",
                           foreground: canStart ? AnyShapeStyle(Color.white) : AnyShapeStyle(.tertiary),
                           fill: canStart ? AnyShapeStyle(.tint) : AnyShapeStyle(Color(.tertiarySystemFill)))
         }
         .buttonStyle(.plain)
         .disabled(!canStart)
         .keyboardShortcut(.return, modifiers: .command)
-        .accessibilityLabel(deferred ? "Start When Connected" : "Start")
+        .accessibilityLabel(briefReconnect ? "Start When Connected" : "Start")
+        .accessibilityHint(disconnected ? "\(model.mac.name) is offline. Draft is kept." : "")
         .animation(Motion.snappy(reduceMotion), value: canStart)
     }
 
@@ -340,7 +348,7 @@ struct NewSessionSheet: View {
         Group {
             if let error {
                 ComposerNotice(symbol: "exclamationmark.triangle.fill", title: "Didn't start", detail: error, tone: AnyShapeStyle(Color.destructive))
-            } else if model.mac.shown.isOffline {
+            } else if disconnected {
                 NewSessionConnection()
             } else if let out = accountOut {
                 ComposerNotice(symbol: "gauge.with.dots.needle.100percent", title: "\(out.account.name) is out",
@@ -566,6 +574,12 @@ extension NewSessionSheet {
                 try await NewSessionDebug.pace(tools)
                 #endif
                 let hosted = try await tools.start(request, key: key) { waitingForMac = true }
+                let shouldLaunchCompanion = form.choices.launchBoth
+                    && form.provider.instanceID == nil
+                    && (request.agent == .claude || request.agent == .codex)
+                    && project.gitRoot != nil
+                let companionBase = form.choices.baseBranch
+                let companionKey = "\(key)-companion"
                 model.transcripts.started(hosted.name, prompt: text, at: tapped, id: shown.turn.id)
                 _ = attachments.take(draft, for: shown.turn.id)
                 NewSessionStart.chips[hosted.name] = shown.chip
@@ -575,6 +589,25 @@ extension NewSessionSheet {
                 ListPrefsStore.setLastHost(model.macID)
                 onStarted(hosted, model)
                 root.newSession = NewSessionForm()
+                if shouldLaunchCompanion {
+                    let companion: AgentProvider = request.agent == .claude ? .codex : .claude
+                    let companionRequest = StartHosted(
+                        cwd: project.path,
+                        agent: companion,
+                        worktree: true,
+                        prompt: text,
+                        attachments: companion.supportsLegacyActions ? photos : [],
+                        openOnMac: canOpenTab && openOnMac ? true : nil,
+                        baseBranch: companionBase
+                    )
+                    Task {
+                        do {
+                            _ = try await tools.start(companionRequest, key: companionKey)
+                        } catch {
+                            model.transcripts.notices[hosted.name] = "\(companion.title) companion didn't start: \(MacTools.message(error))"
+                        }
+                    }
+                }
                 #if DEBUG
                 NewSessionDebug.arrive(hosted, request: request, chip: shown.chip, in: model)
                 #endif

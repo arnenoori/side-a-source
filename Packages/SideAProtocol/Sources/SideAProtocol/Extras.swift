@@ -109,13 +109,10 @@ public struct InterruptRequest: Codable, Hashable, Sendable {
     public let when: When
     /// Interrupt and Send: a reply follows, and the replies the stop takes back go with it as one prompt. Missing
     /// (older phones) is a plain Stop, which gives them back unsent.
-    // swiftlint:disable:next discouraged_optional_boolean -- absent from phones that send a plain Stop
     public var send: Bool?
     /// With capability `interrupt.resend`: no reply follows, and what the stop takes back goes again on its own as the
     /// next prompt, from the Mac, once the stopped turn has ended.
-    // swiftlint:disable:next discouraged_optional_boolean -- absent without capability interrupt.resend
     public var resend: Bool?
-    // swiftlint:disable:next discouraged_optional_boolean -- the initialiser mirrors the optional fields
     public init(when: When, send: Bool? = nil, resend: Bool? = nil) { self.when = when; self.send = send; self.resend = resend }
 }
 
@@ -363,7 +360,6 @@ public struct AutopilotState: Codable, Hashable, Sendable {
     public let fableMode: Bool?
     /// Whether the Mac sends "Please continue" to a session a limit or a cut-off response stopped, once it can go on.
     /// Nil from a Mac without `autopilot.continues`.
-    // swiftlint:disable:next discouraged_optional_boolean -- absent from a Mac that doesn't have the setting
     public var continuesStopped: Bool?
     public init(enabled: Bool, pending: AutopilotDecision? = nil, decisions: [AutopilotDecision] = [], answersRecommended: Bool? = nil,
                 held: [AutopilotDecision]? = nil, next: [NextMove]? = nil, waiting: WaitingSummary? = nil, swapAt: Int? = nil,

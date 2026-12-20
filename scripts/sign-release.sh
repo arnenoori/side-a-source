@@ -39,13 +39,16 @@ security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain
 # codesign resolves the identity through the search list; a clean hosted Mac only finds it there.
 while IFS= read -r line; do line="${line#*\"}"; original_keychains+=("${line%\"}"); done < <(security list-keychains -d user)
 security list-keychains -d user -s "$SIGNING_KEYCHAIN" "${original_keychains[@]}"
-security find-identity -v -p codesigning "$SIGNING_KEYCHAIN" | grep -qF "$SIGNING_IDENTITY" || { echo "Signing identity not found in the imported certificate" >&2; exit 1; }
+grep -qF "$SIGNING_IDENTITY" < <(security find-identity -v -p codesigning "$SIGNING_KEYCHAIN") || { echo "Signing identity not found in the imported certificate" >&2; exit 1; }
 printf '%s' "$notary_key" > "$NOTARY_KEY_PATH"
 unset notary_key
+# Restore standard file permissions before notarizing/stapling so Contents/CodeResources and archives stay world-readable (0644),
+# while $credential_dir itself stays mode 0700.
+umask 022
 ./scripts/notarize-app.sh
 rm "$NOTARY_KEY_PATH"
 swift package resolve
-printf '%s' "$sparkle_key" > "$SPARKLE_PRIVATE_KEY_FILE"
+(umask 077 && printf '%s' "$sparkle_key" > "$SPARKLE_PRIVATE_KEY_FILE")
 unset sparkle_key
 ./scripts/build-appcast.sh
 rm "$SPARKLE_PRIVATE_KEY_FILE"

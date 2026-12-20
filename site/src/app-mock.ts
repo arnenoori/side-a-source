@@ -12,7 +12,7 @@ export function mountAppMock(desk: HTMLElement) {
   };
   mountEasterEggs(desk, showWindow);
   const $ = <T extends Element = HTMLElement>(sel: string, root: ParentNode = desk) => root.querySelector<T & Element>(sel);
-  const $$ = <T extends Element = HTMLElement>(sel: string, root: ParentNode = desk) => [...root.querySelectorAll(sel)] as T[];
+  const $$ = <T extends Element = HTMLElement>(sel: string, root: ParentNode = desk) => [...root.querySelectorAll(sel)] as Array<T>;
   const later = (ms: number, run: () => void) => window.setTimeout(run, ms);
 
   const meter = (el: HTMLElement, pct: number) => {
@@ -81,7 +81,7 @@ export function mountAppMock(desk: HTMLElement) {
 
   let active = 'personal';
   let autopilot = true;
-  const names: Record<string, string> = { personal: 'Personal', studio: 'Studio', weekend: 'Weekend' };
+  const names: Record<string, string> = { personal: 'Personal', studio: 'Studio', weekend: 'Weekend' }; // oxlint-disable-line quality/no-known-value-widening -- looked up by the active account id, any string
   const status = () => {
     const line = $('[data-autopilot-status]');
     if (line) line.textContent = autopilot ? `On. Using ${names[active]}. Warms up idle windows from 8:30.` : 'Off. Side A only shows your limits.';
@@ -128,7 +128,7 @@ export function mountAppMock(desk: HTMLElement) {
   const refresh = $<HTMLButtonElement>('[data-refresh]');
   refresh?.addEventListener('click', () => {
     refresh.classList.remove('spinning');
-    void refresh.offsetWidth;
+    void refresh.offsetWidth; // oxlint-disable-line typescript/no-meaningless-void-operator -- reading offsetWidth forces a reflow, so the animation restarts
     refresh.classList.add('spinning');
     meters.forEach(el => el.querySelector<HTMLElement>('.mini-bar i')?.style.setProperty('--p', '0'));
     later(reducedMotion.matches ? 0 : 260, fill);
@@ -168,7 +168,7 @@ export function mountAppMock(desk: HTMLElement) {
     const label = $(`.s-label[data-label="${group}"]`);
     if (!label) return;
     const peers = rows.filter(r => r !== row && r.dataset.group === group);
-    (peers[peers.length - 1] ?? label).after(row);
+    (peers.at(-1) ?? label).after(row);
     relabel();
   };
 

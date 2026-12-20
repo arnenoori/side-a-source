@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+## 0.5.75 — 2026-12-19
+
+Side A updates now download compact binary patches instead of the full installer, jump straight to the latest release when newer versions arrive while an update is waiting, and show a small non-blocking Quit & Refresh prompt after four hours if you stay active at your Mac. If an update fails to start after relaunch, Side A automatically restores your previous working copy and keeps your hosted sessions, pool proxy, phone link, and Keep Awake state intact.
+Both Side A on Mac and Side A Remote now let you choose Queue as your default while a session is working (with per-turn overrides in the send menu and Settings), and show compact, one-time inline tips above the composer, computer drawer, and session list to help discover queueing, computer labels, and Board view.
+Side A Remote's computer drawer now supports per-computer colour tags and short labels, sorts online computers ahead of offline ones, shows full session counts including ready and idle sessions, offers quick Rename and Label & Color actions from each card, adds a Pair Another Computer button directly in the drawer, middle-truncates long computer names in the top bar chip so suffixes stay readable, and shows host OS icons and addresses in Linked Computers on Mac.
+Side A now pauses its relay tunnel while your Mac sleeps so Power Nap wakes never trigger false "gone quiet" notifications, stops alerting for intentional sleep, defaults "Mac Goes Quiet" notifications to off (opt-in, passive, silent, and toggleable directly even while your computer is offline), and never chimes quiet notices while Side A Remote is open.
+Side A Remote now disables sending and mutating actions while your computer is offline (keeping drafts saved and editable, with a direct Try Now button) and lets you cancel or restore held messages during brief reconnects.
+Side A Remote now reviews full Git changes (This Turn, Uncommitted, Branch, and Commits) with per-file Viewed checkmarks synced with your Mac and inline line-range review notes that send straight back to the agent.
+Both Side A on Mac and Side A Remote now surface live Pull Request and CI check details with one-click "Fix Failing Checks" and review-comment dispatch, warm prompt-cache countdown timers, synced Quick Commands alongside project actions, subagent/checkpoint indicators, a mobile File Explorer, a local `sidea` agent CLI, and a Side A Doctor health check (`⌘K > Side A Doctor`).
+On Mac, Changes diffs now scroll horizontally with line numbers and synced Viewed checkmarks, assistant code blocks have a one-click Copy button, and the Sessions filter includes Antigravity.
+Remote connections now avoid main-thread stalls on sleep or toggle, stop repeated relay eviction storms, keep Tailscale listeners intact across overlapping network probes, evict stale sockets when a phone switches networks rapidly, keep signed-out accounts marked as needing sign-in across transient usage errors, and resolve tied shared-preference syncs deterministically.
+On Mac, the Sessions window adds a Quiet Dual `Sessions | Board` switcher (`⌘B`) with a 4-column `Needs You / Working / Ready / Idle` overview, a collapsible right Changes Inspector drawer (`⌥⌘0`), inline image previews and a live working footer in conversations, collapsible parent-child worker rows, per-session notification mute with multi-provider waiting alerts, `Clean Up…` in the toolbar, and expanded `⌘K >` actions.
+On Side A Remote, New Session now lets you choose a worktree Base Branch or launch Claude + Codex in parallel worktrees, the Composer adds a one-tap Quick Commands button, conversations support Find in Conversation and Mute Notifications, and child worker sessions group cleanly beneath their parent.
+A Claude session stopped by an account swap or resumed under a different login now answers "This session belongs to another account" (and any stale usage-limit wait menu, never usage credits) and auto-resumes its refused or stopped message on its own, in Side A's tmux and in your own, when the login is in your library and "Continue stopped sessions" is on.
+Autopilot now stays on the current account until it reaches Move at (97% by default) instead of switching early, picks the next account with substantial room whose weekly limit resets soonest, lets a full slot take an idle selector account, and stops repeatedly priming accounts that have no 5-hour limit.
+
+## 0.2.1 (sidead) — 2026-12-19
+
+`sidead` on Linux and Windows (WSL 2) now shares session-move transfer validation and event subscription state with Side A on Mac, invokes early transcript subscription callbacks received before the initial welcome completes, and benefits from the updated push relay with silent sleep handling and improved tunnel reliability.
+
 ## 0.5.74 — 2026-12-07
 
 Side A uses much less single-thread CPU in the background and while sessions stream in pool mode, index transcripts, or sync to your iPhone.

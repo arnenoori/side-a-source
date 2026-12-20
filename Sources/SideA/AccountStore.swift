@@ -261,7 +261,7 @@ final class AccountStore {
             while !Task.isCancelled {
                 await self?.watched { await $0.tick() }
                 for _ in 0..<30 {
-                    if self?.limitHit() == true || self?.liveChanged() == true || self?.takeKick() == true { break }
+                    if self?.limitHit() == true || self?.liveChanged() == true || self?.takeKick() == true || self?.accountPromptChanged() == true { break }
                     try? await Task.sleep(for: .seconds(2))
                 }
             }
@@ -798,7 +798,7 @@ final class AccountStore {
             autopilotLog.note("read \(id)", "\(config.accounts.first { $0.id == id }?.name ?? id): usage read failed: \(message)")
             if kind == .idle {
                 perAccount[id, default: PerAccount()].backoffUntil = Date().addingTimeInterval(1800)
-                health[id] = .idle
+                if health[id]?.takesWork != false { health[id] = .idle }
                 if isClaudeAccount(id), Date().timeIntervalSince(perAccount[id]?.renewedAt ?? .distantPast) > 600 { Task { await renew(id) } }
             } else {
                 let signIn = kind == .signIn
@@ -809,7 +809,7 @@ final class AccountStore {
                     // an account the menu shows as fine.
                     if health[id] == .offline || health[id] == .idle { health[id] = nil; perAccount[id]?.failing = false }
                 } else {
-                    if !signIn { health[id] = kind == .unconfirmed ? .verify : .offline }
+                    if !signIn, health[id]?.takesWork != false { health[id] = kind == .unconfirmed ? .verify : .offline }
                     perAccount[id, default: PerAccount()].failing = true
                 }
                 perAccount[id, default: PerAccount()].backoffUntil = Date().addingTimeInterval(signIn ? 1800 : limited ? 600 : 300)
@@ -1148,8 +1148,8 @@ final class AccountStore {
             let primed = (try? await bridgeOutput(["prime", account.id], timeout: 200)) != nil
             perAccount[account.id]?.backoffUntil = nil
             await refreshUsage(account.id)
-            // Listed but not started by a message: a verified Ultra account has no such limit, so ask again tomorrow, not every half hour.
-            if primed, (usage[account.id]?.capacity ?? 1) >= 20, usage[account.id]?.fiveHour?.resetsAt == nil { perAccount[account.id, default: PerAccount()].primedAt = Date().addingTimeInterval(86_400); saveUsageCache() }
+            // Plans with no 5-hour limit stay without a reset after a message: check again tomorrow, not every half hour.
+            if primed, usage[account.id]?.fiveHour?.resetsAt == nil { perAccount[account.id, default: PerAccount()].primedAt = Date().addingTimeInterval(86_400); saveUsageCache() }
         }
     }
 
@@ -1172,7 +1172,7 @@ final class AccountStore {
         var held: [String: HeldMove] = [:]
         defer { if heldMoves != held { heldMoves = held } }
         autopilotLog.note("busy", busyLogins == nil ? "Running sessions couldn't be listed (\(busyProblem ?? "unknown")); only new commands move." : nil)
-        let busy = { Set(slots.values).union([current].compactMap { $0 }) }
+        let busy = { Set(slots.values) }
         for slot in slots.keys.sorted(by: { slots[$0] == current && slots[$1] != current }) {
             // Settings may have changed during the last trade.
             guard config.smartMode, let id = slots[slot], let account = config.accounts.first(where: { $0.id == id }) else { continue }
@@ -1245,7 +1245,7 @@ final class AccountStore {
             autopilotLog.write("\(account.name) → \(name(best)): moved\(partner.map { " (Fable share with \(name($0)))" } ?? "").")
             recordRotation(RotationRecord(at: now, kind: .moved, from: account.name, to: name(best), reason: reason, sessions: moved), limited: limited)
             pushMoved(to: name(best), reason: reason)
-            slots[slot] = best
+            slots[slot] = best; if best == current { await activate(best) }
             if let partner {
                 slots[partner] = id
                 notify("Fable continues on \(name(best))", "\(name(id)) spent its Fable share. Its Fable sessions continue as \(name(best)), and \(name(best))'s other sessions continue as \(name(id)).")

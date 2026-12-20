@@ -244,6 +244,8 @@ class WorkspaceTests(Repos):
         self.assertEqual(move.find(root, report["candidates"], landing=str(self.base / "missing")), {"have": []})
 
     def test_executable_agent_configuration_that_changed_is_listed(self):
+        # A Mac whose global ignore file names `.claude/` would hide the file from the snapshot.
+        git(self.source, "config", "core.excludesFile", os.devnull)
         write(self.source / ".claude/settings.json", '{"hooks": {}}')
         report = move.inspect(self.source)
         self.assertEqual(report["config"], [".claude/settings.json"])

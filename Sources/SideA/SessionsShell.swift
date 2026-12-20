@@ -21,6 +21,15 @@ struct SessionsShell: View {
             })
             .onChange(of: model.selectedID, initial: true) { _, id in
                 desk.visited(id)
+                if let id {
+                    if desk.viewMode == .board {
+                        withAnimation(Ink.glide) { desk.viewMode = .sessions }
+                    }
+                    if id != desk.steppedTo {
+                        model.store.remote.upgrades.sessionMeta.acknowledgeRead(for: id)
+                        model.store.remote.events?.liveChanged()
+                    }
+                }
                 if id != nil { desk.selectedLaunch = nil }
                 // Arrowing through the list leaves the keyboard there; any other way of opening one is a wish to talk to it.
                 if id != nil, id != desk.steppedTo { desk.composerFocus += 1 }
@@ -59,6 +68,13 @@ struct SessionsShell: View {
                 }
             }
             .animation(reduceMotion ? nil : Ink.glide, value: desk.switching)
+            .sheet(isPresented: Binding(get: { desk.doctorOpen }, set: { desk.doctorOpen = $0 })) {
+                MacDoctorSheet(store: model.store)
+            }
+            .sheet(isPresented: Binding(get: { desk.cleanupOpen }, set: { desk.cleanupOpen = $0 }),
+                   onDismiss: { Task { await model.refresh() } }) {
+                CleanupView(sessions: model)
+            }
             .onDisappear {
                 if let monitor { NSEvent.removeMonitor(monitor) }
                 monitor = nil

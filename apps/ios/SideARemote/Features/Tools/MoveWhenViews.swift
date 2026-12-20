@@ -39,7 +39,7 @@ struct MoveWaitingLine: View {
             Button("Cancel") { actions.on(model).cancelMove(record) }
                 .fontWeight(.semibold)
                 .buttonStyle(.borderless)
-                .disabled(actions.isBusy(CancelMoveButton.key(record)))
+                .disabled(actions.isBusy(.cancelMove(record.id)))
                 .accessibilityLabel("Cancel Move to \(record.computerName)")
         }
         .font(.footnote)
@@ -83,19 +83,16 @@ struct CancelMoveButton: View {
     @Environment(AppModel.self) private var model
     @Environment(SessionActions.self) private var actions
 
-    static func key(_ record: MoveRecord) -> String { "cancel-\(record.id)" }
-
     var body: some View {
         Button("Cancel Move to \(record.computerName)", systemImage: "xmark.circle") { actions.on(model).cancelMove(record) }
-            .disabled(actions.isBusy(Self.key(record)))
+            .disabled(actions.isBusy(.cancelMove(record.id)))
     }
 }
 
 extension SessionActions {
     func cancelMove(_ record: MoveRecord) {
-        let here = model?.mac.name
-        run(CancelMoveButton.key(record), failed: "Couldn't Cancel the Move") { tools in
-            if try await tools.cancelMove(record), let here { AccessibilityNotification.Announcement("Stays on \(here)").post() }
+        run(.cancelMove(record.id), failed: "Couldn't Cancel the Move") { tools, model in
+            if try await tools.cancelMove(record) { AccessibilityNotification.Announcement("Stays on \(model.mac.name)").post() }
         }
     }
 }

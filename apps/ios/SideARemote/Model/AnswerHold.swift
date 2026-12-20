@@ -48,7 +48,9 @@ struct AnswerHold: Equatable {
     func shown(_ answered: TranscriptStore.AnsweredRequest?) -> Shown {
         switch answered?.delivery {
         case .failed?, .unknown?: return .notSent
-        case .answeredElsewhere?: if case .elsewhere(let line)? = answered?.outcome { return .elsewhere(line) }
+        case .answeredElsewhere?:
+            if case .elsewhere(let line)? = answered?.outcome { return .elsewhere(line) }
+            return .elsewhere("Answered elsewhere")
         case .sending?, nil: if confirmedAt == nil { return .sending }
         default: break
         }

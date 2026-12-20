@@ -56,7 +56,7 @@ async function loadRelease() {
       setDownload(release.url);
       downloadVersion = release.version;
       label.textContent = 'Download for Mac';
-      status.textContent = `v${release.version} · ${(release.size / 1048576).toFixed(1)} MB · Free public preview`;
+      status.textContent = `v${release.version} · ${(release.size / 1_048_576).toFixed(1)} MB · Free public preview`;
     } else {
       setDownload(download.href, true);
       label.textContent = 'Coming soon';

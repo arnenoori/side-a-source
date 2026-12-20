@@ -27,7 +27,6 @@ struct ModelEffortSheet: View {
     /// What Done changes beside the model and effort: nil where it stays as it was.
     struct Picks {
         var mode: PermissionMode?
-        // swiftlint:disable:next discouraged_optional_boolean -- nil leaves fast mode as it was, as `SettingsChange.fast` does
         var fast: Bool?
     }
 
@@ -48,7 +47,6 @@ struct ModelEffortSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var pickedMode: PermissionMode?
     @State private var beforeBypass: PermissionMode?
-    // swiftlint:disable:next discouraged_optional_boolean -- nil until the toggle is touched: the row shows the session's own
     @State private var pickedFast: Bool?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showsStops = false

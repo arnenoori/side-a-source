@@ -36,6 +36,7 @@ extension AccountStore {
         rotationRecords.add(record)
         remote.events?.autopilotChanged()
         guard record.kind == .moved else { return }
+        noteAccountSwap(sessions: record.sessions, at: record.at)
         let moved = Set(record.sessions.map(\.id))
         let waiting = sessions.live.filter { moved.contains(WireBuilders.key($0)) }.compactMap(\.sessionID).filter(limited.contains)
         stopped { $0.move(waiting, at: record.at) }
@@ -52,7 +53,7 @@ extension AccountStore {
         guard config.smartMode, unknownLogins[.claude] == nil else { return [] }
         let accounts = config.accounts.filter { $0.provider == .claude && $0.providerID.map { $0 == "claude" } != false }
         let slots = busyLogins ?? [:]
-        let busy = Set(slots.values).union([activeIDs[.claude]].compactMap { $0 }).union(signingIn)
+        let busy = Set(slots.values).union(signingIn)
         let logins = (slots.keys.sorted().compactMap { slot in slots[slot].map { (slot: Optional(slot), id: $0) } }
             + [activeIDs[.claude]].compactMap { $0 }.map { (slot: String?.none, id: $0) })
         var seen = Set<String>()

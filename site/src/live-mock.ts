@@ -66,7 +66,7 @@ export function mountLiveMock(desk: HTMLElement) {
     note.textContent = text;
     undo.hidden = !canUndo;
   };
-  const quit = (targets: HTMLElement[]) => {
+  const quit = (targets: Array<HTMLElement>) => {
     if (!targets.length) return;
     const total = targets.reduce((s, r) => s + mb(r), 0);
     freed += total;

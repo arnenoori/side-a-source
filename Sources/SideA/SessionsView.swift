@@ -28,42 +28,63 @@ struct SessionsBrowser: View {
     @Bindable var model: SessionStore
     @State private var draft = ""
     @State private var note = ""
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 6) {
-                    SearchField(model: model)
-                    Button { model.creating = true } label: {
-                        Image(systemName: "plus").font(.body.weight(.medium)).frame(width: 30, height: 32).contentShape(.rect)
+        VStack(spacing: 0) {
+            QuietDualTopBar(model: model)
+            Divider()
+            if model.desk.viewMode == .board {
+                SessionsBoardView(model: model)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.opacity)
+            } else {
+                HStack(spacing: 0) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack(spacing: 6) {
+                            SearchField(model: model)
+                            Button { model.creating = true } label: {
+                                Image(systemName: "plus").font(.body.weight(.medium)).frame(width: 30, height: 32).contentShape(.rect)
+                            }
+                            .buttonStyle(.plain).foregroundStyle(.secondary)
+                            .modifier(HoverPlate())
+                            .help("New Session (⌘N)")
+                            .accessibilityLabel("New session")
+                        }
+                        .padding(.horizontal, 12).padding(.top, 12)
+                        if model.filtered {
+                            ActiveFilters(model: model).padding(.horizontal, 12).padding(.top, 8)
+                                .transition(Ink.rise(-4))
+                        }
+                        if !model.desk.isTipDismissed(.boardView), !model.live.isEmpty {
+                            MacInlineTip(symbol: "rectangle.split.3x1", title: "See all sessions in Board view", actionTitle: "Board (⌘B)") {
+                                withAnimation(reduceMotion ? nil : Ink.glide) { model.desk.viewMode = .board }
+                            } onDismiss: {
+                                withAnimation(reduceMotion ? nil : Ink.ease) { model.desk.dismissTip(.boardView) }
+                            }
+                            .padding(.horizontal, 12).padding(.top, 8)
+                            .transition(reduceMotion ? .opacity : Ink.rise(-4))
+                        }
+                        SessionList(model: model)
+                            .overlay(alignment: .bottom) {
+                                if let undo = model.desk.undo { UndoToast(desk: model.desk, item: undo).padding(.bottom, 10).transition(Ink.rise(8)) }
+                            }
+                        if model.desk.picked.count > 1 { PickedBar(model: model).transition(Ink.rise(8)) }; AwaySessions(store: model.store); ElsewhereSessions(model: model)
                     }
-                    .buttonStyle(.plain).foregroundStyle(.secondary)
-                    .modifier(HoverPlate())
-                    .help("New Session (⌘N)")
-                    .accessibilityLabel("New session")
+                    .animation(Ink.ease, value: model.desk.undo?.id)
+                    .animation(Ink.ease, value: model.desk.picked.count > 1)
+                    .frame(width: model.desk.sidebarWidth)
+                    .animation(Ink.glide, value: model.filtered)
+                    .background(.background.secondary)
+                    .frame(width: model.desk.sidebarHidden ? 0 : nil, alignment: .trailing).clipped()
+                    .accessibilityHidden(model.desk.sidebarHidden)
+                    if !model.desk.sidebarHidden { SidebarDivider(desk: model.desk) }
+                    SessionViewer(model: model)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(.background)
                 }
-                .padding(.horizontal, 12).padding(.top, 12)
-                if model.filtered {
-                    ActiveFilters(model: model).padding(.horizontal, 12).padding(.top, 8)
-                        .transition(Ink.rise(-4))
-                }
-                SessionList(model: model)
-                    .overlay(alignment: .bottom) {
-                        if let undo = model.desk.undo { UndoToast(desk: model.desk, item: undo).padding(.bottom, 10).transition(Ink.rise(8)) }
-                    }
-                if model.desk.picked.count > 1 { PickedBar(model: model).transition(Ink.rise(8)) }; AwaySessions(store: model.store); ElsewhereSessions(model: model)
             }
-            .animation(Ink.ease, value: model.desk.undo?.id)
-            .animation(Ink.ease, value: model.desk.picked.count > 1)
-            .frame(width: model.desk.sidebarWidth)
-            .animation(Ink.glide, value: model.filtered)
-            .background(.background.secondary)
-            .frame(width: model.desk.sidebarHidden ? 0 : nil, alignment: .trailing).clipped()
-            .accessibilityHidden(model.desk.sidebarHidden)
-            if !model.desk.sidebarHidden { SidebarDivider(desk: model.desk) }
-            SessionViewer(model: model)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(.background)
         }
+        .animation(Ink.glide, value: model.desk.viewMode)
         .background {
             Button("Find") {
                 if model.detail != nil { withAnimation(Ink.glide) { model.finding = true } } else { model.focusSearch += 1 }
@@ -71,6 +92,18 @@ struct SessionsBrowser: View {
             .keyboardShortcut("f")
             .opacity(0)
             Button("New Session") { model.creating = true }.keyboardShortcut("n").opacity(0)
+            Button("Toggle Board") {
+                withAnimation(Ink.glide) {
+                    model.desk.viewMode = model.desk.viewMode == .board ? .sessions : .board
+                }
+            }
+            .keyboardShortcut("b")
+            .opacity(0)
+            Button("Toggle Changes Inspector") {
+                withAnimation(Ink.glide) { model.desk.changesInspectorOpen.toggle() }
+            }
+            .keyboardShortcut("0", modifiers: [.command, .option])
+            .opacity(0)
         }
         .sheet(isPresented: Binding(get: { model.creating }, set: { model.creating = $0 })) { NewSessionSheet(model: model) }.modifier(MoveSheetHost(store: model.store))
         .alert("Rename conversation", isPresented: Binding(get: { model.renaming != nil }, set: { if !$0 { model.renaming = nil } })) {
@@ -113,6 +146,7 @@ struct SessionList: View {
     @Bindable var model: SessionStore
     @State private var collapsed: Set<String> = []
     @State private var expanded: Set<String> = []
+    @State private var expandedLineage: Set<String> = []
     @FocusState private var focused: Bool
     var body: some View {
         let history = model.history()
@@ -153,9 +187,16 @@ struct SessionList: View {
                             let captions = Set((listed.working + listed.idle).map { model.project(of: $0.cwd) }).count > 1
                             ForEach(model.byProject(listed.working)) { group in
                                 if captions { ProjectCaption(name: group.project) }
-                                ForEach(group.sessions) { session in
-                                    RunningRow(model: model, session: session).modifier(NumberHint(model: model, id: session.sessionID))
+                                let nodes = SessionLineage.group(group.sessions, id: { WireBuilders.key($0) }, parentID: {
+                                    model.store.remote.upgrades.sessionMeta.entry(for: WireBuilders.key($0))?.parentSessionID
+                                })
+                                ForEach(nodes) { node in
+                                    RunningRow(model: model, session: node.item).modifier(NumberHint(model: model, id: node.item.sessionID))
                                         .transition(Ink.rise(-4))
+                                    if !node.children.isEmpty {
+                                        LineageChildrenBlock(model: model, parentKey: WireBuilders.key(node.item),
+                                                             children: node.children, expanded: $expandedLineage)
+                                    }
                                 }
                             }
                             if !listed.idle.isEmpty {
@@ -518,16 +559,36 @@ struct FinishedRow: View {
     @State private var hovering = false
     var body: some View {
         let id = item.finish.sessionID ?? ""
+        let live = id.isEmpty ? nil : model.liveByID[id]
+        let pull = live.flatMap { model.store.remote.pulls.pull($0.prUrl) }
+        let accountID = live.flatMap { model.accountID(of: $0) }
+        let cache = live.flatMap { session in
+            PromptCache.info(
+                agent: session.provider,
+                status: .finished,
+                lastReplyAt: item.at.timeIntervalSince1970,
+                poolMode: model.store.pool != nil && accountID != nil,
+                subscriber: accountID != nil
+            )
+        }
+        let checkpoint = id.isEmpty ? nil : model.store.remote.upgrades.sessionMeta.entry(for: id)?.checkpoint
         Button { model.click(id) } label: {
             HStack(spacing: 7) {
                 Image(systemName: "checkmark.circle.fill").font(.system(size: 10)).foregroundStyle(.green).frame(width: 12)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(model.names[id] ?? item.title).font(.body).lineLimit(1)
-                    Text(item.finish.summary.isEmpty ? "Ready for its next task" : item.finish.summary)
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(model.names[id] ?? item.title).font(.body).lineLimit(1)
+                        TitleMark(live?.provider ?? .claude)
+                    }
+                    Text(checkpoint ?? (item.finish.summary.isEmpty ? "Ready for its next task" : item.finish.summary))
                         .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 8)
-                Text(When.compact(item.at.timeIntervalSince1970)).font(.subheadline).foregroundStyle(.tertiary).monospacedDigit()
+                HStack(spacing: 5) {
+                    if let cache { BoardCacheLabel(cache: cache) }
+                    if let pull, let number = pull.number { BoardPRLabel(number: number, checks: pull.checks) }
+                    Text(When.compact(item.at.timeIntervalSince1970)).font(.subheadline).foregroundStyle(.tertiary).monospacedDigit()
+                }
             }
             .padding(.leading, 4).padding(.trailing, 9).frame(height: 40)
             .modifier(RowPlate(selected: model.shows(id), hovering: $hovering) { model.prefetch(id) })
@@ -560,17 +621,41 @@ struct RunningRow: View {
                     if busy { WorkingMark() } else { Circle().fill(Color.secondary.opacity(0.5)).frame(width: 5, height: 5) }
                 }
                 .frame(width: 12).swaps(on: busy)
+                let key = WireBuilders.key(session)
+                let meta = model.store.remote.upgrades.sessionMeta.entry(for: key)
+                let pull = model.store.remote.pulls.pull(session.prUrl)
+                let accountID = model.accountID(of: session)
+                let replyAt = session.since.map { $0 > 1e11 ? $0 / 1000 : $0 }
+                let cache = PromptCache.info(
+                    agent: session.provider,
+                    status: session.status.wire,
+                    lastReplyAt: replyAt,
+                    poolMode: model.store.pool != nil && accountID != nil,
+                    subscriber: accountID != nil
+                )
                 let title = HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Text(model.names[id] ?? session.title ?? session.name ?? "Session").font(.body).lineLimit(1)
                     TitleMark(session.provider)
+                    if meta?.muted == true {
+                        Image(systemName: "bell.slash").font(.system(size: 9.5)).foregroundStyle(.tertiary)
+                    }
                 }
                 VStack(alignment: .leading, spacing: 1) {
                     ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 4) { titleSlot(title); ports; memory }
+                        HStack(spacing: 4) {
+                            titleSlot(title)
+                            if let cache { BoardCacheLabel(cache: cache) }
+                            if let pull, let number = pull.number { BoardPRLabel(number: number, checks: pull.checks) }
+                            ports; memory
+                        }
                         HStack(spacing: 4) { titleSlot(title); memory }
                         title
                     }
-                    MoveWaitingDetail(store: model.store, session: session) { detail }.font(.subheadline).lineLimit(1).truncationMode(.middle)
+                    if let checkpoint = meta?.checkpoint, !checkpoint.isEmpty {
+                        Text(checkpoint).font(.subheadline).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                    } else {
+                        MoveWaitingDetail(store: model.store, session: session) { detail }.font(.subheadline).lineLimit(1).truncationMode(.middle)
+                    }
                 }
                 Spacer(minLength: 0)
             }

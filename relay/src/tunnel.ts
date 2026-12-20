@@ -36,7 +36,7 @@ export const TUNNEL = {
   goodbyeWindow: 2 * 60_000,
 };
 
-// What the Mac may say as it goes. `sleep` waits asleepAfter; the others are the owner's doing, and never alert.
+// What the Mac may say as it goes. All of these are the owner's doing and never alert.
 export const GOODBYES = ['quit', 'off', 'sleep'] as const;
 export type Goodbye = typeof GOODBYES[number];
 
@@ -51,7 +51,7 @@ interface MacAttachment { kind: 'mac'; opened?: number }
 // Pairing sockets: `ticket`, base64url of the ticket hash they opened with (absent on one older than this field), and
 // `orphaned`, when that ticket stopped being the open one.
 interface PhoneAttachment {
-  kind: 'phone'; device: string | null; secret?: string; slot: number; opened: number; streams: number; live?: [number, number][];
+  kind: 'phone'; device: string | null; secret?: string; slot: number; opened: number; streams: number; live?: Array<[number, number]>;
   ticket?: string; orphaned?: number;
 }
 type Attachment = MacAttachment | PhoneAttachment;
@@ -212,7 +212,7 @@ export class Tunnel {
     if (!online.has(credential.device) && online.size >= TUNNEL.devicesOnline) {
       return { status: 429, code: 'rate_limited', message: 'Too many devices online', retryAfter: 10 };
     }
-    const own = phones.filter(phone => phone.attachment.device === credential.device).sort((a, b) => a.attachment.opened - b.attachment.opened);
+    const own = phones.filter(phone => phone.attachment.device === credential.device).toSorted((a, b) => a.attachment.opened - b.attachment.opened);
     for (const phone of own.slice(0, Math.max(0, own.length - TUNNEL.socketsPerDevice + 1))) phone.ws.close(CLOSE.replaced, 'replaced');
     this.touch(now);
     return this.acceptPhoneSocket(credential.device, phones.map(phone => phone.attachment.slot), now, b64url(credential.secretHash));
@@ -242,7 +242,7 @@ export class Tunnel {
     return this.acceptPhoneSocket(null, phones.map(phone => phone.slot), now, undefined, ticketHash);
   }
 
-  private acceptPhoneSocket(device: string | null, taken: number[], now: number, secret?: string, ticket?: string): Response | Refusal {
+  private acceptPhoneSocket(device: string | null, taken: Array<number>, now: number, secret?: string, ticket?: string): Response | Refusal {
     this.schema();
     this.sql.exec('DELETE FROM tunnel_slots WHERE until <= ?', now);
     const resting = this.sql.exec<{ slot: number }>('SELECT slot FROM tunnel_slots').toArray().map(row => row.slot);
@@ -302,7 +302,7 @@ export class Tunnel {
     this.flushBudget(now);
     if (!this.overBudget(now)) return false;
     for (const ws of this.ctx.getWebSockets()) {
-      try { ws.close(CLOSE.limited, 'daily budget'); } catch {}
+      try { ws.close(CLOSE.limited, 'daily budget'); } catch { /* already closed */ }
     }
     return true;
   }
@@ -312,7 +312,7 @@ export class Tunnel {
     try { value = JSON.parse(text); } catch { return; }
     if (!isObject(value)) return;
     if (value.type === 'devices' && Array.isArray(value.devices)) {
-      const devices: { id: string; hash: Uint8Array }[] = [];
+      const devices: Array<{ id: string; hash: Uint8Array }> = [];
       for (const device of value.devices.slice(0, 64)) {
         const hash = typeof device?.secretHash === 'string' ? fromB64url(device.secretHash) : null;
         if (typeof device?.id === 'string' && ID.test(device.id) && hash?.length === 32) devices.push({ id: device.id, hash });
@@ -466,7 +466,7 @@ export class Tunnel {
     this.schema();
     this.sql.exec('DELETE FROM tunnel_devices WHERE id = ?', device);
     for (const ws of this.ctx.getWebSockets(`device:${device}`)) {
-      try { ws.close(CLOSE.revoked, 'forgotten'); } catch {}
+      try { ws.close(CLOSE.revoked, 'forgotten'); } catch { /* already closed */ }
     }
   }
 
@@ -476,7 +476,7 @@ export class Tunnel {
 
   dropAll() {
     for (const ws of this.ctx.getWebSockets()) {
-      try { ws.close(CLOSE.revoked, 'install deleted'); } catch {}
+      try { ws.close(CLOSE.revoked, 'install deleted'); } catch { /* already closed */ }
     }
   }
 
@@ -495,8 +495,8 @@ export class Tunnel {
     if (attachment.kind === 'phone') {
       // A deleted install's sockets close after its erase; writing the slot then would bring its tables back.
       if (this.publicKey()) {
-        this.flushBudget(Date.now());
-        this.sql.exec('INSERT OR REPLACE INTO tunnel_slots VALUES (?, ?)', attachment.slot, Date.now() + TUNNEL.slotQuarantine);
+        this.flushBudget(now);
+        this.sql.exec('INSERT OR REPLACE INTO tunnel_slots VALUES (?, ?)', attachment.slot, now + TUNNEL.slotQuarantine);
       }
       this.mac()?.send(json({ type: 'gone', slot: attachment.slot }));
     } else if (!this.mac()) {
@@ -540,8 +540,8 @@ export class Tunnel {
 
   // How long a Mac that left like this may stay away before it is worth a push; null for never.
   private waitFor(goodbye: string | null): number | null {
-    if (goodbye === 'quit' || goodbye === 'off') return null;
-    return goodbye === 'sleep' ? TUNNEL.asleepAfter : TUNNEL.quietAfter;
+    if (goodbye === 'quit' || goodbye === 'off' || goodbye === 'sleep') return null;
+    return TUNNEL.quietAfter;
   }
 
   private async arm(when: number) {
@@ -560,7 +560,7 @@ export class Tunnel {
       const heard = mac ? this.heard(mac) : row.since;
       if (heard + TUNNEL.quietAfter > now) return { next: heard + TUNNEL.quietAfter };
       for (const ws of this.open('mac')) {
-        try { ws.close(CLOSE.silent, 'silent'); } catch {}
+        try { ws.close(CLOSE.silent, 'silent'); } catch { /* already closed */ }
       }
       this.macDown(now, heard);
       row = this.macRow();

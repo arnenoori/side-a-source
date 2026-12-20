@@ -23,7 +23,6 @@ final class RelayClient: @unchecked Sendable {
         let secretHash: String
         let pushToStartToken: String?
         let appVersion: String
-        // swiftlint:disable:next discouraged_optional_boolean -- nil is a phone that can't say, which leaves the relay as it was
         var notifyQuiet: Bool?
     }
 

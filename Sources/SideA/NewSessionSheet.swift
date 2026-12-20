@@ -86,14 +86,54 @@ struct NewSessionSheet: View {
     private var remembered: SessionPrefs.Start { model.desk.prefs.start }
     private var attached: [Upload] { model.attachments[Self.photos] ?? [] }
 
+    private var attachedPhotosStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(attached, id: \.id) { upload in
+                    attachedPhotoThumb(upload)
+                }
+            }
+        }
+    }
+
+    private func attachedPhotoThumb(_ upload: Upload) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        return ZStack(alignment: .topTrailing) {
+            if let image = NSImage(contentsOfFile: upload.path) {
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 52, height: 52)
+                    .clipShape(shape)
+                    .overlay(shape.strokeBorder(Ink.line))
+            } else {
+                shape.fill(Color.primary.opacity(0.06))
+                    .frame(width: 52, height: 52)
+                    .overlay(Image(systemName: "photo").foregroundStyle(.secondary))
+            }
+            Button {
+                var kept = attached
+                kept.removeAll { $0.id == upload.id }
+                model.attachments[Self.photos] = kept.isEmpty ? nil : kept
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.white, Color.black.opacity(0.65))
+            }
+            .buttonStyle(.plain)
+            .offset(x: 4, y: -4)
+            .accessibilityLabel("Remove photo")
+        }
+        .padding(.top, 4).padding(.trailing, 4)
+    }
+
     var body: some View {
         @Bindable var desk = model.desk
         VStack(alignment: .leading, spacing: 12) {
             Text(folderName.isEmpty ? "New Session" : "What should we build in \(folderName)?").font(.system(size: 15, weight: .semibold)).lineLimit(1)
             VStack(alignment: .leading, spacing: 8) {
                 if !attached.isEmpty {
-                    Label(attached.count == 1 ? "1 photo" : "\(attached.count) photos", systemImage: "photo").font(.caption).foregroundStyle(.secondary)
-                        .contextMenu { Button("Remove Photos") { model.attachments[Self.photos] = nil } }
+                    attachedPhotosStrip
                 }
                 ComposerField(text: $desk.prompt, height: $height, placeholder: "Describe the task, or leave it empty", onKey: key,
                               onImages: { images in

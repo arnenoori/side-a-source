@@ -57,7 +57,7 @@ final class TranscriptHold {
         }
         if let anchor { return max(0, anchor.offset + new.height - anchor.height) }
         // A temporarily short lazy-stack estimate must not pin the reader to the end.
-        if !pinned, old.below < -0.5 { return old.offset }
+        if !pinned, old.below < -0.5 { return max(0, old.offset) }
         return new.height > old.height && pinned ? new.endY : nil
     }
 

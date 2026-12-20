@@ -18,6 +18,8 @@ struct NewSessionChoices: Equatable {
         set { agent = newValue.agent; providerID = newValue.instanceID }
     }
     var worktree = false
+    var baseBranch: String?
+    var launchBoth = false
     var perAgent: [RemoteProvider: AgentChoice] = [:]
 
     var current: AgentChoice {

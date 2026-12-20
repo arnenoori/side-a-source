@@ -6,6 +6,7 @@ struct ModelChip: View {
     let session: RemoteSession
     @Binding var isPresented: Bool
     @Environment(AppModel.self) private var model
+    @Environment(\.isEnabled) private var isEnabled
 
     /// Where a handoff goes, for VoiceOver: while it waits for Send the chip is only "⇄", so the field keeps its width.
     /// The line under the field says what happens, and the chip shows only while the field is empty.
@@ -33,7 +34,7 @@ struct ModelChip: View {
             ModelChipLabel(title: draft == nil ? Self.family(session, tools: model.tools) : nil, effort: effort)
         }
         .buttonStyle(ComposerChipStyle(open: isPresented))
-        .contextMenu { if ModeQuickMenu.offers(session) { ModeQuickMenu(session: session) } }
+        .contextMenu { if isEnabled, ModeQuickMenu.offers(session) { ModeQuickMenu(session: session) } }
         .accessibilityLabel("Model")
         .accessibilityValue(draft.map { "Hands off to \(Self.handoffTarget(draft: $0, tools: model.tools)) when you send" }
             ?? [model.tools.modelTitle(of: session), effort.flatMap { $0 == .auto ? nil : $0.title }].compactMap { $0 }.joined(separator: " · "))

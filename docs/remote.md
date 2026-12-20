@@ -5,7 +5,7 @@ always-on Mac from a phone, whichever account each session is running under.
 
 Status: built and shipping (Side A 0.5.44). Written as the plan in October 2026; where this differs from the code, the code wins. The specs under
 [`remote/`](remote/) fill this in: [protocol](remote/protocol.md) (every wire shape; it wins over
-this file), [mac-server](remote/mac-server.md), [bridge](remote/bridge.md),
+this file), [mac-server](remote/mac-server.md),
 [hosting](remote/hosting.md), [ios-app](remote/ios-app.md),
 [relay-and-release](remote/relay-and-release.md), [setup](remote/setup.md) and
 [terminal-hooks-findings](remote/terminal-hooks-findings.md) (measured Claude Code and Codex hook behaviour).
@@ -383,7 +383,7 @@ and the lanes' results were folded back in. What changed, per document:
   `IdempotencyStore`; Make New Key; event recording and the live loop run whenever Remote is
   active, not only with a client connected; turning Remote on offers Keep awake; the Codex trust
   signal; tests and live checks to match.
-- **bridge.md.** The remote format is a DTO adapted in Swift; tools squeezed under 96 KiB and runs
+- **Bridge changes.** The remote format is a DTO adapted in Swift; tools squeezed under 96 KiB and runs
   split every 8; opaque cursors with `replaced` semantics; `unknown` instead of `idle` when the
   Codex tail has no turn evidence; every Codex home indexed, deduplicated by realpath; thinking
   rows; open questions 1, 6 and 7 settled.

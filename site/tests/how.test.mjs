@@ -15,7 +15,7 @@ function clock() {
     cancel: id => timers.delete(id),
     advance(ms) {
       now += ms;
-      for (const [id, t] of [...timers]) if (t.at <= now) { timers.delete(id); t.run(); }
+      for (const [id, t] of [...timers]) if (t.at <= now) { timers.delete(id); t.run(); } // oxlint-disable-line unicorn/no-useless-spread -- copy first: a timer that schedules another waits for the next pass
     },
   };
 }
@@ -30,7 +30,7 @@ test('linger fires once after resting, not before', () => {
   c.advance(100);
   assert.equal(fired, 1);
   l.move(20, 20);
-  c.advance(10000);
+  c.advance(10_000);
   assert.equal(fired, 1, 'once per hover');
 });
 
@@ -71,7 +71,7 @@ test('the love heart follows the measured iMessage timeline', () => {
 });
 
 function seeded(seed) {
-  return () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2 ** 32; };
+  return () => { seed = (seed * 1_664_525 + 1_013_904_223) >>> 0; return seed / 2 ** 32; };
 }
 
 test('like iOS, the heart rises from behind the bubble: tip hidden at first, resting on the cut by about a second', () => {
@@ -165,7 +165,7 @@ test('the heart is one smooth, symmetric, closed shape', () => {
 test('memory reads like the app', () => {
   assert.equal(formatMemory(860), '860 MB');
   assert.equal(formatMemory(3277), '3.2 GB');
-  assert.equal(memoryWarning(14131), 'Sessions hold 14 GB · memory is tight');
+  assert.equal(memoryWarning(14_131), 'Sessions hold 14 GB · memory is tight');
   assert.equal(memoryWarning(6861), null);
 });
 
@@ -289,7 +289,7 @@ test('holding the heart pauses its story; the pause is capped so the effect ends
 
 test('a flick throws the heart its way, capped, and the throw coasts out', () => {
   const f = createFling();
-  throwFling(f, 100000, 0);
+  throwFling(f, 100_000, 0);
   assert.ok(Math.abs(f.vx - PLAY.fling.maxSpeed * PLAY.fling.gain) < 1e-9 && f.vy === 0);
   for (let i = 0; i < 60 * 3; i++) stepFling(f, 1 / 60);
   assert.ok(f.x > 300 && f.x < PLAY.fling.maxSpeed * PLAY.fling.gain / PLAY.fling.friction + 1, `travels ${f.x.toFixed(0)} px`);

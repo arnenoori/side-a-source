@@ -13,7 +13,7 @@ struct CallScreen: View {
     @State private var reviewing: RemoteRequest?
     @State private var pull: CGFloat = 0
     @ScaledMetric(relativeTo: .title3) private var captionLine: CGFloat = 25
-    @AppStorage(Accent.key, store: SharedStorage.defaults) private var accent = Accent.blue
+    @Environment(\.accent) private var accent
 
     private var request: RemoteRequest? { call.request }
     private var handoff: (CallHandoff, CallHandoff.State)? {

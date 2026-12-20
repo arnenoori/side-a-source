@@ -65,7 +65,8 @@ struct MacCardStatus: Equatable {
             hint = nil
             seen = nil
             tone = .away
-        case .reconnecting, .offline where trying:
+        case .reconnecting,
+             .offline where trying:
             title = notice?.title ?? ConnectionNotice.reconnecting
             hint = nil
             seen = age
@@ -79,7 +80,7 @@ struct MacCardStatus: Equatable {
 
     init(_ model: AppModel, now: Date = .now) {
         self.init(model.mac.shown, route: model.mac.route, host: model.mac.kind, lastSeen: model.mac.lastSeen, needsKeys: model.tools.needsKeys,
-                  now: now, tried: ConnectionTries.shared.at[model.macID])
+                  now: now, tried: model.mac.lastTriedAt)
     }
 
     /// One line for VoiceOver: the state, then what helps.
@@ -87,6 +88,15 @@ struct MacCardStatus: Equatable {
 
     /// The card's button: the capsule's, which has none while the computer is on its way back.
     var button: ConnectionNotice.Action? { tone == .waiting ? nil : fix }
+
+    /// Secondary identity line when a computer is nicknamed or runs a distinct/non-Mac OS.
+    static func identitySubtitle(for mac: MacConnection, mixedOS: Bool) -> String? {
+        let parts: [String] = [
+            mac.isNicknamed ? mac.reportedName : nil,
+            (mixedOS || !mac.kind.isMac) ? mac.kind.platformName : nil
+        ].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
 }
 
 /// What a connection fix does, wherever it's offered: the list's capsule, New Session's notice, a computer's card and its
@@ -108,7 +118,7 @@ enum MacFixEffect: Equatable {
     func run(on model: AppModel, open: (URL) -> Void, pairAgain: () -> Void) {
         switch self {
         case .reconnect:
-            ConnectionTries.shared.tried(model.macID)
+            model.mac.noteTried()
             if let engine = model.link?.engine { Task { await engine.reconnectNow() } }
         case .pairAgain: pairAgain()
         case .open(let url): open(url)
@@ -116,31 +126,40 @@ enum MacFixEffect: Equatable {
     }
 }
 
-/// What a computer is busy with, for its card: "3 working · 1 needs you". Nothing while it isn't live, since a list
-/// from before it went away may no longer be true.
+/// What a computer is holding while live: "3 working · 1 needs you · 2 ready". Nothing while offline, since a cached
+/// list from before it went away may no longer be true.
 struct MacActivity: Equatable {
     let working: Int
     let needsYou: Int
+    let ready: Int
+    let idle: Int
 
-    init(working: Int, needsYou: Int) {
-        self.working = working; self.needsYou = needsYou
+    init(working: Int, needsYou: Int, ready: Int = 0, idle: Int = 0) {
+        self.working = working; self.needsYou = needsYou; self.ready = ready; self.idle = idle
     }
 
     init(_ model: AppModel) {
         self.init(working: model.sessions.rows(.working).count + model.bootingRows.count,
-                  needsYou: model.sessions.rows(.needsYou).count)
+                  needsYou: model.sessions.rows(.needsYou).count,
+                  ready: model.sessions.rows(.ready).count,
+                  idle: model.sessions.rows(.idle).count)
     }
 
-    var isEmpty: Bool { working == 0 && needsYou == 0 }
+    var isEmpty: Bool { working == 0 && needsYou == 0 && ready == 0 && idle == 0 }
     var workingText: String? { working > 0 ? "\(working) working" : nil }
     var needsYouText: String? { needsYou > 0 ? "\(needsYou) \(needsYou == 1 ? "needs" : "need") you" : nil }
-    var text: String { [workingText, needsYouText].compactMap { $0 }.joined(separator: " · ") }
+    var readyText: String? { ready > 0 ? "\(ready) ready" : nil }
+    var idleText: String? { idle > 0 ? "\(idle) idle" : nil }
+    var parts: [String] { [workingText, needsYouText, readyText, idleText].compactMap { $0 } }
+    var text: String { parts.joined(separator: " · ") }
     /// As `text`, for VoiceOver, which reads the dot aloud.
-    var spoken: String { [workingText, needsYouText].compactMap { $0 }.joined(separator: ", ") }
+    var spoken: String { parts.joined(separator: ", ") }
 
-    static func + (a: Self, b: Self) -> Self { Self(working: a.working + b.working, needsYou: a.needsYou + b.needsYou) }
+    static func + (a: Self, b: Self) -> Self {
+        Self(working: a.working + b.working, needsYou: a.needsYou + b.needsYou, ready: a.ready + b.ready, idle: a.idle + b.idle)
+    }
 
-    /// What every live computer in `models` is busy with together, for "All Macs".
+    /// What every live computer in `models` is holding together, for "All Macs".
     static func all(_ models: [AppModel]) -> Self { models.map(Self.init).reduce(Self(working: 0, needsYou: 0), +) }
 }
 

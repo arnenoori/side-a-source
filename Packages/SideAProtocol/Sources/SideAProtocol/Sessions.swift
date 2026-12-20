@@ -158,6 +158,18 @@ public struct RemoteSession: Codable, Hashable, Sendable, Identifiable {
     public var memoryBytes: Int?
     /// Capability `restart.agent`: the conversation this one was handed off from by the other agent.
     public var handoffFrom: HandoffLink?
+    /// Capability `sessions.cache`: warm prompt-cache expiry for the last turn.
+    public var cache: PromptCacheInfo?
+    /// Capability `sessions.lineage`: parent session when launched as a child worktree or orchestrated worker.
+    public var parentSessionID: SessionKey?
+    /// Capability `sessions.lineage`: active or recently settled subagents.
+    public var subagents: [SubagentSummary]?
+    /// Capability `sessions.checkpoints`: concise agent-authored status line shown on the session card.
+    public var checkpoint: String?
+    /// Capability `attention.sync`: whether the session has unseen output not yet acknowledged on Mac or iPhone.
+    public var unread: Bool?
+    /// Capability `attention.sync`: true when notifications for this session are muted.
+    public var muted: Bool?
 
     public init(id: SessionKey, conversationID: String? = nil, agent: AgentProvider, title: String, cwd: String? = nil, project: String,
                 branch: String? = nil, worktree: Bool = false, accountID: String? = nil, accountName: String? = nil, model: String? = nil,
@@ -263,12 +275,14 @@ public struct StartHosted: Codable, Hashable, Sendable {
     /// Also open a terminal tab on the Mac attached to it, as a start from the Mac does. Sent only to a Mac that lists
     /// `Capability.hostedShow`: the start's signature covers the body as the Mac decodes it.
     public let openOnMac: Bool?
+    /// Optional Git ref/branch to create a new worktree from (defaults to `HEAD` when absent).
+    public let baseBranch: String?
     public init(cwd: String, agent: AgentProvider, model: String? = nil, effort: String? = nil, worktree: Bool = false,
                 accountID: String? = nil, prompt: String? = nil, attachments: [String] = [], resume: String? = nil, fork: Bool = false,
                 providerID: String? = nil,
-                permissionMode: PermissionMode? = nil, openOnMac: Bool? = nil) {
+                permissionMode: PermissionMode? = nil, openOnMac: Bool? = nil, baseBranch: String? = nil) {
         self.cwd = cwd; self.agent = agent; self.providerID = providerID; self.model = model; self.effort = effort; self.worktree = worktree
-        self.permissionMode = permissionMode; self.openOnMac = openOnMac
+        self.permissionMode = permissionMode; self.openOnMac = openOnMac; self.baseBranch = baseBranch
         self.accountID = accountID; self.prompt = prompt; self.attachments = attachments; self.resume = resume; self.fork = fork
     }
 }

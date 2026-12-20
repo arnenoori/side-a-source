@@ -16,7 +16,7 @@ struct ConnectionCapsule: View {
 
     @Environment(\.rowsFaded) private var faded
 
-    private var tried: Date? { ConnectionTries.shared.at[model.macID] }
+    private var tried: Date? { model.mac.lastTriedAt }
     private var notice: ConnectionNotice? { ConnectionNotice.shown(for: model, faded: faded, now: now, tried: tried) }
 
     var body: some View {

@@ -18,28 +18,49 @@ final class AppModel {
     let tools: MacTools
     let deliveryChoices = DeliveryChoices()
     let handoffs = HandoffDrafts()
+    var tips = OnboardingTipState(persist: false)
     @ObservationIgnored var stopResends = StopResends()
     /// This Mac's call settings as the phone reads them: with the model, so a Mac paired again starts afresh.
     @ObservationIgnored private(set) lazy var callSetup = CallSetupStore.make(for: self)
-    let isDemo: Bool
-    var paired: Bool
-    var link: LiveLink?
-    private var demoID = NotificationAnswer.demoMac
+    enum Mode {
+        case unpaired
+        case demo(id: String)
+        case live(PairedMac?, LiveLink?)
+    }
 
-    private(set) var pairing: PairedMac?
+    let mode: Mode
+
+    var isDemo: Bool { if case .demo = mode { true } else { false } }
+    var paired: Bool { if case .unpaired = mode { false } else { true } }
+    var link: LiveLink? { if case .live(_, let link) = mode { link } else { nil } }
+    var pairing: PairedMac? { if case .live(let mac, _) = mode { mac } else { nil } }
 
     var incidents: [Incident] { link?.state.incidents ?? [] }
 
-    var macID: String { link?.mac.endpoint.macID ?? pairing?.endpoint.macID ?? demoID }
+    var macID: String {
+        switch mode {
+        case .demo(let id): id
+        case .live(let mac, let link): link?.mac.endpoint.macID ?? mac?.endpoint.macID ?? NotificationAnswer.demoMac
+        case .unpaired: NotificationAnswer.demoMac
+        }
+    }
 
     init(mac: MacConnection, sessions: SessionsStore, requests: RequestsStore, transcripts: TranscriptStore,
-         accounts: AccountsStore, history: HistoryStore, isDemo: Bool, paired: Bool, live: MacTools.Live? = nil) {
+         accounts: AccountsStore, history: HistoryStore, mode: Mode, live: MacTools.Live? = nil) {
         self.mac = mac; self.sessions = sessions; self.requests = requests; self.transcripts = transcripts
-        self.accounts = accounts; self.history = history; self.isDemo = isDemo; self.paired = paired
-        images = ImageStore(isDemo: isDemo)
-        tools = MacTools(isDemo ? .demo(.sample(sessions.sessions)) : live.map(MacTools.Mode.live) ?? .unavailable)
+        self.accounts = accounts; self.history = history; self.mode = mode
+        let demo: Bool = if case .demo = mode { true } else { false }
+        images = ImageStore(isDemo: demo)
+        tools = MacTools(demo ? .demo(.sample(sessions.sessions)) : live.map(MacTools.Mode.live) ?? .unavailable)
         sessions.title = { [weak tools] in tools?.title(for: $0) ?? $0.title }
         tools.onLaunch = { [weak sessions] in sessions?.launch($0.name) }
+    }
+
+    convenience init(mac: MacConnection, sessions: SessionsStore, requests: RequestsStore, transcripts: TranscriptStore,
+                     accounts: AccountsStore, history: HistoryStore, isDemo: Bool, paired: Bool, live: MacTools.Live? = nil) {
+        let mode: Mode = isDemo ? .demo(id: NotificationAnswer.demoMac) : paired ? .live(nil, nil) : .unpaired
+        self.init(mac: mac, sessions: sessions, requests: requests, transcripts: transcripts,
+                  accounts: accounts, history: history, mode: mode, live: live)
     }
 
     static func demo(now: Date = .now) -> AppModel {
@@ -76,8 +97,7 @@ final class AppModel {
         let model = AppModel(mac: MacConnection(name: name, state: .live, lastSeen: now),
                              sessions: sessions, requests: requests, transcripts: transcripts,
                              accounts: AccountsStore(data.accounts, autopilot: data.autopilot), history: HistoryStore(data.history + DemoData.archived(now: now)),
-                             isDemo: true, paired: true)
-        model.demoID = id
+                             mode: .demo(id: id))
         model.mac.onPower = true
         model.mac.portable = id == NotificationAnswer.demoMac
         model.mac.memoryUsed = 21.4
@@ -121,12 +141,17 @@ final class AppModel {
         let connection = MacConnection(name: mac.endpoint.name, nickname: MacNicknames.nickname(for: mac.endpoint.macID), state: .connecting, lastSeen: .now)
         connection.kind = mac.endpoint.kind
         connection.portable = MacShapes.portable(mac.endpoint.macID)
+        connection.tagColor = MacTags.color(for: mac.endpoint.macID)
+        connection.tagLabel = MacTags.label(for: mac.endpoint.macID)
         let model = AppModel(mac: connection, sessions: SessionsStore([], macID: mac.endpoint.macID),
                              requests: RequestsStore([]), transcripts: TranscriptStore([:]), accounts: AccountsStore([]),
-                             history: HistoryStore([]), isDemo: false, paired: true, live: live)
-        model.pairing = mac
+                             history: HistoryStore([]), mode: .live(mac, link), live: live)
         model.foldAnswers()
-        model.link = link
+        if let link {
+            link.bind(model)
+            let engine = link.engine
+            model.images.fetch = { id, thumbnail in try await engine.client.image(id, thumbnail: thumbnail) }
+        }
         Task {
             let cache = await StateCache.load(mac.endpoint.macID)
             guard link?.stopped != true else { return }
@@ -135,11 +160,7 @@ final class AppModel {
                 link?.flights.cachedFinished = cache.finished
                 Launch.mark("sessions from cache", "\(cache.sessions.count) sessions, \(cache.transcripts.count) transcripts")
             }
-            if let link {
-                link.attach(model)
-                let engine = link.engine
-                model.images.fetch = { id, thumbnail in try await engine.client.image(id, thumbnail: thumbnail) }
-            }
+            link?.start()
         }
         return model
     }
@@ -155,7 +176,7 @@ final class AppModel {
     static func unpaired() -> AppModel {
         AppModel(mac: MacConnection(name: "", state: .connecting, lastSeen: .now), sessions: SessionsStore([]),
                  requests: RequestsStore([]), transcripts: TranscriptStore([:]), accounts: AccountsStore([]),
-                 history: HistoryStore([]), isDemo: false, paired: false)
+                 history: HistoryStore([]), mode: .unpaired)
     }
 }
 
@@ -199,6 +220,9 @@ final class MacConnection: Identifiable {
     var reportedName: String
     var nickname: String?
     var name: String { nickname ?? reportedName }
+    var isNicknamed: Bool { nickname.map { !$0.isEmpty && $0 != reportedName } ?? false }
+    var tagColor: MacTagColor?
+    var tagLabel: String?
     var kind: HostOS = .macos
     var state: State {
         didSet { if state != oldValue { settle() } }
@@ -213,6 +237,8 @@ final class MacConnection: Identifiable {
     var keepAwake: Bool?
     var vpnUp = true
     var route: Route?
+    /// When Try Now was last tapped for this computer, so every view of it shows it trying.
+    var lastTriedAt: Date?
 
     enum Route: Equatable {
         case wifi, tailscale, relay
@@ -255,11 +281,26 @@ final class MacConnection: Identifiable {
         }
     }
 
-    func rename(_ nickname: String?, macID: String, in defaults: UserDefaults = SharedStorage.defaults) {
-        MacNicknames.set(nickname, for: macID, in: defaults)
-        let next = MacNicknames.nickname(for: macID, in: defaults)
+    func rename(_ nickname: String?, macID: String, persist: Bool = true, in defaults: UserDefaults = SharedStorage.defaults) {
+        let trimmed = nickname?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effective = (trimmed?.isEmpty == false && trimmed != reportedName) ? trimmed : nil
+        if persist { MacNicknames.set(effective, for: macID, in: defaults) }
+        let next = persist ? MacNicknames.nickname(for: macID, in: defaults) : effective
         if self.nickname != next { self.nickname = next }
     }
+
+    func setTagColor(_ color: MacTagColor?, macID: String, persist: Bool = true, in defaults: UserDefaults = SharedStorage.defaults) {
+        if persist { MacTags.setColor(color, for: macID, in: defaults) }
+        if tagColor != color { tagColor = color }
+    }
+
+    func setTagLabel(_ label: String?, macID: String, persist: Bool = true, in defaults: UserDefaults = SharedStorage.defaults) {
+        let normalized = MacTags.normalizedLabel(label)
+        if persist { MacTags.setLabel(normalized, for: macID, in: defaults) }
+        if tagLabel != normalized { tagLabel = normalized }
+    }
+
+    func noteTried(now: Date = .now) { lastTriedAt = now }
 
     /// The engine's connection when the app came forward and tried again: "Reconnecting…" lasts until that try reports,
     /// not the minute a drop from live is given to ride out.
@@ -268,7 +309,7 @@ final class MacConnection: Identifiable {
     /// `engine` is the engine's connection as the app came forward, before it tries again.
     func foregrounded(now: Date = .now, engine: Connection? = nil) {
         switch state {
-        case .offline(.macUnreachable), .offline(.noNetwork), .offline(.notResponding): state = .reconnecting(since: now)
+        case .offline(.macUnreachable), .offline(.macAsleep), .offline(.noNetwork), .offline(.notResponding): state = .reconnecting(since: now)
         case .offline(.tailscaleOff) where vpnUp: state = .reconnecting(since: now)
         default: return
         }
@@ -318,6 +359,23 @@ extension MacConnection {
         case .windows, .wsl: "pc"
         default: "server.rack"
         }
+    }
+}
+
+/// Tracks dropped-reply IDs already returned to drafts per paired computer so they aren't re-inserted on reconnect.
+enum SettledDropsStore {
+    private static func key(for macID: String) -> String { "settledDrops." + macID }
+
+    static func ids(for macID: String, in defaults: UserDefaults = .standard) -> Set<String> {
+        Set(defaults.stringArray(forKey: key(for: macID)) ?? [])
+    }
+
+    static func save(_ ids: Set<String>, for macID: String, in defaults: UserDefaults = .standard) {
+        defaults.set(Array(ids), forKey: key(for: macID))
+    }
+
+    static func forget(mac macID: String, in defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: key(for: macID))
     }
 }
 

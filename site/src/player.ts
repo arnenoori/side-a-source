@@ -45,13 +45,13 @@ export async function startPlayer() {
   player.add(hinge);
   const disc = new THREE.Group();
   player.add(disc);
-  const controls: THREE.Mesh[] = [];
+  const controls: Array<THREE.Mesh> = [];
   for (const item of metadata) {
     const geometry = new THREE.BufferGeometry();
     const quantized = new Uint16Array(data, item.offset, item.count * 3);
     const positions = Float32Array.from(quantized, (value, i) => {
       const low = item.min[i % 3] ?? 0;
-      return low + value / 65535 * ((item.max[i % 3] ?? 0) - low);
+      return low + value / 65_535 * ((item.max[i % 3] ?? 0) - low);
     });
     geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     geometry.setAttribute('normal', new THREE.BufferAttribute(new Int16Array(data, item.normalOffset, item.count * 3), 3, true));

@@ -28,7 +28,7 @@ public enum RemotePushPayload {
             case .edit, .write, .patch: diff = true
             default: diff = false
             }
-            guard diff || made.body != request.detail || request.truncated || !fitsCard(request.detail ?? "") else { return (category, made) }
+            guard diff || made.body != request.detail || request.truncated || !fitsCard(request.detail) else { return (category, made) }
             return (category, cut(request.detail) { payload(.request, body: $0, full: false) })
         }
     }

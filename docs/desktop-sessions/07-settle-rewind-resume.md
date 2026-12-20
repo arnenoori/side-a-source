@@ -1,8 +1,7 @@
 # Settling, rewinding and resuming at reset (PRD 7)
 
-Status: proposal, the least settled of the set. Facts taken at **cb60816**. These are the three ideas from T3 Code
-that Side A has no half-built version of. Each stands alone and each comes after PRDs 1 to 6. Index in
-[README.md](README.md).
+Status: proposal, the least settled of a set of seven PRDs; the other six shipped and their documents are gone. These are the three ideas from T3 Code
+that Side A has no half-built version of. Each stands alone and each comes after them.
 
 ## 1. Settle
 

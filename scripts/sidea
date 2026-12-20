@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# `sidea`: Side A's command line for agents (bridge/sidea_cli.py). Link it onto PATH, e.g.
+#   ln -s "$PWD/scripts/sidea" ~/.local/bin/sidea
+# SIDE_A_PYTHON picks the interpreter (default python3, 3.9 or newer).
+set -euo pipefail
+source="${BASH_SOURCE[0]}"
+while [[ -L "$source" ]]; do
+  target="$(readlink "$source")"
+  [[ "$target" == /* ]] || target="$(dirname "$source")/$target"
+  source="$target"
+done
+here="$(cd "$(dirname "$source")" && pwd -P)"
+for cli in "$here/../bridge/sidea_cli.py" "$here/sidea_cli.py"; do
+  if [[ -f "$cli" ]]; then
+    exec "${SIDE_A_PYTHON:-python3}" -I "$cli" "$@"
+  fi
+done
+echo "sidea: can't find sidea_cli.py next to $here" >&2
+exit 1

@@ -10,13 +10,13 @@
     "check": "wrangler deploy --dry-run --env='' --outdir dist && wrangler deploy --dry-run --env=staging --outdir dist",
     "pretest": "wrangler types",
     "prelint": "wrangler types",
-    "lint": "oxlint --type-aware --quiet --max-warnings 206",
-    "lint:backlog": "oxlint --type-aware"
+    "lint": "oxlint ."
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.4.11",
-    "oxlint": "1.91.0",
-    "oxlint-tsgolint": "7.0.2006",
+    "@nkzw/oxlint-config": "4.1.2",
+    "oxlint": "1.97.0",
+    "oxlint-tsgolint": "7.0.2009",
     "typescript": "7.0.2",
     "vitest": "4.1.12",
     "wrangler": "4.156.0"

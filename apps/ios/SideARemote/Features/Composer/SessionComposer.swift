@@ -13,6 +13,7 @@ struct SessionComposer: View {
     @Binding var replaced: HostedSession?
     var onNote: (() -> Void)?
     var choosingModel: Binding<Bool>?
+    var onQuickCommands: (() -> Void)?
     var onSent: () -> Void = {}
 
     @Environment(AppModel.self) private var model
@@ -49,7 +50,8 @@ struct SessionComposer: View {
                  notice: model.transcripts.notices[sessionID] ?? standingNotice,
                  deliveries: handsOff ? [] : offered, delivery: handsOff ? nil : model.delivery(sessionID),
                  onDeliver: { send(as: $0) },
-                 dropped: dropped == nil ? nil : session?.flag?.text, onRetryDropped: retryDropped, choosingModel: choosingModel)
+                 dropped: dropped == nil ? nil : session?.flag?.text, onRetryDropped: retryDropped, choosingModel: choosingModel,
+                 onQuickCommands: onQuickCommands)
             .onChange(of: offered.isEmpty) { _, none in if none { model.deliveryChoices.clear(sessionID) } }
             .onChange(of: session == nil) { _, ended in if ended { model.handoffs.move(sessionID, .sessionGone) } }
             .confirmationDialog("\(session?.agent.title ?? "It") is still working. Stop it and hand off?", isPresented: $confirmingHandoff,
@@ -103,6 +105,7 @@ struct SessionComposer: View {
     }
 
     private func send(as delivery: Delivery? = nil, confirmed: Bool = false) {
+        guard ConnectionNotice.takesAnswers(model.mac.shown, now: .now, tried: model.mac.lastTriedAt) else { return }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !bringingBack, !handingOff else { return }
         if let handoff = model.handoffs[sessionID], let session { return handOff(session, handoff, text: text, confirmed: confirmed) }

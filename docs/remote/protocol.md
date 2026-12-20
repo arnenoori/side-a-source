@@ -2426,7 +2426,7 @@ and `Envelope.*.bin` with a known key (v2 is current; the v1 vector stays to che
 | `ROTATION` | `PUSH_ROTATION_FALLBACK` | `rotation` (`title` "Now on Personal", "All out", "Fable out" or "Work is full"; `body` a reason, or `account` and `resetsAt` for who is back. Account names and a limit's numbers only) |
 | `TEST` | `PUSH_TEST_FALLBACK` | `test` (Test Connection; no actions) |
 | `ANSWERED` (relay `kind: "dismiss"` only) | `PUSH_ANSWERED` | none: no envelope, replaces the collapse id |
-| `MAC_QUIET` (the relay's own; the Mac can't send it) | `PUSH_MAC_QUIET` ("Your Mac has gone quiet"), `PUSH_MAC_ASLEEP` ("Your Mac has been asleep for a day") | none: no envelope, no `mutable-content`, so the Service Extension never runs. `q` = the Mac's `macID` (the Live Activity's), which the phone matches to a paired Mac and opens. Collapse id and `thread-id` `mac-quiet-<macID>`, one per Mac. The all-clear is not an alert: a background push (`content-available`, `apns-push-type: background`, priority 5, no collapse id) with `back` = the Mac's `macID`, which the app answers by removing the delivered `mac-quiet-<macID>` notice and showing nothing. An older phone ignores it, so its notice stays until it is swiped away |
+| `MAC_QUIET` (the relay's own; the Mac can't send it) | `PUSH_MAC_QUIET` ("Your Mac has gone quiet") — passive, silent, priority 5, opt-in (`macQuiet` defaults off; clean `sleep` never alerts) | none: no envelope, no `mutable-content`, so the Service Extension never runs. `q` = the Mac's `macID` (the Live Activity's), which the phone matches to a paired Mac and opens. Collapse id and `thread-id` `mac-quiet-<macID>`, one per Mac. The all-clear is not an alert: a background push (`content-available`, `apns-push-type: background`, priority 5, no collapse id) with `back` = the Mac's `macID`, which the app answers by removing the delivered `mac-quiet-<macID>` notice and showing nothing. An older phone ignores it, so its notice stays until it is swiped away |
 
 - The phone registers local categories with the same names, plus two that never travel.
   `REQUEST_SAFE`: the Service Extension switches a `REQUEST` to it only when the decrypted,
@@ -2885,3 +2885,18 @@ A scripted `Transport` fake plays REST responses and socket frames.
    so it matters.
 6. **Codex while busy** is settled (hosting open question 7): `auto` to a working hosted Codex session
    is typed and steers the turn, and `followUp` or `submit: queue` waits in Codex's own queue.
+
+## Workspace upgrade extensions (additive, capability-gated)
+
+Each capability below is advertised in `Hello.capabilities` and gates its routes and optional `RemoteSession` fields (omitted when absent, never `null`):
+
+- `sessions.changes`: `GET /v1/sessions/{id}/changes?scope=turn|uncommitted|branch|commit[&commit=<sha>]` and `POST /v1/sessions/{id}/review-state` (`SessionChanges`, `DiffReviewState`).
+- `pullRequests.details`: `GET /v1/sessions/{id}/pr` (`PullRequestDetails`, cached 45 s per PR URL).
+- `quickCommands`: `GET /v1/quick-commands[?session=<id>]` and `POST /v1/quick-commands` (`QuickCommandsList`).
+- `sessions.tree`: `GET /v1/sessions/{id}/tree[?dir=<rel>]` (`DirectoryListing`, sandboxed to the session's folder).
+- `sessions.cache`: optional `RemoteSession.cache` (`PromptCacheInfo`).
+- `sessions.lineage`: optional `RemoteSession.parentSessionID` and `RemoteSession.subagents`.
+- `sessions.checkpoints`: optional `RemoteSession.checkpoint` and `POST /v1/sessions/{id}/checkpoint`.
+- `attention.sync`: optional `RemoteSession.unread`, `RemoteSession.muted`, `POST /v1/sessions/{id}/read` (server clamps `viewedAt` to current time), and `POST /v1/sessions/{id}/mute` (`MuteRequest`).
+- `doctor`: `GET /v1/doctor` (`DoctorReport`).
+- `hosted.baseBranch`: optional `StartHosted.baseBranch` (selects a base branch when starting a hosted worktree; omitted when `nil`).

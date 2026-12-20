@@ -53,6 +53,7 @@ public actor Paths {
     private let bridge: RelayBridge?
     private var relayTransport: NWTransport?
     private var race: Task<Path?, Never>?
+    private var raceEpoch = 0
     private var sockets: [ObjectIdentifier: Weak] = [:]
     private var monitor: NWPathMonitor?
     private(set) var lastNetwork: String?
@@ -92,14 +93,24 @@ public actor Paths {
         #else
         relayOnly = false
         #endif
+        let pathMonitor = monitorNetwork ? NWPathMonitor() : nil
+        self.monitor = pathMonitor
         bridge?.stateChanged = { [weak self] state, before in
             KitLog.log(.transport, "relay \(state)")
             if state == .open(mac: true) { Task { await self?.macJoinedRelay(returned: before == .open(mac: false)) } }
         }
-        if monitorNetwork { Task { await self.watchNetwork() } }
+        if let pathMonitor {
+            pathMonitor.pathUpdateHandler = { [weak self] path in
+                let summary = "\(path.status) " + path.availableInterfaces.map { "\($0.type)\($0.name)" }.joined(separator: ",")
+                Task { await self?.networkUpdate(summary) }
+            }
+            pathMonitor.start(queue: DispatchQueue(label: "com.arnenoori.sidea.paths"))
+        }
     }
 
     deinit {
+        monitor?.cancel()
+        race?.cancel()
         rechecking?.cancel()
         bridge?.close()
     }
@@ -167,15 +178,29 @@ public actor Paths {
 
     public func stopObserving(_ id: UUID) { listeners[id] = nil }
 
+    public var currentAddress: URL? {
+        switch current {
+        case .direct(let url): url
+        case .relay: Self.relayBase
+        case nil: nil
+        }
+    }
+
+    /// Clears quiet/relay backoff so an explicit user retry probes immediately.
+    public func resetBackoff() { forgetBackoff() }
+
     /// Races every path and takes the winner. Concurrent callers share one race.
     @discardableResult public func choose() async -> Path? {
         guard !stopped else { return nil }
         if let race { return await race.value }
         if let quietUntil, quietUntil > .now { return nil }
-        let task = Task { await self.run(self.candidates) }
+        raceEpoch += 1
+        let epoch = raceEpoch
+        let task = Task { await self.run(self.candidates, epoch: epoch) }
         race = task
         let winner = await task.value
         race = nil
+        guard epoch == raceEpoch, !stopped else { return current }
         if let winner {
             misses = 0
             quietUntil = nil
@@ -238,8 +263,7 @@ public actor Paths {
             return await choose()
         }
         KitLog.log(.transport, "path \(path) lost a connection, racing again")
-        if path.isRelay { relayTransport?.reset() } else { direct.reset() }
-        current = nil
+        drop(path)
         return await choose()
     }
 
@@ -252,7 +276,13 @@ public actor Paths {
             await choose()
             return
         }
-        guard let winner = await run(candidates) else { return drop(before) }
+        raceEpoch += 1
+        let epoch = raceEpoch
+        guard let winner = await run(candidates, epoch: epoch) else {
+            guard epoch == raceEpoch, !stopped else { return }
+            return drop(before)
+        }
+        guard epoch == raceEpoch, !stopped else { return }
         if winner != current { await switchTo(winner) }
     }
 
@@ -313,9 +343,10 @@ public actor Paths {
         }
     }
 
-    private func run(_ candidates: [Path]) async -> Path? {
+    private func run(_ candidates: [Path], epoch: Int) async -> Path? {
         let start = ContinuousClock.now
         let (winner, failures) = await race(candidates)
+        guard epoch == raceEpoch, !stopped else { return nil }
         self.failures = failures
         let direct = candidates.filter { !$0.isRelay }
         if case .direct? = winner { directMissed = false } else if !direct.isEmpty, winner == .relay || direct.allSatisfy({ failures[$0] != nil }) { directMissed = true }
@@ -467,16 +498,6 @@ public actor Paths {
             }
         }
         return true
-    }
-
-    private func watchNetwork() {
-        let monitor = NWPathMonitor()
-        monitor.pathUpdateHandler = { [weak self] path in
-            let summary = "\(path.status) " + path.availableInterfaces.map { "\($0.type)\($0.name)" }.joined(separator: ",")
-            Task { await self?.networkUpdate(summary) }
-        }
-        monitor.start(queue: DispatchQueue(label: "com.arnenoori.sidea.paths"))
-        self.monitor = monitor
     }
 
     func networkUpdate(_ summary: String) async {
@@ -636,6 +657,9 @@ public struct RoutedTransport: Transport {
         guard let path = await paths.path() else { throw await paths.unreachable }
         do {
             return try await send(request, on: path)
+        } catch is ServerKeyChanged where !path.isRelay && Self.repeatable(request) {
+            guard let next = await paths.failed(path) else { throw await paths.unreachable }
+            return try await send(request, on: next)
         } catch let error as URLError where Self.lost.contains(error.code) && Self.repeatable(request) {
             guard let next = await paths.failed(path) else { throw path.isRelay ? await paths.unreachable : error }
             return try await send(request, on: next)
@@ -654,6 +678,9 @@ public struct RoutedTransport: Transport {
     }
 
     public func learned(_ endpoints: Endpoints) async { await paths.update(endpoints) }
+    public var routesInternally: Bool { true }
+    public func resetBackoff() async { await paths.resetBackoff() }
+    public func activeAddress() async -> URL? { await paths.currentAddress }
 
     static let lost: Set<URLError.Code> = [.cannotConnectToHost, .cannotFindHost, .timedOut, .networkConnectionLost, .notConnectedToInternet,
                                            .secureConnectionFailed, .cannotLoadFromNetwork, .dnsLookupFailed, .internationalRoamingOff]
@@ -668,16 +695,25 @@ public struct RoutedTransport: Transport {
 final class RoutedSocket: SocketConnection, @unchecked Sendable {
     private let lock = NSLock()
     private let paths: Paths
-    private var opened: Task<(socket: any SocketConnection, path: Paths.Path)?, Never>!
+    private var opened: Task<(socket: any SocketConnection, path: Paths.Path)?, Never>?
     private var generation = 0
     private var hasMoved = false
+    private var closedByCaller: SocketClosed?
 
     init(request: URLRequest, paths: Paths) {
         self.paths = paths
         opened = Task {
             guard let (path, transport, generation) = await paths.route(self) else { return nil }
-            self.lock.withLock { self.generation = generation }
+            let closed = self.lock.withLock { () -> Bool in
+                self.generation = generation
+                return self.closedByCaller != nil
+            }
+            if closed { return nil }
             let socket = transport.socket(Paths.rewrite(request, onto: path))
+            if let closed = self.lock.withLock({ self.closedByCaller }) {
+                socket.close(code: closed.code, reason: closed.reason)
+                return nil
+            }
             return (socket, path)
         }
     }
@@ -688,13 +724,18 @@ final class RoutedSocket: SocketConnection, @unchecked Sendable {
             hasMoved = true
             return true
         }
-        if moving { Task { await opened.value?.socket.close(code: 4008, reason: "path changed") } }
+        if moving, let opened { Task { await opened.value?.socket.close(code: 4008, reason: "path changed") } }
     }
 
     private var movedNow: Bool { lock.withLock { hasMoved } }
 
     private func open() async throws -> any SocketConnection {
-        guard let opened = await opened.value else { throw await paths.unreachable }
+        if let closed = lock.withLock({ closedByCaller }) { throw closed }
+        guard let opened = await opened?.value else {
+            if let closed = lock.withLock({ closedByCaller }) { throw closed }
+            throw await paths.unreachable
+        }
+        if let closed = lock.withLock({ closedByCaller }) { throw closed }
         if movedNow { throw SocketClosed(code: 4008, reason: "path changed") }
         return opened.socket
     }
@@ -720,18 +761,21 @@ final class RoutedSocket: SocketConnection, @unchecked Sendable {
     }
 
     private func leavePath(after error: Error) async {
-        if let lost = error as? URLError, RoutedTransport.lost.contains(lost.code), let path = await opened.value?.path {
+        if let lost = error as? URLError, RoutedTransport.lost.contains(lost.code), let path = await opened?.value?.path {
             _ = await paths.failed(path)
         }
     }
 
     func close(code: Int, reason: String?) {
+        let closed = SocketClosed(code: code, reason: reason)
+        lock.withLock { if closedByCaller == nil { closedByCaller = closed } }
+        if code != 4008 { opened?.cancel() }
         Task {
-            guard let opened = await opened.value else { return }
-            opened.socket.close(code: code, reason: reason)
-            // 4008 from the caller is the sync engine giving up on a socket whose ping went unanswered: the path under it
-            // may be what went, and the reconnect should race rather than wait out a request on it.
+            guard let opened = await opened?.value else { return }
+            // Invalidate the dead path BEFORE closing the inner socket so SyncEngine's immediate reconnect
+            // does not race ahead and send GET /v1/hello down the same dead path.
             if code == 4008, !movedNow { _ = await paths.failed(opened.path) }
+            opened.socket.close(code: code, reason: reason)
         }
     }
 }

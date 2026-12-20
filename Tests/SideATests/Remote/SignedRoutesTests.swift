@@ -185,7 +185,9 @@ private func level(_ response: HTTPResponse) -> String? {
     let scene = Signed()
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("sidea-signed-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: folder) }
+    defer {
+        do { try FileManager.default.removeItem(at: folder) } catch { Issue.record(error) }
+    }
     let data = try JSONSerialization.data(withJSONObject: ["v": 1, "agent": "claude", "pid": 906, "slot": "mac", "request": [
         "session_id": "s1", "tool_name": "Edit", "cwd": folder.path,
         "tool_input": ["file_path": folder.path + "/README.md", "old_string": "a", "new_string": "b"],
@@ -211,7 +213,9 @@ private enum ProofNone { static let none = ConfirmProof.none }
 
 @Test func theRemoteLogIsOneLinePerEventAndOnlyYours() throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("sidea-log-\(UUID().uuidString)")
-    defer { try? FileManager.default.removeItem(at: folder) }
+    defer {
+        do { try FileManager.default.removeItem(at: folder) } catch { Issue.record(error) }
+    }
     let log = RemoteLog()
     let url = folder.appendingPathComponent("remote.log")
     log.open(url)
@@ -235,7 +239,7 @@ private enum ProofNone { static let none = ConfirmProof.none }
 
 @Test func whoisAnswersAreKeptAMinuteAtMost() async {
     #expect(PoolPeers.remembered <= 60)
-    let peers = PoolPeers(login: "arne@example.com") { $0 == "100.64.0.1" ? "arne@example.com" : "tagged-devices" }
+    let peers = PoolPeers(login: "alex@example.com") { $0 == "100.64.0.1" ? "alex@example.com" : "tagged-devices" }
     #expect(await peers.admits("100.64.0.1"))
     #expect(!(await peers.admits("100.64.0.2")))
     #expect(!(await PoolPeers(login: "tagged-devices") { _ in "tagged-devices" }.admits("100.64.0.3")))
@@ -263,4 +267,184 @@ private enum ProofNone { static let none = ConfirmProof.none }
     // Registering stays token-only: it runs from background refresh on a locked phone, where the unlock key can't sign.
     let register = PushRegistration(apnsToken: "abcd", bundleID: "b", apnsEnvironment: .sandbox, prefs: NotificationPrefs())
     #expect(try await scene.call("POST", "v1/devices/push", register).status == 204)
+}
+
+@MainActor
+private final class Rotation {
+    let store = AccountStore.forTest()
+    let confirm = P256.Signing.PrivateKey(), unlock = P256.Signing.PrivateKey()
+    let keychain: TestKeychain
+    let server: RemoteServer
+    let token = DeviceToken.make()
+
+    init() throws {
+        keychain = try TestKeychain()
+        let identity = try #require(try keychain.store.identity())
+        let controller = store.remote
+        server = RemoteServer(identity: identity, epoch: "e1", handler: RemoteRoutes.handler(controller))
+        server.macID = "mac"
+        server.setDevices([(id: "d1", hash: DeviceToken.hash(token))],
+                          keys: ["d1": .init(confirm: confirm.publicKey.x963Representation.base64URL, unlock: unlock.publicKey.x963Representation.base64URL)])
+        controller.server = server
+        controller.hub = EventHub(queue: server.queue, epoch: "e1", snapshot: { { seq, epoch in StateSnapshot(seq: seq, epoch: epoch) } }, hello: {
+            Hello(app: "", build: 0, mac: MacInfo(id: "", name: ""), capabilities: [], epoch: "e1", serverTime: 0, endpoints: Endpoints(tailnet: ""), keyID: "")
+        })
+    }
+
+    func signature(_ subject: String, purpose: ConfirmPurpose = .rotation, signer: ConfirmSignature.Signer = .confirm, device: String = "d1", at: Int? = nil) throws -> String {
+        let at = at ?? Int(Date().timeIntervalSince1970)
+        let text = try ConfirmMessage.text(macID: "mac", deviceID: device, purpose: purpose, subject: subject, at: at)
+        let key = signer == .confirm ? confirm : unlock
+        return ConfirmSignature(at: at, signer: signer, signature: try key.signature(for: Data(text.utf8)).derRepresentation).headerValue
+    }
+
+    func call(_ method: String, _ path: String, _ body: Any? = nil, confirm header: String? = nil) async throws -> (status: Int, body: [String: Any]) {
+        let data = try body.map { try JSONSerialization.data(withJSONObject: $0) } ?? Data()
+        var headers = [("Idempotency-Key", UUID().uuidString)]
+        if let header { headers.append((ConfirmSignature.header, header)) }
+        let request = HTTPRequest(method: method, target: "/" + path, path: path.split(separator: "/").map(String.init), query: [:], headers: HTTPHeaders(headers), body: data)
+        let response = await RemoteRoutes.route(request, RemoteServer.Caller(device: "d1", connection: 1), store.remote)
+        return (response.status, response.body.isEmpty ? [:] : try #require(try JSONSerialization.jsonObject(with: response.body) as? [String: Any]))
+    }
+}
+
+private func code(_ object: [String: Any]) -> String? { (object["error"] as? [String: Any])?["code"] as? String }
+private func details(_ object: [String: Any]) -> [String: String]? { (object["error"] as? [String: Any])?["details"] as? [String: String] }
+
+@MainActor private func checkGate(_ scene: Rotation, path: String, body: [String: Any], subject: String, wrong: String,
+                                  unchanged: () -> Bool, changed: () -> Bool) async throws {
+    func refused(_ header: String?, _ expected: String, line: String) async throws {
+        let (status, answer) = try await scene.call("POST", path, body, confirm: header)
+        #expect(status == 401 && code(answer) == expected, "\(path) \(line): \(status) \(answer)")
+        #expect(unchanged(), "\(path) changed on \(line)")
+    }
+    try await refused(nil, "confirm_required", line: "token alone")
+    try await refused(try scene.signature(subject, signer: .unlock), "confirm_required", line: "unlock key")
+    try await refused(try scene.signature(wrong), "confirm_invalid", line: "another change")
+    try await refused(try scene.signature(subject, purpose: .autopilot), "confirm_invalid", line: "another purpose")
+    try await refused(try scene.signature(subject, purpose: .account), "confirm_invalid", line: "the Use signature's purpose")
+    try await refused(try scene.signature(subject, device: "d2"), "confirm_invalid", line: "another device")
+    try await refused(try scene.signature(subject, at: Int(Date().timeIntervalSince1970) - 600), "confirm_invalid", line: "an old signature")
+    let good = try scene.signature(subject)
+    let (status, answer) = try await scene.call("POST", path, body, confirm: good)
+    #expect(status == 200, "\(path): \(answer)")
+    #expect(changed(), "\(path) didn't change")
+    let (again, replayed) = try await scene.call("POST", path, body, confirm: good)
+    #expect(again == 401 && code(replayed) == "confirm_invalid" && details(replayed)?["reason"] == "replayed", "\(path) replay: \(replayed)")
+}
+
+@MainActor @Test func priorityTakesTheConfirmKeyAndNothingLess() async throws {
+    let scene = try Rotation()
+    let id = scene.store.config.accounts[1].id
+    try await checkGate(scene, path: "v1/accounts/\(id)/priority", body: ["priority": "last"],
+                        subject: try ConfirmMessage.subject(account: id, priority: .last), wrong: try ConfirmMessage.subject(account: id, priority: .first),
+                        unchanged: { scene.store.config.accounts[1].priority == nil }, changed: { scene.store.config.accounts[1].priority == .last })
+}
+
+@MainActor @Test func autoTakesTheConfirmKeyAndNothingLess() async throws {
+    let scene = try Rotation()
+    let id = scene.store.config.accounts[1].id
+    try await checkGate(scene, path: "v1/accounts/\(id)/auto", body: ["enabled": false],
+                        subject: try ConfirmMessage.subject(account: id, auto: false), wrong: try ConfirmMessage.subject(account: id, auto: true),
+                        unchanged: { scene.store.config.accounts[1].allowAuto }, changed: { !scene.store.config.accounts[1].allowAuto })
+}
+
+@MainActor @Test func swapAtTakesTheConfirmKeyAndNothingLess() async throws {
+    let scene = try Rotation()
+    defer { scene.store.setSwapAt(95) }
+    try await checkGate(scene, path: "v1/rotation/swap-at", body: ["percent": 97],
+                        subject: ConfirmMessage.subject(swapAt: 97), wrong: ConfirmMessage.subject(swapAt: 99),
+                        unchanged: { scene.store.config.swapAt == nil }, changed: { scene.store.config.swapAt == 97 })
+}
+
+@MainActor @Test func followFableTakesTheConfirmKeyAndNothingLess() async throws {
+    let scene = try Rotation()
+    try await checkGate(scene, path: "v1/rotation/follow-fable", body: ["enabled": false],
+                        subject: ConfirmMessage.subject(followFable: false), wrong: ConfirmMessage.subject(followFable: true),
+                        unchanged: { scene.store.config.followFable == nil }, changed: { scene.store.config.followFable == false })
+}
+
+@MainActor @Test func aSignatureBindsTheAccount() async throws {
+    let scene = try Rotation()
+    let first = scene.store.config.accounts[0].id, second = scene.store.config.accounts[1].id
+    let (status, answer) = try await scene.call("POST", "v1/accounts/\(second)/priority", ["priority": "last"],
+                                                confirm: try scene.signature(try ConfirmMessage.subject(account: first, priority: .last)))
+    #expect(status == 401 && code(answer) == "confirm_invalid")
+    #expect(scene.store.config.accounts[1].priority == nil)
+}
+
+@Test func confirmRefusalsSayWhatTheMacNeeds() throws {
+    let confirm = P256.Signing.PrivateKey(), unlock = P256.Signing.PrivateKey()
+    let keys = ConfirmGate.Keys(confirm: confirm.publicKey.x963Representation.base64URL, unlock: unlock.publicKey.x963Representation.base64URL)
+    let replay = ConfirmGate.ReplayCache()
+    var seconds = 0
+    func header(_ signer: ConfirmSignature.Signer) throws -> String {
+        seconds += 1
+        let now = Int(Date().timeIntervalSince1970) + seconds
+        let text = try ConfirmMessage.text(macID: "mac", deviceID: "d1", purpose: .allow, subject: "r1:allow", at: now)
+        let key = signer == .confirm ? confirm : unlock
+        return ConfirmSignature(at: now, signer: signer, signature: try key.signature(for: Data(text.utf8)).derRepresentation).headerValue
+    }
+    func check(_ header: String?, needs: ConfirmProof, keys: ConfirmGate.Keys = keys) -> (Int, [String: Any])? {
+        guard let response = RemoteServer.confirm(header, macID: "mac", device: "d1", purpose: .allow, subject: "r1:allow", needs: needs,
+                                                  keys: keys, replay: replay) else { return nil }
+        return (response.status, (try? JSONSerialization.jsonObject(with: response.body) as? [String: Any]) ?? [:])
+    }
+    func code(_ result: (Int, [String: Any])?) -> String? { (result?.1["error"] as? [String: Any])?["code"] as? String }
+    func details(_ result: (Int, [String: Any])?) -> [String: String]? { (result?.1["error"] as? [String: Any])?["details"] as? [String: String] }
+
+    #expect(check(nil, needs: .none) == nil)
+    #expect(check(try header(.unlock), needs: .unlock) == nil)
+    #expect(check(try header(.confirm), needs: .unlock) == nil)
+    let short = check(try header(.unlock), needs: .biometric)
+    #expect(short?.0 == 401 && code(short) == "confirm_required" && details(short)?["level"] == "biometric")
+    let forged = check("v1.1.c.AAAA", needs: .unlock)
+    #expect(forged?.0 == 401 && code(forged) == "confirm_invalid")
+    let keyless = check(nil, needs: .unlock, keys: .init(confirm: nil, unlock: nil))
+    #expect(code(keyless) == "confirm_required" && details(keyless)?["hint"] == "pairAgain")
+}
+
+@MainActor @Test func aCallKeyNeedsFaceIDOverTheExactChangeAndNeverEchoes() async throws {
+    let scene = Signed()
+    let phone = RemoteDevice(id: "d1", name: "alex", model: "iPhone", system: "iOS", app: "1", build: 1,
+                             hash: Data(count: 32), secretHash: "", created: 0)
+    try scene.store.remote.devices.add(phone, replacing: nil)
+    var saved: String?
+    var checked: [String] = []
+    let setup = CallSetup(keys: .init(current: { saved }, save: { saved = $0; return nil }, remove: { saved = nil }),
+                          check: { checked.append($0); return nil }, samples: CallSamples(folder: nil))
+    let log = RemoteLog()
+    setup.log = log
+    scene.store.remote.callSetup = setup
+    let key = "sk-test-fictional"
+    let body = CallKey(key: key)
+    let subject = ConfirmMessage.subject(callKey: body)
+    let wrong = ConfirmMessage.subject(callKey: CallKey(key: "sk-test-other"))
+    let headers = [
+        nil,
+        try scene.header(.unlock, purpose: .callSetup, subject),
+        try scene.header(.confirm, purpose: .callSetup, wrong),
+        try scene.header(.confirm, purpose: .call, subject),
+        try scene.header(.confirm, purpose: .callSetup, ConfirmMessage.removingCallKey),
+    ]
+    for header in headers {
+        let refused = try await scene.call("POST", "v1/call/key", body, confirm: header)
+        #expect(refused.status == 401 && saved == nil && checked.isEmpty)
+        #expect(!String(decoding: refused.body, as: UTF8.self).contains(key))
+    }
+    let signature = try scene.header(.confirm, purpose: .callSetup, subject)
+    let accepted = try await scene.call("POST", "v1/call/key", body, confirm: signature)
+    #expect(accepted.status == 200 && saved == key && checked == [key])
+    #expect(!String(decoding: accepted.body, as: UTF8.self).contains(key))
+    #expect(try await scene.call("POST", "v1/call/key", body, confirm: signature).status == 401)
+    let remove = ConfirmMessage.removingCallKey
+    for header in [nil, try scene.header(.unlock, purpose: .callSetup, remove), try scene.header(.confirm, purpose: .callSetup, subject)] {
+        #expect(try await scene.call("DELETE", "v1/call/key", confirm: header).status == 401)
+        #expect(saved == key)
+    }
+    let removal = try await scene.call("DELETE", "v1/call/key", confirm: try scene.header(.confirm, purpose: .callSetup, remove))
+    #expect(removal.status == 200 && saved == nil)
+    #expect(!String(decoding: removal.body, as: UTF8.self).contains(key))
+    #expect(!String(reflecting: body).contains(key))
+    #expect(!log.recent.contains { $0.contains(key) })
 }

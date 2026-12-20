@@ -109,7 +109,7 @@ struct SessionsView: View {
                     ContentUnavailableView.search(text: query)
                 }
             } else if everyMac {
-                if root.macs.allSatisfy({ $0.sessions.sessions.isEmpty && $0.tools.unlisted(in: []).isEmpty && $0.movedRows.isEmpty && $0.standbyRows.isEmpty && $0.mac.shown == .live }) {
+                if root.macs.allSatisfy({ $0.listsNothing && $0.mac.shown == .live }) {
                     NoSessionsRunning(canStart: canStart, macs: root.macs) { keys?.newSession += 1 }
                 }
             } else if model.coversAsleep {
@@ -127,7 +127,7 @@ struct SessionsView: View {
             } else if case .offline(let reason) = model.mac.shown, reason.needsPairing, model.sessions.sessions.isEmpty {
                 PairAgainView(reason: reason, mac: model.mac.name)
                     .background(Color(.systemGroupedBackground))
-            } else if model.sessions.sessions.isEmpty, model.tools.unlisted(in: []).isEmpty, model.movedRows.isEmpty, model.standbyRows.isEmpty, model.mac.shown == .live {
+            } else if model.listsNothing, model.mac.shown == .live {
                 NoSessionsRunning(canStart: model.tools.can(.hosted), macs: [model]) { keys?.newSession += 1 }
             }
         }
@@ -234,20 +234,25 @@ private struct MacSessions: View {
         if header {
             Section {
                 ConnectionCapsule().capsuleRow()
-                if model.sessions.sessions.isEmpty, model.tools.unlisted(in: []).isEmpty, model.movedRows.isEmpty, model.standbyRows.isEmpty, model.mac.shown == .live {
+                if model.listsNothing, model.mac.shown == .live {
                     Text("No sessions running").foregroundStyle(.secondary)
                 }
             } header: {
                 Button(action: status) {
                     HStack(spacing: 6) {
-                        ConnectionDot(state: model.mac.shown, tried: ConnectionTries.shared.at[model.macID])
-                        Text(model.mac.name)
+                        ConnectionDot(state: model.mac.shown, tried: model.mac.lastTriedAt)
+                        Text(model.mac.name).lineLimit(1).truncationMode(.middle).layoutPriority(1)
+                        if let label = model.mac.tagLabel {
+                            MacTagBadge(label: label, color: model.mac.tagColor)
+                        } else if let color = model.mac.tagColor {
+                            MacColorDot(color: color)
+                        }
                         Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
                     }
                     .foregroundStyle(.primary)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("\(model.mac.name), \(model.mac.status)")
+                .accessibilityLabel([model.mac.name, model.mac.tagLabel ?? "", model.mac.status].filter { !$0.isEmpty }.joined(separator: ", "))
                 .accessibilityHint("Shows \(model.mac.kind.the(model.mac.name))'s status")
                 .pinnedHeader()
             }
@@ -264,8 +269,12 @@ private struct MacSessions: View {
                         if let title = group.title, headed {
                             ProjectSubheader(title: title, grouping: model.sessions.groupBy)
                         }
-                        ForEach(group.rows.map { (id: model.sessions.listID($0), session: $0) }, id: \.id) {
-                            SessionLink(session: $0.session, under: headed ? model.sessions.groupBy : .none, hold: model.sessions.held[$0.session.id])
+                        let nodes = SessionLineage.group(group.rows, id: { $0.id }, parentID: { $0.parentSessionID })
+                        ForEach(nodes.map { (id: model.sessions.listID($0.item), node: $0) }, id: \.id) { entry in
+                            SessionLink(session: entry.node.item, under: headed ? model.sessions.groupBy : .none, hold: model.sessions.held[entry.node.item.id])
+                            if !entry.node.children.isEmpty {
+                                LineageDisclosureRow(children: entry.node.children, under: headed ? model.sessions.groupBy : .none)
+                            }
                         }
                     }
                 } header: {
@@ -370,7 +379,7 @@ private struct StartingRow: View {
     }
 }
 
-private struct SessionLink: View {
+struct SessionLink: View {
     let session: RemoteSession
     var under: GroupBy = .none
     /// Its answer held in place, as the list had it when it last drew the row: a row leaving keeps it to the end.
@@ -516,7 +525,7 @@ private struct NeedsMac: ViewModifier {
     @Environment(\.rowsFaded) private var rowsFaded
     @State private var now = Date.now
 
-    private var tried: Date? { ConnectionTries.shared.at[model.macID] }
+    private var tried: Date? { model.mac.lastTriedAt }
 
     func body(content: Content) -> some View {
         let state = model.mac.state

@@ -106,7 +106,7 @@ private struct MacHeader: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            ConnectionDot(state: model.mac.shown, tried: ConnectionTries.shared.at[model.macID])
+            ConnectionDot(state: model.mac.shown, tried: model.mac.lastTriedAt)
             Text(model.mac.name)
         }
         .foregroundStyle(.primary)

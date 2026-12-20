@@ -134,12 +134,10 @@ actor SessionBridge {
     private struct Reply<T: Decodable>: Decodable {
         let result: T?
         let error: String?
-        // swiftlint:disable:next discouraged_optional_boolean -- Older bridges omit cancellation.
         let cancelled: Bool?
     }
 
     private struct ReplyStatus: Decodable {
-        // swiftlint:disable:next discouraged_optional_boolean -- Normal replies omit cancellation.
         let cancelled: Bool?
     }
 }

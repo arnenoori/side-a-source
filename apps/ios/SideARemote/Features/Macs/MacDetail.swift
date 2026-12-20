@@ -26,7 +26,21 @@ struct MacDetailView: View {
             MacLiveSection()
             MacActionsSection()
             Section {
-                NavigationLink(value: SettingsPage.name(model.macID)) { LabeledContent("Name", value: model.mac.name) }
+                NavigationLink(value: SettingsPage.name(model.macID)) {
+                    LabeledContent("Name & Label") {
+                        HStack(spacing: Space.xs) {
+                            if let label = model.mac.tagLabel {
+                                MacTagBadge(label: label, color: model.mac.tagColor)
+                            } else if let color = model.mac.tagColor {
+                                MacColorDot(color: color)
+                            }
+                            Text(model.mac.name)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .layoutPriority(1)
+                        }
+                    }
+                }
                 if let link {
                     LabeledContent("Address", value: (link.address ?? link.mac.endpoint.baseURL).host() ?? "")
                     if let hello = link.hello {
@@ -71,7 +85,7 @@ struct MacDetailView: View {
     private func reportNotifications() {
         guard notificationsDirty else { return }
         notificationsDirty = false
-        link?.reportPush()
+        link?.reportNotificationPrefs()
     }
 
     /// Pair Again beside the card's own fix, where the capsule offers it too: an address that changed looks like a
@@ -147,8 +161,16 @@ private struct MacHero: View {
     var body: some View {
         let status = MacCardStatus(model, now: now)
         VStack(spacing: Space.xs) {
-            MacTile(symbol: model.mac.symbol, tone: status.tone, selected: false, side: 68)
+            MacTile(symbol: model.mac.symbol, tone: status.tone, selected: false, side: 68, tint: model.mac.tagColor?.color)
                 .padding(.bottom, Space.xxs)
+            if let label = model.mac.tagLabel {
+                MacTagBadge(label: label, color: model.mac.tagColor)
+            }
+            if model.mac.isNicknamed {
+                Text(model.mac.reportedName)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
             MacStatusLines(status: status, alignment: .center)
             if model.mac.shown == .live { MacActivityLine(activity: MacActivity(model)) }
             if let fix = status.button {
@@ -158,7 +180,7 @@ private struct MacHero: View {
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .contain)
-        .modifier(ConnectionClock(state: model.mac.shown, tried: ConnectionTries.shared.at[model.macID], now: $now))
+        .modifier(ConnectionClock(state: model.mac.shown, tried: model.mac.lastTriedAt, now: $now))
     }
 }
 
@@ -172,7 +194,7 @@ struct MacPage: View {
         case .mac(let id), .name(let id), .test(let id):
             if let mac = root.model(for: id) {
                 switch page {
-                case .name: MacNameView(mac: mac.mac, macID: id)
+                case .name: MacNameView(mac: mac.mac, macID: id, persist: !mac.isDemo)
                 case .test: if let link = mac.link { TestConnectionView(link: link) } else { TestConnectionView(demo: mac.mac.name) }
                 default: MacDetailView(model: mac)
                 }

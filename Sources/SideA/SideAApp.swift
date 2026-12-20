@@ -11,6 +11,13 @@ struct SideAApp: App {
         _store = State(initialValue: store)
         let updates = Updates()
         updates.willRelaunch = { store.keepAwake.handOff(); store.remote.handOff() }
+        updates.cancelRelaunchHandoff = { store.keepAwake.cancelHandOff() }
+        updates.drainPool = { timeout in
+            guard let pool = store.pool else { return true }
+            pool.beginDrain()
+            return await pool.waitForDrain(timeout: timeout)
+        }
+        updates.cancelPoolDrain = { store.pool?.cancelDrain() }
         // swiftlint:disable:next unowned_variable_capture -- the store lives as long as the app.
         updates.activity = { [unowned store] in store.relaunchActivity }
         store.remote.checkForUpdates = { [weak updates] in updates?.checkQuietly() ?? false }
@@ -24,7 +31,6 @@ struct SideAApp: App {
             ShellControl.begin(store)
             store.keepAwake.start()
             StallWatchdog.shared.start(sampler: store.isDemo ? nil : HangSampler(folder: RemoteLog.folder))
-            AppCopies.offerMove()
             OnboardingWindowController.shared.presentIfNeeded(store: store, hasConfig: hasConfig)
         }
     }

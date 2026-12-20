@@ -17,8 +17,20 @@ final class TunnelClient: @unchecked Sendable {
     static let perSlot = 8
     static let total = 24
     static let pingEvery: TimeInterval = 25
+    /// Explicit lifecycle phase replacing ad-hoc `running` + `socket == nil` checks.
+    enum Phase: Equatable, Sendable {
+        case off
+        case suspended
+        case registering
+        case connecting
+        case connected
+        case waiting
+    }
+
     static let pongWithin: TimeInterval = 10
     static let backoffCap: TimeInterval = 60
+    /// Minimum time connected before a disconnect resets exponential backoff (prevents 1s 4409 eviction storms).
+    static let healthyResetAfter: Duration = .seconds(15)
     /// The relay's CLOCK_SKEW: how far a signed `ts` may be from its clock.
     static let clockWindow: TimeInterval = 120
 
@@ -31,10 +43,10 @@ final class TunnelClient: @unchecked Sendable {
     private let target: @Sendable (@escaping @Sendable (UInt16?) -> Void) -> Void
     var statusChanged: (@Sendable (Status) -> Void)?
 
-    private var mux: TunnelMux!
+    private let mux: TunnelMux
     private var socket: URLSessionWebSocketTask?
     private var generation = 0
-    private var running = false
+    private var phase: Phase = .off
     private var attempt = 0
     private var skew = 0
     private var signed = 0
@@ -46,13 +58,15 @@ final class TunnelClient: @unchecked Sendable {
     private var opening: [UInt32: [TunnelFrame]] = [:]
     private var retry: DispatchWorkItem?
     private var pinger: DispatchSourceTimer?
-    private var lastPong = Date()
+    private var connectedAt: ContinuousClock.Instant?
+    private var lastPong: ContinuousClock.Instant = .now
     private(set) var status: Status = .off
 
     init(base: URL, key: Curve25519.Signing.PrivateKey, session: URLSession = .shared, register: @escaping @Sendable () async throws -> Void,
          target: @escaping @Sendable (@escaping @Sendable (UInt16?) -> Void) -> Void) {
         self.base = base; self.key = key; self.session = session; self.register = register; self.target = target
-        mux = TunnelMux(queue: queue) { [weak self] frame in self?.send(.data(frame.encoded)) }
+        self.mux = TunnelMux(queue: queue)
+        mux.output = { [weak self] frame in self?.send(.data(frame.encoded)) }
         mux.ended = { [weak self] id in self?.opening[id] = nil }
     }
 
@@ -65,34 +79,83 @@ final class TunnelClient: @unchecked Sendable {
 
     func start() {
         queue.async { [self] in
-            guard !running else { return }
-            running = true
+            guard phase == .off else { return }
             connect()
         }
     }
 
-    /// Leaving on purpose: the relay is told why before the socket goes, so it doesn't call the Mac quiet to the phones. A
-    /// sleeping Mac says `sleep` and keeps its socket; the system takes it. Waits a moment for the word to leave this Mac, never
-    /// longer than `goodbyeWait`.
-    func goodbye(_ reason: String) {
-        queue.sync {
-            guard let task = socket else { return }
-            let sent = DispatchSemaphore(value: 0)
-            task.send(.string(TunnelControl.goodbye(reason).text)) { _ in sent.signal() }
-            _ = sent.wait(timeout: .now() + Self.goodbyeWait)
+    /// Leaving on purpose: the relay is told why before the socket goes, so it doesn't call the Mac quiet to the phones.
+    /// Non-blocking by default so sleep and toggle paths never stall `@MainActor`; `flush: true` waits briefly during app exit.
+    func goodbye(_ reason: String, flush: Bool = false) {
+        if flush {
+            queue.sync {
+                guard let task = socket else { return }
+                let sent = DispatchSemaphore(value: 0)
+                task.send(.string(TunnelControl.goodbye(reason).text)) { _ in sent.signal() }
+                _ = sent.wait(timeout: .now() + Self.goodbyeWait)
+            }
+            return
+        }
+        queue.async { [self] in
+            socket?.send(.string(TunnelControl.goodbye(reason).text)) { _ in }
         }
     }
 
     static let goodbyeWait: TimeInterval = 1
 
     func stop(goodbye reason: String? = nil) {
-        if let reason { goodbye(reason) }
-        queue.sync {
-            running = false
-            retry?.cancel()
-            drop()
-            set(.off)
+        queue.async { [self] in
+            teardown(to: .off, goodbye: reason)
         }
+    }
+
+    /// Pauses the tunnel across system sleep so Power Nap / DarkWake network events cannot reconnect and restart
+    /// the relay's outage timer while the Mac is intentionally asleep.
+    func suspend(goodbye reason: String) {
+        queue.async { [self] in
+            guard phase != .off, phase != .suspended else { return }
+            teardown(to: .suspended, goodbye: reason)
+        }
+    }
+
+    /// Reconnects after full system wake (`NSWorkspace.didWakeNotification`).
+    func resume() {
+        queue.async { [self] in
+            guard phase == .suspended else { return }
+            attempt = 0
+            connect()
+        }
+    }
+
+    private func teardown(to targetPhase: Phase, goodbye reason: String?) {
+        phase = targetPhase
+        retry?.cancel(); retry = nil
+        let outgoing = socket
+        if let reason, let outgoing {
+            generation += 1
+            pinger?.cancel(); pinger = nil
+            socket = nil
+            connectedAt = nil
+            opening = [:]
+            mux.drop()
+            set(.off)
+            let settled = Flag()
+            let finish: @Sendable () -> Void = {
+                guard settled.claim() else { return }
+                outgoing.cancel(with: .goingAway, reason: nil)
+            }
+            outgoing.send(.string(TunnelControl.goodbye(reason).text)) { _ in finish() }
+            queue.asyncAfter(deadline: .now() + Self.goodbyeWait, execute: finish)
+            return
+        }
+        drop()
+        set(.off)
+    }
+
+    private final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done = false
+        func claim() -> Bool { lock.withLock { guard !done else { return false }; done = true; return true } }
     }
 
     func setDevices(_ devices: [TunnelControl.Device]) {
@@ -121,13 +184,16 @@ final class TunnelClient: @unchecked Sendable {
 
     func networkChanged() {
         queue.async { [self] in
-            guard running else { return }
-            log.info("network changed, \(self.socket == nil ? "connecting now" : "pinging", privacy: .public)")
-            if socket == nil {
-                retry?.cancel()
+            switch phase {
+            case .off, .suspended, .registering, .connecting:
+                return
+            case .waiting:
+                log.info("network changed, connecting now")
+                retry?.cancel(); retry = nil
                 attempt = 0
                 connect()
-            } else {
+            case .connected:
+                log.info("network changed, pinging")
                 ping()
             }
         }
@@ -153,23 +219,26 @@ final class TunnelClient: @unchecked Sendable {
     }
 
     private func connect() {
-        guard running, socket == nil else { return }
+        guard phase != .registering, socket == nil else { return }
+        phase = registered ? .connecting : .registering
         set(.connecting)
         generation += 1
         let generation = generation
         let register = register
+        let needsRegister = !registered
         Task {
-            if !queue.sync(execute: { registered }) {
+            if needsRegister {
                 do { try await register() } catch {
                     return queue.async { [self] in
-                        guard generation == self.generation else { return }
+                        guard phase != .off, phase != .suspended, generation == self.generation else { return }
                         fail("Can't reach the relay: \(error.localizedDescription)", unregistered: false)
                     }
                 }
-                queue.async { [self] in registered = true }
             }
             queue.async { [self] in
-                guard running, generation == self.generation else { return }
+                if needsRegister { registered = true }
+                guard phase != .off, phase != .suspended, generation == self.generation else { return }
+                phase = .connecting
                 open(generation)
             }
         }
@@ -206,8 +275,16 @@ final class TunnelClient: @unchecked Sendable {
                 switch result {
                 case .failure(let error): self.failed(task, error)
                 case .success(let message):
-                    if self.status != .connected { self.attempt = 0; self.reclocked = false; self.set(.connected) }
-                    self.lastPong = Date()
+                    if self.status != .connected {
+                        self.phase = .connected
+                        self.connectedAt = .now
+                        self.reclocked = false
+                        self.set(.connected)
+                    }
+                    self.lastPong = .now
+                    if let connectedAt = self.connectedAt, connectedAt.duration(to: self.lastPong) >= Self.healthyResetAfter {
+                        self.attempt = 0
+                    }
                     switch message {
                     case .string(let text): self.control(text)
                     case .data(let data): Traffic.shared.add("tunnel (relay frames)", received: data.count); self.frame(data)
@@ -240,10 +317,15 @@ final class TunnelClient: @unchecked Sendable {
         // An install the relay forgot comes back under the same key, as with pushes.
         case (401?, _): fail("The relay didn't recognise this Mac", unregistered: true)
         case (503?, _): fail("The relay's tunnel is paused", unregistered: false, wait: 300)
-        case (_, 4409): fail("Replaced by a newer connection", unregistered: false)
-        case (_, 4401): fail("The relay key changed", unregistered: false)
+        case (_, 4409): fail("Replaced by a newer connection", unregistered: false, minimumWait: 2)
+        case (_, 4401): fail("The relay key changed", unregistered: true)
         default: fail(error.localizedDescription, unregistered: false)
         }
+    }
+
+    static func backoffDelay(attempt: Int, wait: TimeInterval? = nil, minimumWait: TimeInterval = 0, jitter: Double = 1.0) -> TimeInterval {
+        if let wait { return wait }
+        return max(minimumWait, min(Self.backoffCap, pow(2, Double(attempt)))) * jitter
     }
 
     /// Whether the relay, answering at `relay`, would have refused `signed` as skewed. Its `Date` is cut to the second
@@ -253,13 +335,16 @@ final class TunnelClient: @unchecked Sendable {
         abs(relay.timeIntervalSince1970 - Double(signed)) > clockWindow - 2
     }
 
-    private func fail(_ reason: String, unregistered: Bool, wait: TimeInterval? = nil) {
+    private func fail(_ reason: String, unregistered: Bool, wait: TimeInterval? = nil, minimumWait: TimeInterval = 0) {
+        let wasLongLived = connectedAt.map { $0.duration(to: .now) >= Self.healthyResetAfter } ?? false
         drop()
         if unregistered { registered = false }
-        guard running else { return }
+        guard phase != .off, phase != .suspended else { return }
+        if wasLongLived, minimumWait == 0 { attempt = 0 }
+        phase = .waiting
         set(.waiting(reason))
-        let delay = wait ?? min(Self.backoffCap, pow(2, Double(attempt))) * Double.random(in: 0.8...1.2)
-        attempt += 1
+        let delay = Self.backoffDelay(attempt: attempt, wait: wait, minimumWait: minimumWait, jitter: Double.random(in: 0.8...1.2))
+        attempt = min(attempt + 1, 10)
         let work = DispatchWorkItem { [weak self] in self?.connect() }
         retry = work
         queue.asyncAfter(deadline: .now() + delay, execute: work)
@@ -270,6 +355,8 @@ final class TunnelClient: @unchecked Sendable {
         pinger?.cancel(); pinger = nil
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
+        connectedAt = nil
+        if phase == .connected { phase = .waiting }
         opening = [:]
         mux.drop()
     }
@@ -285,7 +372,7 @@ final class TunnelClient: @unchecked Sendable {
     }
 
     private func startPinging(_ task: URLSessionWebSocketTask) {
-        lastPong = Date()
+        lastPong = .now
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + Self.pingEvery, repeating: Self.pingEvery)
         timer.setEventHandler { [weak self] in self?.ping() }
@@ -296,7 +383,7 @@ final class TunnelClient: @unchecked Sendable {
     /// A text `ping`, answered by the relay without waking the object; any message counts as the answer.
     private func ping() {
         guard let task = socket else { return }
-        let sent = Date()
+        let sent = ContinuousClock.now
         send(.string("ping"))
         if ticket != nil { send(.string(pairing.text)) }
         queue.asyncAfter(deadline: .now() + Self.pongWithin) { [weak self] in

@@ -76,6 +76,7 @@ struct FilterMenu: View {
                 Text("Any").tag(String?.none)
                 Text("Claude").tag(String?.some("claude"))
                 Text("Codex").tag(String?.some("codex"))
+                Text("Antigravity").tag(String?.some("antigravity"))
             }
             .pickerStyle(.menu)
             Picker("Date", selection: $model.days) {

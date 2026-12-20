@@ -49,7 +49,7 @@ final class KeyCheck {
             let started = Date()
             let signs = sign(identity)
             RemoteLog.shared("security key \(signs ? "signed" : "couldn't sign") in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
-            DispatchQueue.main.async {
+            Task { @MainActor [weak self] in
                 guard let self, self.run == id else { return }
                 self.waited?.cancel()
                 self.run = nil

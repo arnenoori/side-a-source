@@ -56,7 +56,7 @@ final class HotKeys: HotKeyRegistrar {
             // (a request arriving meanwhile reuses the ids) can't receive it. It runs once this callback returns.
             MainActor.assumeIsolated {
                 guard let action = HotKeys.shared?.handlers[pressed] else { return }
-                DispatchQueue.main.async { MainActor.assumeIsolated { action() } }
+                Task { @MainActor in action() }
             }
             return noErr
         }, 1, &type, nil, &eventHandler)

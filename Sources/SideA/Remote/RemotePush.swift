@@ -163,11 +163,21 @@ final class RemotePush {
 
     var presence: () -> UserPresence = UserPresence.now
     var clock: () -> Date = Date.init
+    var attentionState: ((SessionKey) -> (muted: Bool, coordinatorOwned: Bool))?
     private(set) var scheduler = PushScheduler()
     var held: [String: () -> Void] = [:]
     private var wake: Task<Void, Never>?
 
     func request(_ request: RemoteRequest) {
+        if let sid = request.sessionID, let state = attentionState?(sid) {
+            let decision = AttentionPolicy.evaluate(.init(
+                status: .waiting, hasOpenRequest: true, muted: state.muted, coordinatorOwned: state.coordinatorOwned
+            ))
+            if !decision.deliverPush {
+                skipped("request", request.id, decision.reason.rawValue)
+                return
+            }
+        }
         let (category, first) = RemotePushPayload.request(request, mac: RemoteController.macID, now: 0)
         open.insert(request.id)
         held[request.id] = { [weak self] in
@@ -188,6 +198,18 @@ final class RemotePush {
     }
 
     func finished(_ finished: FinishedSession, ran: TimeInterval?) {
+        if let state = attentionState?(finished.sessionID) {
+            let decision = AttentionPolicy.evaluate(.init(
+                status: .finished, settlesTurn: true, muted: state.muted, coordinatorOwned: state.coordinatorOwned
+            ))
+            if !decision.deliverPush {
+                for queued in scheduler.ready where queued.sessionID == finished.sessionID {
+                    scheduler.resolve(queued.turnID)
+                }
+                skipped("finished", finished.turnID, decision.reason.rawValue)
+                return
+            }
+        }
         if (ran ?? .infinity) < PushScheduler.shortTurn { skipped("finished", finished.turnID, "short-turn") }
         run(scheduler.finished(finished, ran: ran, now: clock(), presence: presence()))
     }

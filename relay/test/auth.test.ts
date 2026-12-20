@@ -9,7 +9,7 @@ describe('signature header', () => {
   const sig = b64url(new Uint8Array(64));
   const id = randomId();
   it('parses the documented form', () => {
-    expect(parseSignature(`SideA-Sig v=1, install=${id}, ts=1792200000, nonce=${id}, sig=${sig}`)).toMatchObject({ install: id, ts: 1792200000, nonce: id });
+    expect(parseSignature(`SideA-Sig v=1, install=${id}, ts=1792200000, nonce=${id}, sig=${sig}`)).toMatchObject({ install: id, ts: 1_792_200_000, nonce: id });
   });
   it('rejects malformed signature headers', () => {
     for (const [what, header] of [
@@ -19,7 +19,7 @@ describe('signature header', () => {
     ['short signature', `SideA-Sig v=1, install=${id}, ts=1, nonce=${id}, sig=${sig.slice(0, 40)}`],
     ['bad install id', `SideA-Sig v=1, install=abc, ts=1, nonce=${id}, sig=${sig}`],
     ['non-numeric ts', `SideA-Sig v=1, install=${id}, ts=1e9, nonce=${id}, sig=${sig}`],
-    ] as [string, string][]) expect(parseSignature(header), what).toBeNull();
+    ] as Array<[string, string]>) expect(parseSignature(header), what).toBeNull();
   });
 
   it('hashes the device secret and refuses malformed bearers', async () => {
@@ -66,6 +66,7 @@ describe('installs', () => {
     await register(mac);
 
     const request = await signed(mac, 'POST', '/v1/installs/rotate', { newPublicKey: b64url((await newMac()).publicKey) });
+    // oxlint-disable-next-line unicorn/no-invalid-fetch-options -- the method is the original request's POST
     const tampered = new Request(request, { body: JSON.stringify({ newPublicKey: b64url(new Uint8Array(32)) }) });
     expect((await call(tampered)).status).toBe(401);
 
@@ -169,7 +170,7 @@ describe('devices', () => {
   });
 
   it('answers registrations by their fields', async () => {
-    const rows: [string, Record<string, unknown>, number][] = [
+    const rows: Array<[string, Record<string, unknown>, number]> = [
     ['a token that is not hex', { apnsToken: 'not hex' }, 400],
     ['an unknown environment', { environment: 'staging' }, 400],
     ['an unknown apnsEnvironment', { apnsEnvironment: 'staging' }, 400],

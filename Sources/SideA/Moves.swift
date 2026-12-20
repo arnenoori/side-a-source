@@ -53,8 +53,9 @@ final class Moves {
         var codexAccount: String?
     }
 
-    static let chunk = 512 << 10
-    static let partNames: Set<String> = ["manifest.json", "conversation.json", "workspace.bundle", "conversation.tar", "extras.tar"]
+    static let chunk = MoveTransfer.chunk
+    static let maxPart = MoveTransfer.maxPart
+    static let partNames = MoveTransfer.partNames
 
     let root: URL
     @ObservationIgnored let hosted: HostedSessions
@@ -484,15 +485,7 @@ final class Moves {
         return slug.isEmpty ? "session" : String(slug.prefix(24)).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
     }
 
-    static func size(_ url: URL) throws -> Int {
-        (try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
-    }
+    static func size(_ url: URL) throws -> Int { try MoveTransfer.size(url) }
 
-    static func sha256(_ url: URL) throws -> String {
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        var hash = SHA256()
-        while let data = try handle.read(upToCount: 1 << 20), !data.isEmpty { hash.update(data: data) }
-        return hash.finalize().map { String(format: "%02x", $0) }.joined()
-    }
+    static func sha256(_ url: URL) throws -> String { try MoveTransfer.sha256(url) }
 }

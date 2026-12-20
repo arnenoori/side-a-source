@@ -6,7 +6,6 @@ import SwiftUI
 /// question counts those, so it never names a number the row doesn't show nor quits a pinned or snoozed session it
 /// doesn't list. The Mac's page asks the Mac to quit by the Mac's own rule, and says what that takes.
 extension SessionActions {
-    static let quitIdleKey = "quit-idle"
     static let idleMinutes = 30
 
     /// A Quit Idle waiting on its answer, for one Mac's sessions. One a row asked opens from that row; any other, from the page.

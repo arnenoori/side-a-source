@@ -32,7 +32,7 @@ struct SelectableText: UIViewRepresentable {
     @Environment(\.openURL) private var openURL
     @Environment(\.openFile) private var openFile
     /// UIKit doesn't see SwiftUI's tint: the selection handles and highlight take the accent from here.
-    @AppStorage(Accent.key, store: SharedStorage.defaults) private var accent = Accent.blue
+    @Environment(\.accent) private var accent
 
     func makeUIView(context: Context) -> UITextView {
         let view = UITextView(usingTextLayoutManager: true)

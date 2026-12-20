@@ -176,18 +176,6 @@ struct ConnectionGlyph: View {
     }
 }
 
-/// When Try Now was last pressed for each computer, so every view of it shows it trying.
-@Observable
-final class ConnectionTries {
-    nonisolated deinit {}
-
-    static let shared = ConnectionTries()
-
-    private(set) var at: [String: Date] = [:]
-
-    func tried(_ macID: String, now: Date = .now) { at[macID] = now }
-}
-
 /// Keeps `now` current for a computer's connection words, which change by themselves when trying ends.
 struct ConnectionClock: ViewModifier {
     let state: MacConnection.State

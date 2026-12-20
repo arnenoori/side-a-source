@@ -109,12 +109,10 @@ public struct CallVoice: Codable, Hashable, Sendable, Identifiable {
     /// Its language and regional influence as OpenAI lists it ("Australian English"); absent where OpenAI lists none.
     public var accent: String?
     /// The Mac can make a short sample of it (`CallSetupRoute.sample`).
-    // swiftlint:disable:next discouraged_optional_boolean -- absent: no sample of this voice can be made
     public var sample: Bool?
 
     public var id: String { name }
 
-    // swiftlint:disable:next discouraged_optional_boolean -- the initialiser mirrors the optional field
     public init(name: String, accent: String? = nil, sample: Bool? = nil) { self.name = name; self.accent = accent; self.sample = sample }
 }
 
@@ -141,12 +139,10 @@ public struct CallSettings: Codable, Hashable, Sendable {
 
 /// `POST /v1/call/settings`: what to change; anything absent stays as it is.
 public struct CallSettingsChange: Codable, Hashable, Sendable {
-    // swiftlint:disable:next discouraged_optional_boolean -- absent: calls stay on or off as they are
     public var on: Bool?
     /// One of `CallSettings.voices`.
     public var voice: String?
 
-    // swiftlint:disable:next discouraged_optional_boolean -- the initialiser mirrors the optional field
     public init(on: Bool? = nil, voice: String? = nil) { self.on = on; self.voice = voice }
 }
 

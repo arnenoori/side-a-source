@@ -22,7 +22,7 @@ let cached: { keyId: string; iat: number; jwt: string } | null = null;
 export async function providerToken(env: ApnsKey, now: number, fresh = false): Promise<string> {
   const iat = now - (now % BUCKET);
   if (!fresh && cached?.keyId === env.APNS_KEY_ID && cached.iat === iat) return cached.jwt;
-  const der = fromBase64(env.APNS_KEY_P8.replace(/-----[^-]+-----|\s/g, ''));
+  const der = fromBase64(env.APNS_KEY_P8.replaceAll(/-----[^-]+-----|\s/g, ''));
   const key = await crypto.subtle.importKey('pkcs8', der, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
   const input = b64url(JSON.stringify({ alg: 'ES256', kid: env.APNS_KEY_ID })) + '.' +
     b64url(JSON.stringify({ iss: env.APNS_TEAM_ID, iat }));

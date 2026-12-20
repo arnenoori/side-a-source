@@ -114,7 +114,9 @@ final class MacTools {
                                               .quit, .mac, .cleanup, .autopilot, .incidents, .interrupt, .interruptNextStep, .replyNote,
                                               .replyTerminal, .replyInbox, .hostedTrust, .hostedShow, .accountsUse,
                                               .autopilotToggle, .autopilotAnswers, .autopilotContinues, .rotation, .repliesQueue, .files, .fileRead,
-                                              .snooze, .pullRequests, .failures, .repliesPromote, .restartAgent, .moves, .movesWhen, .standby, .call, .callSetup]
+                                              .snooze, .pullRequests, .failures, .repliesPromote, .restartAgent, .moves, .movesWhen, .standby, .call, .callSetup,
+                                              .sessionChanges, .pullRequestDetails, .quickCommands, .sessionTree, .sessionCache, .sessionLineage,
+                                              .sessionCheckpoints, .attentionSync, .doctor]
 
     func can(_ capability: Capability) -> Bool { capabilities.contains(capability) }
 
@@ -363,39 +365,7 @@ final class MacTools {
 
     func follow(_ ref: SubagentRef, into store: TranscriptStore) async {
         guard isLive else { return }
-        var failures = 0
-        var rows: [TranscriptMessage] = []
-        var generation = "", cursor: Cursor?
-        var changedAt = ContinuousClock.now
-        while !Task.isCancelled {
-            var more = false
-            do {
-                // The newest rows once, then only what came after them: a poll that finds nothing new costs a few hundred bytes.
-                let page = try await client().transcript(ref.parent, cursor.map { .after($0) } ?? .latest, limit: 200, agent: ref.agentID)
-                failures = 0
-                let before = rows
-                if cursor == nil || page.reset || page.generation != generation {
-                    rows = page.messages
-                    generation = page.generation
-                } else {
-                    for message in page.replaced + page.messages {
-                        if let index = rows.firstIndex(where: { $0.seq == message.seq }) { rows[index] = message } else { rows.append(message) }
-                    }
-                    rows.sort { $0.seq < $1.seq }
-                }
-                cursor = page.after
-                more = page.hasMoreAfter
-                if rows != before {
-                    changedAt = .now
-                    store.set(rows, hasEarlier: false, for: ref.key)
-                }
-            } catch {
-                failures += 1
-            }
-            if more { continue }
-            let still = ContinuousClock.now - changedAt > .seconds(60)
-            try? await Task.sleep(for: .seconds(failures > 0 ? min(60, 3 << min(failures, 5)) : still ? 15 : 3))
-        }
+        await SubagentPoller.follow(ref, using: { try await self.client() }, into: store)
     }
 
     func showOnMac(_ name: String) async throws {
@@ -460,17 +430,7 @@ final class MacTools {
     func file(_ session: SessionKey, path: String) async throws -> URL {
         guard can(.fileRead) else { throw ToolError.oldMac }
         let data = try await client().file(session, path: path)
-        let files = FileManager.default.temporaryDirectory.appendingPathComponent("files", isDirectory: true)
-        let old = (try? FileManager.default.contentsOfDirectory(at: files, includingPropertiesForKeys: [.creationDateKey])) ?? []
-        for folder in old where ((try? folder.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? .distantPast) < .now.addingTimeInterval(-3600) {
-            try? FileManager.default.removeItem(at: folder)
-        }
-        let name = (path as NSString).lastPathComponent
-        let folder = files.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let url = folder.appendingPathComponent(name.isEmpty || name == "." || name == ".." ? "file" : name)
-        try data.write(to: url, options: [.atomic, .completeFileProtection])
-        return url
+        return try TempFileDownloader.save(data, originalPath: path)
     }
 
     func removeQueued(_ reply: QueuedReply, in session: SessionKey) async throws {
@@ -661,17 +621,17 @@ final class MacTools {
 
     private static var fleet: HostOS { PairedMac.all().map(\.endpoint.kind).shared }
 
-    static func message(_ error: Error) -> String {
+    static func message(_ error: Error, host: HostOS? = nil) -> String {
         switch error {
         case let failure as RemoteFailure: failure.error.message
         case ToolError.demo: "The demo doesn't change anything."
         case ToolError.unavailable: "Side A can't open its storage on this \(ThisDevice.kind). Reinstall it to make changes."
-        case ToolError.badURL: "\(fleet.sentenceThe()) sent an address the phone can't open."
-        case ToolError.gone: "\(fleet.sentenceThe()) no longer lists this session."
+        case ToolError.badURL: "\((host ?? fleet).sentenceThe()) sent an address the phone can't open."
+        case ToolError.gone: "\((host ?? fleet).sentenceThe()) no longer lists this session."
         case ToolError.cancelled: "Cancelled."
         case ToolError.locked: "Unlock your \(ThisDevice.kind) to do this."
         case ToolError.pairAgain: "Pair this \(ThisDevice.kind) again to do this from it."
-        case ToolError.oldMac: "Update Side A on \(fleet.your()) to open its files here."
+        case ToolError.oldMac: "Update Side A on \((host ?? fleet).your()) to open its files here."
         case ToolError.unsupported(let message): message
         case ToolError.unknownAgent: "Update Side A Remote to start this agent."
         default: (error as NSError).localizedDescription

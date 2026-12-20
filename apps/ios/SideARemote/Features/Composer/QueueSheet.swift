@@ -10,27 +10,34 @@ struct QueueSheet: View {
     @State private var removed = 0
     @State private var sending: Set<String> = []
     @State private var promoted: [String: String] = [:]
+    @State private var now = Date.now
 
     private var queued: [QueuedReply] { model.sessions.session(sessionID)?.queued ?? [] }
     private var sooner: [Delivery] { model.deliveries(sessionID).filter { $0 != .afterTurn } }
+    private var disconnected: Bool { !ConnectionNotice.takesAnswers(model.mac.state, now: now, tried: model.mac.lastTriedAt) }
 
     var body: some View {
         NavigationStack {
             List {
                 ForEach(queued) { reply in
                     row(reply)
-                        .disabled(sending.contains(reply.id))
+                        .disabled(sending.contains(reply.id) || disconnected)
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                            Button("Remove", systemImage: "trash", role: .destructive) { remove(reply) }
+                            if !disconnected {
+                                Button("Remove", systemImage: "trash", role: .destructive) { remove(reply) }
+                            }
                         }
                         .contextMenu {
-                            ForEach(sooner, id: \.self) { delivery in
-                                Button(delivery.title, systemImage: delivery.symbol) { send(reply, as: delivery) }
+                            if !disconnected {
+                                ForEach(sooner, id: \.self) { delivery in
+                                    Button(delivery.title, systemImage: delivery.symbol) { send(reply, as: delivery) }
+                                }
+                                Button("Remove", systemImage: "trash", role: .destructive) { remove(reply) }
                             }
-                            Button("Remove", systemImage: "trash", role: .destructive) { remove(reply) }
                         }
                 }
             }
+            .modifier(ConnectionClock(state: model.mac.state, tried: model.mac.lastTriedAt, now: $now))
             .navigationTitle("Queued")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -78,6 +85,7 @@ struct QueueSheet: View {
     }
 
     private func remove(_ reply: QueuedReply) {
+        guard !disconnected else { return }
         removed += 1
         let alone = queued.count == 1, model = model, session = sessionID
         Task {
@@ -94,7 +102,7 @@ struct QueueSheet: View {
     /// arrive twice; one already gone or changed there isn't sent at all. A reply that then fails is back in the field
     /// with Retry, as any is.
     private func send(_ reply: QueuedReply, as delivery: Delivery) {
-        guard sending.insert(reply.id).inserted else { return }
+        guard !disconnected, sending.insert(reply.id).inserted else { return }
         removed += 1
         if model.sendNow(reply, in: sessionID, as: delivery) {
             promoted[reply.id] = model.transcripts.outgoing[sessionID]?.last?.id

@@ -2,8 +2,8 @@ import Foundation
 
 /// `GET /v1/state`, and the `snapshot` event.
 public struct StateSnapshot: Codable, Hashable, Sendable {
-    public let seq: Int
-    public let epoch: String
+    public private(set) var seq: Int
+    public private(set) var epoch: String
     public let sessions: [RemoteSession]
     public let finished: [FinishedSession]
     public let requests: [RemoteRequest]
@@ -25,6 +25,14 @@ public struct StateSnapshot: Codable, Hashable, Sendable {
 }
 
 public extension StateSnapshot {
+    /// Returns a copy stamped with a new sequence number and epoch while preserving every payload field.
+    func with(seq: Int, epoch: String) -> StateSnapshot {
+        var copy = self
+        copy.seq = seq
+        copy.epoch = epoch
+        return copy
+    }
+
     /// What one device may read: its own dropped replies, and only that one of the others' exists.
     func scoped(to device: String) -> StateSnapshot {
         var scoped = self

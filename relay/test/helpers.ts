@@ -107,8 +107,8 @@ export interface Pushed {
 type Answer = { status: number; reason?: string; timestamp?: number } | ((push: Pushed) => { status: number; reason?: string; timestamp?: number });
 
 export class FakeApns {
-  pushes: Pushed[] = [];
-  answers = new Map<string, Answer[]>();
+  pushes: Array<Pushed> = [];
+  answers = new Map<string, Array<Answer>>();
   fallback: Answer = { status: 200 };
 
   constructor() {
@@ -129,7 +129,7 @@ export class FakeApns {
     });
   }
 
-  answer(token: string, ...answers: Answer[]) {
+  answer(token: string, ...answers: Array<Answer>) {
     this.answers.set(token, [...(this.answers.get(token) ?? []), ...answers]);
   }
 
@@ -168,7 +168,7 @@ export const sealed = (bytes = 64) => {
   return b64url(envelope);
 };
 
-export function alert(phone: Phone | Phone[], extra: Record<string, unknown> = {}) {
+export function alert(phone: Phone | Array<Phone>, extra: Record<string, unknown> = {}) {
   const phones = Array.isArray(phone) ? phone : [phone];
   return {
     devices: phones.map(item => item.deviceId), kind: 'alert', category: 'REQUEST', collapseId: randomId(), priority: 10,

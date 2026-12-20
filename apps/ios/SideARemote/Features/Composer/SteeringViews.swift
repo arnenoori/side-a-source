@@ -41,6 +41,13 @@ struct OutgoingBubble: View {
 
     private var menu: [SelectableText.Action] {
         let copy = SelectableText.Action(title: "Copy", image: "doc.on.doc") { UIPasteboard.general.string = turn.text }
+        if turn.state == .sending, model.canCancelHeld(turn.id) {
+            return [
+                .init(title: "Edit", image: "pencil") { cancelHeld(restoreDraft: true) },
+                copy,
+                .init(title: "Cancel Send", image: "trash", destructive: true) { cancelHeld(restoreDraft: false) },
+            ]
+        }
         if model.mac.isOffline { return [copy] }
         guard turn.state == .note else { return [copy] }
         return [
@@ -48,6 +55,10 @@ struct OutgoingBubble: View {
             copy,
             .init(title: "Delete", image: "trash", destructive: true) { takeBack(keepText: false) },
         ]
+    }
+
+    private func cancelHeld(restoreDraft: Bool) {
+        withAnimation(Motion.smooth(reduceMotion)) { model.cancelHeld(turn.id, in: sessionID, restoreDraft: restoreDraft) }
     }
 
     private func takeBack(keepText: Bool) {
@@ -161,7 +172,9 @@ struct MailLine: View {
             .padding(.trailing, Space.xxs)
             .frame(maxWidth: .infinity, alignment: .trailing)
             .accessibilityElement(children: .combine)
-            .accessibilityAction(named: withdraw) { takeBack() }
+            .accessibilityActions {
+                if !taking, !offline { Button(withdraw) { takeBack() } }
+            }
             .onChange(of: model.transcripts.notices[sessionID]) { _, notice in if notice != nil { taking = false } }
     }
 

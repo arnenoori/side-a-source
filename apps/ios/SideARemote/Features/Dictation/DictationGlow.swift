@@ -221,7 +221,7 @@ struct DictationGlow: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var scheme
     /// `Color.accentColor` resolves to the asset's blue, not the tint the user picked.
-    @AppStorage(Accent.key, store: SharedStorage.defaults) private var accent = Accent.blue
+    @Environment(\.accent) private var accent
     @State private var voice = DictationVoiceFollower()
     @State private var scene = DictationGlowScene()
     @State private var settled = true

@@ -5,14 +5,14 @@ type Item =
   | { kind: 'ask'; agent: 'claude' | 'codex'; title: string; place: string; cmd: string; prompt: string; ran: string }
   | { kind: 'done'; agent: 'claude' | 'codex'; title: string; summary: string; prompt: string };
 
-const items: Item[] = [
+const items: Array<Item> = [
   { kind: 'ask', agent: 'claude', title: 'api', place: 'Personal', cmd: 'pytest -k retry', prompt: 'fix the retry and run the tests', ran: '48 passed in 3.1s' },
   { kind: 'done', agent: 'claude', title: 'docs', summary: 'Added the changelog entry.', prompt: 'add a changelog entry for the retry fix' },
   { kind: 'ask', agent: 'codex', title: 'web', place: 'Work', cmd: 'npm run build', prompt: 'ship the new pricing page', ran: 'Built in 4.2s' },
   { kind: 'done', agent: 'codex', title: 'api', summary: 'All 48 tests pass.', prompt: 'run the full test suite' },
 ];
 
-const LARGE: State[] = ['ask', 'done', 'reply'];
+const LARGE: Array<State> = ['ask', 'done', 'reply'];
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
 export function mountIsland(demo: HTMLElement, section: Element) {
@@ -45,7 +45,7 @@ export function mountIsland(demo: HTMLElement, section: Element) {
   const glyph = (agent: Item['agent']) =>
     `<svg class="glyph ${agent}" aria-hidden="true"><use href="#i-${agent === 'claude' ? 'asterisk' : 'code'}" /></svg>`;
 
-  const term = (rows: [string, string?][]) => {
+  const term = (rows: Array<[string, string?]>) => {
     lines.replaceChildren(...rows.map(([text, cls]) => {
       const p = document.createElement('p');
       p.textContent = text;
@@ -131,6 +131,7 @@ export function mountIsland(demo: HTMLElement, section: Element) {
         settle(allowed ? 'allow' : 'deny', action === 'always' ? `Always allowed ${current.cmd.split(' ')[0]}` : allowed ? 'Allowed' : 'Denied');
         break;
       }
+      // oxlint-disable-next-line typescript/no-meaningless-void-operator -- reading offsetWidth forces a reflow, so the animation restarts
       case 'terminal': termWindow.classList.remove('raised'); void termWindow.offsetWidth; termWindow.classList.add('raised'); break;
       case 'reply': if (current.kind === 'done') { show('reply'); field.value = ''; field.focus({ preventScroll: true }); } break;
       case 'go': if (current.kind === 'done') { term([[`> ${current.prompt}`], [`⏺ ${current.summary}`, 'ran'], ['> ', 'cursor']]); settle('sent', `Showing ${current.title}`); } break;

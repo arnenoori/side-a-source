@@ -99,6 +99,7 @@ struct RowFact: Equatable {
         // An envelope, not the kit's clock: the clock is a pull request's checks running, on the same row.
         if let mail = session.mail { return RowFact(text: mail.kind.line, symbol: mail.kind == .stop ? mail.kind.symbol : "envelope") }
         if let snooze { return RowFact(text: "Snoozed · \(snooze.untilText)", symbol: "moon.zzz") }
+        if let checkpoint = session.checkpoint, !checkpoint.isEmpty { return RowFact(text: checkpoint, symbol: "flag") }
         if let step = session.step, !step.isEmpty { return RowFact(text: step) }
         if let lastReply, !lastReply.isEmpty { return RowFact(text: lastReply) }
         return nil

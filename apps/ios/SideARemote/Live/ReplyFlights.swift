@@ -126,7 +126,7 @@ final class ReplyFlights {
                   item: item)
         Task { [engine] in
             let signed = await signature(body, session: session, level: needs, ceiling: ceiling)
-            guard flights[item] != nil else { return }
+            guard link?.stopped != true, flights[item] != nil else { return }
             let confirm: String?
             switch signed {
             case .declined: return settleUnsent(item, reason: "Not confirmed.")
@@ -138,6 +138,7 @@ final class ReplyFlights {
             flights[item]?.queuedAt = Date.now.timeIntervalSince1970
             setFlight(flights[item], item: item)
             await flightWrites?.value
+            guard link?.stopped != true, flights[item] != nil else { return }
             await engine.reply(session, body, confirm: confirm, id: item, key: wire)
             track(state)
         }
@@ -174,6 +175,7 @@ final class ReplyFlights {
             setFlight(flight, item: item)
             Task { [engine, flight] in
                 let signed = await signature(flight.body, session: session, level: flight.needs)
+                guard link?.stopped != true, flights[item] != nil else { return }
                 let confirm: String?
                 switch signed {
                 case .declined, .needsFaceID: return settleUnsent(item, reason: "Not confirmed.")
@@ -181,6 +183,7 @@ final class ReplyFlights {
                 case .signed(let header): confirm = header
                 }
                 if let again = await engine.retry(itemID: item, confirm: confirm) {
+                    guard link?.stopped != true, flights[item] != nil else { return }
                     var queued = flight
                     queued.move(.signed)
                     queued.since = mark(session)
@@ -189,6 +192,8 @@ final class ReplyFlights {
                     setFlight(nil, item: item)
                     setFlight(queued, item: again.id)
                     track(self.state)
+                } else if link?.stopped == true || flights[item] == nil {
+                    return
                 } else if outcome == .notDelivered, let wire {
                     setFlight(nil, item: item)
                     fly(flight.body, turn: turn, session: session, needs: flight.needs, key: Self.retryKey(item), wire: wire)
@@ -233,7 +238,9 @@ final class ReplyFlights {
         waiting.needs = level
         setFlight(waiting, item: item)
         Task { [engine, waiting] in
-            guard case .signed(let confirm) = await signature(flight.body, session: flight.session, level: level, ceiling: flight.ceiling) else {
+            let signed = await signature(flight.body, session: flight.session, level: level, ceiling: flight.ceiling)
+            guard link?.stopped != true, flights[item] != nil else { return }
+            guard case .signed(let confirm) = signed else {
                 return settleUnsent(item, reason: refused.message)
             }
             let again = UUID().uuidString.lowercased()
@@ -243,6 +250,7 @@ final class ReplyFlights {
             setFlight(nil, item: item)
             setFlight(queued, item: again)
             await flightWrites?.value
+            guard link?.stopped != true, flights[again] != nil else { return }
             await engine.reply(flight.session, flight.body, confirm: confirm, id: again, key: flight.key)
             track(state)
         }
@@ -291,11 +299,17 @@ final class ReplyFlights {
 
     func setFlight(_ flight: ReplyFlight?, item: String) {
         flights[item] = flight
+        syncHeldTurns()
         let previous = flightWrites
         flightWrites = Task { [outbox, mac] in
             await previous?.value
             await outbox.setFlight(flight, item: item, mac: mac.endpoint.macID)
         }
+    }
+
+    func syncHeldTurns() {
+        let held = Set(flights.values.filter(Self.isLocallyHeld).map(\.turn))
+        if model?.transcripts.heldTurns != held { model?.transcripts.heldTurns = held }
     }
 
     func restoreFlights() async {
@@ -336,12 +350,22 @@ final class ReplyFlights {
                 setFlight(flight, item: item)
             }
         }
+        syncHeldTurns()
         track(state)
+    }
+
+    /// Cancels timers held by this link when the link is torn down.
+    func stop() {
+        catchingUp?.cancel()
+        catchingUp = nil
+        heldDelivery = .idle
     }
 
     /// Unpair: what waits to be retried goes, and with it everything queued for the Mac.
     func forgetFlights() {
+        stop()
         flights = [:]
+        syncHeldTurns()
         let previous = flightWrites
         flightWrites = Task { [outbox, mac] in
             await previous?.value

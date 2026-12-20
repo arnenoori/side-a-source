@@ -121,32 +121,39 @@ struct CallPill: View {
 
     private func pill(_ call: CallModel) -> some View {
         let state = CallPillState(phase: call.state, muted: call.muted, signals: CallSignals(call))
+        let foreground: Color = state == .needsYou ? .black : .white
+        let spokenValue = [title(call), state.spoken, CallClock.spoken(call)].compactMap { $0 }.joined(separator: ", ")
         return Button { calls.showing = true } label: {
-            HStack(spacing: 6) {
-                Image(systemName: state.symbol)
-                    .contentTransition(.symbolEffect(.replace))
-                    // All of it white, as the words beside it: dimmed layers read as pale green on the green.
-                    .symbolEffect(.breathe.plain.byLayer, options: .repeating, isActive: state == .live && !reduceMotion)
-                if let word = state.word {
-                    Text(word)
-                    Text("·").opacity(0.6)
-                }
-                CallClock(call: call)
-            }
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(state == .needsYou ? Color.black : Color.white)
-            .padding(.horizontal, Space.m)
-            .frame(minHeight: 36)
-            .background(Self.fill(state), in: .capsule)
-            .contentShape(.capsule)
-            .hitArea(vertical: 4)
-            .animation(Motion.snappy(reduceMotion), value: state)
+            pillContent(call, state: state)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(foreground)
+                .padding(.horizontal, Space.m)
+                .frame(minHeight: 36)
+                .background(Self.fill(state), in: .capsule)
+                .contentShape(.capsule)
+                .hitArea(vertical: 4)
+                .animation(Motion.snappy(reduceMotion), value: state)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Return to Call")
-        .accessibilityValue([title(call), state.spoken, CallClock.spoken(call)].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityValue(spokenValue)
         .accessibilityHint("Opens the call")
         .accessibilityAction(named: "End Call") { call.end() }
+    }
+
+    private func pillContent(_ call: CallModel, state: CallPillState) -> some View {
+        let breathing = state == .live && !reduceMotion
+        return HStack(spacing: 6) {
+            Image(systemName: state.symbol)
+                .contentTransition(.symbolEffect(.replace))
+                // All of it white, as the words beside it: dimmed layers read as pale green on the green.
+                .symbolEffect(.breathe.plain.byLayer, options: .repeating, isActive: breathing)
+            if let word = state.word {
+                Text(word)
+                Text("·").opacity(0.6)
+            }
+            CallClock(call: call)
+        }
     }
 
     /// Deep enough under white words to read on a light page and a dark one alike.

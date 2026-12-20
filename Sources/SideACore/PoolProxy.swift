@@ -89,12 +89,29 @@ public final class PoolProxy: @unchecked Sendable {
 
     private let servingLock = NSLock()
     private var serving = 0
+    private var draining = false
     private var stopping = false
     private var invalidated = false
     /// Set once the service turns a gzip body down; every request after goes plain until this process ends.
     private var plainOnly = false
     /// Requests being answered right now, streams included; a relaunch would cut them off.
     public var inFlight: Int { servingLock.withLock { serving } }
+    public var isDraining: Bool { servingLock.withLock { draining } }
+
+    /// Stops accepting new requests while allowing in-flight streams to finish before an update relaunch.
+    public func beginDrain() { servingLock.withLock { draining = true } }
+
+    /// Resumes accepting requests if a quiet update aborts before termination.
+    public func cancelDrain() { servingLock.withLock { draining = false } }
+
+    /// Waits up to `timeout` seconds for all in-flight pool requests to complete.
+    public func waitForDrain(timeout: TimeInterval) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(timeout)
+        while inFlight > 0 && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return inFlight == 0
+    }
 
     public init(key: String, decisions: any PoolDecisions, services: [PoolService] = [.claude, .codex]) {
         self.key = key
@@ -219,7 +236,7 @@ public final class PoolProxy: @unchecked Sendable {
     private func serve(_ request: HTTPRequest, to client: PoolClient, key: String) async {
         // A connection accepted before stop can still finish its request after the session was let go.
         guard servingLock.withLock({ () -> Bool in
-            guard !invalidated else { return false }
+            guard !invalidated, !draining else { return false }
             serving += 1
             return true
         }) else { return client.fail(503, "overloaded_error", "Side A's pool is restarting.", retry: true) }

@@ -29,6 +29,17 @@ extension HostOS {
         default: "Super"
         }
     }
+
+    /// Concise platform label shown when computers mix operating systems or run non-Mac hosts.
+    public var platformName: String {
+        switch self {
+        case .macos: "macOS"
+        case .linux: "Linux"
+        case .wsl: "WSL"
+        case .windows: "Windows"
+        default: rawValue
+        }
+    }
 }
 
 extension Sequence<HostOS> {

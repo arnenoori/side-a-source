@@ -125,7 +125,7 @@ final class RemoteController {
         guard available else { return }
         let center = NSWorkspace.shared.notificationCenter
         observers.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refresh() }
+            MainActor.assumeIsolated { self?.macDidWake() }
         }, center: center)
         observers.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.macWillSleep() }
@@ -134,7 +134,7 @@ final class RemoteController {
             MainActor.assumeIsolated {
                 if self?.opened == true { self?.devices.flush() }
                 // Quitting is the owner's doing: the relay says nothing to the phones about a Mac that said so.
-                self?.tunnel?.goodbye(TunnelControl.Goodbye.quit)
+                self?.tunnel?.goodbye(TunnelControl.Goodbye.quit, flush: true)
             }
         }, center: .default)
         if on {
@@ -186,9 +186,15 @@ final class RemoteController {
         rebind()
     }
 
-    func handOff() { server?.goodbye("update") }
+    func handOff() {
+        calls.end(.lostMac)
+        screen.end(.ended)
+        server?.goodbye("update")
+    }
 
-    func macWillSleep() { calls.end(.sleep); server?.goodbye(ServerEvent.byeSleep); tunnel?.goodbye(TunnelControl.Goodbye.sleep) }
+    func macWillSleep() { calls.end(.sleep); server?.goodbye(ServerEvent.byeSleep); tunnel?.suspend(goodbye: TunnelControl.Goodbye.sleep) }
+
+    func macDidWake() { tunnel?.resume(); refresh() }
 
     private func bringUp() {
         guard available else { return }
@@ -239,6 +245,10 @@ final class RemoteController {
                 Task { @MainActor in self?.socketsChanged(counts) }
             }
             hub.presenceChanged = { [weak self] _ in Task { @MainActor in self?.push.watchingChanged() } }
+            push.attentionState = { [weak self] id in
+                guard let entry = self?.upgrades.sessionMeta.entry(for: id) else { return (false, false) }
+                return (entry.muted, entry.parentSessionID != nil)
+            }
             let terminals = TerminalHub(queue: server.queue, epoch: epoch) { [weak self] in self?.store?.hosted }
             store?.hosted.onRefresh = { [weak self, weak terminals] in
                 self?.events?.hostedChanged()
@@ -328,6 +338,10 @@ final class RemoteController {
 
     @ObservationIgnored private var sweeper: Task<Void, Never>?
     @ObservationIgnored private var reprobe: Task<Void, Never>?
+    @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var refreshGeneration = 0
+    @ObservationIgnored private var busyPortTask: Task<Void, Never>?
+    @ObservationIgnored private var serverGeneration = 0
     @ObservationIgnored var reprobeAfter: Duration = .seconds(60)
     @ObservationIgnored private var reprobes = 0
 
@@ -356,6 +370,11 @@ final class RemoteController {
         server = nil
         monitor?.cancel(); monitor = nil
         reprobe?.cancel(); reprobe = nil
+        refreshTask?.cancel(); refreshTask = nil
+        refreshGeneration += 1
+        busyPortTask?.cancel(); busyPortTask = nil
+        busySince = nil
+        serverGeneration += 1
         listening = [:]
         connected = [:]
         portsRanOut = false
@@ -367,11 +386,17 @@ final class RemoteController {
     func refresh() {
         guard on else { return }
         reloadDevices()
+        if tunnel == nil { startTunnel() }
         tunnel?.networkChanged()
         push.relayMayBeBack()
         guard fixed == nil else { return rebind() }
-        Task {
+        refreshGeneration += 1
+        let generation = refreshGeneration
+        refreshTask?.cancel()
+        refreshTask = Task { [weak self] in
+            guard let self else { return }
             let status = await probe()
+            guard !Task.isCancelled, on, generation == refreshGeneration else { return }
             let changed = status.state != tailscale?.state || status.addresses != tailscale?.addresses
             tailscale = status
             if changed { RemoteLog.shared("tailscale: \(status.state), \(status.addresses.count) addresses, \(boundTailnet.count) to listen on") }
@@ -394,6 +419,7 @@ final class RemoteController {
             // Loopback is exempt, so a blocked Mac answers itself and drops only the phone; this is the one place it shows.
             if on {
                 let checked = await Firewall.status()
+                guard !Task.isCancelled, on, generation == refreshGeneration else { return }
                 if checked != firewall { RemoteLog.shared("firewall: \(checked.map { "\($0)" } ?? "couldn't be read")") }
                 firewall = checked
             }
@@ -431,9 +457,12 @@ final class RemoteController {
         if states.values.contains(.portInUse) {
             if busySince == nil {
                 busySince = Date()
-                Task {
+                let generation = serverGeneration
+                busyPortTask?.cancel()
+                busyPortTask = Task { [weak self] in
                     try? await Task.sleep(for: .seconds(10))
-                    guard busySince != nil, listening.values.contains(.portInUse) else { return }
+                    guard let self, !Task.isCancelled, generation == serverGeneration,
+                          busySince != nil, listening.values.contains(.portInUse) else { return }
                     busySince = nil
                     guard let next = Self.nextPort(after: port, base: Self.basePort) else { portsRanOut = true; return }
                     port = next
@@ -443,6 +472,7 @@ final class RemoteController {
                 }
             }
         } else {
+            busyPortTask?.cancel(); busyPortTask = nil
             busySince = nil
         }
     }
@@ -487,7 +517,7 @@ final class RemoteController {
 
     var pairReadiness: PairReadiness {
         if devices.unreadable != nil { return .devicesUnreadable }
-        if listening.values.contains(.ready) || tunnel != nil { return .ready }
+        if listening.values.contains(.ready) || tunnelStatus == .connected { return .ready }
         switch key.state {
         case .waiting: return .keyWaiting
         case .refused, .unreadable: return .keyBroken
@@ -669,8 +699,8 @@ final class RemoteController {
     }
 
     var capabilities: Set<Capability> {
-        var capabilities = store?.hosted.available == true ? Self.capabilities.union([.hosted, .replySteer, .terminal, .continueOnPhone, .restart, .restartAgent, .restartAgentImages, .sessionSettings, .hostedTrust, .hostedShow, .moves, .movesWhen, .standby])
-            : Self.capabilities
+        var capabilities = store?.hosted.available == true ? Self.capabilities.union(RemoteUpgrades.capabilities).union([.hosted, .replySteer, .terminal, .continueOnPhone, .restart, .restartAgent, .restartAgentImages, .sessionSettings, .hostedTrust, .hostedShow, .moves, .movesWhen, .standby])
+            : Self.capabilities.union(RemoteUpgrades.capabilities)
         if checkForUpdates != nil { capabilities.insert(.updateCheck) }
         if codex.offered { capabilities.formUnion([.replyTerminal, .sessionSettings]) }
         if inbox.installed { capabilities.insert(.replyInbox) }

@@ -899,6 +899,10 @@ class RemoteTests(unittest.TestCase):
         error = sessions.tail_facts([json.dumps(api)])[7]
         self.assertEqual((error['text'], error['code']), ('Prompt is too long', 'invalid_request'))
         self.assertIsNone(sessions.tail_facts([json.dumps(api), json.dumps(fine)])[7])
+        refused = {'type': 'assistant', 'apiError': 'stored_login_refused', 'timestamp': '2026-11-23T10:00:00Z',
+                   'message': {'content': [{'type': 'text', 'text': 'This session belongs to another account, so nothing was sent.'}]}}
+        refused_error = sessions.tail_facts([json.dumps(refused)])[7]
+        self.assertEqual(refused_error['code'], 'stored_login_refused')
         codex = sessions.codex_health([{'payload': {'type': 'error', 'message': 'Codex ran out of room in the model\'s context window.'}}], 'idle', 0)
         self.assertIn('context window', codex['lastError']['text'])
 

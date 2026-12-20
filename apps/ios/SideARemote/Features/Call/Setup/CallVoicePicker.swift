@@ -26,7 +26,7 @@ struct CallVoicePicker: View {
     /// The scrubber below is held: the sample waits for it to let go.
     @State private var scrubbing = false
     @FocusState private var focused: Bool
-    @AppStorage(Accent.key, store: SharedStorage.defaults) private var accent = Accent.blue
+    @Environment(\.accent) private var accent
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.scenePhase) private var scenePhase

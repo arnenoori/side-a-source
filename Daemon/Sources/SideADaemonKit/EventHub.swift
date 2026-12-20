@@ -37,8 +37,7 @@ public actor EventHub {
         let device: String
         var ready = false
         var greeted = false
-        var subscriptions: [SessionKey: Cursor?] = [:]
-        var order: [SessionKey] = []
+        var subscriptions = EventSubscriptions()
         var presence: Presence?
         init(peer: SocketPeer, device: String) { self.peer = peer; self.device = device }
     }
@@ -113,15 +112,10 @@ public actor EventHub {
             await onGreeted?(client.device, capabilities)
             await welcome(client, epoch: epoch, lastSeq: lastSeq)
         case .subscribe(let sessions):
-            for (session, cursor) in sessions {
-                if !client.subscriptions.keys.contains(session) { client.order.append(session) }
-                client.subscriptions[session] = .some(cursor)
-            }
-            while client.order.count > Self.maxSubscriptions { client.subscriptions.removeValue(forKey: client.order.removeFirst()) }
-            await onSubscribed?(id, client.device, sessions)
+            client.subscriptions.subscribe(sessions, limit: Self.maxSubscriptions)
+            if client.ready { await onSubscribed?(id, client.device, sessions) }
         case .unsubscribe(let sessions):
-            for session in sessions { client.subscriptions.removeValue(forKey: session) }
-            client.order.removeAll { sessions.contains($0) }
+            client.subscriptions.unsubscribe(sessions)
         case .presence(let foreground, let viewing):
             client.presence = Presence(foreground: foreground, viewing: viewing, at: Date())
         case .unknown:
@@ -143,19 +137,21 @@ public actor EventHub {
         if let events = ring.replay(epoch: epoch, after: lastSeq, now: now) {
             send(client, .welcome(Welcome(epoch: ring.epoch, seq: ring.seq, replay: true, hello: greeting)))
             for event in events { client.peer.send(text: String(decoding: event, as: UTF8.self)) }
+            if !client.subscriptions.isEmpty { await onSubscribed?(client.peer.connection.id, client.device, client.subscriptions.cursors) }
             return
         }
         // More happened during the build than the ring holds: the phone reconnects with its `lastSeq` and gets another.
         guard let since = ring.replay(epoch: ring.epoch, after: start, now: now) else { return client.peer.close(4008, "too slow") }
-        let scoped = StateSnapshot(seq: start, epoch: ring.epoch, sessions: built.sessions, finished: built.finished, requests: built.requests,
-                                   hosted: built.hosted, accounts: built.accounts, mac: built.mac, incidents: built.incidents,
-                                   autopilot: built.autopilot, droppedReplies: built.droppedReplies).scoped(to: client.device)
+        let scoped = built.with(seq: start, epoch: ring.epoch).scoped(to: client.device)
         guard let data = Self.encode(EventEnvelope(seq: nil, at: now, event: .snapshot(scoped))), data.count <= Self.snapshotLimit else {
-            return send(client, .welcome(Welcome(epoch: ring.epoch, seq: ring.seq, replay: false, snapshotOverREST: true, hello: greeting)))
+            send(client, .welcome(Welcome(epoch: ring.epoch, seq: ring.seq, replay: false, snapshotOverREST: true, hello: greeting)))
+            if !client.subscriptions.isEmpty { await onSubscribed?(client.peer.connection.id, client.device, client.subscriptions.cursors) }
+            return
         }
         send(client, .welcome(Welcome(epoch: ring.epoch, seq: start, replay: false, hello: greeting)))
         client.peer.send(text: String(decoding: data, as: UTF8.self))
         for event in since { client.peer.send(text: String(decoding: event, as: UTF8.self)) }
+        if !client.subscriptions.isEmpty { await onSubscribed?(client.peer.connection.id, client.device, client.subscriptions.cursors) }
     }
 
     private func send(_ client: Client, _ event: ServerEvent) {
@@ -186,11 +182,11 @@ public actor EventHub {
 
     /// Each ready socket's cursor for a session.
     public func cursors(_ session: SessionKey) -> [UInt64: Cursor?] {
-        clients.compactMapValues { $0.ready ? $0.subscriptions[session] : nil }
+        clients.compactMapValues { $0.ready ? $0.subscriptions.cursor(for: session) : nil }
     }
 
     public func advance(_ sockets: [UInt64], session: SessionKey, from: Cursor?, to: Cursor) {
-        for id in sockets where clients[id]?.subscriptions[session] == .some(from) { clients[id]?.subscriptions[session] = .some(to) }
+        for id in sockets { clients[id]?.subscriptions.advance(session: session, from: from, to: to) }
     }
 
     public var subscriptions: Set<SessionKey> { Set(clients.values.flatMap(\.subscriptions.keys)) }

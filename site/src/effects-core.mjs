@@ -40,7 +40,7 @@ function fill(out, visible, width, sink, drift, yaw, roll, pitch, veil, bubble) 
 // held to a corner of the window. The growth curve keeps its shape; only its unit changes.
 export const PHONE_PER_BUBBLE = 11;
 export const HEART_MAX = { viewport: 0.38, px: 420, width: 0.9 };
-export const PEAK_WIDTH = GROWTH[GROWTH.length - 1][1];
+export const PEAK_WIDTH = GROWTH.at(-1)[1];
 export function heartUnit(bubbleHeight, width, height) {
   const largest = Math.min(HEART_MAX.viewport * height, HEART_MAX.px, HEART_MAX.width * width);
   return Math.min(PHONE_PER_BUBBLE * bubbleHeight, largest / PEAK_WIDTH);

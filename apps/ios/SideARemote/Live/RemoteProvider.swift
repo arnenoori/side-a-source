@@ -88,6 +88,7 @@ extension MacTools {
         }
         return StartHosted(cwd: start.cwd, agent: start.agent, model: start.model, effort: start.effort, worktree: start.worktree,
                            accountID: start.accountID, prompt: start.prompt, attachments: start.attachments, resume: start.resume, fork: start.fork,
-                           providerID: can(.providers) ? provider.id : nil, permissionMode: start.permissionMode, openOnMac: start.openOnMac)
+                           providerID: can(.providers) ? provider.id : nil, permissionMode: start.permissionMode, openOnMac: start.openOnMac,
+                           baseBranch: can(.hostedBaseBranch) ? start.baseBranch : nil)
     }
 }

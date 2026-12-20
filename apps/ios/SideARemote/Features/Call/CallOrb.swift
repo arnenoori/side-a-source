@@ -9,7 +9,7 @@ struct CallOrb: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     /// `Color.accentColor` mixed into a gradient resolves to the asset's blue, not the tint the user picked.
-    @AppStorage(Accent.key, store: SharedStorage.defaults) private var accent = Accent.blue
+    @Environment(\.accent) private var accent
     @State private var driver = CallOrbDriver()
     @State private var settled = false
     @State private var onScreen = true

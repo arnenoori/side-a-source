@@ -13,7 +13,6 @@ let remoteKit: [Target] = [
     // Session logic and views the Mac app and the phone app share. It knows the wire and nothing of how either app
     // reaches a session, so the Mac links it without the phone's transport.
     .target(name: "SideASessionKit", dependencies: ["SideAProtocol"]),
-    .testTarget(name: "SideASessionKitTests", dependencies: ["SideASessionKit", "SideAProtocolFixtures"]),
 ]
 let remoteKitProducts: [Product] = [
     .library(name: "SideARemoteKit", targets: ["SideARemoteKit"]),

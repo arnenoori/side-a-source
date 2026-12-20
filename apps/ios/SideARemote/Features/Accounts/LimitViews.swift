@@ -20,7 +20,7 @@ struct LimitHero: View {
     @Environment(\.ringReveal) private var reveal
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
-    @AppStorage(Accent.key, store: SharedStorage.defaults) private var accent = Accent.blue
+    @Environment(\.accent) private var accent
     @ScaledMetric(relativeTo: .title2) private var cardSide: CGFloat = 116
     @ScaledMetric(relativeTo: .title2) private var detailSide: CGFloat = 180
 
@@ -167,7 +167,7 @@ struct LimitDetailRow: View {
     let gauge: AccountGauge
     let reading: LimitReading
     let now: Date
-    @AppStorage(Accent.key, store: SharedStorage.defaults) private var accent = Accent.blue
+    @Environment(\.accent) private var accent
 
     var body: some View {
         let palette = LimitRings.Palette(accent: accent)
@@ -197,7 +197,7 @@ struct AccountRingRow: View {
     @Environment(AppModel.self) private var model
     @Environment(\.ringReveal) private var reveal
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage(Accent.key, store: SharedStorage.defaults) private var accent = Accent.blue
+    @Environment(\.accent) private var accent
     @ScaledMetric(relativeTo: .body) private var ringSide: CGFloat = 34
 
     private var palette: LimitRings.Palette { LimitRings.Palette(accent: accent) }
@@ -257,7 +257,7 @@ struct AccountRingRow: View {
 struct UnreadHero: View {
     let gauge: AccountGauge
     let now: Date
-    @AppStorage(Accent.key, store: SharedStorage.defaults) private var accent = Accent.blue
+    @Environment(\.accent) private var accent
     @ScaledMetric(relativeTo: .body) private var ringSide: CGFloat = 34
 
     var body: some View {
@@ -285,7 +285,7 @@ struct UnreadHero: View {
 /// Reads every account's limits again.
 struct RetryButton: View {
     @Environment(AppModel.self) private var model
-    @AppStorage(Accent.key, store: SharedStorage.defaults) private var accent = Accent.blue
+    @Environment(\.accent) private var accent
     @State private var reading = false
 
     var body: some View {
@@ -315,7 +315,7 @@ struct RetryButton: View {
 /// The week left across a provider's accounts, drawn like an account's row.
 struct PoolRow: View {
     let pool: ProviderBoard.Pool
-    @AppStorage(Accent.key, store: SharedStorage.defaults) private var accent = Accent.blue
+    @Environment(\.accent) private var accent
     @ScaledMetric(relativeTo: .body) private var ringSide: CGFloat = 34
 
     var body: some View {
@@ -339,7 +339,7 @@ struct PoolRow: View {
 }
 
 struct InUseBadge: View {
-    @AppStorage(Accent.key, store: SharedStorage.defaults) private var accent = Accent.blue
+    @Environment(\.accent) private var accent
 
     var body: some View {
         HStack(spacing: Space.xxs) {

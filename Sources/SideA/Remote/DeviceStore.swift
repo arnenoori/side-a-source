@@ -24,7 +24,6 @@ struct RemoteDevice: Codable, Identifiable, Equatable, Sendable {
     var rotationPushes: Bool?
     var readyGroups: Bool?
     /// Its hello said `activity.focus`. Nil until it has said hello since the Mac knew to ask.
-    // swiftlint:disable:next discouraged_optional_boolean -- kept beside the other capabilities, absent from records saved before it
     var activityFocus: Bool?
     /// The relay's last word on this device: ok, gone, retry, rejected, unverified.
     var pushResult: String?

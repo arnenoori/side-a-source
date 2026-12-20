@@ -73,6 +73,7 @@ struct Composer: View {
     var dropped: String?
     var onRetryDropped: () -> Void = {}
     var choosingModel: Binding<Bool>?
+    var onQuickCommands: (() -> Void)?
 
     @State private var showsAdd = false
     @State private var surface = AttachSurface()
@@ -83,8 +84,11 @@ struct Composer: View {
     @State private var dismissedFor: String?
     @State private var files: [String] = []
     @State private var showsQueue = false
+    @State private var pairingAgain = false
+    @State private var now = Date.now
     private var editing: QueuedReply? { session.flatMap { model.transcripts.editing[$0.id]?.reply } }
     @State private var dictation = Dictation()
+    @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(AppModel.self) private var model
 
@@ -106,6 +110,12 @@ struct Composer: View {
     private var hasText: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var uploading: Bool { session.map { model.tools.attachments.isUploading($0.id) } ?? false }
     private var photosHold: Bool { session.map { ComposerTrailing.holds(model.tools.attachments.gate($0.id)) } ?? false }
+    private var disconnected: Bool { !ConnectionNotice.takesAnswers(model.mac.shown, now: now, tried: model.mac.lastTriedAt) }
+    private var showsQueueTip: Bool {
+        suggestion == nil && !surface.strip.isShown && !disconnected && disabledReason == nil && editing == nil
+            && deliveries.contains(.afterTurn) && deliveries.count > 1
+            && model.tips.workingDelivery == .steerNow && !model.tips.isDismissed(.queueDefault)
+    }
     private var blocked: String? {
         if let stuck { return stuck.message(mac: model.mac.name) }
         return hasText && uploading ? "Sends once the photo has uploaded." : nil
@@ -133,10 +143,22 @@ struct Composer: View {
                         .transition(reduceMotion ? .opacity : .asymmetric(
                             insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .bottomLeading)), removal: .opacity))
                 }
+                if showsQueueTip {
+                    InlineTipBanner(symbol: Delivery.afterTurn.symbol, title: "Use queues as your default", actionTitle: "Use Queue") {
+                        withAnimation(Motion.snappy(reduceMotion)) {
+                            model.tips.setWorkingDelivery(.queue)
+                            if let session { model.deliveryChoices.clear(session.id) }
+                        }
+                        Pill.show("Queues set as default")
+                    } onDismiss: {
+                        withAnimation(Motion.snappy(reduceMotion)) { model.tips.dismiss(.queueDefault) }
+                    }
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
+                }
                 card
                 DictationNote(dictation: dictation)
-                if editing != nil || unsent != nil || notice != nil || disabledReason != nil || dropped != nil || blocked != nil || model.mac.shown.isOffline
-                    || hasText && model.mac.isAway {
+                if editing != nil || unsent != nil || notice != nil || disabledReason != nil || dropped != nil || blocked != nil || disconnected
+                    || (hasText && model.mac.isAway) {
                     statusLine
                         .padding(.horizontal, Space.xs)
                         .transition(.opacity)
@@ -148,6 +170,7 @@ struct Composer: View {
         .animation(Motion.smooth(reduceMotion), value: showsFollow)
         .animation(Motion.snappy(reduceMotion), value: surface.strip.isShown)
         .animation(Motion.snappy(reduceMotion), value: suggestion == nil)
+        .animation(Motion.snappy(reduceMotion), value: showsQueueTip)
         .onChange(of: text) { highlighted = 0 }
         .task(id: session?.agent) { await model.tools.loadOptions() }
         .task(id: mention) {
@@ -185,6 +208,8 @@ struct Composer: View {
         #endif
         .attachments(surface, key: photoKey, tools: model.tools)
         .dictation(dictation, text: $text, selection: $selection, focused: $focused, session: session)
+        .modifier(ConnectionClock(state: model.mac.shown, tried: model.mac.lastTriedAt, now: $now))
+        .pairAgain($pairingAgain, mac: model.mac.name)
         // A field turned off mid-recording (the session ended) turns off its mic button too: the recording stops and its words
         // are kept, rather than the microphone staying on with nothing left to stop it.
         .onChange(of: disabledReason != nil) { _, disabled in if disabled { dictation.leave() } }
@@ -268,12 +293,29 @@ struct Composer: View {
             }
             ComposerField(text: $text, selection: $selection, isFocused: $focused, placeholder: placeholder,
                           insets: UIEdgeInsets(top: 12, left: Space.m, bottom: 2, right: Space.m),
-                          field: surface.field, paste: surface.target, onKey: handle, highlights: highlights(in:), landing: dictation.landing)
+                          field: surface.field, paste: disconnected ? nil : surface.target, onKey: handle, highlights: highlights(in:), landing: dictation.landing)
                 .heldWhileDictating(dictation)
             ComposerBar(dictation: dictation) {
                 attachButton
+                    .needsMac()
+                    .opacity(disconnected ? 0.35 : 1)
+                if model.tools.can(.quickCommands), let onQuickCommands, disabledReason == nil {
+                    Button(action: onQuickCommands) {
+                        Image(systemName: "bolt")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 34, height: 36)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Quick Commands")
+                    .needsMac()
+                    .opacity(disconnected ? 0.35 : 1)
+                }
                 if let session, let choosingModel, disabledReason == nil {
                     ModelChip(session: session, isPresented: choosingModel)
+                        .needsMac()
+                        .opacity(disconnected ? 0.35 : 1)
                 }
             } trailing: {
                 if trailing.micBeside {
@@ -298,9 +340,15 @@ struct Composer: View {
         let mode = trailing.round
         // With nothing to send and nothing to stop, Send's place is kept, empty, so the mic beside it never moves.
         let shown = mode ?? .send
-        let deferred = mode == .send && model.mac.isAway
-        let symbol = deferred ? SendsWhenConnected.symbol : shown == .send ? delivery?.symbol ?? shown.symbol : shown.symbol
-        let idle = mode == .stop ? offline : photosHold || stuck != nil
+        let briefReconnect = mode == .send && !disconnected && model.mac.isAway
+        let symbol = briefReconnect ? SendsWhenConnected.symbol : shown == .send ? delivery?.symbol ?? shown.symbol : shown.symbol
+        let idle = mode == .stop ? disconnected : photosHold || disconnected
+        let foreground: AnyShapeStyle = idle && shown != .stop
+            ? AnyShapeStyle(.tertiary)
+            : AnyShapeStyle(shown == .stop ? Color.white : Color(.systemBackground))
+        let fill: AnyShapeStyle = idle && shown != .stop
+            ? AnyShapeStyle(Color(.tertiarySystemFill))
+            : AnyShapeStyle(shown == .stop ? Color.destructive : Color(.label))
         Button {
             switch mode {
             case .send, .save: send()
@@ -310,39 +358,47 @@ struct Composer: View {
             case nil: break
             }
         } label: {
-            ComposerRound(symbol: symbol, size: shown == .stop ? 13 : 15,
-                          foreground: AnyShapeStyle(shown == .stop ? Color.white : Color(.systemBackground)),
-                          fill: shown == .stop ? Color.destructive : Color(.label))
+            ComposerRound(symbol: symbol, size: shown == .stop ? 13 : 15, foreground: foreground, fill: fill)
         }
         .buttonStyle(.plain)
         .disabled(mode == nil || idle)
-        .opacity(mode == nil ? 0 : idle ? 0.3 : 1)
+        .opacity(mode == nil ? 0 : (idle && shown == .stop) ? 0.3 : 1)
         .accessibilityHidden(mode == nil)
         .contentShape(.contextMenuPreview, Circle())
         .contextMenu {
-            if mode == .stop {
+            if mode == .stop, !disconnected {
                 ForEach(steers.filter { $0 != .interruptNow }, id: \.self) { steer in
                     Button(steer.title, systemImage: steer.symbol) { onSteer(steer) }
                 }
-            } else if mode == .send {
-                ForEach(deliveries, id: \.self) { delivery in
+            } else if mode == .send, !disconnected {
+                ForEach(deliveries, id: \.self) { option in
                     Button {
                         sends += 1
-                        onDeliver(delivery)
+                        onDeliver(option)
                     } label: {
-                        Label { Text(delivery.title); Text(delivery.hint) } icon: { Image(systemName: delivery.symbol) }
+                        Label { Text(option.title); Text(option.hint) } icon: { Image(systemName: option == delivery ? "checkmark" : option.symbol) }
                     }
                 }
-                .disabled(photosHold || stuck != nil)
+                .disabled(photosHold || disconnected)
+                if deliveries.contains(.afterTurn) && deliveries.count > 1 {
+                    Divider()
+                    let queues = model.tips.workingDelivery == .queue
+                    Button(queues ? "Default to Steer Now" : "Use Queues as Default",
+                           systemImage: queues ? Delivery.steer.symbol : Delivery.afterTurn.symbol) {
+                        model.tips.setWorkingDelivery(queues ? .steerNow : .queue)
+                        if let session { model.deliveryChoices.clear(session.id) }
+                        Pill.show(queues ? "Steer Now set as default" : "Queues set as default")
+                    }
+                }
             }
         }
-        .accessibilityLabel(deferred ? SendsWhenConnected.action : shown == .send ? delivery?.title ?? shown.accessibilityLabel : shown.accessibilityLabel)
-        .accessibilityHint(mode == .send && !deliveries.isEmpty ? "Touch and hold for other ways to send"
+        .accessibilityLabel(briefReconnect ? SendsWhenConnected.action : shown == .send ? delivery?.title ?? shown.accessibilityLabel : shown.accessibilityLabel)
+        .accessibilityHint(disconnected ? (mode == .stop ? "\(model.mac.name) is offline." : "\(model.mac.name) is offline. Draft is saved.")
+            : mode == .send && !deliveries.isEmpty ? "Touch and hold for other ways to send"
             : mode == .stop && steers.contains { $0 != .interruptNow } ? "Touch and hold for other ways to stop" : "")
         .animation(Motion.snappy(reduceMotion), value: mode)
+        .animation(Motion.snappy(reduceMotion), value: idle)
     }
-
-    private var offline: Bool { model.mac.shown.isOffline }
 
     private var statusLine: some View {
         VStack(alignment: .leading, spacing: Space.xxs) {
@@ -366,22 +422,35 @@ struct Composer: View {
                 Text(line.detail.map { "Not sent · \($0)" } ?? "Not sent").foregroundStyle(.secondary).lineLimit(2)
                 Spacer(minLength: 0)
                 if let action = line.action {
-                    Button(action.title) { onUnsent(action) }.fontWeight(.semibold).buttonStyle(.borderless).disabled(stuck != nil)
+                    Button(action.title) { onUnsent(action) }.fontWeight(.semibold).buttonStyle(.borderless).disabled(disconnected)
                 }
             }
             .font(.footnote)
             .accessibilityElement(children: .combine)
             .accessibilityLabel(line.detail.map { "Not sent. \($0)" } ?? "Not sent")
             .accessibilityActions {
-                if let action = line.action, stuck == nil { Button(action.title) { onUnsent(action) } }
+                if let action = line.action, !disconnected { Button(action.title) { onUnsent(action) } }
             }
-        } else if case .offline(let reason) = model.mac.shown {
-            VStack(alignment: .leading, spacing: 2) {
-                Label(reason.message(mac: model.mac.name), systemImage: reason.symbol)
-                if reason.comesBack, hasText { Label(SendsWhenConnected.line, systemImage: SendsWhenConnected.symbol) }
+        } else if disconnected,
+                  let notice = ConnectionNotice(model.mac.shown, mac: model.mac.name, host: model.mac.kind, now: now, tried: model.mac.lastTriedAt) {
+            HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Label(notice.title, systemImage: notice.symbol)
+                    if hasText { Text("Draft saved — reconnect to send") }
+                }
+                .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                if let action = notice.action {
+                    Button(action.title) {
+                        MacFixEffect(action).run(on: model, open: { openURL($0) }) { pairingAgain = true }
+                    }
+                    .fontWeight(.semibold)
+                    .buttonStyle(.borderless)
+                    .hitArea(vertical: 12)
+                    .disabled(action == .tryAgain && model.link == nil && !model.isDemo)
+                }
             }
             .font(.footnote)
-            .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
         } else if hasText, model.mac.isAway {
             Label(SendsWhenConnected.line, systemImage: SendsWhenConnected.symbol)
@@ -392,7 +461,7 @@ struct Composer: View {
             HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
                 Text(dropped).foregroundStyle(.secondary).lineLimit(2)
                 Spacer(minLength: 0)
-                Button("Retry", action: onRetryDropped).fontWeight(.semibold).buttonStyle(.borderless).disabled(stuck != nil)
+                Button("Retry", action: onRetryDropped).fontWeight(.semibold).buttonStyle(.borderless).disabled(disconnected)
             }
             .font(.footnote)
             .accessibilityElement(children: .combine)
@@ -425,7 +494,7 @@ struct Composer: View {
             }
             return true
         }
-        guard case .enter(let shift) = key, !shift, hasText, stuck == nil, !photosHold else { return false }
+        guard case .enter(let shift) = key, !shift, hasText, !disconnected, !photosHold else { return false }
         send()
         return true
     }
@@ -439,6 +508,7 @@ struct Composer: View {
     }
 
     private func send() {
+        guard !disconnected else { return }
         sends += 1
         if let reply = editing, let session { return save(reply, in: session.id) }
         onSend()

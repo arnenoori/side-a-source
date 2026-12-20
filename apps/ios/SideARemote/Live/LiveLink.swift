@@ -5,12 +5,59 @@ import SideAProtocol
 import SideARemoteKit
 import SideARemoteShared
 
+/// Process-wide network monitor shared across every `LiveLink`, avoiding redundant `NWPathMonitor` instances and
+/// duplicate push-registration sweeps when multiple computers are paired.
+final class NetworkMonitor {
+    static let shared = NetworkMonitor()
+
+    private struct Entry {
+        weak var owner: AnyObject?
+        let handler: (Bool, Bool, Bool) -> Void
+    }
+
+    private let monitor = NWPathMonitor()
+    private var started = false
+    private(set) var isUp = true
+    private(set) var vpnUp = true
+    private var observers: [ObjectIdentifier: Entry] = [:]
+
+    private init() {}
+
+    func observe(_ owner: AnyObject, _ handler: @escaping (Bool, Bool, Bool) -> Void) {
+        observers[ObjectIdentifier(owner)] = Entry(owner: owner, handler: handler)
+        if !started {
+            started = true
+            monitor.pathUpdateHandler = { [weak self] update in
+                let vpn = update.availableInterfaces.contains { $0.type == .other }
+                let up = update.status == .satisfied
+                Task { @MainActor [weak self] in self?.deliver(up: up, vpn: vpn) }
+            }
+            monitor.start(queue: .global(qos: .utility))
+        } else {
+            handler(isUp, vpnUp, false)
+        }
+    }
+
+    func remove(_ owner: AnyObject) {
+        observers[ObjectIdentifier(owner)] = nil
+    }
+
+    private func deliver(up: Bool, vpn: Bool) {
+        isUp = up
+        vpnUp = vpn
+        PushRegistrar.shared.reportOwed()
+        observers = observers.filter { $0.value.owner != nil }
+        for entry in observers.values { entry.handler(up, vpn, true) }
+    }
+}
+
 @Observable
 final class LiveLink {
     static var liveMacs: Set<String> { Set(liveOwners.keys) }
     /// Which link made each Mac live: a stopped link takes away only its own, never a replacement's for the same Mac.
     @ObservationIgnored private static var liveOwners: [String: ObjectIdentifier] = [:]
     @ObservationIgnored private(set) var stopped = false
+    @ObservationIgnored private var started = false
     private(set) var mac: PairedMac
     private(set) var state = RemoteState()
     private(set) var hello: Hello?
@@ -19,7 +66,6 @@ final class LiveLink {
     @ObservationIgnored private weak var model: AppModel?
     @ObservationIgnored private var updates: Task<Void, Never>?
     @ObservationIgnored private var sent: [RequestID: Sent] = [:]
-    @ObservationIgnored private let path = NWPathMonitor()
     @ObservationIgnored private var needsNotificationSweep = false
     @ObservationIgnored private var saving: Task<Void, Never>?
     @ObservationIgnored private var following: Set<SessionKey> = []
@@ -29,7 +75,10 @@ final class LiveLink {
     @ObservationIgnored private var prefetched: [SessionKey: Timestamp?] = [:]
     @ObservationIgnored private let routed: Bool
     @ObservationIgnored private var routeWatch: Task<Void, Never>?
+    @ObservationIgnored private var networkWatch: Task<Void, Never>?
     @ObservationIgnored private var reconnectingEnds: Task<Void, Never>?
+    @ObservationIgnored private var foregroundTask: Task<Void, Never>?
+    @ObservationIgnored private var foregroundGeneration = 0
     let flights: ReplyFlights
     /// The call on this Mac, which hears each state for its `call.update` and the socket coming back.
     @ObservationIgnored weak var call: MacCallHost?
@@ -56,12 +105,14 @@ final class LiveLink {
     deinit {
         updates?.cancel()
         routeWatch?.cancel()
-        path.cancel()
+        networkWatch?.cancel()
+        foregroundTask?.cancel()
     }
 
     func stop() {
         stopped = true
         setLive(false)
+        NetworkMonitor.shared.remove(self)
         if Self.pushOwners[mac.endpoint.macID] == ObjectIdentifier(self) {
             PushRegistrar.shared.observers[mac.endpoint.macID] = nil
             Self.pushOwners[mac.endpoint.macID] = nil
@@ -74,12 +125,16 @@ final class LiveLink {
         updates?.cancel()
         saving?.cancel()
         routeWatch?.cancel()
+        networkWatch?.cancel()
         reconnectingEnds?.cancel()
-        path.cancel()
+        foregroundTask?.cancel()
+        flights.stop()
         Task { [engine] in await engine.stop() }
     }
 
-    func attach(_ model: AppModel) {
+    /// Synchronously wires model callbacks before async cache restore completes so immediate actions and foreground
+    /// transitions never observe a half-attached model.
+    func bind(_ model: AppModel) {
         guard !stopped else { return }
         self.model = model
         flights.model = model
@@ -98,17 +153,23 @@ final class LiveLink {
             if let ref = SubagentRef(key: session) { return try await engine.message(ref.parent, seq: seq, agent: ref.agentID) }
             return try await engine.message(session, seq: seq)
         }
-        path.pathUpdateHandler = { [weak model] update in
-            let vpn = update.availableInterfaces.contains { $0.type == .other }
-            let up = update.status == .satisfied
-            Task { @MainActor in
-                model?.mac.vpnUp = vpn
-                PushRegistrar.shared.reportOwed()
-                await engine.setNetwork(up)
-                if up { await engine.reconnectNow() }
+    }
+
+    func start() {
+        guard !stopped, !started, let model else { return }
+        started = true
+        let engine = engine
+        let (networkChanges, networkContinuation) = AsyncStream.makeStream(of: (up: Bool, vpn: Bool, fresh: Bool).self, bufferingPolicy: .bufferingNewest(1))
+        NetworkMonitor.shared.observe(self) { up, vpn, fresh in
+            networkContinuation.yield((up, vpn, fresh))
+        }
+        networkWatch = Task { [weak model, engine] in
+            for await change in networkChanges {
+                model?.mac.vpnUp = change.vpn
+                await engine.setNetwork(change.up)
+                if change.up, change.fresh { await engine.reconnectNow(fromTerminal: false) }
             }
         }
-        path.start(queue: .global(qos: .utility))
         if routed { watchRoute(model) }
         Task { await flights.restoreFlights() }
         Task.detached(priority: .userInitiated) { await engine.start() }
@@ -120,6 +181,11 @@ final class LiveLink {
         }
     }
 
+    func attach(_ model: AppModel) {
+        bind(model)
+        start()
+    }
+
     /// Through a stream, so switches reach the model in the order `Paths` made them.
     private func watchRoute(_ model: AppModel) {
         let paths = Paths.shared(for: mac.endpoint, credentials: KeychainCredentials())
@@ -129,7 +195,7 @@ final class LiveLink {
             for await path in changes {
                 let route = MacConnection.Route(path)
                 if model?.mac.route != route { model?.mac.route = route }
-                if path != nil { await engine.reconnectNow() }
+                if path != nil { await engine.reconnectNow(fromTerminal: false) }
             }
             await paths.stopObserving(id)
         }
@@ -149,8 +215,14 @@ final class LiveLink {
             Task { await flights.restoreFlights() }
             Task { [weak model] in await model?.tools.loadMoves() }
         }
-        Task { [engine, mac] in
-            if foreground { await Paths.shared(for: mac.endpoint, credentials: KeychainCredentials()).foreground() }
+        foregroundTask?.cancel()
+        foregroundGeneration += 1
+        let generation = foregroundGeneration
+        foregroundTask = Task { [weak self, engine, mac, routed] in
+            if foreground, routed {
+                await Paths.shared(for: mac.endpoint, credentials: KeychainCredentials()).foreground()
+            }
+            guard !Task.isCancelled, let self, !self.stopped, self.foregroundGeneration == generation else { return }
             await engine.setForeground(foreground)
         }
     }
@@ -294,10 +366,10 @@ final class LiveLink {
     private func settleDropped(_ state: RemoteState, in transcripts: TranscriptStore) {
         guard state.epoch != nil else { return }
         let dropped = state.droppedReplies
-        let key = "settledDrops." + mac.endpoint.macID
-        let settled = Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
+        let macID = mac.endpoint.macID
+        let settled = SettledDropsStore.ids(for: macID)
         let now = transcripts.settle(dropped, device: mac.deviceID, settled: settled)
-        if now != settled { UserDefaults.standard.set(Array(now), forKey: key) }
+        if now != settled { SettledDropsStore.save(now, for: macID) }
     }
 
     private func placeKeptAnswers(_ state: RemoteState, in transcripts: TranscriptStore) {
@@ -318,6 +390,7 @@ final class LiveLink {
     }
 
     private func saveSoon() {
+        guard started else { return }
         saving?.cancel()
         saving = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(3))
@@ -328,10 +401,15 @@ final class LiveLink {
 
     private func save() {
         saving?.cancel()
-        guard let model else { return }
+        guard started, let model else { return }
         // Before the first snapshot there's nothing finished to say, and the cache's own list stays.
         let finished = state.epoch != nil ? state.finished : flights.cachedFinished ?? [:]
         model.cache(finished: finished).save(mac.endpoint.macID)
+    }
+
+    func reportNotificationPrefs() {
+        PushRegistrar.shared.noteQuietChanged(macID: mac.endpoint.macID)
+        reportPush()
     }
 
     func reportPush() {
@@ -528,7 +606,7 @@ extension RequestResolution {
 }
 
 extension MacConnection {
-    static func reconnectingFor(_ connection: Connection) -> TimeInterval { connection.cause == .noNetwork ? 5 : 60 }
+    static func reconnectingFor(_ connection: Connection) -> TimeInterval { connection.cause == .noNetwork ? 8 : 60 }
 
     /// Whether "Reconnecting…" since `since` still stands. A drop from live rides out a Mac restarting; a foreground's
     /// try stands until it reports, and one that failed says why at once. A Mac that took the connection and never
@@ -562,7 +640,12 @@ extension MacConnection {
             next = .live
             lastSeen = now
         case .offline(_, _, .macAsleep):
-            next = .offline(.macAsleep)
+            if case .reconnecting(let since) = state, retryingFrom == remote.connection,
+               now.timeIntervalSince(since) < Self.reconnectingFor(remote.connection) {
+                next = state
+            } else {
+                next = .offline(.macAsleep)
+            }
         case .offline(_, _, .relayRefused):
             next = .offline(.relayRefused)
         case .idle, .connecting, .offline:

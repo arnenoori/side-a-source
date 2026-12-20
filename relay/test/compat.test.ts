@@ -26,7 +26,7 @@ const registerMac = async (mac: Awaited<ReturnType<typeof newMac>>, ip: string) 
   call(await signed(mac, 'POST', '/v1/installs', { publicKey: b64url(mac.publicKey) }, { headers: { 'cf-connecting-ip': ip } }));
 
 function receiver(ws: WebSocket) {
-  const messages: (string | ArrayBuffer)[] = [];
+  const messages: Array<string | ArrayBuffer> = [];
   let reading = Promise.resolve();
   ws.accept();
   ws.addEventListener('message', event => {

@@ -94,9 +94,9 @@ scripts/lint-swift.sh --rebaseline    # after fixing some, shrink the baseline t
 
 - The rule set is `only_rules`, aimed at bad practice and not formatting: `force_unwrapping`,
   `force_try`, `force_cast`, `implicitly_unwrapped_optional`, `unowned_variable_capture`,
-  `fatal_error_message`, `discouraged_optional_boolean`, the collection-shape rules (`first_where`,
-  `contains_over_*`, `empty_count`, `sorted_first_last`), `todo`, size limits at the genuine outliers,
-  and five custom rules for this codebase: `swallowed_try` (a bare `try?` that discards its error),
+  `fatal_error_message`, the collection-shape rules (`first_where`, `contains_over_*`,
+  `sorted_first_last`), `todo`, function-level size/complexity limits,
+  and custom rules for this codebase: `swallowed_try` (a bare `try?` that discards its error),
   `print_in_app`, `sleep_literal_in_tests` (a fixed wait of 100 ms or more), `user_defaults_standard`
   and `dispatch_main_async_in_ui`.
 - `.swiftlint-baseline.json` holds the violations that were there when the linter arrived, so new code
@@ -148,18 +148,21 @@ else is needed. `scripts/check.sh` runs `npm run lint` under the same `relay/` a
 as the tests, after the relay's `typecheck`, which the gate runs too.
 
 ```sh
-npm --prefix relay run lint       # what the gate runs; warnings are held to a count
-npm --prefix relay run lint:backlog   # every warning, to work the backlog down
+npm --prefix relay run lint       # what the gate runs
+npm --prefix site run lint
 ```
 
-- Config is `.oxlintrc.json` in each folder: `correctness` and `suspicious` are errors, plus
-  `no-floating-promises`, `no-misused-promises`, `eqeqeq`, `no-explicit-any`,
-  `no-non-null-assertion`, `no-console` and import and promise hygiene.
-- A rule that has a backlog is set to `warn`, and `lint` passes `--max-warnings` with today's count.
-  A new warning fails the gate; fixing some lets you lower the number in `package.json`.
+- Config is `oxlint.config.mts` in each folder. It extends the shared base, `@nkzw/oxlint-config`
+  (pinned, like `oxlint` and `oxlint-tsgolint`), and adds: `correctness` and `suspicious` are
+  errors, plus `no-floating-promises`, `no-misused-promises`, `eqeqeq`, `no-explicit-any`,
+  `no-non-null-assertion`, `no-console`, import and promise hygiene and the size limits. A base rule
+  that fights the code's idioms is turned off in the config with the reason beside it.
+- Warnings fail the gate (`denyWarnings`), so there is no warning count to hold. A rule with a
+  backlog is an error everywhere except the files the config lists under "Backlog"; new files get no
+  exception. Fix a listed file when you touch it, then take it off the list.
 - A one-off exception goes on the line, with the reason after `--`:
   `// oxlint-disable-next-line typescript/no-non-null-assertion -- the next line asserts it`.
-  Don't disable a rule for a file or folder; turn it to `warn` in the config with a comment instead.
+  An unused disable comment is an error.
 - Both `tsconfig.json` files use `noUncheckedIndexedAccess`, `noImplicitOverride` and
   `noFallthroughCasesInSwitch`; the site also uses `exactOptionalPropertyTypes`.
 

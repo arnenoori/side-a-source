@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publish a signed update feed only after its immutable installer is public."""
+"""Publish a signed multi-version update feed only after its primary archive and every delta are public."""
 import base64
 import hashlib
 import json
@@ -12,6 +12,8 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parent.parent
 REPOSITORY = "arnenoori/side-a-releases"
+NS_URI = "http://www.andymatuschak.org/xml-namespaces/sparkle"
+NS = {"s": NS_URI}
 
 
 def api(path, data=None):
@@ -24,8 +26,21 @@ def api(path, data=None):
 
 
 def builds(data):
-    namespace = {"s": "http://www.andymatuschak.org/xml-namespaces/sparkle"}
-    return [int(item.findtext("s:version", namespaces=namespace)) for item in ET.fromstring(data).findall("./channel/item")]  # noqa: S314 -- the feed Side A published itself
+    return [int(item.findtext("s:version", namespaces=NS)) for item in ET.fromstring(data).findall("./channel/item")]  # noqa: S314 -- the feed Side A published itself
+
+
+def latest_enclosures(data):
+    """Returns (name, url) for the latest item's primary enclosure and every delta enclosure."""
+    items = ET.fromstring(data).findall("./channel/item")  # noqa: S314 -- the feed Side A published itself
+    latest = max(items, key=lambda node: int(node.findtext("s:version", namespaces=NS)))
+    urls = []
+    primary = latest.find("enclosure")
+    if primary is not None and primary.get("url"):
+        urls.append(primary.get("url"))
+    for delta in latest.findall("./s:deltas/enclosure", namespaces=NS):
+        if delta.get("url"):
+            urls.append(delta.get("url"))
+    return [(url.rsplit("/", 1)[-1], url) for url in urls]
 
 
 def require_newer_feed(previous, current):
@@ -55,30 +70,43 @@ def release_state(version, build):
     return "release-only"
 
 
+def verify_public_asset(release, name, expected_url, local_path):
+    asset = next((a for a in release["assets"] if a["name"] == name), None)
+    if not asset:
+        raise ValueError(f"Published release is missing required asset: {name}")
+    if asset["browser_download_url"] != expected_url or not expected_url.startswith("https://"):
+        raise ValueError(f"Unexpected public URL for {name}")
+    digest = hashlib.sha256()
+    with urlopen(expected_url, timeout=60) as response:  # noqa: S310 -- verified https://github.com/ URL above
+        while chunk := response.read(1024 * 1024):
+            digest.update(chunk)
+    if digest.digest() != hashlib.sha256(local_path.read_bytes()).digest():
+        raise ValueError(f"Public asset differs from signed local artifact: {name}")
+
+
 def main():
     metadata = plistlib.loads((ROOT / "scripts/Info.plist").read_bytes())
     version = metadata["CFBundleShortVersionString"]
-    installer = ROOT / f"dist/SideA-{version}-macOS-universal.dmg"
+    installer = ROOT / f"dist/SideA-{version}-macOS-universal.tar.xz"
     feed_path = ROOT / "dist/appcast.xml"
     subprocess.run(["python3", "scripts/verify-downloads.py"], cwd=ROOT, check=True)
     subprocess.run(["python3", "scripts/verify-appcast.py", str(feed_path), str(installer)], cwd=ROOT, check=True)
     release = api(f"releases/tags/v{version}")
     if release["draft"] or release["prerelease"]:
         raise ValueError("Publish the stable release before its feed")
-    asset = next(asset for asset in release["assets"] if asset["name"] == installer.name)
-    expected_url = f"https://github.com/{REPOSITORY}/releases/download/v{version}/{installer.name}"
-    if asset["browser_download_url"] != expected_url:
-        raise ValueError("Unexpected public installer URL")
-    digest = hashlib.sha256()
-    with urlopen(expected_url, timeout=60) as response:
-        while chunk := response.read(1024 * 1024):
-            digest.update(chunk)
-    if digest.digest() != hashlib.sha256(installer.read_bytes()).digest():
-        raise ValueError("Public installer differs from signed local installer")
+    feed = feed_path.read_bytes()
+    prefix = f"https://github.com/{REPOSITORY}/releases/download/v{version}/"
+    for name, url in latest_enclosures(feed):
+        if url != prefix + name:
+            raise ValueError(f"Unexpected enclosure URL: {url}")
+        local_file = ROOT / "dist" / name
+        if not local_file.is_file():
+            raise ValueError(f"Missing local artifact referenced by appcast: {name}")
+        verify_public_asset(release, name, url, local_file)
+
     # Listing the root distinguishes a first feed from an API/authentication error.
     entries = api("contents/?ref=main")
     previous = next((entry for entry in entries if entry["name"] == "appcast.xml"), None)
-    feed = feed_path.read_bytes()
     data = {"message": f"release: signed update feed for {version}", "branch": "main",
             "content": base64.b64encode(feed).decode()}
     if previous:

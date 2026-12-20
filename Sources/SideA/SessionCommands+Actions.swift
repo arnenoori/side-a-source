@@ -77,14 +77,15 @@ extension SessionCommands {
         let mode: Hosting.Mode = start.resume.map { start.fork ? .fork($0) : .resume($0, model: start.model) } ?? .new(model: start.model)
         let account = start.accountID.flatMap { id in store.config.accounts.first { $0.id == id && $0.provider == start.agent } }
         if start.accountID != nil, account == nil { throw Failure(status: 404, code: .notFound, message: "That account isn't on the Mac.") }
-        guard Self.safeBranch(base) else { throw .invalid("That branch isn't one Side A can start a worktree from.", "invalid_option") }
+        let chosenBase = base ?? start.baseBranch
+        guard Self.safeBranch(chosenBase) else { throw .invalid("That branch isn't one Side A can start a worktree from.", "invalid_option") }
         guard Hosting.safeOption(start.model), Hosting.safeOption(start.effort) else { throw .invalid("That model or effort isn't one Side A can start.", "invalid_option") }
         var request = HostedSessions.Start(agent: agent, cwd: start.cwd, mode: mode)
         request.origin = origin
         request.prompt = start.prompt
         request.images = images
         request.key = key
-        request.worktree = start.worktree ? base ?? "HEAD" : nil
+        request.worktree = start.worktree ? chosenBase ?? "HEAD" : nil
         request.effort = start.effort == Effort.auto.rawValue ? nil : start.effort
         request.permissionMode = start.permissionMode?.rawValue
         if let account {

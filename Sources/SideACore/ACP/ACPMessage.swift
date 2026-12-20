@@ -113,7 +113,6 @@ public struct InitializeResult: Codable, Equatable, Sendable {
     }
 
     public struct AgentCapabilities: Codable, Equatable, Sendable {
-        // swiftlint:disable:next discouraged_optional_boolean -- absent capabilities are unsupported per ACP
         public let loadSession: Bool?
         public let promptCapabilities: ACPJSON?
         public let mcpCapabilities: ACPJSON?
