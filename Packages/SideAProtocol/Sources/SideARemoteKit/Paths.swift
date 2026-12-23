@@ -256,7 +256,11 @@ public actor Paths {
         return await path()
     }
 
-    public func failed(_ path: Path) async -> Path? {
+    public func failed(_ path: Path, generation expectedGeneration: Int? = nil) async -> Path? {
+        if let expectedGeneration, expectedGeneration != generation {
+            KitLog.log(.transport, "ignoring stale path failure for \(path) (gen \(expectedGeneration) != \(generation))")
+            return current
+        }
         KitLog.log(.transport, "path \(path) failed")
         guard path == current else {
             if let current { return current }
@@ -695,7 +699,7 @@ public struct RoutedTransport: Transport {
 final class RoutedSocket: SocketConnection, @unchecked Sendable {
     private let lock = NSLock()
     private let paths: Paths
-    private var opened: Task<(socket: any SocketConnection, path: Paths.Path)?, Never>?
+    private var opened: Task<(socket: any SocketConnection, path: Paths.Path, generation: Int)?, Never>?
     private var generation = 0
     private var hasMoved = false
     private var closedByCaller: SocketClosed?
@@ -714,7 +718,7 @@ final class RoutedSocket: SocketConnection, @unchecked Sendable {
                 socket.close(code: closed.code, reason: closed.reason)
                 return nil
             }
-            return (socket, path)
+            return (socket, path, generation)
         }
     }
 
@@ -761,8 +765,8 @@ final class RoutedSocket: SocketConnection, @unchecked Sendable {
     }
 
     private func leavePath(after error: Error) async {
-        if let lost = error as? URLError, RoutedTransport.lost.contains(lost.code), let path = await opened?.value?.path {
-            _ = await paths.failed(path)
+        if let lost = error as? URLError, RoutedTransport.lost.contains(lost.code), let opened = await opened?.value {
+            _ = await paths.failed(opened.path, generation: opened.generation)
         }
     }
 
@@ -774,7 +778,7 @@ final class RoutedSocket: SocketConnection, @unchecked Sendable {
             guard let opened = await opened?.value else { return }
             // Invalidate the dead path BEFORE closing the inner socket so SyncEngine's immediate reconnect
             // does not race ahead and send GET /v1/hello down the same dead path.
-            if code == 4008, !movedNow { _ = await paths.failed(opened.path) }
+            if code == 4008, !movedNow { _ = await paths.failed(opened.path, generation: opened.generation) }
             opened.socket.close(code: code, reason: reason)
         }
     }

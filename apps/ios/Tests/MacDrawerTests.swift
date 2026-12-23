@@ -121,6 +121,21 @@ final class MacDrawerTests: XCTestCase {
         XCTAssertEqual(NewSessionOptions.hostTitle(mac), "Alex's MacBook Pro · Work")
     }
 
+    func testMacsMenuSummaryUsesRepresentativeMacAndHandlesEmptyVisible() {
+        let empty = MacsMenu.summary(of: [])
+        XCTAssertEqual(empty.state, .connecting)
+        XCTAssertNil(empty.tried)
+
+        let offlineA = makeModel(id: "a", state: .offline(.macUnreachable))
+        let liveB = makeModel(id: "b", state: .live)
+        liveB.mac.noteTried(now: Date(timeIntervalSince1970: 500))
+
+        // Mac B's Try Now timestamp must not bleed onto Mac A's offline summary.
+        let summary = MacsMenu.summary(of: [liveB, offlineA])
+        XCTAssertEqual(summary.state, .offline(.macUnreachable))
+        XCTAssertNil(summary.tried)
+    }
+
     private func makeModel(id: String, state: MacConnection.State) -> AppModel {
         AppModel(mac: MacConnection(name: id, state: state, lastSeen: .now),
                  sessions: SessionsStore([], macID: id), requests: RequestsStore([]), transcripts: TranscriptStore([:]),

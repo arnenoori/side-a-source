@@ -14,7 +14,7 @@ struct QueueSheet: View {
 
     private var queued: [QueuedReply] { model.sessions.session(sessionID)?.queued ?? [] }
     private var sooner: [Delivery] { model.deliveries(sessionID).filter { $0 != .afterTurn } }
-    private var disconnected: Bool { !ConnectionNotice.takesAnswers(model.mac.state, now: now, tried: model.mac.lastTriedAt) }
+    private var disconnected: Bool { !model.canSend(now: now) }
 
     var body: some View {
         NavigationStack {
@@ -37,7 +37,7 @@ struct QueueSheet: View {
                         }
                 }
             }
-            .modifier(ConnectionClock(state: model.mac.state, tried: model.mac.lastTriedAt, now: $now))
+            .modifier(ConnectionClock(state: model.mac.shown, tried: model.mac.lastTriedAt, now: $now))
             .navigationTitle("Queued")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

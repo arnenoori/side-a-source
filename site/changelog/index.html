@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://api.github.com; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'" />
+  <meta name="theme-color" content="#f7f8f7" />
+  <meta name="description" content="What’s new in Side A for Mac, Side A Remote for iPhone, and Side A for Linux and Windows." />
+  <meta property="og:title" content="Changelog · Side A" />
+  <meta property="og:description" content="What’s new in Side A for Mac, Side A Remote for iPhone, and Side A for Linux and Windows." />
+  <meta property="og:type" content="website" />
+  <meta property="og:image" content="https://getsidea.com/social.jpg" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:url" content="https://getsidea.com/changelog/" />
+  <meta property="og:site_name" content="Side A" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="author" content="Arne Noori" />
+  <link rel="canonical" href="https://getsidea.com/changelog/" />
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <title>Changelog · Side A</title>
+  <script type="module" src="/src/changelog.ts"></script>
+</head>
+<body>
+  <div class="page">
+    <header>
+      <a class="wordmark" href="../" aria-label="Side A home"><span class="disc-mark" aria-hidden="true"></span>Side A</a>
+      <nav>
+        <a class="quiet-button wide-only" href="../">Mac</a>
+        <a class="quiet-button" href="../#remote">iPhone</a>
+        <a class="quiet-button" href="../linux/">Linux</a>
+        <a class="quiet-button" href="../windows/">Windows</a>
+        <a class="quiet-button" href="../changelog/" aria-current="page">Changelog</a>
+        <a class="icon-link" href="https://github.com/arnenoori/side-a-source" aria-label="Side A on GitHub" title="GitHub"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg></a>
+      </nav>
+    </header>
+
+    <main class="cl-main">
+      <section class="cl-hero">
+        <div class="cl-hero-top">
+          <div class="cl-hero-title">
+            <h1>Changelog</h1>
+            <p class="cl-meta">
+              <span class="cl-live" id="cl-live-badge" role="status"><!-- changelog-latest --></span>
+              <a href="https://github.com/arnenoori/side-a-releases/releases" target="_blank" rel="noopener">GitHub Releases</a>
+              <span class="cl-sep" aria-hidden="true">·</span>
+              <a href="https://github.com/arnenoori/side-a-source/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Raw CHANGELOG.md</a>
+            </p>
+          </div>
+          <a class="cl-dl" id="cl-download" href="https://github.com/arnenoori/side-a-releases/releases">Download latest</a>
+        </div>
+
+        <div class="cl-controls" role="region" aria-label="Filter releases">
+          <div class="cl-filters" role="group" aria-label="Platform">
+            <button type="button" class="cl-pill" data-filter="all" aria-pressed="true">All</button>
+            <button type="button" class="cl-pill" data-filter="mac" aria-pressed="false">Mac</button>
+            <button type="button" class="cl-pill" data-filter="iphone" aria-pressed="false">iPhone</button>
+            <button type="button" class="cl-pill" data-filter="linux" aria-pressed="false">Linux &amp; WSL</button>
+          </div>
+          <label class="cl-search">
+            <span class="sr-only">Filter releases</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.3" /><path d="M15.5 15.5l4.5 4.5" /></svg>
+            <input type="search" id="cl-search" placeholder="Search releases…" autocomplete="off" spellcheck="false" />
+            <kbd aria-hidden="true">/</kbd>
+          </label>
+        </div>
+        <p class="cl-status" id="cl-status" role="status" aria-live="polite" hidden></p>
+      </section>
+
+      <section class="cl-timeline" id="cl-timeline" aria-label="Release history">
+        <!-- changelog-entries -->
+      </section>
+
+      <p class="cl-empty" id="cl-empty" hidden>No releases match that filter.</p>
+
+      <div class="cl-archive-bar" id="cl-archive-bar">
+        <!-- changelog-archive-button -->
+      </div>
+    </main>
+
+    <footer>
+      <a href="https://arne.ai">Made with love by Arne Noori</a>
+      <p class="fine"><a href="https://github.com/arnenoori/side-a-source/blob/main/SECURITY.md">Security details</a> · <a href="../privacy/">Privacy</a> · <a href="../remote/">Side A Remote setup</a></p>
+    </footer>
+  </div>
+</body>
+</html>

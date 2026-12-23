@@ -125,12 +125,18 @@ extension SyncEngine {
     /// says it's stuck only when ping says so. For one without, a request taken but never answered says Side A is stuck
     /// until a hello is answered, or fails another way.
     func unanswered(_ error: Error) async -> Next {
+        let urlError = error as? URLError
         if stored.macCan(.ping) {
-            if (error as? URLError)?.code == .timedOut { await pingMac() }
-            if stored.stall == nil, cause == .notResponding { cause = .unknown }
+            if urlError?.code == .timedOut {
+                let ping = await pingMac()
+                // Clear a prior `.notResponding` only once the Mac answers cleanly; never infer one from silence.
+                if ping != nil, stored.stall == nil, cause == .notResponding { cause = .unknown }
+            } else if stored.stall == nil, cause == .notResponding {
+                cause = .unknown
+            }
             return .nextAddress(error.localizedDescription)
         }
-        if (error as? URLError)?.isUnanswered == true {
+        if urlError?.isUnanswered == true {
             cause = .notResponding
         } else if cause == .notResponding {
             cause = .unknown

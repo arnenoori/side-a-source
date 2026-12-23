@@ -38,3 +38,9 @@ The Blender script is the source for exported geometry. Preserve the `.blend` an
 reproduce the export when changing the object. Do not hand-edit the generated JSON
 or the copied bridge resource. Never commit Application Support data, credentials,
 .env files, conversations, or build products.
+
+## Landing a branch
+
+- Landing a branch from a worktree: merge `origin/main`, confirm a clean tree, run `scripts/check.sh origin/main` there, push, `scripts/check.sh --post <sha>`, then `scripts/merge-pr.sh <n>`. Without a status it re-checks the commit in a tree under the git directory, where a fresh checkout has no `relay/node_modules`: check a relay change where they are installed.
+- `CHANGELOG.md` merges by union locally (`.gitattributes`), which GitHub does not apply: a PR can show as conflicting until `origin/main` is merged into the branch locally.
+- SwiftLint's baseline does not match in a checkout whose real path is under `/private/var`, `/private/tmp` or `/private/etc`, and `scripts/lint-swift.sh` refuses there. Use a worktree under the repository or home folder.

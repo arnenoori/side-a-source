@@ -134,8 +134,34 @@ func undecodableNextFrameRepairsOrRewinds(refreshWorks: Bool) async throws {
     #expect(await engine.stored.stall != nil)
     #expect(await engine.pingMac() == nil)
     #expect(!(await engine.stored.connection.isLive))
+    #expect(await engine.stored.connection.cause == .notResponding)
+    #expect(await engine.stored.stall == nil)
+    // A subsequent timed-out hello + failed ping on a `.ping`-capable Mac must preserve `.notResponding`, not erase it.
+    let decoded = try JSONDecoder().decode(Hello.self, from: Fixtures.data("Hello.paired"))
+    let withPing = Hello(protocolVersion: decoded.protocolVersion, minProtocol: decoded.minProtocol, maxProtocol: decoded.maxProtocol,
+                         app: decoded.app, build: decoded.build, mac: decoded.mac,
+                         capabilities: decoded.capabilities.union([.ping]), minClientBuild: decoded.minClientBuild,
+                         epoch: decoded.epoch, serverTime: decoded.serverTime, paired: decoded.paired, remoteOn: decoded.remoteOn,
+                         endpoints: decoded.endpoints, keyID: decoded.keyID)
+    await engine.applyHelloForTest(withPing)
+    _ = await engine.unanswered(URLError(.timedOut))
+    #expect(await engine.cause == .notResponding)
+    // Whereas an unreachable host clears `.notResponding`, and silence alone on a `.ping` Mac never re-establishes it.
+    _ = await engine.unanswered(URLError(.cannotConnectToHost))
+    #expect(await engine.cause == .unknown)
+    _ = await engine.unanswered(URLError.unanswered())
+    #expect(await engine.cause == .unknown)
     #expect(await counter.posts == 0)
     await engine.stop()
+}
+
+@Test func macStallStatusTracksRunningAndUnknownWithoutPriorStall() {
+    let stalls = MacStall()
+    #expect(stalls.status == .unknown)
+    stalls.heard(.running)
+    #expect(stalls.status == .running && stalls.stall == nil)
+    stalls.heard(.unknown)
+    #expect(stalls.status == .unknown && stalls.stall == nil)
 }
 
 @Test func throwingCredentialsRetryWithoutMarkingUnpaired() async throws {

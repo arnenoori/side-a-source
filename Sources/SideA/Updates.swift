@@ -67,8 +67,8 @@ struct UpdateHistory {
     }
 
     static func notes(_ version: String) -> URL {
-        // swiftlint:disable:next force_unwrapping -- version tag URL on fixed host
-        URL(string: "https://github.com/arnenoori/side-a-releases/releases/tag/v\(version)")!
+        // swiftlint:disable:next force_unwrapping -- changelog anchor URL on fixed host
+        URL(string: "https://getsidea.com/changelog/#v\(version)")!
     }
 }
 
@@ -291,17 +291,25 @@ final class Updates: NSObject, ObservableObject, SPUUpdaterDelegate {
             ? healthStore.recordStartup(installedBuild: resolvedBuild)
             : .clean
         let pendingSentinel: UpdateHealthSentinel?
+        let rollbackRequired: Bool
         switch startup {
-        case .monitoring(let sentinel), .rollbackRequired(let sentinel):
+        case .monitoring(let sentinel):
             pendingSentinel = sentinel
+            rollbackRequired = false
+        case .rollbackRequired(let sentinel):
+            pendingSentinel = sentinel
+            rollbackRequired = true
         case .clean:
             pendingSentinel = nil
+            rollbackRequired = false
         }
 
         self.fsm = UpdaterFSM(
             installedBuild: resolvedBuild,
+            installedVersion: version ?? resolvedBuild,
             appWritable: writable,
             pendingSentinel: pendingSentinel,
+            rollbackRequired: rollbackRequired,
             blacklistedBuilds: blacklist
         )
         super.init()
@@ -391,15 +399,11 @@ final class Updates: NSObject, ObservableObject, SPUUpdaterDelegate {
     }
 
     func installIfQuiet() {
-        let needsAdmin: Bool = {
-            if case .needsAdminAuthorization = cachedLocationStatus { return true }
-            return false
-        }()
         let quiescent = hold == nil
         dispatch(.quietTick(
             quiescent: quiescent,
             automaticallyUpdates: automaticallyUpdates,
-            needsAdminAuthorization: needsAdmin
+            needsAdminAuthorization: needsAdminAuthorization
         ))
     }
 
@@ -910,7 +914,10 @@ final class Updates: NSObject, ObservableObject, SPUUpdaterDelegate {
         guard FileManager.default.isExecutableFile(atPath: helperSource.path) else { return }
 
         dispatch(.appWillTerminate)
+        // Bail if another trigger (e.g. a silent handoff) already owns the transition.
+        guard case .quiescingHandoff(_, trigger: .appQuit, _) = fsm.phase else { return }
         dispatch(.handoffReady(generation: fsm.generation))
+        guard case .applyingRecovery(_, trigger: .appQuit, _) = fsm.phase else { return }
 
         let trampolineDir = healthStore.trampolineDirectoryURL
         let trampoline = trampolineDir.appendingPathComponent("SideARecovery-quit-\(UUID().uuidString.prefix(8))")
@@ -999,8 +1006,6 @@ final class Updates: NSObject, ObservableObject, SPUUpdaterDelegate {
 
     private func abortFailedRollback(sentinel: UpdateHealthSentinel) {
         AppCopies.clearRelaunchMarker()
-        healthStore.addBlacklisted(build: sentinel.targetBuild)
-        healthStore.clearSentinel()
         dispatch(.rollbackCompleted(restoredBuild: build, blacklistedBuild: sentinel.targetBuild))
         evaluateBundleLocationOnLaunch()
         scheduleChecks()

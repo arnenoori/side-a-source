@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.5.76 — 2026-12-22
+
+Side A now adds much less work to a Claude Code session: its status line wrapper starts no processes of its own, and a tool call starts the Notch's mail check only when a note or a stop is waiting.
+Side A's background hooks now leave when their session ends before they start, instead of waiting forever.
+Updates now open the visual changelog on getsidea.com/changelog/ when you click release notes for a version.
+Updates now keep the Quit & Refresh prompt actionable if a manual refresh fails, prevent quit-time installs from colliding with an in-progress silent handoff, and recover cleanly to check for newer updates if a launch-time rollback cannot run.
 
 ## 0.5.75 — 2026-12-19
 

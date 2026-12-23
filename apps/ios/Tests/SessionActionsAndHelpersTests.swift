@@ -48,4 +48,15 @@ final class SessionActionsAndHelpersTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dotDot.deletingLastPathComponent()) }
         XCTAssertEqual(dotDot.lastPathComponent, "file")
     }
+
+    func testTargetedPinAndSnoozeDoNotHijackStickyMac() {
+        let macA = AppModel.demo()
+        let macB = AppModel.demoSecond()
+        let actions = SessionActions()
+        _ = actions.on(macB)
+        let session = RemoteSession(id: "s1", conversationID: "c1", agent: .claude, title: "Work", project: "app", status: .idle)
+        actions.setPinned(session, true, undoable: false, on: macA)
+        actions.snooze(session, nil, undoable: false, on: macA)
+        XCTAssertTrue(actions.mac === macB)
+    }
 }

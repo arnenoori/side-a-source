@@ -4,7 +4,7 @@
 # its "latest" stays the latest, the update feed is not involved, and the site finds this release by its tag.
 #
 #   scripts/ship-sidead.sh                 build both architectures, check each package, write SHA256SUMS.txt in dist/linux
-#   scripts/ship-sidead.sh --publish       then release them (the only step that touches GitHub; needs the owner's yes)
+#   scripts/ship-sidead.sh --publish       then release them (the only step that touches GitHub; part of a cutover, see AGENTS.md)
 #   --out DIR         where the packages and sums go (default dist/linux)
 #   --skip-build      use the packages already in --out (named for the version in the source)
 #   --skip-verify     do not install each package in a clean container and pair with it
@@ -73,7 +73,7 @@ step "SHA256SUMS.txt"
 cat "$out/SHA256SUMS.txt"
 
 if [[ "$publish" != yes ]]; then
-  printf '\nReady: %s for %s. Release it with: scripts/ship-sidead.sh --publish --skip-build --skip-verify (after the owner says yes).\n' "$tag" "$out"
+  printf '\nReady: %s for %s. Release it with: scripts/ship-sidead.sh --publish --skip-build --skip-verify.\n' "$tag" "$out"
   exit 0
 fi
 

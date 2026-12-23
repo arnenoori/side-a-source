@@ -181,11 +181,13 @@ public struct UpdaterFSM: Equatable, Sendable {
     }
 
     public private(set) var installedBuild: String
+    public private(set) var installedVersion: String
     public private(set) var appWritable: Bool
     public private(set) var phase: Phase
     public private(set) var generation: UInt64 = 0
     public private(set) var relaunchCount = 0
     public private(set) var sparkleFailures = 0
+    public private(set) var applyFailures = 0
     public private(set) var consecutiveNetworkFailures = 0
     public private(set) var nextRetryAt: Double?
     public private(set) var lastCheckedAt: Double?
@@ -196,15 +198,18 @@ public struct UpdaterFSM: Equatable, Sendable {
 
     public init(
         installedBuild: String,
+        installedVersion: String? = nil,
         appWritable: Bool = true,
         pendingSentinel: UpdateHealthSentinel? = nil,
+        rollbackRequired: Bool = false,
         blacklistedBuilds: Set<String> = []
     ) {
         self.installedBuild = installedBuild
+        self.installedVersion = installedVersion ?? installedBuild
         self.appWritable = appWritable
         self.blacklistedBuilds = blacklistedBuilds
         if let pendingSentinel, pendingSentinel.targetBuild == installedBuild {
-            self.phase = .verifyingHealth(sentinel: pendingSentinel)
+            self.phase = rollbackRequired ? .rollingBack(sentinel: pendingSentinel) : .verifyingHealth(sentinel: pendingSentinel)
         } else {
             self.phase = .idle
         }
@@ -353,7 +358,7 @@ public struct UpdaterFSM: Equatable, Sendable {
                 targetBuild: artifact.build,
                 targetVersion: artifact.version,
                 lkgBuild: installedBuild,
-                lkgVersion: installedBuild,
+                lkgVersion: installedVersion,
                 launchCount: 0,
                 updatedAt: now
             )
@@ -395,16 +400,7 @@ public struct UpdaterFSM: Equatable, Sendable {
             return handleSparkleApplyFailed(gen: gen, needsAdminAuthorization: needsAdminAuthorization, now: now)
 
         case .recoveryApplyFailed(let gen):
-            guard gen == generation, case .applyingRecovery(let artifact, _, let timing) = phase else { return [] }
-            quiescenceCommitted = false
-            keepAwakeHandingOff = false
-            relaunchCount = 0
-            generation += 1
-            consecutiveNetworkFailures += 1
-            nextRetryAt = now + UpdatePolicy.retryBackoff(failures: consecutiveNetworkFailures)
-            // Unwind cleanly back to stagedQuietWait while preserving deferral timing and dismissing any refreshing HUD.
-            phase = .stagedQuietWait(artifact: artifact, timing: timing)
-            return [.dismissQuitAndRefreshHUD, .revertHandoffBarrier, .clearHealthSentinel]
+            return handleRecoveryApplyFailed(gen: gen, now: now)
 
         case .swapAndRelaunchDispatched(let gen):
             guard gen == generation else { return [] }
@@ -414,15 +410,17 @@ public struct UpdaterFSM: Equatable, Sendable {
                     targetBuild: artifact.build,
                     targetVersion: artifact.version,
                     lkgBuild: installedBuild,
-                    lkgVersion: installedBuild,
+                    lkgVersion: installedVersion,
                     launchCount: 0,
                     updatedAt: now
                 )
                 installedBuild = artifact.build
+                installedVersion = artifact.version
                 quiescenceCommitted = false
                 keepAwakeHandingOff = false
                 relaunchCount = 0
                 sparkleFailures = 0
+                applyFailures = 0
                 nextRetryAt = nil
                 generation += 1
                 phase = .verifyingHealth(sentinel: sentinel)
@@ -447,8 +445,11 @@ public struct UpdaterFSM: Equatable, Sendable {
             return [.persistHealthSentinel(sentinel), .executeAtomicRollback(sentinel: sentinel)]
 
         case .rollbackCompleted(let restoredBuild, let blacklistedBuild):
-            guard case .rollingBack = phase else { return [] }
+            guard case .rollingBack(let sentinel) = phase else { return [] }
             installedBuild = restoredBuild
+            if restoredBuild == sentinel.lkgBuild {
+                installedVersion = sentinel.lkgVersion
+            }
             blacklistedBuilds.insert(blacklistedBuild)
             rolledBackFrom = blacklistedBuild
             phase = .idle
@@ -459,6 +460,7 @@ public struct UpdaterFSM: Equatable, Sendable {
             keepAwakeHandingOff = false
             relaunchCount = 0
             sparkleFailures = 0
+            applyFailures = 0
             generation += 1
             if let persistedSentinel, persistedSentinel.targetBuild == installedBuild {
                 phase = .verifyingHealth(sentinel: persistedSentinel)
@@ -516,6 +518,7 @@ public struct UpdaterFSM: Equatable, Sendable {
             return userInitiated ? [.showUpToDateFeedback] : []
         }
         sparkleFailures = 0
+        applyFailures = 0
         if let cachedArtifact, cachedArtifact.build == item.build {
             let timing = StageTiming(stagedAt: now, deferStartAt: now)
             if userInitiated {
@@ -537,6 +540,7 @@ public struct UpdaterFSM: Equatable, Sendable {
             let oldGen = generation
             generation += 1
             sparkleFailures = 0
+            applyFailures = 0
             relaunchCount = 0
             phase = .downloading(item: item, payload: payload, userInitiated: userInitiated)
             return [
@@ -548,6 +552,7 @@ public struct UpdaterFSM: Equatable, Sendable {
             guard SignedAppcast.compareVersion(item.build, artifact.build) == .orderedDescending else { return [] }
             generation += 1
             sparkleFailures = 0
+            applyFailures = 0
             relaunchCount = 0
             phase = .downloading(item: item, payload: payload, userInitiated: false)
             return [
@@ -558,6 +563,7 @@ public struct UpdaterFSM: Equatable, Sendable {
             guard SignedAppcast.compareVersion(item.build, artifact.build) == .orderedDescending else { return [] }
             generation += 1
             sparkleFailures = 0
+            applyFailures = 0
             relaunchCount = 0
             phase = .downloading(item: item, payload: payload, userInitiated: true)
             return [
@@ -636,8 +642,28 @@ public struct UpdaterFSM: Equatable, Sendable {
         relaunchCount = 0
         generation += 1
         nextRetryAt = now + UpdatePolicy.retryBackoff(failures: max(sparkleFailures, 1))
-        // Preserve original deferral timing across Sparkle retry backoff and dismiss any refreshing HUD.
+        if trigger == .userPrompt {
+            phase = .promptingQuitRefresh(artifact: artifact, timing: timing)
+            return [.presentQuitAndRefreshHUD(artifact: artifact), .revertHandoffBarrier, .clearHealthSentinel, .resetSparkleCacheAndRecreateUpdater]
+        }
+        // Preserve original deferral timing across silent Sparkle retry backoff and dismiss any refreshing HUD.
         phase = .stagedQuietWait(artifact: artifact, timing: timing)
         return [.dismissQuitAndRefreshHUD, .revertHandoffBarrier, .clearHealthSentinel, .resetSparkleCacheAndRecreateUpdater]
+    }
+
+    private mutating func handleRecoveryApplyFailed(gen: UInt64, now: Double) -> [Effect] {
+        guard gen == generation, case .applyingRecovery(let artifact, let trigger, let timing) = phase else { return [] }
+        quiescenceCommitted = false
+        keepAwakeHandingOff = false
+        relaunchCount = 0
+        generation += 1
+        applyFailures += 1
+        nextRetryAt = now + UpdatePolicy.retryBackoff(failures: applyFailures)
+        if trigger == .userPrompt {
+            phase = .promptingQuitRefresh(artifact: artifact, timing: timing)
+            return [.presentQuitAndRefreshHUD(artifact: artifact), .revertHandoffBarrier, .clearHealthSentinel]
+        }
+        phase = .stagedQuietWait(artifact: artifact, timing: timing)
+        return [.dismissQuitAndRefreshHUD, .revertHandoffBarrier, .clearHealthSentinel]
     }
 }

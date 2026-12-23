@@ -26,6 +26,7 @@ final class IdempotencyStore: @unchecked Sendable {
 
     private let queue: DispatchQueue
     private var finishes: [String: Int] = [:]
+    private var deviceGenerations: [String: UInt64] = [:]
     private var db: OpaquePointer?
     private var running: Set<String> = []
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
@@ -65,15 +66,30 @@ final class IdempotencyStore: @unchecked Sendable {
         }
     }
 
-    func begin(device: String, key: String, method: String, path: String, body: Data, now: TimeInterval) async -> Lookup {
-        await perform { self.beginRecord(device: device, key: key, method: method, path: path, body: body, now: now) }
+    func begin(device: String, key: String, method: String, path: String, body: Data, now: TimeInterval, generation: UInt64 = 0) async -> Lookup {
+        await perform {
+            guard generation >= (self.deviceGenerations[device] ?? 0) else { return .unavailable }
+            return self.beginRecord(device: device, key: key, method: method, path: path, body: body, now: now)
+        }
     }
 
-    func finish(device: String, key: String, status: Int, contentType: String?, body: Data) async {
-        await perform { self.finishRecord(device: device, key: key, status: status, contentType: contentType, body: body) }
+    func finish(device: String, key: String, status: Int, contentType: String?, body: Data, generation: UInt64 = 0) async {
+        await perform {
+            guard generation >= (self.deviceGenerations[device] ?? 0) else { return }
+            self.finishRecord(device: device, key: key, status: status, contentType: contentType, body: body)
+        }
     }
 
     func forget(device: String) async { await perform { self.forgetRecords(device: device); self.finishes[device] = nil } }
+    /// Enqueues cleanup directly on the serial SQLite queue and advances the device's minimum accepted generation
+    /// so delayed pre-replacement tasks can neither read nor write stale records.
+    func enqueueForget(device: String, generation: UInt64) {
+        queue.async {
+            self.deviceGenerations[device] = max(self.deviceGenerations[device] ?? 0, generation)
+            self.forgetRecords(device: device)
+            self.finishes[device] = nil
+        }
+    }
     func trim(now: TimeInterval) async { await perform { self.trimRecords(now: now) } }
     func count(_ device: String) async -> Int { await perform { self.countRecords(device) } }
 

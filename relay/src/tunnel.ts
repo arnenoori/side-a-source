@@ -32,7 +32,6 @@ export const TUNNEL = {
   budgetFlushFrames: 20_000,
   budgetFlushEvery: 60_000,
   quietAfter: 10 * 60_000,
-  asleepAfter: 24 * 3_600_000,
   goodbyeWindow: 2 * 60_000,
 };
 
@@ -61,7 +60,7 @@ type Attachment = MacAttachment | PhoneAttachment;
 // Mac doesn't, and is never alerted about). `goodbye`: what it said on the way out. `alerted`: the push for this outage is made.
 interface MacRow { up: number; since: number; watch: number; goodbye: string | null; goodbye_at: number | null; alerted: number; [key: string]: SqlStorageValue }
 
-export interface Quiet { alert?: 'quiet' | 'asleep'; next: number | null }
+export interface Quiet { alert?: 'quiet'; next: number | null }
 
 export interface Refusal { status: number; code: string; message: string; retryAfter?: number }
 
@@ -571,7 +570,7 @@ export class Tunnel {
     const due = row.since + wait;
     if (due > now) return { next: due };
     this.sql.exec('UPDATE tunnel_mac SET alerted = 1 WHERE id = 1');
-    return { alert: row.goodbye === 'sleep' ? 'asleep' : 'quiet', next: null };
+    return { alert: 'quiet', next: null };
   }
 
   unalert() {

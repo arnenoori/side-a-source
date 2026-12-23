@@ -103,6 +103,7 @@ struct UpdaterFSMTests {
         </item>
         """)
 
+        #if canImport(Darwin)
         let parsed = try SignedAppcast.verifyAndParse(signed, publicKeyBase64: pubB64)
         let intel14 = UpdateHostEnvironment(installedBuild: "83", osVersion: "14.0.0", isARM64: false, sparkleExecutableSize: 12345)
         let best = try #require(parsed.bestEligibleUpdate(for: intel14))
@@ -127,6 +128,14 @@ struct UpdaterFSMTests {
         var trailing = signed
         trailing.append(Data("<!-- extra -->".utf8))
         #expect(throws: SignedAppcast.ParseError.self) { _ = try SignedAppcast.verifyAndParse(trailing, publicKeyBase64: pubB64) }
+        #else
+        // Signature verification itself still runs on Linux without FoundationXML.
+        let verified = try SparkleSignature.verifyAppcast(signed, publicKeyBase64: pubB64)
+        #expect(!verified.isEmpty)
+        var tampered = signed
+        tampered[12] ^= 0x01
+        #expect(throws: SparkleSignature.Failure.self) { _ = try SparkleSignature.verifyAppcast(tampered, publicKeyBase64: pubB64) }
+        #endif
     }
 
     @Test func deferralBoundSurvivesDrainTimeoutsAdminAuthEscalatesAndRecoveryFailureUnwinds() {
@@ -160,10 +169,12 @@ struct UpdaterFSMTests {
         #expect(adminEscalate == [.presentQuitAndRefreshHUD(artifact: art)])
         #expect(!fsm.keepAwakeHandingOff && !fsm.quiescenceCommitted)
 
-        // 3. Recovery failure cleanly unwinds .applyingRecovery instead of wedging!
+        // 3. User-initiated apply failures return to the actionable prompt HUD instead of vanishing silently.
         _ = fsm.handle(.userClickedQuitAndRefresh, now: 20_020)
         _ = fsm.handle(.handoffReady(generation: fsm.generation), now: 20_021)
-        _ = fsm.handle(.sparkleApplyFailed(generation: fsm.generation), now: 20_022)
+        let firstFail = fsm.handle(.sparkleApplyFailed(generation: fsm.generation), now: 20_022)
+        #expect(firstFail.contains(.presentQuitAndRefreshHUD(artifact: art)))
+        if case .promptingQuitRefresh = fsm.phase {} else { Issue.record("Expected promptingQuitRefresh after user Sparkle failure") }
         _ = fsm.handle(.userClickedQuitAndRefresh, now: 20_100)
         _ = fsm.handle(.handoffReady(generation: fsm.generation), now: 20_101)
         let escalatedRec = fsm.handle(.sparkleApplyFailed(generation: fsm.generation), now: 20_102)
@@ -171,12 +182,22 @@ struct UpdaterFSMTests {
         if case .applyingRecovery = fsm.phase {} else { Issue.record("Expected applyingRecovery") }
 
         let unwound = fsm.handle(.recoveryApplyFailed(generation: fsm.generation), now: 20_105)
-        #expect(unwound == [.dismissQuitAndRefreshHUD, .revertHandoffBarrier, .clearHealthSentinel])
+        #expect(unwound == [.presentQuitAndRefreshHUD(artifact: art), .revertHandoffBarrier, .clearHealthSentinel])
         #expect(!fsm.keepAwakeHandingOff && !fsm.quiescenceCommitted && fsm.relaunchCount == 0)
-        if case .stagedQuietWait = fsm.phase {} else { Issue.record("Expected stagedQuietWait after recoveryApplyFailed") }
+        #expect(fsm.applyFailures == 1 && fsm.consecutiveNetworkFailures == 0)
+        if case .promptingQuitRefresh = fsm.phase {} else { Issue.record("Expected promptingQuitRefresh after user recoveryApplyFailed") }
+
+        // Silent recovery failure unwinds back to stagedQuietWait with retry backoff (without touching network failures).
+        _ = fsm.handle(.userClickedLater, now: 20_106)
+        _ = fsm.handle(.quietTick(quiescent: true, automaticallyUpdates: true), now: 20_200)
+        _ = fsm.handle(.handoffReady(generation: fsm.generation), now: 20_201)
+        let silentUnwound = fsm.handle(.recoveryApplyFailed(generation: fsm.generation), now: 20_202)
+        #expect(silentUnwound == [.dismissQuitAndRefreshHUD, .revertHandoffBarrier, .clearHealthSentinel])
+        #expect(fsm.applyFailures == 2 && fsm.consecutiveNetworkFailures == 0)
+        if case .stagedQuietWait = fsm.phase {} else { Issue.record("Expected stagedQuietWait after silent recoveryApplyFailed") }
 
         // Quiet tick during retry backoff MUST NOT immediately re-enter handoff.
-        let duringBackoff = fsm.handle(.quietTick(quiescent: true, automaticallyUpdates: true), now: 20_110)
+        let duringBackoff = fsm.handle(.quietTick(quiescent: true, automaticallyUpdates: true), now: 20_210)
         #expect(duringBackoff.isEmpty)
         if case .stagedQuietWait = fsm.phase {} else { Issue.record("Expected backoff to hold stagedQuietWait") }
     }
@@ -322,5 +343,71 @@ struct UpdaterFSMTests {
             #expect(store.loadSentinel()?.launchCount == 0)
             #expect(store.loadSentinel()?.cleanExit == true)
         }
+    }
+
+    @Test func launchRollbackEntersRollingBackAndRecoversOnFailure() {
+        let sentinel = UpdateHealthSentinel(
+            targetBuild: "84",
+            targetVersion: "0.5.76",
+            lkgBuild: "83",
+            lkgVersion: "0.5.75",
+            launchCount: 2,
+            updatedAt: 10
+        )
+        var fsm = UpdaterFSM(
+            installedBuild: "84",
+            installedVersion: "0.5.76",
+            pendingSentinel: sentinel,
+            rollbackRequired: true
+        )
+        #expect(fsm.phase == .rollingBack(sentinel: sentinel))
+        #expect(!fsm.isCheckDue(now: 100))
+
+        // If SideARecovery --rollback fails at launch, rollbackCompleted must return to .idle and emit cleanup effects.
+        let effects = fsm.handle(.rollbackCompleted(restoredBuild: "84", blacklistedBuild: "84"), now: 120)
+        #expect(effects == [.recordBlacklistedBuild("84"), .clearHealthSentinel])
+        #expect(fsm.phase == .idle)
+        #expect(fsm.installedVersion == "0.5.76")
+        #expect(fsm.blacklistedBuilds.contains("84"))
+        #expect(fsm.rolledBackFrom == "84")
+        #expect(fsm.isCheckDue(now: 121))
+
+        // Successful rollback restores both installedBuild and installedVersion from the sentinel's LKG fields.
+        var restored = UpdaterFSM(
+            installedBuild: "84",
+            installedVersion: "0.5.76",
+            pendingSentinel: sentinel,
+            rollbackRequired: true
+        )
+        _ = restored.handle(.rollbackCompleted(restoredBuild: "83", blacklistedBuild: "84"), now: 125)
+        #expect(restored.installedBuild == "83" && restored.installedVersion == "0.5.75")
+    }
+
+    @Test func quitDuringSilentHandoffDoesNotEnterAppQuitAndSentinelRecordsShortVersion() throws {
+        var fsm = UpdaterFSM(installedBuild: "83", installedVersion: "0.5.75")
+        let item = makeItem(build: "84")
+        let payload = try #require(item.enclosure)
+        let art = makeArtifact(for: item, payload: payload)
+
+        _ = fsm.handle(.checkRequested(userInitiated: false), now: 0)
+        _ = fsm.handle(.feedFound(generation: fsm.generation, item: item, payload: payload, cachedArtifact: art), now: 1)
+        _ = fsm.handle(.quietTick(quiescent: true, automaticallyUpdates: true), now: 10)
+        if case .quiescingHandoff(_, trigger: .silent, _) = fsm.phase {} else {
+            Issue.record("Expected silent quiescingHandoff")
+        }
+
+        // appWillTerminate while silent handoff is active leaves trigger == .silent so quit-time recovery must bail.
+        #expect(fsm.handle(.appWillTerminate, now: 11).isEmpty)
+        if case .quiescingHandoff(_, trigger: .silent, _) = fsm.phase {} else {
+            Issue.record("Silent handoff trigger must not become .appQuit")
+        }
+
+        let effects = fsm.handle(.handoffReady(generation: fsm.generation), now: 12)
+        let persisted = effects.compactMap { effect -> UpdateHealthSentinel? in
+            if case .persistHealthSentinel(let s) = effect { return s }
+            return nil
+        }.first
+        #expect(persisted?.lkgBuild == "83")
+        #expect(persisted?.lkgVersion == "0.5.75")
     }
 }

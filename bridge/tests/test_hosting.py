@@ -103,8 +103,10 @@ class LauncherTests(unittest.TestCase):
         for agent in ('claude', 'codex'):
             fake = self.bin / agent
             fake.write_text('#!/bin/zsh -f\n{ print -r -- "$SIDE_A_HOSTED|${SIDE_A_PIN:-}|${CODEX_HOME:-}|$PWD"; '
-                            'for a in "$@"; do print -r -- "<$a>"; done } > %s/$SIDE_A_HOSTED.txt\n'
-                            '[[ ${1:-} == --exit ]] && exit 3\nsleep 30\n' % self.out)
+                            'for a in "$@"; do print -r -- "<$a>"; done } > %s/.$SIDE_A_HOSTED\n'
+                            # In one step, so a test never reads it half written.
+                            'mv %s/.$SIDE_A_HOSTED %s/$SIDE_A_HOSTED.txt\n'
+                            '[[ ${1:-} == --exit ]] && exit 3\nsleep 30\n' % (self.out, self.out, self.out))
             fake.chmod(0o755)
         self.out.mkdir()
         (self.home / '.zshrc').write_text(f'export PATH={self.bin}:$PATH\n')

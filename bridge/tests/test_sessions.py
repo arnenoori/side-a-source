@@ -727,7 +727,8 @@ class SessionTests(unittest.TestCase):
         me = os.getpid()
         registry = self.home / '.claude/sessions'; registry.mkdir(parents=True)
         (registry / f'{me}.json').write_text(json.dumps({'pid': me, 'sessionId': 's1', 'status': 'idle'}))
-        found = sessions.live(self.root)['sessions'][0]
+        with patch.object(sessions, 'live_codex', return_value=[]):
+            found = sessions.live(self.root)['sessions'][0]
         self.assertGreater(found['memory'], 0); self.assertGreaterEqual(found['processes'], 1); self.assertIsInstance(found['ports'], list)
         self.assertTrue(time.time() - 86400 < found['started'] <= time.time() + 1)
 

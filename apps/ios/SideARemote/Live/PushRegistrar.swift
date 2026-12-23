@@ -14,15 +14,16 @@ final class PushRegistrar {
     static let shared = PushRegistrar()
 
     private let defaults: UserDefaults
+    private let prefsDefaults: UserDefaults
     /// Hands the token to every paired Mac's relay; false when one couldn't be reached.
     private let reportToRelay: (String) async -> Bool
     private let retryWait: Duration
 
-    init(defaults: UserDefaults = SharedStorage.defaults, retryWait: Duration = .seconds(5),
+    init(defaults: UserDefaults = SharedStorage.defaults, prefsDefaults: UserDefaults = .standard, retryWait: Duration = .seconds(5),
          reportToRelay: @escaping (String) async -> Bool = { token in
              await RelayDevice.report(token: token, bundleID: PushRegistrar.bundleID, environment: PushRegistrar.environment)
          }) {
-        self.defaults = defaults; self.retryWait = retryWait; self.reportToRelay = reportToRelay
+        self.defaults = defaults; self.prefsDefaults = prefsDefaults; self.retryWait = retryWait; self.reportToRelay = reportToRelay
     }
     private static let tokenKey = "push.apnsToken"
     private static let relayOwedKey = "push.relayOwed"
@@ -41,6 +42,9 @@ final class PushRegistrar {
     private var watching = false
     private var retrying: Task<Void, Never>?
     private var quietSync: Task<Void, Never>?
+    private var quietSyncGeneration: UInt64 = 0
+    private var quietRescan = false
+    private var quietBackgroundTask: UIBackgroundTaskIdentifier = .invalid
 
     /// At launch: once notifications are allowed, iOS needs asking every launch to hand back the token.
     func registerIfAllowed() async {
@@ -101,31 +105,72 @@ final class PushRegistrar {
         guard !defaults.bool(forKey: Self.quietMigratedKey) else { return }
         guard case .loaded(let macs) = PairedMac.allResult() else { return }
         defaults.set(true, forKey: Self.quietMigratedKey)
-        let off = macs.map(\.endpoint.macID).filter { !NotificationPrefs.Key.macQuiet.value(mac: $0) }
+        let off = macs.map(\.endpoint.macID).filter { !NotificationPrefs.Key.macQuiet.value(mac: $0, in: prefsDefaults) }
         guard !off.isEmpty else { return }
         let owed = Set(defaults.stringArray(forKey: Self.quietOwedKey) ?? []).union(off)
         defaults.set(Array(owed), forKey: Self.quietOwedKey)
     }
 
+    private func endQuietBackgroundTask() {
+        guard quietBackgroundTask != .invalid else { return }
+        let id = quietBackgroundTask
+        quietBackgroundTask = .invalid
+        UIApplication.shared.endBackgroundTask(id)
+    }
+
     func reportQuietOwed() {
-        let owed = Set(defaults.stringArray(forKey: Self.quietOwedKey) ?? [])
-        guard !owed.isEmpty else { return }
-        quietSync?.cancel()
-        quietSync = Task {
-            let taskID = UIApplication.shared.beginBackgroundTask(withName: "ReportQuietPref")
-            defer { if taskID != .invalid { UIApplication.shared.endBackgroundTask(taskID) } }
-            guard case .loaded(let macs) = PairedMac.allResult() else { return }
-            let byID = Dictionary(uniqueKeysWithValues: macs.map { ($0.endpoint.macID, $0) })
-            for macID in owed {
-                guard !Task.isCancelled else { return }
-                guard let mac = byID[macID], mac.relayInstallID != nil, mac.relayURL != nil else {
-                    forgetQuietOwed(macID: macID)
-                    continue
+        let initial = Set(defaults.stringArray(forKey: Self.quietOwedKey) ?? [])
+        guard !initial.isEmpty else { return }
+        // Coalesce onto an active sync instead of cancelling another Mac's live relay request.
+        if let active = quietSync, !active.isCancelled {
+            quietRescan = true
+            return
+        }
+        quietSyncGeneration &+= 1
+        let gen = quietSyncGeneration
+        quietRescan = false
+        quietBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "ReportQuietPref") { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.quietSyncGeneration == gen else { return }
+                self.quietSyncGeneration &+= 1
+                self.quietSync?.cancel()
+                self.quietSync = nil
+                self.endQuietBackgroundTask()
+            }
+        }
+        quietSync = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.quietSyncGeneration == gen {
+                    let restart = self.quietRescan
+                    self.quietSync = nil
+                    self.quietRescan = false
+                    self.endQuietBackgroundTask()
+                    if restart { self.reportQuietOwed() }
                 }
-                let wanted = NotificationPrefs.Key.macQuiet.value(mac: macID)
-                if await RelayDevice.reportQuiet(wanted, mac: mac),
-                   NotificationPrefs.Key.macQuiet.value(mac: macID) == wanted {
-                    forgetQuietOwed(macID: macID)
+            }
+            var attempted = Set<String>()
+            while !Task.isCancelled {
+                if self.quietRescan {
+                    self.quietRescan = false
+                    attempted.removeAll()
+                }
+                let owed = Set(self.defaults.stringArray(forKey: Self.quietOwedKey) ?? []).subtracting(attempted)
+                guard !owed.isEmpty else { break }
+                guard case .loaded(let macs) = PairedMac.allResult() else { break }
+                let byID = Dictionary(uniqueKeysWithValues: macs.map { ($0.endpoint.macID, $0) })
+                for macID in owed {
+                    guard !Task.isCancelled else { return }
+                    attempted.insert(macID)
+                    guard let mac = byID[macID], mac.relayInstallID != nil, mac.relayURL != nil else {
+                        self.forgetQuietOwed(macID: macID)
+                        continue
+                    }
+                    let wanted = NotificationPrefs.Key.macQuiet.value(mac: macID, in: self.prefsDefaults)
+                    if await RelayDevice.reportQuiet(wanted, mac: mac),
+                       NotificationPrefs.Key.macQuiet.value(mac: macID, in: self.prefsDefaults) == wanted {
+                        self.forgetQuietOwed(macID: macID)
+                    }
                 }
             }
         }

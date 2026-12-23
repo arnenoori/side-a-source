@@ -68,6 +68,8 @@ final class DeliveryChoices {
     }
 
     func clear(_ session: SessionKey) { picks[session] = nil }
+
+    func clearAll() { picks.removeAll() }
 }
 
 /// Where a reply's words came from, which decides what goes with them.
@@ -198,32 +200,38 @@ extension AppModel {
     func interruptAndSend(_ text: String, to id: SessionKey, from source: ReplySource = .composer) {
         transcripts.notice(nil, in: id)
         stopResends.cancel(id)
-        let turn = transcripts.send(text, to: id)
         let takesTray = source == .composer
-        guard let link else {
+        switch mode {
+        case .live(_, nil), .unpaired:
+            transcripts.notice("Side A couldn't open its local queue.", in: id)
+            return
+        case .demo:
+            let turn = transcripts.send(text, to: id)
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(450))
                 if takesTray { _ = tools.attachments.take(id, for: turn.id) }
                 transcripts.mark(turn.id, in: id, .sent)
             }
             return
-        }
-        // The tray as Send was pressed: by the time the stop is answered it may hold photos for another message.
-        let photos = takesTray ? tools.attachments.take(id, for: turn.id) : []
-        link.flights.interrupt(id, when: .now, send: true) { [weak self, weak link] stopped in
-            guard let self else { return }
-            guard stopped else {
-                transcripts.withdraw(turn.id, in: id)
-                tools.attachments.giveBack(photos, of: turn.id, to: id)
-                return
-            }
-            transcripts.carry(in: id, with: turn.id)
-            let carried = transcripts.now()
-            Task { @MainActor in
-                await self.turnEnded(id)
-                link?.flights.reply(text, turn: turn.id, to: id, mode: self.replyMode(id), photos: .taken(photos), seen: source.seen, ceiling: source.ceiling,
-                                    call: source.grant)
-                link?.flights.noteCarry(turn: turn.id, in: id, since: carried)
+        case .live(_, let link?):
+            let turn = transcripts.send(text, to: id)
+            // The tray as Send was pressed: by the time the stop is answered it may hold photos for another message.
+            let photos = takesTray ? tools.attachments.take(id, for: turn.id) : []
+            link.flights.interrupt(id, when: .now, send: true) { [weak self, weak link] stopped in
+                guard let self else { return }
+                guard stopped else {
+                    transcripts.withdraw(turn.id, in: id)
+                    tools.attachments.giveBack(photos, of: turn.id, to: id)
+                    return
+                }
+                transcripts.carry(in: id, with: turn.id)
+                let carried = transcripts.now()
+                Task { @MainActor in
+                    await self.turnEnded(id)
+                    link?.flights.reply(text, turn: turn.id, to: id, mode: self.replyMode(id), photos: .taken(photos), seen: source.seen, ceiling: source.ceiling,
+                                        call: source.grant)
+                    link?.flights.noteCarry(turn: turn.id, in: id, since: carried)
+                }
             }
         }
     }
@@ -358,9 +366,13 @@ extension AppModel {
     /// `source`: whose words they are, so a call's Retry sends them as the call's, without the composer's photos.
     func retryUnsent(_ session: SessionKey, from source: ReplySource = .composer) {
         guard let unsent = transcripts.unsent[session] else { return }
+        guard hasTransport else {
+            transcripts.notice("Side A couldn't open its local queue.", in: session)
+            return
+        }
         transcripts.clearUnsent(session)
         if transcripts.drafts[session] == unsent.text { transcripts.drafts[session] = "" }
-        if let link, let item = unsent.item {
+        if case .live(_, let link?) = mode, let item = unsent.item {
             let turn = transcripts.send(unsent.text, to: session)
             link.flights.retry(item: item, text: unsent.text, turn: turn.id, session: session, source: source)
         } else {
@@ -371,23 +383,38 @@ extension AppModel {
     func interrupt(_ session: SessionKey, when: InterruptRequest.When = .now, then: ((Bool) -> Void)? = nil) {
         transcripts.notice(nil, in: session)
         stopResends.cancel(session)
-        if let link { link.flights.interrupt(session, when: when, then: then); return }
-        guard let current = sessions.session(session) else { return }
-        if when == .now && current.hosted != nil { return }
-        sessions.setMail(MailState(kind: .stop, at: Date.now.timeIntervalSince1970), for: session)
+        switch mode {
+        case .live(_, let link?):
+            link.flights.interrupt(session, when: when, then: then)
+        case .live(_, nil), .unpaired:
+            transcripts.notice("Side A couldn't open its local queue.", in: session)
+            then?(false)
+        case .demo:
+            guard let current = sessions.session(session) else { return }
+            if when == .now && current.hosted != nil { return }
+            sessions.setMail(MailState(kind: .stop, at: Date.now.timeIntervalSince1970), for: session)
+        }
     }
 
     /// `then` hears whether it was taken back, once the Mac has answered.
     func takeBack(_ session: SessionKey, keepText: Bool = true, then: ((Bool) -> Void)? = nil) {
         transcripts.notice(nil, in: session)
         let note = transcripts.pendingNote(session)
-        if let note { transcripts.mark(note.id, in: session, .takingBack) }
-        if let link { link.flights.takeBack(session, turn: note?.id, keepText: keepText, then: then); return }
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(350))
-            sessions.setMail(nil, for: session)
-            if let note { transcripts.withdraw(note.id, in: session, restoring: keepText) }
-            then?(true)
+        switch mode {
+        case .live(_, let link?):
+            if let note { transcripts.mark(note.id, in: session, .takingBack) }
+            link.flights.takeBack(session, turn: note?.id, keepText: keepText, then: then)
+        case .live(_, nil), .unpaired:
+            transcripts.notice("Side A couldn't open its local queue.", in: session)
+            then?(false)
+        case .demo:
+            if let note { transcripts.mark(note.id, in: session, .takingBack) }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(350))
+                sessions.setMail(nil, for: session)
+                if let note { transcripts.withdraw(note.id, in: session, restoring: keepText) }
+                then?(true)
+            }
         }
     }
 
@@ -412,23 +439,27 @@ extension AppModel {
 
     private func deliver(_ text: String, turn: String, to session: SessionKey, mode: ReplyMode, submit: ReplySubmit? = nil,
                          source: ReplySource = .composer, photos: ReplyFlights.Photos? = nil) {
-        if let link {
+        switch self.mode {
+        case .live(_, let link?):
             link.flights.reply(text, turn: turn, to: session, mode: mode, submit: submit, photos: photos ?? source.photos, seen: source.seen,
                                ceiling: source.ceiling, call: source.grant)
-            return
-        }
-        let delivery: ReplyResult.Delivery
-        if mode == .note || mode == .auto && predictedMode(session) == .note {
-            delivery = .note
-        } else if submit == .queue || mode == .followUp {
-            delivery = sessions.session(session)?.status == .finished && mode == .followUp ? .followUp : .queued
-        } else {
-            delivery = .typed
-        }
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(450))
-            if let stage = delivery.stage { transcripts.mark(turn, in: session, stage) }
-            if delivery == .note { sessions.setMail(MailState(kind: .note, at: Date.now.timeIntervalSince1970), for: session) }
+        case .live(_, nil), .unpaired:
+            transcripts.withdraw(turn, in: session, restoring: true)
+            transcripts.notice("Side A couldn't open its local queue.", in: session)
+        case .demo:
+            let delivery: ReplyResult.Delivery
+            if mode == .note || mode == .auto && predictedMode(session) == .note {
+                delivery = .note
+            } else if submit == .queue || mode == .followUp {
+                delivery = sessions.session(session)?.status == .finished && mode == .followUp ? .followUp : .queued
+            } else {
+                delivery = .typed
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(450))
+                if let stage = delivery.stage { transcripts.mark(turn, in: session, stage) }
+                if delivery == .note { sessions.setMail(MailState(kind: .note, at: Date.now.timeIntervalSince1970), for: session) }
+            }
         }
     }
 }

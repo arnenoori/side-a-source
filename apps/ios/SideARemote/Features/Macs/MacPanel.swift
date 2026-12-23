@@ -52,14 +52,23 @@ struct MacsMenu: View {
         #endif
     }
 
-    /// The latest Try Now among the computers shown: the chip reads as trying while the capsule does.
-    private var tried: Date? { root.visible.compactMap(\.mac.lastTriedAt).max() }
+    private var summary: (state: MacConnection.State, tried: Date?) { Self.summary(of: root.visible) }
+    private var tried: Date? { summary.tried }
+    private var state: MacConnection.State { summary.state }
 
-    private var state: MacConnection.State {
-        let states = root.visible.map(\.mac.shown)
-        if states.allSatisfy({ $0 == .live }) { return .live }
-        if let offline = states.first(where: \.isOffline) { return offline }
-        return states.first { if case .reconnecting = $0 { true } else { false } } ?? .connecting
+    /// Picks one representative computer so both chip state and `lastTriedAt` come from the same machine.
+    static func summary(of visible: [AppModel]) -> (state: MacConnection.State, tried: Date?) {
+        guard !visible.isEmpty else { return (.connecting, nil) }
+        if let offline = visible.first(where: { $0.mac.shown.isOffline }) {
+            return (offline.mac.shown, offline.mac.lastTriedAt)
+        }
+        if let reconnecting = visible.first(where: { if case .reconnecting = $0.mac.shown { true } else { false } }) {
+            return (reconnecting.mac.shown, reconnecting.mac.lastTriedAt)
+        }
+        if let connecting = visible.first(where: { $0.mac.shown == .connecting }) {
+            return (connecting.mac.shown, connecting.mac.lastTriedAt)
+        }
+        return (.live, visible.first?.mac.lastTriedAt)
     }
 }
 
@@ -226,7 +235,7 @@ struct MacPanelCards: View {
 
     private var showsLabelTip: Bool {
         root.macs.count > 1
-            && !root.macs.contains { $0.mac.tagLabel != nil || $0.mac.tagColor != nil }
+            && !root.macs.contains { $0.mac.isNicknamed || $0.mac.tagLabel != nil || $0.mac.tagColor != nil }
             && !root.tips.isDismissed(.labelComputers)
     }
 
@@ -246,7 +255,6 @@ struct MacPanelCards: View {
             }
             if showsLabelTip, let first = ordered.first {
                 InlineTipBanner(symbol: "tag.fill", title: "Label \(kinds.plural) to tell them apart", actionTitle: "Label") {
-                    withAnimation(Motion.snappy(reduceMotion)) { root.tips.dismiss(.labelComputers) }
                     customize(first.macID)
                 } onDismiss: {
                     withAnimation(Motion.snappy(reduceMotion)) { root.tips.dismiss(.labelComputers) }

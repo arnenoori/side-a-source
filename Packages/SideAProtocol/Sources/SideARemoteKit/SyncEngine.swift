@@ -485,7 +485,7 @@ public actor SyncEngine {
                 continue
             }
             if Task.isCancelled { return }
-            guard token != nil else { lifecycle = .terminal(.unpaired); run = nil; return set(.unpaired) }
+            guard token != nil else { return finish(.unpaired) }
             if !stored.connection.isLive, !stored.connection.isTerminal, stored.connection.cause == .unknown { set(.connecting) }
             let opened = now()
             let next: Next
@@ -509,11 +509,11 @@ public actor SyncEngine {
                 set(.needsUpdate(mac: true))
                 delay = timing.updateCheck
             case .stop(let connection):
-                lifecycle = connection.isTerminal ? .terminal(connection) : .stopped
-                run = nil
                 // A normal close after a goodbye for sleep: the loop ends, and the Mac is still asleep.
-                if connection == .idle, cause != .unknown { return set(.offline(retryAt: now(), reason: "Side A on the Mac closed", cause: cause)) }
-                return set(connection)
+                let final = (connection == .idle && cause != .unknown)
+                    ? Connection.offline(retryAt: now(), reason: "Side A on the Mac closed", cause: cause)
+                    : connection
+                return finish(final)
             case .now:
                 immediate += 1
                 if immediate <= Self.immediateReconnects { continue }
@@ -522,12 +522,8 @@ public actor SyncEngine {
                 offline(retryAt: now() + delay, reason: "Connection kept dropping")
             case .nextAddress(let reason, let changed, let turnedAway):
                 if client.transport.routesInternally {
-                    if changed { lifecycle = .terminal(.keyChanged); run = nil; return set(.keyChanged) }
-                    relayRefusals = turnedAway ? relayRefusals + 1 : 0
-                    if relayRefusals >= Self.refusalsToOfferPairing, cause == .unknown { cause = .relayRefused }
-                    delay = timing.backoff(attempt)
-                    attempt += 1
-                    offline(retryAt: now() + delay, reason: reason)
+                    if changed { return finish(.keyChanged) }
+                    delay = recordRefusalAndBackoff(turnedAway: turnedAway, reason: reason, attempt: &attempt)
                 } else {
                     if changed { keyChanged += 1 }
                     if turnedAway { refused = true }
@@ -536,15 +532,12 @@ public actor SyncEngine {
                     client = client.at(endpoint.addresses[addressIndex % endpoint.addresses.count])
                     if triedInRound < endpoint.addresses.count { continue }
                     // One stray network can sit in the middle; every address saying so means the Mac's key is new.
-                    if keyChanged == endpoint.addresses.count { lifecycle = .terminal(.keyChanged); run = nil; return set(.keyChanged) }
+                    if keyChanged == endpoint.addresses.count { return finish(.keyChanged) }
                     keyChanged = 0
                     triedInRound = 0
-                    relayRefusals = refused ? relayRefusals + 1 : 0
+                    let roundRefused = refused
                     refused = false
-                    if relayRefusals >= Self.refusalsToOfferPairing, cause == .unknown { cause = .relayRefused }
-                    delay = timing.backoff(attempt)
-                    attempt += 1
-                    offline(retryAt: now() + delay, reason: reason)
+                    delay = recordRefusalAndBackoff(turnedAway: roundRefused, reason: reason, attempt: &attempt)
                 }
             case .after(let seconds, let reason): delay = seconds; offline(retryAt: now() + seconds, reason: reason)
             case .backoff(let reason):
@@ -554,6 +547,21 @@ public actor SyncEngine {
             }
             await sleepBackoff(delay, attempt: &attempt)
         }
+    }
+
+    private func finish(_ connection: Connection) {
+        lifecycle = connection.isTerminal ? .terminal(connection) : .stopped
+        run = nil
+        set(connection)
+    }
+
+    private func recordRefusalAndBackoff(turnedAway: Bool, reason: String, attempt: inout Int) -> Double {
+        relayRefusals = turnedAway ? relayRefusals + 1 : 0
+        if relayRefusals >= Self.refusalsToOfferPairing, cause == .unknown { cause = .relayRefused }
+        let delay = timing.backoff(attempt)
+        attempt += 1
+        offline(retryAt: now() + delay, reason: reason)
+        return delay
     }
 
     private func sleepBackoff(_ delay: Double, attempt: inout Int) async {
@@ -857,6 +865,8 @@ public actor SyncEngine {
         stored.caughtUp = true
     }
     func installSocketForTest(_ testSocket: any SocketConnection) { socket = testSocket }
+
+    func applyHelloForTest(_ hello: Hello) { stored.hello = hello }
 
     @discardableResult
     private func finish(_ item: Outbox.Item, _ outcome: OutboxOutcome) async -> Bool {

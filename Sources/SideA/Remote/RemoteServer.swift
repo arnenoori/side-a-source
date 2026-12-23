@@ -80,6 +80,8 @@ final class RemoteServer: @unchecked Sendable {
     /// Asked before each request whether what it would wait on is stuck; the app's own, or a test's.
     var watchdog = StallWatchdog.shared
     private var waitingForFirst: [String: [@Sendable () -> Void]] = [:]
+    /// Monotonic pairing generation per device ID; bumped on same-ID replacement or revocation.
+    private var deviceGenerations: [String: UInt64] = [:]
     private var trimmed = Date()
     /// The last few failures, for Copy Diagnostics. No tokens or hashes.
     private(set) var errors: [String] = []
@@ -263,6 +265,10 @@ final class RemoteServer: @unchecked Sendable {
             for socket in sockets.values where !ids.contains(socket.device) || replaced.contains(socket.device) {
                 socket.close(4401, replaced.contains(socket.device) ? "replaced" : "revoked")
             }
+            for id in replaced {
+                deviceGenerations[id, default: 0] &+= 1
+                idempotency.enqueueForget(device: id, generation: deviceGenerations[id, default: 0])
+            }
             for id in Array(perDevice.keys) where !ids.contains(id) { perDevice[id] = nil; answers[id] = nil }
             previews = previews.filter { ids.contains($0.value.device) && !replaced.contains($0.value.device) }
         }
@@ -271,9 +277,10 @@ final class RemoteServer: @unchecked Sendable {
     func revoke(_ device: String) {
         queue.async { [self] in
             devices?.removeAll { $0.id == device }
+            deviceGenerations[device, default: 0] &+= 1
             vouched.remove(device)
             for socket in sockets.values where socket.device == device { socket.close(4401, "revoked") }
-            Task { await idempotency.forget(device: device) }
+            idempotency.enqueueForget(device: device, generation: deviceGenerations[device, default: 0])
             previews = previews.filter { $0.value.device != device }
         }
     }
@@ -552,11 +559,17 @@ final class RemoteServer: @unchecked Sendable {
     }
 
     private func idempotent(_ request: HTTPRequest, device: String, key: String, caller: Caller, reply: @escaping @Sendable (HTTPResponse) -> Void) {
-        let waitingKey = device + "\n" + key
+        let generation = deviceGenerations[device, default: 0]
+        let waitingKey = "\(device)\n\(generation)\n\(key)"
         // Register ownership before awaiting SQLite: a fast finish must not overtake a duplicate's begin.
         if waitingForFirst[waitingKey] != nil {
             waitingForFirst[waitingKey, default: []].append { [weak self] in
-                self?.idempotent(request, device: device, key: key, caller: caller, reply: reply)
+                guard let self else { return }
+                guard self.deviceGenerations[device, default: 0] == generation else {
+                    reply(Self.error(401, .unauthorized, "This device was revoked or replaced."))
+                    return
+                }
+                self.idempotent(request, device: device, key: key, caller: caller, reply: reply)
             }
             return
         }
@@ -566,8 +579,12 @@ final class RemoteServer: @unchecked Sendable {
         if trim { trimmed = Date() }
         Task {
             if trim { await idempotency.trim(now: now) }
-            let lookup = await idempotency.begin(device: device, key: key, method: request.method, path: request.target, body: request.body, now: now)
+            let lookup = await idempotency.begin(device: device, key: key, method: request.method, path: request.target, body: request.body, now: now, generation: generation)
             self.queue.async { [self] in
+                guard self.deviceGenerations[device, default: 0] == generation else {
+                    complete(Self.error(401, .unauthorized, "This device was revoked or replaced."), key: waitingKey, reply: reply)
+                    return
+                }
                 switch lookup {
                 case .replay(let status, let contentType, let body):
                     var response = HTTPResponse(status: status, body: body)
@@ -586,9 +603,13 @@ final class RemoteServer: @unchecked Sendable {
                     Task {
                         let response = await handler(request, caller)
                         self.queue.async { [self] in
+                            guard self.deviceGenerations[device, default: 0] == generation else {
+                                self.complete(response, key: waitingKey, reply: reply)
+                                return
+                            }
                             beforeRecording?(request)
                             Task {
-                                await idempotency.finish(device: device, key: key, status: response.status, contentType: response.headers["Content-Type"], body: response.body)
+                                await idempotency.finish(device: device, key: key, status: response.status, contentType: response.headers["Content-Type"], body: response.body, generation: generation)
                                 self.queue.async { self.complete(response, key: waitingKey, reply: reply) }
                             }
                         }

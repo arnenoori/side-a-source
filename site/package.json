@@ -4,11 +4,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "prepare:model": "node scripts/prepare-model.mjs && node scripts/prepare-discovery.mjs",
+    "prepare:model": "node scripts/prepare-model.mjs && node scripts/prepare-discovery.mjs && node scripts/prepare-changelog.mjs",
     "dev": "npm run prepare:model && vite --host 127.0.0.1",
     "build": "npm run prepare:model && tsc --noEmit && vite build",
     "preview": "vite preview --host 127.0.0.1",
-    "test": "node --test tests/release.test.mjs tests/framing.test.mjs tests/discovery.test.mjs tests/analytics.test.mjs tests/how.test.mjs tests/remote.test.mjs tests/test-script.test.mjs",
+    "test": "node --test tests/release.test.mjs tests/framing.test.mjs tests/discovery.test.mjs tests/analytics.test.mjs tests/how.test.mjs tests/remote.test.mjs tests/changelog.test.mjs tests/test-script.test.mjs",
     "lint": "oxlint .",
     "prelint": "npm run prepare:model"
   },

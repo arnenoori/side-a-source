@@ -5,7 +5,7 @@ import SideAProtocol
 /// carrying `stall` says it is up but stuck, and any other answer from it, or a ping without one, says it runs again.
 /// Shared by a client and its copies on other addresses, so the engine sees what the app's own calls heard.
 public final class MacStall: @unchecked Sendable {
-    public enum Heard: Sendable, Equatable {
+    public enum Status: Sendable, Equatable {
         case stuck(Stall, retryAfter: Double?)
         /// The Mac answered: it runs.
         case running
@@ -13,40 +13,46 @@ public final class MacStall: @unchecked Sendable {
         case unknown
     }
 
+    public typealias Heard = Status
+
     private let lock = NSLock()
-    private var _stall: Stall?
+    private var _status: Status = .unknown
     private var _retryAfter: Double?
-    private var _endedRunning = false
     private var _watching = false
     private var _changed: (@Sendable () -> Void)?
 
     public init() {}
 
+    /// Explicit stall state observed across all requests on this client.
+    public var status: Status { lock.withLock { _status } }
     /// Nil while nothing says the Mac is stuck.
-    public var stall: Stall? { lock.withLock { _stall } }
+    public var stall: Stall? {
+        lock.withLock {
+            if case .stuck(let stall, _) = _status { stall } else { nil }
+        }
+    }
     /// The Mac's `Retry-After` with its latest `busy`.
     var retryAfter: Double? { lock.withLock { _retryAfter } }
     /// The last stall ended with an answer from the Mac, rather than with nothing heard at all.
-    var endedRunning: Bool { lock.withLock { _endedRunning } }
+    var endedRunning: Bool { lock.withLock { _status == .running } }
     /// Runs on every change, from whichever request heard it.
     var changed: (@Sendable () -> Void)? {
         get { lock.withLock { _changed } }
         set { lock.withLock { _changed = newValue } }
     }
 
-    func heard(_ heard: Heard) {
+    func heard(_ heard: Heard, notify: Bool = true) {
         let changed = lock.withLock { () -> (@Sendable () -> Void)? in
-            let before = _stall
+            let beforeStall: Stall? = if case .stuck(let stall, _) = _status { stall } else { nil }
             switch heard {
             case .stuck(let stall, let retryAfter):
-                _stall = stall
                 if let retryAfter { _retryAfter = retryAfter }
+                _status = .stuck(stall, retryAfter: _retryAfter)
             case .running, .unknown:
-                guard _stall != nil else { return nil }
-                _stall = nil
-                _endedRunning = heard == .running
+                _status = heard
             }
-            return _stall == before ? nil : _changed
+            let afterStall: Stall? = if case .stuck(let stall, _) = _status { stall } else { nil }
+            return (notify && afterStall != beforeStall) ? _changed : nil
         }
         changed?()
     }

@@ -20,6 +20,7 @@ public actor TerminalSession {
     }
 
     public static let maxUnacked = 256 * 1024
+    public static let maxImmediateReconnects = 3
     public static let restartNotice = "Side A restarted. Some keys may not have reached the session."
 
     public let name: String
@@ -41,6 +42,7 @@ public actor TerminalSession {
     /// the Mac hasn't confirmed and nothing is replayed except by `ready` itself.
     private var isReady = false
     private var refusedFull = false
+    private var immediateReconnects = 0
     private var opened: (cols: Int, rows: Int, theme: TermTheme?)?
 
     /// Signs each open (`X-SideA-Confirm`, purpose `.terminal`): the Mac lets only the owner into a terminal.
@@ -53,24 +55,45 @@ public actor TerminalSession {
 
     /// Connects (or reconnects) and says hello; input is accepted once the Mac answers `ready`.
     public func open(cols: Int, rows: Int, theme: TermTheme? = nil) async throws {
+        immediateReconnects = 0
+        try await openSocket(cols: cols, rows: rows, theme: theme, closeExisting: true)
+    }
+
+    private func openSocket(cols: Int, rows: Int, theme: TermTheme?, closeExisting: Bool) async throws {
         if !loaded {
             unacked = await outbox.terminalInput(viewer: viewer)
             epoch = unacked.last?.epoch
             nextSeq = (unacked.last?.seq ?? 0) + 1
             loaded = true
         }
-        close()
+        if closeExisting { close() }
         isReady = false
         opened = (cols, rows, theme)
-        let socket = try await client.socket("/v1/ws/term/\(name)", confirm: await confirm?(name))
-        self.socket = socket
         connection += 1
         let current = connection
-        try await send(.hello(viewer: viewer, cols: cols, rows: rows, theme: theme), on: socket)
+        let socket = try await client.socket("/v1/ws/term/\(name)", confirm: await confirm?(name))
+        guard connection == current, !Task.isCancelled else {
+            socket.close(code: 1000, reason: nil)
+            return
+        }
+        self.socket = socket
+        do {
+            try await send(.hello(viewer: viewer, cols: cols, rows: rows, theme: theme), on: socket)
+        } catch {
+            if connection == current { self.socket = nil }
+            socket.close(code: 1000, reason: nil)
+            throw error
+        }
+        guard connection == current, !Task.isCancelled else {
+            socket.close(code: 1000, reason: nil)
+            return
+        }
         reader = Task { await self.read(socket, current) }
     }
 
     public func close() {
+        connection += 1
+        isReady = false
         reader?.cancel()
         reader = nil
         socket?.close(code: 1000, reason: nil)
@@ -89,16 +112,25 @@ public actor TerminalSession {
     /// Sends keys or a paste, split into frames of at most 16 KiB. False when the view must stop
     /// taking keys: not connected yet, or 256 KiB already wait for acks.
     @discardableResult public func input(_ bytes: Data) async -> Bool {
-        guard let socket, isReady, let epoch else { return false }
+        guard let socket, isReady, let activeEpoch = epoch else { return false }
         guard unacked.reduce(0, { $0 + $1.bytes.count }) + bytes.count <= Self.maxUnacked else {
             refusedFull = true
             return false
         }
-        for frame in TermFrame.inputs(bytes, from: nextSeq) {
+        let activeConnection = connection
+        // Reserve sequence numbers and buffer every frame atomically before any await so a mid-paste
+        // reconnect never leaves a partial paste to be retried in full with duplicate commands.
+        let frames = TermFrame.inputs(bytes, from: nextSeq)
+        for frame in frames {
             guard case .input(let seq, let part) = frame else { continue }
-            unacked.append((seq, epoch, part))
-            await outbox.addTerminalInput(viewer: viewer, seq: seq, epoch: epoch, bytes: part)
+            unacked.append((seq, activeEpoch, part))
             nextSeq = seq &+ 1
+        }
+        for frame in frames {
+            guard epoch == activeEpoch else { return true }
+            guard case .input(let seq, let part) = frame else { continue }
+            await outbox.addTerminalInput(viewer: viewer, seq: seq, epoch: activeEpoch, bytes: part)
+            guard connection == activeConnection, isReady, epoch == activeEpoch else { continue }
             do {
                 try await socket.send(.data(frame.data))
             } catch {
@@ -124,8 +156,9 @@ public actor TerminalSession {
             guard connection == current else { return }
             self.socket = nil
             isReady = false
-            if closed.code == 4008, let opened, (try? await open(cols: opened.cols, rows: opened.rows, theme: opened.theme)) != nil {
-                return
+            if closed.code == 4008, let opened, immediateReconnects < Self.maxImmediateReconnects {
+                immediateReconnects += 1
+                if (try? await openSocket(cols: opened.cols, rows: opened.rows, theme: opened.theme, closeExisting: false)) != nil { return }
             }
             continuation.yield(.closed(code: closed.code))
         } catch {
@@ -161,6 +194,7 @@ public actor TerminalSession {
     }
 
     func ready(epoch: String, applied: UInt32?, _ socket: any SocketConnection) async {
+        immediateReconnects = 0
         let uncertain = applied == nil || unacked.contains { $0.epoch != epoch } || (self.epoch.map { $0 != epoch } ?? false)
         self.epoch = epoch
         defer { isReady = true }

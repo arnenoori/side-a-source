@@ -184,7 +184,8 @@ Turning on the Notch switch in Settings > Notch runs `island on`, which:
 1. copies `island_hook.py` to `runtime/island_hook.py` and writes two launchers,
    `runtime/island-hook.sh` and `runtime/island-mail.sh`, that run it with the Python Side A
    found, in isolated mode (`-I -S`). If that Python is gone, they exit and the CLI behaves as if
-   no hook were there;
+   no hook were there. Claude Code's mail hooks run around every tool call, so their command looks
+   for mail itself and starts the launcher only when some waits;
 2. adds hooks marked `side-a-island` beside the user's own:
 
 | CLI | File | Hooks |
@@ -294,7 +295,7 @@ runtime/accounts/              One file per account for `sidea use <name>`
 runtime/homes.json             Which Keychain slot holds which account after trades
 runtime/live/                  Limits saved by the statusline wrapper; s/ holds each session's input
 runtime/state/                 Mode, effort, model switch and background tasks from each session's hooks
-runtime/statusline.sh          The statusline wrapper
+runtime/statusline.sh          The statusline wrapper's fixed command; hands over to statusline.zsh, which starts no process of its own
 runtime/sessions.db            Session search index, viewer cache and image index (SQLite)
 runtime/thumbs/                Image thumbnails; unused ones swept hourly, capped at 200 MB
 archive/                       Archived transcripts, under their path relative to the home folder

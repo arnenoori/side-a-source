@@ -43,7 +43,7 @@ struct SessionComposer: View {
         let offered = model.deliveries(sessionID)
         let handsOff = model.handoffs[sessionID] != nil && session != nil || answering
         Composer(text: draftBinding, placeholder: placeholder, canInterrupt: canInterrupt, showsFollow: showsFollow, follow: follow,
-                 focused: $focused, onSend: { send(as: model.delivery(sessionID)) }, onInterrupt: { model.interrupt(sessionID) },
+                 focused: $focused, onSend: { send(as: model.sendsAs(sessionID)) }, onInterrupt: { model.interrupt(sessionID) },
                  onFollow: onFollow, session: session, steers: Steer.available(for: session).filter { onNote != nil || $0 != .note },
                  onSteer: { model.steer($0, sessionID) { onNote?() } }, disabledReason: disabledReason,
                  unsent: model.transcripts.unsent[sessionID], unsentLine: unsentLine, onUnsent: act,
@@ -105,7 +105,7 @@ struct SessionComposer: View {
     }
 
     private func send(as delivery: Delivery? = nil, confirmed: Bool = false) {
-        guard ConnectionNotice.takesAnswers(model.mac.shown, now: .now, tried: model.mac.lastTriedAt) else { return }
+        guard model.canSend() else { return }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !bringingBack, !handingOff else { return }
         if let handoff = model.handoffs[sessionID], let session { return handOff(session, handoff, text: text, confirmed: confirmed) }

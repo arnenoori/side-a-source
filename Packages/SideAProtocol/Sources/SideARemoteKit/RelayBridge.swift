@@ -19,11 +19,11 @@ public struct RelayRoute: Codable, Hashable, Sendable {
         url.scheme == "https" || (url.scheme == "http" && (url.host == "127.0.0.1" || url.host == "localhost"))
     }
 
-    var socketURL: URL {
-        var components = URLComponents(url: url, resolvingAgainstBaseURL: false)!
+    var socketURL: URL? {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
         components.scheme = components.scheme == "http" ? "ws" : "wss"
         components.path = (components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path) + "/v1/tunnel/phone"
-        return components.url!
+        return components.url
     }
 }
 
@@ -154,8 +154,12 @@ public final class RelayBridge: @unchecked Sendable {
             guard let self, let listener, self.listener === listener else { return }
             switch state {
             case .ready:
-                self.listenerPort = listener.port?.rawValue
-                for waiter in self.portWaiters { waiter.resume(returning: self.listenerPort ?? 0) }
+                guard let port = listener.port?.rawValue, port != 0 else {
+                    self.stoppedListening(listener, "no port")
+                    return
+                }
+                self.listenerPort = port
+                for waiter in self.portWaiters { waiter.resume(returning: port) }
                 self.portWaiters = []
             case .failed(let error), .waiting(let error):
                 // Waiting is as good as gone for a loopback port: the next `port()` listens afresh.
@@ -249,12 +253,12 @@ public final class RelayBridge: @unchecked Sendable {
     }
 
     private func openSocket() {
+        guard let url = route.socketURL else { return dropSocket(.failed("Invalid relay address")) }
         openingSocket = true
         generation += 1
         let generation = generation
         set(.connecting)
         let authorization = authorization
-        let url = route.socketURL
         Task {
             let header = await authorization()
             queue.async { [self] in

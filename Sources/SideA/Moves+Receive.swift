@@ -121,11 +121,8 @@ extension Moves {
         if journal.status(id) == .staged, let known = incoming[id] { return MoveState(id: id, status: .staged, folder: known.folder) }
         guard Self.wellFormed(move: id), journal.status(id) == .staging, var known = incoming[id] else { throw MoveFailure.refused("That move isn't being received here.") }
         do {
-            for part in stage.parts {
-                let url = inbox(id).appendingPathComponent(part.name)
-                guard Self.partNames.contains(part.name), try Self.size(url) == part.size, try Self.sha256(url) == part.sha256 else {
-                    throw MoveFailure.refused("The session was damaged on the way.")
-                }
+            guard intact(stage, in: inbox(id)) else {
+                throw MoveFailure.refused("The session was damaged on the way.")
             }
             let manifest = try json("manifest.json", id), expected = try json("conversation.json", id)
             guard manifest["move"] as? String == id, expected["session"] as? String == known.offer.conversationID,

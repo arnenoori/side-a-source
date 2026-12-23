@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 import queue
+import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -316,7 +318,7 @@ class BridgeTests(unittest.TestCase):
                              {'type':'command','command':bridge.island_command(self.root,'codex'),'timeout':5})
             hooks=bridge.read_json(home/'.claude/settings.json')['hooks']
             self.assertEqual([hooks[e][0]['hooks'][0]['command'] for e in ('PreToolUse','PostToolUse','PostToolUseFailure')],
-                             [bridge.island_command(self.root,'claude',bridge.island_mail_launcher(self.root))]*3)
+                             [bridge.island_mail_command(self.root,'claude')]*3)
             settings=bridge.read_json(home/'.claude/settings.json')
             settings['hooks']['Stop'][0]['hooks'].append({'type':'command','command':'my-stop'})
             bridge.atomic_json(home/'.claude/settings.json',settings)
@@ -354,9 +356,9 @@ class BridgeTests(unittest.TestCase):
             self.assertIn('Stop',bridge.read_json(account/'settings.json')['hooks'])
             self.assertEqual(bridge.island_state(self.root,['claude'],'off',permission_only=True),{'claude':False,'codex':False})
             self.assertEqual(bridge.read_json(account/'settings.json'),{'hooks':{'PermissionRequest':[mine]}})
-    def paused_stop(self,command,payload,pid='4242'):
+    def paused_stop(self,command,payload):
         """A Stop paused on background work waits for a note; this lets it start, then sends it away as the next Stop would."""
-        waiter=bridge.island_mail(self.root)/f'{pid}.waiter'
+        pid=str(os.getpid()); waiter=bridge.island_mail(self.root)/f'{pid}.waiter'
         hook=subprocess.Popen(['/bin/sh','-c',command],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env={**os.environ,'CLAUDE_PID':pid})
         hook.stdin.write(json.dumps(payload)); hook.stdin.close()
         for _ in range(250):
@@ -370,12 +372,13 @@ class BridgeTests(unittest.TestCase):
         with patch.object(Path,'home',return_value=home):
             bridge.set_island(self.root,'claude',True)
             hooks=bridge.read_json(home/'.claude/settings.json')['hooks']
-        def run(event,pid='4242'):
+        session=str(os.getpid())
+        def run(event,pid=session):
             command=hooks[event][0]['hooks'][0]['command']
             done=subprocess.run(['/bin/sh','-c',command],input=json.dumps({'hook_event_name':event,'tool_name':'Bash'}),
                                 capture_output=True,text=True,timeout=20,env={**os.environ,'CLAUDE_PID':pid}, check=False)
             return json.loads(done.stdout) if done.stdout else None
-        mailbox=bridge.island_mail(self.root)/'4242.json'
+        mailbox=bridge.island_mail(self.root)/f'{session}.json'
         self.assertIsNone(run('PostToolUse'))
         mailbox.write_text(json.dumps({'kind':'note','text':'Use the staging database'}))
         self.assertIsNone(run('PreToolUse')); self.assertIsNone(run('PostToolUse','1'))
@@ -387,15 +390,15 @@ class BridgeTests(unittest.TestCase):
         self.assertFalse(mailbox.exists()); self.assertIsNone(run('PostToolUse'))
         mailbox.write_text(json.dumps({'kind':'note','text':'Use the staging database'}))
         sub=lambda event: subprocess.run(['/bin/sh','-c',hooks[event][0]['hooks'][0]['command']],capture_output=True,text=True,timeout=20,
-                                         input=json.dumps({'hook_event_name':event,'tool_name':'Bash','agent_id':'a1'}),env={**os.environ,'CLAUDE_PID':'4242'}, check=False).stdout
+                                         input=json.dumps({'hook_event_name':event,'tool_name':'Bash','agent_id':'a1'}),env={**os.environ,'CLAUDE_PID':session}, check=False).stdout
         self.assertEqual(sub('PostToolUse'),''); self.assertTrue(mailbox.exists())
         self.assertIsNotNone(run('PostToolUse'))
         stop=hooks['Stop'][0]['hooks'][0]['command']
         payload=json.dumps({'hook_event_name':'Stop','session_id':'s','cwd':'/tmp','background_tasks':[{'id':'b1'}]})
         def paused():
-            hook=subprocess.Popen(['/bin/sh','-c',stop],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env={**os.environ,'CLAUDE_PID':'4242'})
+            hook=subprocess.Popen(['/bin/sh','-c',stop],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env={**os.environ,'CLAUDE_PID':session})
             hook.stdin.write(payload); hook.stdin.close(); return hook
-        waiter=mailbox.with_name('4242.waiter')
+        waiter=mailbox.with_name(f'{session}.waiter')
         def held(by=None):
             for _ in range(200):
                 if waiter.exists() and waiter.read_text().strip() not in ('',by): return waiter.read_text().strip()
@@ -414,6 +417,29 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(run('PreToolUse'),stopped)
         mailbox.write_text(json.dumps({'kind':'stop','since':time.time()-60}))
         self.assertIsNone(run('PreToolUse')); self.assertFalse(mailbox.exists())
+    def test_a_tool_call_starts_the_mail_launcher_only_when_mail_waits(self):
+        home=self.root/'home'; (home/'.claude').mkdir(parents=True)
+        with patch.object(Path,'home',return_value=home):
+            bridge.set_island(self.root,'claude',True)
+            settings=bridge.read_json(home/'.claude/settings.json')
+            command=settings['hooks']['PostToolUse'][0]['hooks'][0]['command']
+            ran=self.root/'ran'; launcher=bridge.island_mail_launcher(self.root); script=launcher.read_text()
+            launcher.write_text(f"touch {shlex.quote(str(ran))}\n")
+            # Claude Code runs a hook with its own shell, so without CLAUDE_PID the session is the shell's parent.
+            env={k:v for k,v in os.environ.items() if k!='CLAUDE_PID'}
+            run=lambda: subprocess.run(['/bin/sh','-c',command],input='{"hook_event_name":"PostToolUse","tool_name":"Bash"}',
+                                       capture_output=True,text=True,timeout=20,env=env,check=False)
+            done=run(); self.assertEqual((done.returncode,done.stdout,done.stderr,ran.exists()),(0,'','',False))
+            launcher.write_text(script)
+            (bridge.island_mail(self.root)/f'{os.getpid()}.json').write_text('{"kind":"note","text":"Use the staging database"}')
+            self.assertIn('Use the staging database',run().stdout)
+            before=bridge.island_command(self.root,'claude',launcher)
+            for event in bridge.mail_events('claude'): settings['hooks'][event][0]['hooks'][0]['command']=before
+            bridge.atomic_json(home/'.claude/settings.json',settings)
+            self.assertFalse(bridge.island_current('claude'))
+            bridge.island_state(self.root,['claude'],'sync')
+            self.assertEqual(bridge.read_json(home/'.claude/settings.json')['hooks']['PreToolUse'][0]['hooks'],[{'type':'command','command':command,'timeout':5}])
+            self.assertTrue(bridge.island_current('claude'))
     def test_island_mail_gives_codex_notes_by_thread_id(self):
         home=self.root/'home'; (home/'.codex').mkdir(parents=True)
         with patch.object(Path,'home',return_value=home), patch.dict(os.environ,{'CODEX_HOME':str(home/'.codex')}):
@@ -480,18 +506,31 @@ class BridgeTests(unittest.TestCase):
             self.assertFalse(bridge.inbox_installed())
             self.assertEqual(bridge.read_json(home/'.claude/settings.json'),{'hooks':{'SessionStart':[mine]}})
 
-    def test_an_inbox_hook_whose_session_died_leaves(self):
+    def test_a_waiting_hook_leaves_when_its_session_dies_before_or_after_it_starts(self):
         script=Path(bridge.__file__).with_name('island_hook.py')
-        sock=self.root/'runtime/island.sock'; (self.root/'runtime').mkdir()
-        hook=subprocess.Popen(['/bin/sh','-c',f'{sys.executable} -I -S {script} {sock} claude inbox </dev/null & echo $!; sleep 0.5'],stdout=subprocess.PIPE,text=True)
-        child=int(hook.stdout.readline())
-        hook.wait(5)
-        for _ in range(40):
-            try: os.kill(child,0)
-            except ProcessLookupError: break
-            time.sleep(0.1)
-        else:
-            os.kill(child,9); self.fail('the orphaned inbox hook kept waiting')
+        runtime=self.root/'runtime'; runtime.mkdir(); payload=runtime/'stop.json'
+        payload.write_text(json.dumps({'hook_event_name':'Stop','session_id':'s','cwd':'/tmp','background_tasks':[{'id':'b1'}]}))
+        python=f'{sys.executable} -I -S {script} {runtime/"island.sock"} claude'
+        # The shell is the session. A late hook starts only once the shell is gone; the other shell ends once its hook waits,
+        # which can take seconds on a busy Mac.
+        late='while kill -0 $$ 2>/dev/null; do sleep 0.05; done; '
+        started=f'for i in $(seq 300); do ls {runtime}/*/$$.wat* {runtime}/*/$$.wai* 2>/dev/null | grep -q . && break; sleep 0.1; done'
+        hooks={'inbox':f'{python} inbox </dev/null','paused Stop':f'{python} <{payload}'}
+        cases=[(name,when,'CLAUDE_PID=$$ ',command) for name,command in hooks.items() for when in ('before','after')]
+        # Only macOS hands every orphan to process 1, which is all a hook without CLAUDE_PID has to go on.
+        if sys.platform=='darwin': cases+=[(name,'before','',command) for name,command in hooks.items()]
+        env={name:value for name,value in os.environ.items() if name!='CLAUDE_PID'}
+        for name,when,pid,command in cases:
+            with self.subTest(hook=name,session_ends=when,claude_pid=bool(pid)):
+                run=f'({late if when=="before" else ""}{pid}exec {command}) & echo $!; {started if when=="after" else ""}'
+                session=subprocess.Popen(['/bin/sh','-c',run],stdout=subprocess.PIPE,text=True,env=env)
+                child=int(session.stdout.readline()); session.wait(60); session.stdout.close()
+                for _ in range(200):
+                    try: os.kill(child,0)
+                    except ProcessLookupError: break
+                    time.sleep(0.1)
+                else:
+                    os.kill(child,9); self.fail('the orphaned hook kept waiting')
 
     def test_island_launchers_step_aside_when_the_hook_script_is_gone(self):
         home=self.root/'home'; (home/'.claude').mkdir(parents=True)
@@ -894,6 +933,33 @@ class BridgeTests(unittest.TestCase):
             bridge.atomic_json(home/'.claude/settings.json',{'statusLine':theirs})
             bridge.set_live(self.root,True); bridge.set_live(self.root,False)
             self.assertEqual(bridge.read_json(home/'.claude/settings.json'),{'statusLine':theirs})
+    def test_the_statusline_wrapper_starts_no_program_and_keeps_the_command_every_release_can_undo(self):
+        home=self.root/'home'; (home/'.claude').mkdir(parents=True); live=bridge.live_dir(self.root)
+        mine={'type':'command','command':"printf 'mine:'; while IFS= read -r line; do printf '%s|' \"$line\"; done"}
+        old=self.root/'runtime/statusline.sh'; old.parent.mkdir(parents=True,exist_ok=True); old.write_text('exit 0\n')
+        wrapped={'type':'command','command':f"/bin/sh {shlex.quote(str(old))} {shlex.quote(mine['command'])} # side-a-live"}
+        with patch.object(Path,'home',return_value=home):
+            bridge.atomic_json(home/'.claude/settings.json',{'statusLine':wrapped})
+            self.assertTrue(bridge.live_installed())
+            bridge.set_live(self.root,True)
+            command=bridge.read_json(home/'.claude/settings.json')['statusLine']['command']
+            self.assertEqual(command,wrapped['command']); self.assertTrue(bridge.live_installed())
+            bridge.set_live(self.root,False)
+            self.assertEqual(bridge.read_json(home/'.claude/settings.json'),{'statusLine':mine})
+        def run(text,limit='',**env):
+            done=subprocess.run(['/bin/sh','-c',limit+command],input=text.encode(),capture_output=True,env={'PATH':'/nonexistent',**env},check=False)
+            return done.stdout.decode(),done.stderr.decode()
+        big=json.dumps({'session_id':'s1','note':'é\\n'*60000,'rate_limits':{}},ensure_ascii=False,separators=(',',':'))
+        self.assertEqual(run(big+'\n',input='junk'),('mine:'+big+'|',''))
+        self.assertEqual((live/'s/s1.json').read_text(),big+'\n'); self.assertEqual((live/'mac.json').read_text(),big+'\n')
+        self.assertEqual((live/'s/s1.json').stat().st_mode&0o777,0o600)
+        self.assertEqual(run('{"a":1}\n'),('mine:{"a":1}|',''))
+        # A copy that does not fit on the disk is neither kept nor shown.
+        self.assertEqual(run(big+' \n',limit="trap '' XFSZ; ulimit -f 8; "),('mine:'+big+' |',''))
+        self.assertEqual((live/'s/s1.json').read_text(),big+'\n')
+        self.assertEqual(sorted(p.name for p in live.rglob('*') if p.is_file()),['mac.json','s1.json'])
+        shutil.rmtree(live)
+        self.assertEqual(run(big+'\n'),('mine:'+big+'|',''))
     def test_report_counts_each_response_once_per_day_and_project(self):
         folder=Path(self.temp.name)/'home/.claude/projects/p'; folder.mkdir(parents=True)
         line=lambda mid,ts,out:json.dumps({'timestamp':ts,'cwd':'/work/app','requestId':'r'+mid,'message':{'id':mid,'model':'m','usage':{'input_tokens':1,'output_tokens':out}}})

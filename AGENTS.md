@@ -2,7 +2,9 @@
 
 Side A is a macOS menu-bar app that keeps several Claude Code and Codex accounts within their limits (Autopilot trades logins between sessions), answers agent permission requests from the notch ("island"), and hosts sessions in tmux. Side A Remote is its iPhone companion: it reaches the Mac over TLS (LAN, Tailscale or a relay tunnel) and gets push through a Cloudflare relay. `sidead`, a headless Linux daemon built from the same Swift core, pairs with the phone, hosts sessions under tmux, lists accounts, tunnels through the relay and ships as a tarball and `.deb`; Windows runs it in WSL 2, and a native Windows port is not started (`docs/ports/linux.md`, `docs/ports/windows.md`, plan in `docs/ports/windows-linux-prd.md`).
 
-Many agents work in parallel git worktrees and one coordinator merges them. Stay in your worktree and your area, commit on your branch, and do not push or open pull requests unless told to. `CLAUDE.md` only imports this file; edit this one. Area rules live in the nested `AGENTS.md` files and load when you work there.
+Many agents work in parallel git worktrees and one coordinator merges them. If another agent launched you, stay in your worktree and your area, commit on your branch, and do not push, open pull requests or release unless told to. A session the owner talks to directly is the coordinator: it pushes, merges and runs cutovers.
+
+Area rules live in the nested `AGENTS.md` files. Each folder that has one, this one included, also has a `CLAUDE.md` that only imports it, because Claude Code does not load a nested `AGENTS.md` on its own. Edit the `AGENTS.md`, and add both when you add an area.
 
 Read first: `docs/architecture.md`, `docs/remote/protocol.md` (wire), `SECURITY.md` (what Side A touches), `CONTRIBUTING.md`. How Claude Code and Codex hooks really behave: `docs/remote/terminal-hooks-findings.md`.
 
@@ -29,15 +31,12 @@ Run everything below, and every check, lint and test, outside any command sandbo
 
 ## The gate
 
-- `scripts/check.sh` runs the gates the changed files need (against `origin/main`; `--all` runs every one). The pre-push hook (`.githooks/pre-push`) runs it; `scripts/setup-hooks.sh` installs the hook and `dev.sh` and `check.sh` call it. Hosted CI runs only on manual dispatch.
+- `scripts/check.sh` runs the gates the changed files need (against `origin/main`; `--all` runs every one). The pre-push hook (`.githooks/pre-push`) runs it; `scripts/setup-hooks.sh` installs the hook and `dev.sh` and `check.sh` call it. Hosted builds and tests run only on manual dispatch; `pr-text.yml` checks every pull request's body (one or two lines on top, the rest inside `<details>`).
 - A pass against `origin/main` (fetched first) or `--all`, on a clean tree with nothing skipped, posts a `local-check` status on the commit. `scripts/merge-pr.sh <number>` refuses a pull request without it and squash-merges. Merge only that way, squash only, and never use `--no-verify` or `gh pr merge`.
-- Landing a branch from a worktree: merge `origin/main`, confirm a clean tree, run `scripts/check.sh origin/main` there, push, `scripts/check.sh --post <sha>`, then `scripts/merge-pr.sh <n>`. Without a status it re-checks the commit in a tree under the git directory, where a fresh checkout has no `relay/node_modules`: check a relay change where they are installed.
-- `CHANGELOG.md` merges by union locally (`.gitattributes`), which GitHub does not apply: a PR can show as conflicting until `origin/main` is merged into the branch locally.
 - A terminal Side A launched in pool mode breaks the gate (three bridge tests fail): run `scripts/check.sh`, and a `git push` (its hook runs it), as `env -u SIDE_A_POOL -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_SECURESTORAGE_CONFIG_DIR ...`.
 - Judge a gate by its exit status, never by piped output: `| tail` hides a failure.
-- SwiftLint's baseline does not match in a checkout whose real path is under `/private/var`, `/private/tmp` or `/private/etc`, and `scripts/lint-swift.sh` refuses there. Use a worktree under the repository or home folder.
-- A `Packages/` change also runs the iOS tests, since `apps/ios` builds against `Packages/SideAProtocol`. A skipped gate means no pass is recorded.
-- Releases (`scripts/ship.sh`), App Store and TestFlight submissions, relay deploys and pushes to the public source repository are part of a cutover and need no separate yes from the owner (decided 2026-12-03).
+- A skipped gate means no pass is recorded. `CONTRIBUTING.md` ("Landing a branch") has the steps from a worktree and the traps on the way.
+- **A cutover takes work already merged to `main` live:** the Mac release (`scripts/ship.sh`, which also publishes the source and the site mirror), the Linux release (`scripts/ship-sidead.sh --publish`), TestFlight and App Store submissions, and the relay deploy. Run it from a clean, up-to-date `main`, never from a feature branch. It needs no separate yes from the owner (decided 2026-12-03).
 
 ## Rules the code does not show
 
@@ -48,5 +47,5 @@ Run everything below, and every check, lint and test, outside any command sandbo
 - **Public source.** Use made-up names such as `you` or `alex` in code, tests and docs: `scripts/scan-public-source.py` refuses keys, home paths and tailnet names.
 - **Files Side A adds to the user's** (`~/.zshrc`, `~/.claude/settings.json`, `~/.codex/hooks.json`) carry a marker, are removed by their toggle and by Remove Side A, and leave the CLI working when Side A is off (`CONTRIBUTING.md`). Update `SECURITY.md` when files touched or network requests change.
 - **UI.** Apple-native look. Text only when it is actionable: no subtitles or footers that explain a feature. Honour Reduce Motion and give actions a keyboard and VoiceOver path. Try changes with `--demo`, which never writes outside its temporary folder.
-- **Linux.** `Packages/SideAProtocol` (without `SideARemoteKit`), `Sources/SideACore` and `Daemon` must keep building on Linux. `scripts/linux-check.sh` proves it.
+- **Linux.** `Packages/SideAProtocol` (without `SideARemoteKit` and `SideASessionKit`), `Sources/SideACore` and `Daemon` must keep building on Linux. `scripts/linux-check.sh` proves it.
 - **Changelog.** A change a Mac user would notice adds plain user-facing sentences under `## Unreleased` in `CHANGELOG.md`. Version and release metadata are edited only when releasing (`docs/updates.md`).

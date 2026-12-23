@@ -757,8 +757,8 @@ echo "Uploaded Side A Remote $version ($build). It appears in TestFlight after p
   [distribution.md](../distribution.md#setup), with its own expiry note.
 - Later, the same script runs on the `side-a-release` runner through a manual `ios-release.yml`
   workflow, as the Mac does. Not before the local flow has shipped twice.
-- Adding the build to the external TestFlight group and submitting for review stay manual in App
-  Store Connect until releases are routine; then one API call each.
+- Adding the build to the external TestFlight group and submitting for review are App Store Connect
+  API calls, made in a cutover.
 
 ### Versions and capabilities
 

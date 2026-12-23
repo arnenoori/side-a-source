@@ -169,19 +169,19 @@ final class SessionActions {
         }
     }
 
-    func setPinned(_ session: RemoteSession, _ pinned: Bool, undoable: Bool = true) {
+    func setPinned(_ session: RemoteSession, _ pinned: Bool, undoable: Bool = true, on target: AppModel? = nil) {
         guard let conversation = session.conversationID else { return }
-        run(.pin(session.id)) { tools, model in
+        run(.pin(session.id), on: target) { tools, model in
             _ = try await tools.change(conversation, HistoryChange(pinned: pinned), seed: session.historySeed)
             guard undoable else { return }
-            Pill.undoable(pinned ? "Pinned" : "Unpinned") { self.on(model).setPinned(session, !pinned, undoable: false) }
+            Pill.undoable(pinned ? "Pinned" : "Unpinned") { self.setPinned(session, !pinned, undoable: false, on: model) }
         }
     }
 
-    func snooze(_ session: RemoteSession, _ choice: SessionSnooze.Choice?, until: Date? = nil, undoable: Bool = true) {
-        guard let tools else { return }
-        let before = tools.snooze(of: session)
-        run(.snooze(session.id), failed: choice == nil ? "Couldn't Wake It" : "Couldn't Snooze It") { tools, model in
+    func snooze(_ session: RemoteSession, _ choice: SessionSnooze.Choice?, until: Date? = nil, undoable: Bool = true, on target: AppModel? = nil) {
+        guard let target = target ?? model else { return }
+        let before = target.tools.snooze(of: session)
+        run(.snooze(session.id), on: target, failed: choice == nil ? "Couldn't Wake It" : "Couldn't Snooze It") { tools, model in
             try await tools.snooze(session, choice, until: until ?? choice?.until())
             guard undoable else { return }
             // An older Mac answers a snooze it drops at once with none; there is nothing to undo then.
@@ -189,7 +189,7 @@ final class SessionActions {
             if choice != nil, snoozed == nil { return }
             let text = snoozed.map { "Snoozed · \($0.untilText)" } ?? "Woken"
             Pill.undoable(text) {
-                self.on(model).snooze(session, before?.choice, until: before?.until.map { Date(timeIntervalSince1970: $0) }, undoable: false)
+                self.snooze(session, before?.choice, until: before?.until.map { Date(timeIntervalSince1970: $0) }, undoable: false, on: model)
             }
         }
     }

@@ -2144,24 +2144,37 @@ def write_settings(settings):
 LIVE_MARK = "side-a-live"
 # Every Claude Code reply hands the statusline the account's limits from the response
 # headers, so saving them gives a live reading without calling the rate-limited usage endpoint.
-# $(cat; echo x) keeps the input byte for byte, so the user's own statusline sees it unchanged.
 # Each session's copy, under s/, gives its row the model, effort, context and cost; Claude Code writes the
 # input compact and session_id first, so the shell finds the id without starting a process.
-LIVE_SCRIPT = """#!/bin/sh
-# side-a-live: saves each session's limits for Side A, then runs the original statusline.
+# Every session redraws this line all day, so the script starts nothing itself: zsh, which every Mac has, reads and
+# renames with builtins, and the user's own statusline reads the saved copy, byte for byte what Claude Code sent.
+LIVE_SCRIPT = """# side-a-live: saves each session's limits for Side A, then runs the original statusline.
 umask 077
-input=$(cat; echo x); input=${input%x}
+zmodload zsh/system
+zmodload -F zsh/files b:zf_mv b:zf_rm
+input=
+while sysread -s 65536 chunk; do input+=$chunk; done
 dir=LIVE_DIR
-case $input in *'"rate_limits"'*)
-  name=${CLAUDE_SECURESTORAGE_CONFIG_DIR%/}; name=${name##*/}; name=${name:-mac}
-  printf '%s' "$input" > "$dir/.$name.$$" && mv -f "$dir/.$name.$$" "$dir/$name.json" ;;
-esac
+saved=
+save() {
+  { syswrite -- "$input" > "$1/.$2.$$" && exec 3< "$1/.$2.$$" && saved=1 && zf_mv -f "$1/.$2.$$" "$1/$2.json" ||
+    zf_rm -f "$1/.$2.$$" } 2> /dev/null
+}
+if [[ $input == *'"rate_limits"'* ]]; then
+  name=${CLAUDE_SECURESTORAGE_CONFIG_DIR%/}; name=${name##*/}
+  save "$dir" "${name:-mac}"
+fi
 sid=${input#*'"session_id":"'}; sid=${sid%%'"'*}
-case $sid in ''|*[!0-9A-Za-z_-]*) ;; *)
-  [ ${#sid} -le 64 ] && printf '%s' "$input" 2>/dev/null > "$dir/s/.$sid.$$" && mv -f "$dir/s/.$sid.$$" "$dir/s/$sid.json" ;;
-esac
-[ -n "$1" ] || exit 0
-printf '%s' "$input" | /bin/sh -c "$1"
+[[ -n $sid && $sid != *[^0-9A-Za-z_-]* ]] && (( ${#sid} <= 64 )) && save "$dir/s" "$sid"
+[[ -n $1 ]] || exit 0
+[[ -n $saved ]] && exec /bin/sh -c "$1" <&3 3<&-
+print -rn -- "$input" | /bin/sh -c "$1"
+"""
+# The command in the user's settings stays the released one, `/bin/sh …/statusline.sh`: a release that met another command
+# would wrap it again and could never give the user's own line back.
+LIVE_LAUNCHER = """#!/bin/sh
+# side-a-live: hands over to the wrapper beside it.
+exec /bin/zsh -f LIVE_SCRIPT "$@"
 """
 
 
@@ -2195,9 +2208,10 @@ def _set_live(root, enabled):
         return
     if enabled:
         (live_dir(root) / "s").mkdir(parents=True, exist_ok=True, mode=0o700)
-        script = root / "runtime" / "statusline.sh"
-        script.write_text(LIVE_SCRIPT.replace("LIVE_DIR", shlex.quote(str(live_dir(root)))))
-        wrapped = f"/bin/sh {shlex.quote(str(script))}" + (f" {shlex.quote(command)}" if command else "")
+        script, launcher = (root / "runtime" / f"statusline.{kind}" for kind in ("zsh", "sh"))
+        atomic_text(script, LIVE_SCRIPT.replace("LIVE_DIR", shlex.quote(str(live_dir(root)))))
+        atomic_text(launcher, LIVE_LAUNCHER.replace("LIVE_SCRIPT", shlex.quote(str(script))))
+        wrapped = f"/bin/sh {shlex.quote(str(launcher))}" + (f" {shlex.quote(command)}" if command else "")
         settings["statusLine"] = {**line, "type": "command", "command": f"{wrapped} # {LIVE_MARK}"}
     elif inner is None:
         return
@@ -2265,6 +2279,7 @@ ISLAND_MARK = "side-a-island"
 ISLAND_AGENTS = ("claude", "codex", "antigravity")
 ISLAND_TIMEOUT = 86400
 ISLAND_FOLLOW_UP = 3600
+MAIL_CHECK = '/"${CLAUDE_PID:-$PPID}".json ] || exec '
 INBOX_MARK = "side-a-inbox"
 INBOX_TIMEOUT = 86400
 # Python exits 2 for a missing script, which asyncRewake would take as a follow-up, so both are tested first.
@@ -2316,6 +2331,15 @@ def island_command(root, agent, launcher=None):
     # The command never names Python or a version, so Codex keeps trusting it across updates.
     selector = "--agent antigravity" if agent == "antigravity" else agent
     return f"/bin/sh {shlex.quote(str(launcher or island_launcher(root)))} {selector} # {ISLAND_MARK}"
+
+
+def island_mail_command(root, agent):
+    """Runs around every tool call, so Claude Code's own shell looks for mail before it starts the launcher. Codex's
+    command stays as it was: Codex runs a changed one only once the user trusts it again."""
+    command = island_command(root, agent, island_mail_launcher(root, agent))
+    if agent != "claude":
+        return command
+    return f"[ ! -e {shlex.quote(str(island_mail(root)))}{MAIL_CHECK}{command}"
 
 
 def codex_hooks_path():
@@ -2392,7 +2416,7 @@ def set_island(root, agent, enabled, permission_only=False, gemini_home=None):
         if not (enabled and permission_only):
             events.append(("Stop", command, stop))
             # Notes and stops sent to a working session from Side A. Codex runs a new handler only once the user trusts it.
-            mail = island_command(root, agent, island_mail_launcher(root, agent))
+            mail = island_mail_command(root, agent)
             events += [(event, mail, {"timeout": 5}) for event in mail_events(agent)]
             if agent == "claude":
                 events.append(("PostModelSwitch", command, {"timeout": 30}) if model_switch else ("PostModelSwitch", None, {}))
@@ -2434,8 +2458,12 @@ def island_current(agent):
         return True
     marked = lambda event: has_hook(settings, event, ISLAND_MARK)
     events = ("PermissionRequest", "Stop") + mail_events(agent)
+    if not all(marked(event) for event in events):
+        return False
     # PostModelSwitch comes with a Claude Code that has it and goes if that Claude Code is replaced by an older one.
-    return all(marked(event) for event in events) and (agent != "claude" or marked("PostModelSwitch") == model_switch_hook())
+    # The mail hooks of 0.5.75 and before started the launcher on every tool call.
+    return agent != "claude" or (marked("PostModelSwitch") == model_switch_hook()
+                                 and all(has_hook(settings, event, MAIL_CHECK) for event in mail_events(agent)))
 
 
 def island_installed(agent, gemini_home=None):

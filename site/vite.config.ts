@@ -1,5 +1,7 @@
 import { defineConfig } from 'vite';
 import { existsSync, readFileSync } from 'node:fs';
+import { INITIAL_VISIBLE } from './src/changelog-core.mjs';
+import { renderChangelogHTML } from './src/changelog-render.mjs';
 import { BADGE, appStoreURL, availabilityHTML } from './src/remote-availability.mjs';
 const remoteAvailability = {
   name: 'remote-availability',
@@ -13,15 +15,41 @@ const remoteAvailability = {
     return html.replaceAll('<!-- remote-availability -->', availabilityHTML(config, root));
   },
 };
+const changelogPreRender = {
+  name: 'changelog-prerender',
+  transformIndexHtml(html: string) {
+    if (!html.includes('<!-- changelog-entries -->')) return html;
+    const data = JSON.parse(readFileSync(new URL('./src/generated/changelog.json', import.meta.url), 'utf8'));
+    const releases = Array.isArray(data.releases) ? data.releases : [];
+    const latestText = `${releases.length} releases`;
+    const archivedCount = Math.max(0, releases.length - INITIAL_VISIBLE);
+    const archiveButton = archivedCount > 0
+      ? `<button type="button" class="cl-show-all" id="cl-show-all">Show all ${archivedCount} earlier releases</button>`
+      : '';
+    return html
+      .replaceAll('<!-- changelog-latest -->', latestText)
+      .replaceAll('<!-- changelog-entries -->', renderChangelogHTML(releases))
+      .replaceAll('<!-- changelog-archive-button -->', archiveButton);
+  },
+};
 export default defineConfig({
   base: './',
   // Several pages, so an unknown path is a 404 rather than the home page (/pair must never load the home page's scripts).
   appType: 'mpa',
-  plugins: [remoteAvailability],
+  plugins: [remoteAvailability, changelogPreRender],
   build: {
     modulePreload: { polyfill: false },
     rollupOptions: {
-      input: { main: 'index.html', 'how-redirect': 'how/index.html', privacy: 'privacy/index.html', remote: 'remote/index.html', pair: 'pair/index.html', linux: 'linux/index.html', windows: 'windows/index.html' },
+      input: {
+        main: 'index.html',
+        'how-redirect': 'how/index.html',
+        privacy: 'privacy/index.html',
+        remote: 'remote/index.html',
+        pair: 'pair/index.html',
+        linux: 'linux/index.html',
+        windows: 'windows/index.html',
+        changelog: 'changelog/index.html',
+      },
     },
   },
 });

@@ -53,7 +53,7 @@ final class AccountStore {
         var unnamed: String?
     }
     @ObservationIgnored private(set) var perAccount: [String: PerAccount] = [:]
-    private var failingIDs: Set<String> { Set(perAccount.filter(\.value.failing).keys) }
+    var failingIDs: Set<String> { Set(perAccount.filter(\.value.failing).keys) }
     private func saved<T>(_ field: KeyPath<PerAccount, T?>) -> [String: T] { perAccount.compactMapValues { $0[keyPath: field] } }
     @ObservationIgnored var testBridge: (@MainActor ([String]) async throws -> Data)?
     var report: UsageReport?
@@ -77,7 +77,7 @@ final class AccountStore {
     /// nil when processes can't be listed.
     var busyLogins: [String: String]?
     @ObservationIgnored private(set) var slotModels: [String: [String?]] = [:]
-    @ObservationIgnored private var slotQuiet: [String: Double] = [:]
+    @ObservationIgnored var slotQuiet: [String: Double] = [:]
     @ObservationIgnored var limitHits: [String: (limit: String, at: Double, sessions: [String])] = [:]
     @ObservationIgnored var stalls: [String: (error: String, at: Double)] = [:]
     @ObservationIgnored lazy var stoppedSessions = (try? PrivateFile.read(StoppedSessions.self, from: stoppedURL)) ?? StoppedSessions()
@@ -92,13 +92,13 @@ final class AccountStore {
     var waking: Set<String> = []
     @ObservationIgnored lazy var rotationRecords = RotationRecords(url: isDemo ? nil : root.appendingPathComponent("runtime/rotation.json"))
     @ObservationIgnored lazy var autopilotLog = AutopilotLog(url: root.appendingPathComponent("runtime/autopilot.log"))
-    @ObservationIgnored private var swapFailures: Set<String> = []
+    @ObservationIgnored var swapFailures: Set<String> = []
     @ObservationIgnored private var reading: Set<String> = []
     @ObservationIgnored private var stepAt = ""
     @ObservationIgnored private var kicked = false
     /// Bumped by every switch, so an "active" answer that started earlier cannot overwrite it.
     @ObservationIgnored private var selectionGeneration = 0
-    @ObservationIgnored private var exhaustedNotified = false
+    @ObservationIgnored var exhaustedNotified = false
     var loginEnds: [String: Double] = [:]
     var readAt: [String: Date] = [:] { didSet { remoteUsageChanged() } }
     private(set) var lidOpen = false
@@ -199,7 +199,7 @@ final class AccountStore {
                      ids[4]: AccountUsage(windows: [window("seven_day", 12, 480_000)])]
             seedDemoAntigravity(now: now); let calendar = Calendar.current
             let days: [TokenRow] = (0..<30).map { offset in
-                let date = calendar.date(byAdding: .day, value: offset - 29, to: Date())!
+                let date = calendar.date(byAdding: .day, value: offset - 29, to: Date()) ?? Date()
                 let weekday = calendar.component(.weekday, from: date)
                 let base = weekday == 1 || weekday == 7 ? 0.35 : 1.0
                 let total = Int((900 + Double((offset * 37) % 11) * 140) * base) * 1_000_000
@@ -719,7 +719,7 @@ final class AccountStore {
         return move
     }
 
-    private func swap(_ slot: String, _ to: String, share: Bool = false) async throws {
+    func swap(_ slot: String, _ to: String, share: Bool = false) async throws {
         try await bridgeSwap(slot, to, share: share)
         selectionGeneration += 1
         Sounds.play(.trackChange)
@@ -870,8 +870,8 @@ final class AccountStore {
         case .signIn(let other): other.map { "Login replaced by \($0)'s · sign in" } ?? "Sign in again"
         case .idle: usage[id] == nil ? "Renewing its login…"
             : "As of \((readAt[id] ?? Date()).formatted(date: .omitted, time: .shortened)) · renewing"
-        case nil where (loginEnds[id] ?? .infinity) - Date().timeIntervalSince1970 < Self.signInWarning:
-            "Sign-in ends \(UsageBar.format(loginEnds[id]!)) · sign in again"
+        case nil where loginEnds[id].map({ $0 - Date().timeIntervalSince1970 < Self.signInWarning }) == true:
+            loginEnds[id].map { "Sign-in ends \(UsageBar.format($0)) · sign in again" }
         case .verify: "Checking whose login this is · retrying \(UsageBar.format((perAccount[id]?.backoffUntil ?? Date()).timeIntervalSince1970))"
         case nil where usage[id] != nil && Date().timeIntervalSince(readAt[id] ?? .distantPast) > 900:
             "As of \((readAt[id] ?? Date()).formatted(date: .omitted, time: .shortened))"
@@ -1153,164 +1153,6 @@ final class AccountStore {
         }
     }
 
-    /// Moves the Mac's Claude login, and the logins running sessions read, off full accounts.
-    /// Codex: the desktop app keeps its own copy of the login, and OpenAI revokes a login
-    /// whose refresh token is used twice, so Codex is never switched automatically.
-    private func steer(now: Double) async {
-        let provider = AgentProvider.claude
-        let accounts = config.accounts.filter { $0.provider == provider }
-        let current = activeIDs[provider]
-        let plannable = planning(self.plannable)
-        let fable = self.plannable.compactMapValues { $0.forFable(now: now) }
-        let planned = { (slot: String) in
-            switch Planner.needsFable(self.slotModels[slot]) { case true?: fable; case false?: self.plannable; case nil: plannable }
-        }
-        let name = { (id: String) in self.config.accounts.first { $0.id == id }?.name ?? "" }
-        // Logins running sessions read, by slot. Unknown (processes can't be listed) means no
-        // trades; only new commands move.
-        var slots = busyLogins ?? [:]
-        var held: [String: HeldMove] = [:]
-        defer { if heldMoves != held { heldMoves = held } }
-        autopilotLog.note("busy", busyLogins == nil ? "Running sessions couldn't be listed (\(busyProblem ?? "unknown")); only new commands move." : nil)
-        let busy = { Set(slots.values) }
-        for slot in slots.keys.sorted(by: { slots[$0] == current && slots[$1] != current }) {
-            // Settings may have changed during the last trade.
-            guard config.smartMode, let id = slots[slot], let account = config.accounts.first(where: { $0.id == id }) else { continue }
-            let key = "slot \(slot)"
-            // A failed read is not evidence of a limit; only a signed-out account moves.
-            if perAccount[id]?.failing == true, usage[id]?.stale != true {
-                autopilotLog.note(key, "\(account.name): its last usage read failed (\(health[id]?.saved ?? "unknown")), so it isn't moved on that reading.")
-                continue
-            }
-            if !account.allowAuto || signingIn.contains(id) {
-                autopilotLog.note(key, "\(account.name): \(account.allowAuto ? "signing in" : "Autopilot is off for this account"); not moved.")
-                continue
-            }
-            // Trade only with an account no session is using, so no session lands on the full one.
-            let free = config.accounts.filter { $0.provider == provider && ($0.id == id || (!busy().contains($0.id) && !signingIn.contains($0.id))) }
-            var target = Planner.best(free, usage: planned(slot), health: health, active: id, full: config.moveAt, now: now)
-            var partner: String?
-            if target == nil, let share = Planner.fableShare(for: slot, slots: slots, models: slotModels, accounts: accounts, usage: self.plannable, health: health,
-                                                             excluded: Set([current].compactMap { $0 }).union(signingIn).union(failingIDs), full: config.moveAt, now: now) {
-                target = share.account; partner = share.slot
-            }
-            guard let best = target, best != id else {
-                let full = usage[id].map { !Planner.hasHeadroom($0, full: config.moveAt, now: now) } ?? false
-                if autopilotLog.note(key, full ? "\(account.name) is full and no free account has room." : nil), full, let value = planned(slot)[id] {
-                    recordRotation(RotationRecord(at: now, kind: .stuck, from: account.name, reason: Planner.tightest(value, now: now).map { "\($0.label) \($0.text(at: now))" } ?? ""))
-                }
-                if full { noteStuck(account, slot: slot, others: accounts, now: now) } else { stuckNotified.remove(slot) }
-                continue
-            }
-            if let target = config.accounts.first(where: { $0.id == best }),
-               Planner.priorityMoveWaits(from: account, to: target, usage: planned(slot)[id], movedAt: slotMovedAt[slot], full: config.moveAt, now: now) {
-                if autopilotLog.note(key, "\(account.name) → \(target.name): this login moved recently, so a move only for priority waits.") {
-                    recordRotation(RotationRecord(at: now, kind: .priorityWait, from: account.name, to: target.name, reason: "Moved recently"))
-                }
-                continue
-            }
-            let hold = { (reason: String) in
-                held[slot] = HeldMove(slot: slot, from: id, to: best, share: partner != nil, reason: reason,
-                                      since: self.heldMoves[slot].flatMap { $0.from == id && $0.to == best ? $0.since : nil } ?? Date())
-            }
-            if Planner.waitsForPause(planned(slot)[id], quiet: slotQuiet[slot], full: config.moveAt, now: now) {
-                autopilotLog.note(key, "\(account.name) → \(name(best)): waiting for its sessions to pause (quiet \(Int(slotQuiet[slot] ?? 0))s of \(Int(Planner.pause))s).")
-                hold("Waiting for its sessions to pause, so they keep their cache.")
-                continue
-            }
-            // A share moves the partner's sessions too; they keep their cache unless they've paused as well.
-            if let partner, (slotQuiet[partner] ?? .infinity) < Planner.pause {
-                autopilotLog.note(key, "\(account.name) → \(name(best)): waiting for \(name(best))'s sessions to pause before a Fable share.")
-                hold("Waiting for \(name(best))'s sessions to pause before a Fable share.")
-                continue
-            }
-            let attempt = "\(slot) \(best)"
-            // Before the trade: afterwards these sessions read as the new account's, and its numbers are the old login's.
-            let moved = rotationSessions(on: id), limited = limitedSessions
-            let reason = partner != nil ? "Fable share" : config.accounts.first { $0.id == best }.map { MoveReason.text(from: account, to: $0, usage: planned(slot)[id], now: now, full: config.moveAt) } ?? ""
-            do {
-                try await swap(slot, best, share: partner != nil)
-            } catch {
-                autopilotLog.note(key, "\(account.name) → \(name(best)): move failed: \(error.localizedDescription)")
-                if !swapFailures.contains(attempt) {
-                    swapFailures.insert(attempt)
-                    notify("Couldn't move off \(account.name)", "\(name(best)) has room, but moving \(account.name)'s sessions failed: \(error.localizedDescription) Switch in the menu, or see autopilot.log.")
-                }
-                continue
-            }
-            swapFailures.remove(attempt)
-            stuckNotified.remove(slot)
-            slotMovedAt[slot] = now
-            autopilotLog.note(key, nil)
-            autopilotLog.write("\(account.name) → \(name(best)): moved\(partner.map { " (Fable share with \(name($0)))" } ?? "").")
-            recordRotation(RotationRecord(at: now, kind: .moved, from: account.name, to: name(best), reason: reason, sessions: moved), limited: limited)
-            pushMoved(to: name(best), reason: reason)
-            slots[slot] = best; if best == current { await activate(best) }
-            if let partner {
-                slots[partner] = id
-                notify("Fable continues on \(name(best))", "\(name(id)) spent its Fable share. Its Fable sessions continue as \(name(best)), and \(name(best))'s other sessions continue as \(name(id)).")
-                island.show(.track, "Fable continues on \(name(best))", "\(name(best))'s other sessions now run on \(name(id)), which still has room.")
-            } else {
-                notify("Now playing: \(name(best))", "\(name(id)) is near its limit. Its running sessions continue as \(name(best)) within a minute, nothing to restart.")
-                island.show(.track, "Now playing: \(name(best))", "\(name(id)) is near its limit; its sessions continue as \(name(best)).")
-            }
-        }
-        if config.smartMode, shellSwitching, let current = activeIDs[provider], !signingIn.contains(current),
-           config.accounts.first(where: { $0.id == current })?.allowAuto != false,
-           !(perAccount[current]?.failing == true && usage[current]?.stale != true),
-           let best = Planner.best(config.accounts.filter { $0.provider == provider && ($0.id == current || !busy().contains($0.id)) },
-                                   usage: plannable, health: health, active: current, full: config.moveAt, now: now), best != current {
-            let from = config.accounts.first { $0.id == current }, to = config.accounts.first { $0.id == best }
-            let reason = from.flatMap { from in to.map { MoveReason.text(from: from, to: $0, usage: plannable[current], now: now, full: config.moveAt) } } ?? ""
-            await activate(best)
-            autopilotLog.write("New commands: \(name(current)) → \(name(best))\(activeIDs[provider] == best ? "" : " failed\(error.map { ": \($0)" } ?? "")").")
-            if activeIDs[provider] == best {
-                recordRotation(RotationRecord(at: now, kind: .newCommands, from: name(current), to: name(best), reason: reason))
-                pushMoved(to: name(best), reason: reason)
-                notify("Now playing: \(name(best))", "\(name(current)) is near its limit. New claude commands use \(name(best)).")
-                island.show(.track, "Now playing: \(name(best))", "New claude commands use \(name(best)).")
-            }
-        }
-        if config.smartMode, activeIDs[provider] == nil, shellSwitching, let best = Planner.best(accounts, usage: plannable, health: health, active: nil, full: config.moveAt, now: now) {
-            await activate(best)
-        }
-        if let current = activeIDs[provider], !slots.values.contains(current), let account = accounts.first(where: { $0.id == current }), account.allowAuto {
-            let full = usage[current].map { !Planner.hasHeadroom($0, full: config.moveAt, now: now) } ?? false
-            if full, (Planner.best(accounts, usage: plannable, health: health, active: current, full: config.moveAt, now: now) ?? current) == current {
-                noteStuck(account, slot: "new commands", others: accounts, now: now)
-            } else { stuckNotified.remove("new commands") }
-        }
-        if let next = Planner.nextAvailable(accounts, usage: plannable, full: config.moveAt, now: now), Planner.best(accounts, usage: plannable, health: health, active: current, full: config.moveAt, now: now) == nil {
-            if !exhaustedNotified {
-                exhaustedNotified = true
-                pushAllOut(fable: fableMode, back: next.0.name, at: next.1)
-                notify(fableMode ? "Fable is used up" : "All tracks played",
-                       fableMode ? "Every account has spent its Fable share. Switch to another model, or wait until \(UsageBar.format(next.1))."
-                                 : "\(next.0.name) is back \(UsageBar.format(next.1)).")
-                island.show(.limit, fableMode ? "Fable is used up" : "All tracks played",
-                            fableMode ? "Every account has spent its Fable share until \(UsageBar.format(next.1))." : "\(next.0.name) is back \(UsageBar.format(next.1)).")
-            }
-        } else { exhaustedNotified = false }
-    }
-    private func noteStuck(_ account: Account, slot: String, others: [Account], now: Double) {
-        guard stuckNotified.insert(slot).inserted else { return }
-        let signedOut = Planner.signedOut(others, except: account.id, health: health)
-        let inUse = others.first { other in
-            other.id != account.id && other.ready && other.allowAuto && health[other.id]?.takesWork != false && (busyLogins ?? [:]).values.contains(other.id)
-                && plannable[other.id].map { Planner.hasHeadroom($0, full: config.moveAt, now: now) } == true
-        }
-        var fixes: [String] = []
-        if !signedOut.isEmpty { fixes.append("sign in to \(signedOut.map(\.name).joined(separator: ", "))") }
-        if let inUse, config.pool != true { fixes.append("turn on Pool mode so these sessions can share \(inUse.name) next time") }
-        let reset = usage[account.id].flatMap { value in [value.fiveHour, value.weekly].compactMap { $0 }.filter { $0.percent >= config.moveAt }.compactMap(\.resetsAt).max() }
-        let wait = reset.map { "\(account.name) is back \(UsageBar.format($0))." } ?? ""
-        pushStuck(account, reset: reset)
-        let advice = fixes.isEmpty ? "" : " To keep going, " + fixes.joined(separator: ", or ") + "."
-        let body = (wait + advice).trimmingCharacters(in: .whitespaces)
-        guard let free = signedOut.first else { notify("\(account.name) is full, with no account free", body); return }
-        guard signInAsked.insert(free.id).inserted else { return }
-        notify("\(account.name) is full; \(free.name) needs a sign-in", body, signIn: free.id)
-    }
     func setMenuBarOnly(_ value: Bool) {
         config.menuBarOnly = value; persist()
         NSApp.setActivationPolicy(value ? .accessory : .regular)

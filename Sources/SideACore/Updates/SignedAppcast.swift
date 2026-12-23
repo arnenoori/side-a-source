@@ -1,7 +1,4 @@
 import Foundation
-#if canImport(FoundationXML)
-import FoundationXML
-#endif
 #if canImport(CryptoKit)
 import CryptoKit
 #else
@@ -234,7 +231,9 @@ public struct SignedAppcast: Equatable, Sendable {
         case invalidXML
     }
 
+    #if canImport(Darwin)
     /// Verifies the Ed25519 signature FIRST, then parses the verified XML payload.
+    /// Kept Darwin-only so Linux builds (`sidead`) do not pull in `FoundationXML` / `libxml2.so.2`.
     public static func verifyAndParse(_ signedData: Data, publicKeyBase64: String) throws(ParseError) -> SignedAppcast {
         let verifiedXML: Data
         do {
@@ -248,6 +247,7 @@ public struct SignedAppcast: Equatable, Sendable {
         guard parser.parse() else { throw .invalidXML }
         return SignedAppcast(rawSignedData: signedData, items: delegate.items)
     }
+    #endif
 
     /// Numeric dotted-version comparator matching Sparkle's standard comparator (`"14.0.0"` == `"14.0"`).
     public static func compareVersion(_ lhs: String, _ rhs: String) -> ComparisonResult {
@@ -296,6 +296,7 @@ public struct SignedAppcast: Equatable, Sendable {
     }
 }
 
+#if canImport(Darwin)
 private final class AppcastXMLDelegate: NSObject, XMLParserDelegate {
     var items: [SignedAppcastItem] = []
 
@@ -455,3 +456,4 @@ private final class AppcastXMLDelegate: NSObject, XMLParserDelegate {
         return false
     }
 }
+#endif

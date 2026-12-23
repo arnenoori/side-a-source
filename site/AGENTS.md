@@ -6,4 +6,4 @@ The getsidea.com pages (download, how it works, Side A Remote, pairing, privacy)
 - Tests are `node --test` files in `site/tests`, listed in the `test` script in `site/package.json` (a test checks the list).
 - The download page reads the latest GitHub release (`site/src/release.mjs`); the version is not stored here, so do not hard-code one. `version` in `site/package.json` is not a release number.
 - Copy is user-facing: plain sentences, no feature-explaining subtitles, no claim the app cannot back up.
-- Publishing the site (`scripts/publish-site.py`, `scripts/ship.sh`) and deploys need the owner's yes; the repository's Vercel build only runs `npm --prefix site test` and the build (`vercel.json`).
+- **Merging to `main` publishes the site.** Vercel runs the site tests and the build (`vercel.json`), then deploys `main` to getsidea.com; branches get previews (`docs/distribution.md`). `scripts/publish-site.py`, which `scripts/ship.sh` runs, updates only the mirror in the public releases repository. Neither needs a separate yes.

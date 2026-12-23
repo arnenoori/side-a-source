@@ -20,6 +20,13 @@ enum WorkingDeliveryDefault: String, CaseIterable, Identifiable, Hashable {
     static let key = "composer.workingDeliveryDefault"
 }
 
+extension Delivery {
+    /// True only when the session offers both an immediate Steer Now option and Queue (`.afterTurn`).
+    static func offersQueueChoice(_ offered: [Delivery]) -> Bool {
+        offered.contains(.afterTurn) && offered.contains { $0 == .steer || $0 == .nextStep }
+    }
+}
+
 /// Lightweight, one-time contextual tips that introduce controls in place without interrupting the flow.
 enum OnboardingTip: String, CaseIterable, Hashable {
     /// Shown above the composer on a working session that offers both Steer Now and Queue.
@@ -28,6 +35,22 @@ enum OnboardingTip: String, CaseIterable, Hashable {
     case labelComputers
 
     var storageKey: String { "tip.dismissed.\(rawValue)" }
+
+    /// Pure visibility rule for the Queue-as-default composer tip.
+    static func showsQueueDefault(
+        hasSuggestion: Bool,
+        stripShown: Bool,
+        disconnected: Bool,
+        disabled: Bool,
+        editing: Bool,
+        deliveries: [Delivery],
+        workingDelivery: WorkingDeliveryDefault,
+        dismissed: Bool
+    ) -> Bool {
+        !hasSuggestion && !stripShown && !disconnected && !disabled && !editing
+            && Delivery.offersQueueChoice(deliveries)
+            && workingDelivery == .steerNow && !dismissed
+    }
 }
 
 /// Persisted state for progressive onboarding tips and the working-session delivery default.

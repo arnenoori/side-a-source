@@ -408,7 +408,7 @@ final class LiveLink {
     }
 
     func reportNotificationPrefs() {
-        PushRegistrar.shared.noteQuietChanged(macID: mac.endpoint.macID)
+        PushRegistrar.shared.reportQuietOwed()
         reportPush()
     }
 

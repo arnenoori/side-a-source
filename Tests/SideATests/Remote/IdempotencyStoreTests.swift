@@ -143,3 +143,33 @@ private func refusal(_ code: String, reason: String? = nil) -> Data {
     #expect(other.hasPrefix("HTTP/1.1 401") && !other.contains("Idempotent-Replay") && runs.withLock { $0 } == 2)
     #expect(await post(one, #"{"x":1}"#).hasPrefix("HTTP/1.1 422") && runs.withLock { $0 } == 2)
 }
+
+@Test func replacingDeviceUnderSameIDForgetsItsIdempotencyRecords() async throws {
+    let keychain = try TestKeychain()
+    let identity = try #require(try keychain.store.identity())
+    let runs = OSAllocatedUnfairLock(initialState: 0)
+    let store = IdempotencyStore(url: nil)
+    let server = RemoteServer(identity: identity, epoch: "e1", idempotency: store) { _, _ in
+        let count = runs.withLock { $0 += 1; return $0 }
+        return HTTPResponse.json(200, Data(#"{"run":\#(count)}"#.utf8))
+    }
+    let firstToken = DeviceToken.make()
+    let replacedToken = DeviceToken.make()
+    server.setDevices([(id: "d1", hash: DeviceToken.hash(firstToken))])
+    defer { server.stop() }
+    let port = try await listening(server)
+    func post(_ token: String) async -> String {
+        let client = PinnedClient(port: port, pin: identity.spkiHash)
+        defer { client.close() }
+        let body = "{}"
+        client.send("POST /v1/requests/r1/answer HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nAuthorization: Bearer \(token)\r\nIdempotency-Key: same-key\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)")
+        return await client.text(until: "}", within: 10)
+    }
+    let initial = await post(firstToken)
+    #expect(initial.hasPrefix("HTTP/1.1 200") && initial.contains(#""run":1"#))
+    #expect(await store.count("d1") == 1)
+    // Re-pair under the same device ID with a new token: immediate request must see cleared idempotency with no race.
+    server.setDevices([(id: "d1", hash: DeviceToken.hash(replacedToken))])
+    let fresh = await post(replacedToken)
+    #expect(fresh.hasPrefix("HTTP/1.1 200") && !fresh.contains("Idempotent-Replay") && fresh.contains(#""run":2"#))
+}

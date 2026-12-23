@@ -1,6 +1,6 @@
 # sidead 0.2.1
 
-- **Shared core parity with macOS:** `sidead` now shares session-move transfer validation and event subscription tracking directly with Side A on Mac via `SideACore`, closing cross-platform drift between macOS, Linux, and Windows (WSL 2).
+- **Shared core parity with macOS:** Side A for Linux & WSL now shares session-move transfer validation and event subscription tracking directly with Side A on Mac, closing cross-platform drift between macOS, Linux, and Windows (WSL 2).
 - **Reliable early transcript subscriptions:** Fixed a race where transcript subscriptions arriving before the initial welcome completed could drop their callback on Linux and WSL 2.
 - **Relay & sleep reliability:** Pairs with the updated Side A push relay (silent sleep handling, phone-side notification controls, and improved tunnel reconnection).
 - **Upgrade:** Run the install line again: `curl -fsSL https://getsidea.com/install.sh | sh`.

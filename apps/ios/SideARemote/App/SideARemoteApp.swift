@@ -85,6 +85,8 @@ final class AppRoot {
     @ObservationIgnored private let loadPairings: () -> PairedMac.LoadResult
     /// The phone's one call, which a Mac leaving the app ends. Tests give their own.
     @ObservationIgnored var calls = Calls.shared
+    /// Persistence cleanup invoked when forgetting a real (non-demo) Mac. Injectable for tests.
+    @ObservationIgnored var forgetStored: @MainActor (String) -> Void = { AppRoot.forgetStored(macID: $0) }
 
     var model: AppModel { macs.first ?? unpaired }
 
@@ -119,8 +121,7 @@ final class AppRoot {
         #endif
         tips = OnboardingTipState(persist: !demo)
         if demo {
-            tips = OnboardingTipState(persist: false)
-        macs = [.demo()]
+            macs = [.demo()]
             #if DEBUG
             if let index = arguments.firstIndex(of: "--demo-macs"), index + 1 < arguments.count, ["2", "3"].contains(arguments[index + 1]) {
                 macs.append(.demoSecond())
@@ -191,6 +192,11 @@ final class AppRoot {
 
     private func attachTips() {
         for mac in macs where mac.tips !== tips { mac.tips = tips }
+    }
+
+    func setWorkingDelivery(_ value: WorkingDeliveryDefault) {
+        tips.setWorkingDelivery(value)
+        for mac in macs { mac.deliveryChoices.clearAll() }
     }
 
     private func publishWidgets() {
@@ -320,14 +326,9 @@ final class AppRoot {
         let gone = macs.remove(at: index)
         calls.macGone(macID)
         if shown == macID { shown = nil }
+        if newSession.macID == macID { newSession.macID = nil }
         if macs.isEmpty { epoch += 1 }
-        StateCache.remove(macID)
-        NotificationPrefs.forget(macID: macID)
-        PushRegistrar.shared.forgetQuietOwed(macID: macID)
-        ListPrefsStore.forget(mac: macID)
-        SettledDropsStore.forget(mac: macID)
-        MacNicknames.set(nil, for: macID)
-        MacTags.forget(mac: macID)
+        if !gone.isDemo { forgetStored(macID) }
         guard let link = gone.link else { return }
         link.flights.forgetFlights()
         link.mac.forget()
@@ -337,5 +338,16 @@ final class AppRoot {
             Paths.forget(macID: macID)
             await Revocations.run()
         }
+    }
+
+    private static func forgetStored(macID: String) {
+        StateCache.remove(macID)
+        NotificationPrefs.forget(macID: macID)
+        PushRegistrar.shared.forgetQuietOwed(macID: macID)
+        ListPrefsStore.forget(mac: macID)
+        SettledDropsStore.forget(mac: macID)
+        MacNicknames.set(nil, for: macID)
+        MacTags.forget(mac: macID)
+        MacShapes.forget(mac: macID)
     }
 }

@@ -48,7 +48,7 @@ struct OutgoingBubble: View {
                 .init(title: "Cancel Send", image: "trash", destructive: true) { cancelHeld(restoreDraft: false) },
             ]
         }
-        if model.mac.isOffline { return [copy] }
+        if model.mac.shown.isOffline { return [copy] }
         guard turn.state == .note else { return [copy] }
         return [
             .init(title: "Edit", image: "pencil") { takeBack(keepText: true) },
@@ -152,7 +152,7 @@ struct MailLine: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var taking = false
 
-    private var offline: Bool { model.mac.isOffline }
+    private var offline: Bool { model.mac.shown.isOffline }
 
     private var withdraw: String { mail.kind == .stop ? "Cancel Stop" : "Delete Message" }
 

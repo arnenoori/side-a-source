@@ -42,7 +42,7 @@ struct SettingsView: View {
             Section("Sessions") {
                 Picker("While Working", selection: Binding(
                     get: { root.tips.workingDelivery },
-                    set: { root.tips.setWorkingDelivery($0) }
+                    set: { root.setWorkingDelivery($0) }
                 )) {
                     ForEach(WorkingDeliveryDefault.allCases) { Text($0.title).tag($0) }
                 }
@@ -158,10 +158,20 @@ private struct AcknowledgementsView: View {
 
 private struct MacRow: View {
     let mac: MacConnection
+    @State private var now = Date.now
 
-    private static func offlineSubtitle(_ mac: MacConnection) -> String {
-        if let seen = ConnectionNotice.lastSeen(mac.lastSeen), !seen.isEmpty { return seen }
-        return mac.status
+    private var subtitle: String {
+        if mac.shown == .offline(.noNetwork) {
+            if let seen = ConnectionNotice.lastSeen(mac.lastSeen, now: now), !seen.isEmpty {
+                return "\(ConnectionNotice.phoneOffline) · \(seen)"
+            }
+            return ConnectionNotice.phoneOffline
+        }
+        let status = MacCardStatus(mac.shown, route: mac.route, host: mac.kind, lastSeen: mac.lastSeen, now: now, tried: mac.lastTriedAt)
+        if let seen = status.seen, !seen.isEmpty, mac.shown != .live {
+            return "\(status.title) · \(seen)"
+        }
+        return status.title
     }
 
     var body: some View {
@@ -169,17 +179,18 @@ private struct MacRow: View {
             Image(systemName: mac.symbol)
                 .foregroundStyle(mac.tagColor.map { AnyShapeStyle($0.color) } ?? AnyShapeStyle(.secondary))
                 .frame(width: 28)
-                .overlay(alignment: .bottomTrailing) { ConnectionDot(state: mac.shown).offset(x: 2, y: 2) }
+                .overlay(alignment: .bottomTrailing) { ConnectionDot(state: mac.shown, tried: mac.lastTriedAt).offset(x: 2, y: 2) }
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: Space.xs) {
                     Text(mac.name).lineLimit(1).truncationMode(.middle).layoutPriority(1)
                     if let label = mac.tagLabel { MacTagBadge(label: label, color: mac.tagColor) }
                 }
-                Text(mac.shown == .live ? mac.status : Self.offlineSubtitle(mac))
+                Text(subtitle)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
         }
+        .modifier(ConnectionClock(state: mac.shown, tried: mac.lastTriedAt, now: $now))
     }
 }
 
@@ -191,6 +202,7 @@ struct MacNameView: View {
     var persist = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(AppRoot.self) private var root: AppRoot?
     @State private var text: String
     @State private var initialName: String
     @State private var nameEdited = false
@@ -323,10 +335,14 @@ struct MacNameView: View {
     private func save() {
         if nameEdited {
             mac.rename(text == mac.reportedName ? nil : text, macID: macID, persist: persist)
+            if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { text = mac.name }
             nameEdited = false
         }
         mac.setTagLabel(label, macID: macID, persist: persist)
         mac.setTagColor(color, macID: macID, persist: persist)
+        if mac.isNicknamed || mac.tagLabel != nil || mac.tagColor != nil {
+            root?.tips.dismiss(.labelComputers)
+        }
         refreshWidgetsIfRenamed()
     }
 

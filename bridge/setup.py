@@ -261,7 +261,8 @@ def hooks():
 def hook(agent, path, event, matcher, command, url=None):
     command = str(command or "")
     mark = next((label for marker, label in MARKS.items() if marker in command), None)
-    shown = program(command) if command else address(url)
+    # Side A's mail hooks look for mail before they start anything; the program is what comes after.
+    shown = program(command.rpartition(" || exec ")[2] if mark == MARKS["side-a-island"] else command) if command else address(url)
     return {"agent": agent, "file": str(path).replace(str(Path.home()), "~", 1), "event": str(event),
             "matcher": str(matcher) if matcher else None, "command": truncate(shown), "sideA": mark}
 

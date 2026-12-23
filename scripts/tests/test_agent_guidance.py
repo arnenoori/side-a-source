@@ -53,7 +53,12 @@ def references(text):
 
 class AgentGuidanceTests(unittest.TestCase):
     def test_claude_md_only_imports_agents_md(self):
-        self.assertEqual((ROOT / "CLAUDE.md").read_text().strip(), "@AGENTS.md")
+        # Claude Code reads CLAUDE.md files only once the repository has one, so an AGENTS.md with none beside it never loads.
+        for guide in guidance_files():
+            importer = guide.parent / "CLAUDE.md"
+            with self.subTest(folder=str(guide.parent.relative_to(ROOT))):
+                self.assertTrue(importer.is_file(), "add a CLAUDE.md beside this AGENTS.md holding only @AGENTS.md")
+                self.assertEqual(importer.read_text().strip(), "@AGENTS.md")
 
     def test_the_root_file_stays_short(self):
         lines = len((ROOT / "AGENTS.md").read_text().splitlines())

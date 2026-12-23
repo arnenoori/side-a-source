@@ -40,12 +40,13 @@ final class NWSocket: SocketConnection, @unchecked Sendable {
     private static func upgrade(_ request: URLRequest, transport: NWTransport, owner: NWSocket) async throws -> HTTPStream {
         guard let url = request.url, let host = url.host else { throw URLError(.badURL) }
         let key = Data((0..<16).map { _ in UInt8.random(in: 0...255) }).base64EncodedString()
-        var https = URLComponents(url: url, resolvingAgainstBaseURL: false)!
+        guard var https = URLComponents(url: url, resolvingAgainstBaseURL: false) else { throw URLError(.badURL) }
         https.scheme = url.scheme == "ws" ? "http" : "https"
-        let stream = try await transport.open(https.url!, timeout: request.timeoutInterval > 0 ? request.timeoutInterval : 30)
+        guard let httpsURL = https.url else { throw URLError(.badURL) }
+        let stream = try await transport.open(httpsURL, timeout: request.timeoutInterval > 0 ? request.timeoutInterval : 30)
         let reply: HTTPStream.Reply
         do {
-            reply = try await stream.exchange(NWTransport.head(request, host: host, port: url.port, upgrade: key), timeout: 30)
+            reply = try await stream.exchange(NWTransport.head(request, url: url, host: host, port: url.port, upgrade: key), timeout: 30)
         } catch let failure as HTTPStream.Failure {
             throw failure.urlError
         }

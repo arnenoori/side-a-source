@@ -37,12 +37,15 @@ struct ProofKeys: CredentialStore {
 final class ProofSocket: SocketConnection, @unchecked Sendable {
     private let lock = NSLock()
     private var sent: [SocketMessage] = []
+    private var _closedCode: Int?
     private let messages = AsyncStream<Result<SocketMessage, SocketClosed>>.makeStream()
 
     var output: [SocketMessage] { lock.withLock { sent } }
+    var closedCode: Int? { lock.withLock { _closedCode } }
     func send(_ message: SocketMessage) async throws { lock.withLock { sent.append(message) } }
     func sendPing() async throws {}
     func close(code: Int, reason: String?) {
+        lock.withLock { if _closedCode == nil { _closedCode = code } }
         messages.continuation.yield(.failure(SocketClosed(code: code, reason: reason)))
         messages.continuation.finish()
     }

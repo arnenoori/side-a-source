@@ -44,15 +44,15 @@ struct ComposeButton: View {
     }
 
     private var target: AppModel {
-        root.visible.first { $0.tools.can(.hosted) && ConnectionNotice.takesAnswers($0.mac.state, now: now, tried: $0.mac.lastTriedAt) }
+        root.visible.first { $0.tools.can(.hosted) && $0.canSend(now: now) }
             ?? root.current
     }
     private var recent: [RemoteProject] { target.tools.recentProjects.filter { $0.lastUsedAt != nil } }
     private var online: Bool {
-        root.visible.contains { $0.tools.can(.hosted) && ConnectionNotice.takesAnswers($0.mac.state, now: now, tried: $0.mac.lastTriedAt) }
+        root.visible.contains { $0.tools.can(.hosted) && $0.canSend(now: now) }
     }
     private var clockEntries: [ClockEntry] {
-        root.visible.map { ClockEntry(macID: $0.macID, state: $0.mac.state, tried: $0.mac.lastTriedAt) }
+        root.visible.map { ClockEntry(macID: $0.macID, state: $0.mac.shown, tried: $0.mac.lastTriedAt) }
     }
     private var offlineHint: String {
         root.visible.count > 1 ? "Computers are offline." : "\(target.mac.name) is offline."

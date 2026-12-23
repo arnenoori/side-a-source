@@ -249,10 +249,11 @@ struct SessionComposer: View {
             case .queue, .other, .stash: break
             }
         }
+        let flippedQueueHow: ComposerSend = model.desk.queueByDefault ? .now : .afterTurn
         switch key {
         case .other:
             // The other way to send, where there is one: flips Queue/Now when queuing, or sends as a note.
-            let alternate: ComposerSend = target.queues ? (model.desk.queueByDefault ? .now : .afterTurn) : (offersNote ? .note : .now)
+            let alternate: ComposerSend = target.queues ? flippedQueueHow : (offersNote ? .note : .now)
             model.compose(id, how: alternate)
             return true
         case .up, .down:
@@ -264,7 +265,7 @@ struct SessionComposer: View {
             model.compose(id, how: defaultSendHow)
             return true
         case .queue:
-            model.compose(id, how: target.queues ? (model.desk.queueByDefault ? .now : .afterTurn) : .now)
+            model.compose(id, how: target.queues ? flippedQueueHow : .now)
             return true
         case .escape:
             guard target.interrupt != nil else { return false }

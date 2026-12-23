@@ -34,6 +34,12 @@ final class AppModel {
     var paired: Bool { if case .unpaired = mode { false } else { true } }
     var link: LiveLink? { if case .live(_, let link) = mode { link } else { nil } }
     var pairing: PairedMac? { if case .live(let mac, _) = mode { mac } else { nil } }
+    /// Whether this model has a live transport (or runs in demo mode) capable of sending mutations.
+    var hasTransport: Bool { isDemo || link != nil }
+
+    func canSend(now: Date = .now) -> Bool {
+        hasTransport && ConnectionNotice.takesAnswers(mac.shown, now: now, tried: mac.lastTriedAt)
+    }
 
     var incidents: [Incident] { link?.state.incidents ?? [] }
 
@@ -151,16 +157,16 @@ final class AppModel {
             link.bind(model)
             let engine = link.engine
             model.images.fetch = { id, thumbnail in try await engine.client.image(id, thumbnail: thumbnail) }
-        }
-        Task {
-            let cache = await StateCache.load(mac.endpoint.macID)
-            guard link?.stopped != true else { return }
-            if let cache {
-                model.restore(cache)
-                link?.flights.cachedFinished = cache.finished
-                Launch.mark("sessions from cache", "\(cache.sessions.count) sessions, \(cache.transcripts.count) transcripts")
+            Task {
+                let cache = await StateCache.load(mac.endpoint.macID)
+                guard !link.stopped else { return }
+                if let cache {
+                    model.restore(cache)
+                    link.flights.cachedFinished = cache.finished
+                    Launch.mark("sessions from cache", "\(cache.sessions.count) sessions, \(cache.transcripts.count) transcripts")
+                }
+                link.start()
             }
-            link?.start()
         }
         return model
     }
@@ -348,6 +354,11 @@ enum MacShapes {
         var all = defaults.dictionary(forKey: key) as? [String: Bool] ?? [:]
         guard all[macID] != portable else { return }
         all[macID] = portable
+        defaults.set(all, forKey: key)
+    }
+
+    static func forget(mac macID: String, in defaults: UserDefaults = SharedStorage.defaults) {
+        guard var all = defaults.dictionary(forKey: key) as? [String: Bool], all.removeValue(forKey: macID) != nil else { return }
         defaults.set(all, forKey: key)
     }
 }

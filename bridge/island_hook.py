@@ -186,6 +186,21 @@ def write_atomic(path, text):
     os.replace(staged, path)
 
 
+def session_gone(pid, parent):
+    """A hook whose session dies goes to launchd, but one that starts after its session died has launchd for a
+    parent from the first look and never sees it change, so the session's own process counts too. Without
+    CLAUDE_PID that late hook takes its parent for the session: process 1."""
+    if os.getppid() != parent or pid <= 1:
+        return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def inbox(folder, pid):
     """Claude Code runs this at SessionStart and every Stop with asyncRewake: it waits in the background for a message
     Side A leaves in inbox/<pid>.json and exits 2 with it, which wakes even an idle session and joins a working one
@@ -207,7 +222,7 @@ def inbox(folder, pid):
                     return None
         except OSError:
             return None
-        if os.getppid() != parent:
+        if session_gone(pid, parent):
             with contextlib.suppress(OSError):
                 os.unlink(owner)
             return None
@@ -252,7 +267,7 @@ def paused_note(folder, pid):
                     return None
         except OSError:
             return None
-        if os.getppid() != parent:
+        if session_gone(pid, parent):
             with contextlib.suppress(OSError):
                 os.unlink(owner)
             return None

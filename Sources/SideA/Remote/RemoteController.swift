@@ -10,16 +10,16 @@ import SystemConfiguration
 
 @MainActor @Observable
 final class RemoteController {
-    static let enabledKey = "remote"
-    static let portKey = "remotePort"
-    static let lanKey = "remoteLAN"
-    static let anywhereKey = "remoteAnywhere"
+    static let enabledKey = RemotePrefs.enabledKey
+    static let portKey = RemotePrefs.portKey
+    static let lanKey = RemotePrefs.lanKey
+    static let anywhereKey = RemotePrefs.anywhereKey
     /// The Host the phone sends over the relay: it can't resolve, so no browser can send it (docs/remote/tunnel.md).
     nonisolated static let relayHost = "sidea-relay.invalid"
-    static var enabled: Bool { UserDefaults.standard.bool(forKey: enabledKey) }
+    static var enabled: Bool { RemotePrefs().enabled }
     static var basePort: UInt16 { AppCopies.isRelease ? 47800 : 47900 }
 
-    var on = RemoteController.enabled
+    var on: Bool
     /// Kept from the device list, so what asks whether Remote is active never reads the Keychain.
     @ObservationIgnored private(set) var hasDevices = false
     var active: Bool { on && hasDevices }
@@ -50,6 +50,7 @@ final class RemoteController {
     @ObservationIgnored lazy var calls = CallBroker.forApp(self)
     nonisolated let cache = RemoteCache()
     @ObservationIgnored let keychain: RemoteKeychain
+    @ObservationIgnored let prefs: RemotePrefs
     @ObservationIgnored private let fixed: [String]?
     @ObservationIgnored private var identity: RemoteKeychain.Identity?
     @ObservationIgnored var server: RemoteServer?
@@ -78,9 +79,10 @@ final class RemoteController {
     @ObservationIgnored lazy var moves = Moves.forApp(self)
     @ObservationIgnored private(set) lazy var computers = LinkedComputers(keychain: keychain)
 
-    init(store: AccountStore, keychain: RemoteKeychain, addresses: [String]? = nil, port fixedPort: UInt16? = nil) {
-        self.store = store; self.keychain = keychain; fixed = addresses
-        let saved = UserDefaults.standard.integer(forKey: Self.portKey)
+    init(store: AccountStore, keychain: RemoteKeychain, prefs: RemotePrefs = RemotePrefs(), addresses: [String]? = nil, port fixedPort: UInt16? = nil) {
+        self.store = store; self.keychain = keychain; self.prefs = prefs; fixed = addresses
+        on = prefs.enabled
+        let saved = prefs.savedPort
         let range = addresses != nil ? 1_024...65_535 : Int(Self.basePort)...Int(Self.basePort) + 9
         port = fixedPort ?? (range.contains(saved) ? UInt16(saved) : Self.basePort)
         store.keepAwake.phoneConnected = { [weak self] in self?.connected.values.contains { $0 > 0 } == true }
@@ -117,9 +119,9 @@ final class RemoteController {
         return Endpoints(tailnet: primary, lan: primary, lans: lans)
     }
 
-    var lanOn: Bool { UserDefaults.standard.object(forKey: Self.lanKey) as? Bool ?? false }
+    var lanOn: Bool { prefs.lan }
 
-    var anywhereOn: Bool { UserDefaults.standard.object(forKey: Self.anywhereKey) as? Bool ?? true }
+    var anywhereOn: Bool { prefs.anywhere }
 
     func start() {
         guard available else { return }
@@ -162,7 +164,7 @@ final class RemoteController {
         if value { open() }
         RemoteLog.shared("Remote turned \(value ? "on" : "off")")
         on = value
-        UserDefaults.standard.set(value, forKey: Self.enabledKey)
+        prefs.enabled = value
         Task { await store?.syncHosting() }
         Task { await store?.syncPool() }
         if value {
@@ -176,12 +178,12 @@ final class RemoteController {
     }
 
     func setLAN(_ value: Bool) {
-        UserDefaults.standard.set(value, forKey: Self.lanKey)
+        prefs.lan = value
         rebind()
     }
 
     func setAnywhere(_ value: Bool) {
-        UserDefaults.standard.set(value, forKey: Self.anywhereKey)
+        prefs.anywhere = value
         if value { startTunnel() } else { stopTunnel() }
         rebind()
     }
@@ -466,7 +468,7 @@ final class RemoteController {
                     busySince = nil
                     guard let next = Self.nextPort(after: port, base: Self.basePort) else { portsRanOut = true; return }
                     port = next
-                    UserDefaults.standard.set(Int(next), forKey: Self.portKey)
+                    prefs.savedPort = Int(next)
                     server?.serve(addresses: [], port: next)
                     rebind()
                 }
@@ -673,7 +675,7 @@ final class RemoteController {
         keychain.deleteIdentity()
         for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: idempotencyURL.path + suffix) }
         approvals.forget()
-        UserDefaults.standard.removeObject(forKey: Self.enabledKey)
+        prefs.resetEnabled()
     }
 
     #if DEBUG

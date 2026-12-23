@@ -32,7 +32,7 @@ export const ANSWERED = 'PUSH_ANSWERED';
 // (`mac-quiet-<macID>`), so two Macs never replace one another's notice and the phone knows which one to remove.
 export const QUIET_CATEGORY = 'MAC_QUIET';
 export const QUIET_COLLAPSE = 'mac-quiet';
-export const QUIET = { quiet: 'PUSH_MAC_QUIET', asleep: 'PUSH_MAC_ASLEEP' } as const;
+export const QUIET = { quiet: 'PUSH_MAC_QUIET' } as const;
 export type Quiet = keyof typeof QUIET | 'back';
 const LEVELS = ['passive', 'active', 'time-sensitive'];
 const PASSIVE = ['TEST'];

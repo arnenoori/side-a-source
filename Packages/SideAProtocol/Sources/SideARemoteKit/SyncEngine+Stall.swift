@@ -61,11 +61,13 @@ extension SyncEngine {
         } catch {
             if Task.isCancelled { return nil }
             KitLog.log(.sync, "ping failed: \(KitLog.describe(error))")
-            client.stalls.heard(.unknown)
+            // Apply the transition synchronously on the engine actor so no stray async `stallChanged()` races `lost(...)`.
+            client.stalls.heard(.unknown, notify: false)
             if wasStalled, stored.connection.isLive, let socket {
                 // Never flip a stalled live connection back to green "Connected" on a failed ping: force re-verification.
                 stored.stall = nil
                 cause = .notResponding
+                publish()
                 lost(socket, socketGeneration)
                 return nil
             }

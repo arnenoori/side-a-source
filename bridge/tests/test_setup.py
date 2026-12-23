@@ -138,10 +138,12 @@ class SetupTests(unittest.TestCase):
                       'StopFailure': [{'matcher': 'rate_limit', 'hooks': [{'type': 'command', 'command': 'touch x # side-a-limit'}]}]},
             'statusLine': {'type': 'command', 'command': '/bin/sh s.sh # side-a-live'}})
         self.write(self.home / '.claude/settings.local.json', {'hooks': {'Stop': [{'hooks': [{'type': 'command', 'command': 'say done'}]}]}})
-        self.write(self.home / '.codex/hooks.json', {'hooks': {'PermissionRequest': [{'hooks': [{'command': '/bin/sh h.sh codex # side-a-island'}]}]}})
+        self.write(self.home / '.codex/hooks.json', {'hooks': {'PermissionRequest': [{'hooks': [{'command': '/bin/sh h.sh codex # side-a-island'}]}],
+                                                                'PostToolUse': [{'hooks': [{'command': '[ ! -e m.json ] || exec /bin/sh h.sh codex # side-a-island'}]}]}})
         found = setup.hooks()
         by_event = {h['event']: h for h in found}
-        self.assertEqual(len(found), 5)
+        self.assertEqual(len(found), 6)
+        self.assertEqual(by_event['PostToolUse']['command'], 'sh h.sh')
         self.assertEqual(len(by_event['PreToolUse']['command']), setup.COMMAND_LIMIT)
         self.assertIsNone(by_event['PreToolUse']['sideA'])
         self.assertEqual(by_event['StopFailure']['sideA'], 'Limit switch')

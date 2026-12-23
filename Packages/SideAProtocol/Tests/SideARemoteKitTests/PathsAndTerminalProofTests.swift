@@ -178,3 +178,65 @@ func pairingInvitationRequiresBothIdentityAndPin(hasID: Bool, hasPin: Bool) thro
         #expect(error.code == .cannotConnectToHost)
     }
 }
+
+@Test func terminalCloseDuringAsyncConfirmDiscardsStaleSocket() async throws {
+    actor Gate {
+        var entered = false
+        var continuation: CheckedContinuation<String?, Never>?
+        func wait() async -> String? {
+            entered = true
+            return await withCheckedContinuation { continuation = $0 }
+        }
+        func release() { continuation?.resume(returning: "sig"); continuation = nil }
+    }
+    let gate = Gate()
+    let transport = ProofTransport()
+    let dir = try proofDirectory()
+    defer { do { try FileManager.default.removeItem(at: dir) } catch { Issue.record(error) } }
+    let client = RemoteClient(endpoint: try proofEndpoint(), credentials: ProofKeys(), transport: transport)
+    let term = TerminalSession(client: client, name: "sa-app", viewer: "you",
+                               outbox: try Outbox(file: dir.appendingPathComponent("t.sqlite")),
+                               confirm: { _ in await gate.wait() })
+    var sockets = transport.sockets.stream.makeAsyncIterator()
+    let openTask = Task { try await term.open(cols: 80, rows: 24) }
+    try await awaitProof { await gate.entered }
+    await term.close()
+    await gate.release()
+    try await openTask.value
+    let orphaned = try #require(await sockets.next())
+    #expect(orphaned.closedCode == 1000)
+    #expect(orphaned.output.isEmpty)
+}
+
+@Test func terminalCapsConsecutive4008Reconnects() async throws {
+    let transport = ProofTransport()
+    let dir = try proofDirectory()
+    defer { do { try FileManager.default.removeItem(at: dir) } catch { Issue.record(error) } }
+    let client = RemoteClient(endpoint: try proofEndpoint(), credentials: ProofKeys(), transport: transport)
+    let term = TerminalSession(client: client, name: "sa-app", viewer: "you",
+                               outbox: try Outbox(file: dir.appendingPathComponent("t4008.sqlite")))
+    var sockets = transport.sockets.stream.makeAsyncIterator()
+    var events = term.events.makeAsyncIterator()
+    try await term.open(cols: 80, rows: 24)
+    for _ in 0...TerminalSession.maxImmediateReconnects {
+        let socket = try #require(await sockets.next())
+        socket.close(code: 4008, reason: "path changed")
+    }
+    #expect(await events.next() == .closed(code: 4008))
+    await term.close()
+}
+
+@Test func pathsIgnoresStaleGenerationFailure() async throws {
+    let endpoint = try proofEndpoint("gen-test")
+    let paths = Paths(endpoint: endpoint, monitorNetwork: false)
+    let path = Paths.Path.direct(endpoint.addresses[0])
+    await paths.switchTo(path)
+    let staleGen = await paths.generation
+    // Advance generation by switching away and back to the same path.
+    await paths.switchTo(.relay)
+    await paths.switchTo(path)
+    #expect(await paths.generation > staleGen)
+    let kept = await paths.failed(path, generation: staleGen)
+    #expect(kept == path)
+    #expect(await paths.current == path)
+}

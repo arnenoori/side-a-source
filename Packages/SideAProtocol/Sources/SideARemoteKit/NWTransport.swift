@@ -51,7 +51,7 @@ public final class NWTransport: Transport, @unchecked Sendable {
     private func exchange(_ request: URLRequest, fresh: Bool) async throws -> (Data, HTTPURLResponse) {
         guard let url = request.url, let host = url.host else { throw URLError(.badURL) }
         let key = Self.key(url)
-        let head = Self.head(request, host: host, port: url.port)
+        let head = Self.head(request, url: url, host: host, port: url.port)
         let body = request.httpBody ?? Data()
         let timeout = request.timeoutInterval > 0 ? request.timeoutInterval : 30
         // A kept connection the Mac may have closed meanwhile gets one retry on a fresh one, as browsers do; the request
@@ -109,8 +109,7 @@ public final class NWTransport: Transport, @unchecked Sendable {
 
     static func key(_ url: URL) -> String { "\(url.host ?? ""):\(url.port ?? 443)" }
 
-    static func head(_ request: URLRequest, host: String, port: Int?, upgrade: String? = nil) -> Data {
-        let url = request.url!
+    static func head(_ request: URLRequest, url: URL, host: String, port: Int?, upgrade: String? = nil) -> Data {
         var target = url.path.isEmpty ? "/" : URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? url.path
         if let query = url.query { target += "?" + query }
         let hostHeader = (host.contains(":") ? "[\(host)]" : host) + (port.map { ":\($0)" } ?? "")
@@ -193,7 +192,15 @@ public final class NWTransport: Transport, @unchecked Sendable {
             guard let routed = dial(url) else { throw URLError(.cannotConnectToHost) }
             endpoint = routed
         } else {
-            endpoint = .hostPort(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: UInt16(url.port ?? 443)) ?? 443)
+            let rawPort: UInt16
+            if let specified = url.port {
+                guard let bounded = UInt16(exactly: specified), bounded != 0 else { throw URLError(.badURL) }
+                rawPort = bounded
+            } else {
+                rawPort = 443
+            }
+            guard let port = NWEndpoint.Port(rawValue: rawPort) else { throw URLError(.badURL) }
+            endpoint = .hostPort(host: NWEndpoint.Host(host), port: port)
         }
         let seen = SeenKey()
         let stream = HTTPStream(connection: NWConnection(to: endpoint, using: parameters(seen)), queue: queue)

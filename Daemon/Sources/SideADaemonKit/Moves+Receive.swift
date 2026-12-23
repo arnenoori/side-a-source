@@ -179,6 +179,9 @@ extension DaemonMoves {
         // The journal answers first: a session that started here and has since gone on to another computer has no
         // record of its arrival left, and must still be "live" to the computer that sent it.
         let saved = incoming[id]
+        if let saved, DaemonLogins.moveAgent(saved.offer.agent) == nil {
+            throw MoveFailure.refused("This computer can't move \(saved.offer.agent.title) sessions.")
+        }
         switch try record({ $0.commit(id, at: now()) }) {
         case .refused: throw MoveFailure.refused("That move isn't waiting here.")
         case .alreadyLive:
@@ -187,12 +190,9 @@ extension DaemonMoves {
         case .starting: throw MoveFailure.unknown(peer: me().name)
         case .start: break
         }
-        guard var known = saved else {
+        guard var known = saved, let agent = DaemonLogins.moveAgent(known.offer.agent) else {
             note { $0.failed(id, at: now()) }
             throw MoveFailure.refused("That move isn't waiting here.")
-        }
-        guard let agent = DaemonLogins.moveAgent(known.offer.agent) else {
-            throw MoveFailure.refused("This computer can't move \(known.offer.agent.title) sessions.")
         }
         starting.insert(id)
         defer { starting.remove(id) }
