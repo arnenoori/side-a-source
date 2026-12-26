@@ -192,14 +192,32 @@ final class MacConnection: Identifiable {
 
     enum Offline: Equatable {
         case tailscaleOff, macUnreachable, macAsleep, relayRefused, noNetwork, revoked, keyChanged, incompatible(installed: String?), appOutdated
+        /// The Mac's own last words: Side A was quit there, or Remote turned off.
+        case macQuit, remoteOff
+        /// Local Network is off for this app in Settings, and the Mac has no other route.
+        case localNetworkOff
         /// Side A on the Mac took the connection and never answered: it's open but stuck.
         case notResponding
 
         var needsPairing: Bool { self == .revoked || self == .keyChanged }
 
-        var comesBack: Bool { [.tailscaleOff, .macUnreachable, .macAsleep, .relayRefused, .noNetwork, .notResponding].contains(self) }
+        var comesBack: Bool {
+            [.tailscaleOff, .localNetworkOff, .macUnreachable, .macAsleep, .macQuit, .remoteOff, .relayRefused, .noNetwork, .notResponding].contains(self)
+        }
 
         var offersPairAgain: Bool { self == .tailscaleOff || self == .macUnreachable || self == .relayRefused }
+
+        /// Known for certain, so said at once rather than after a reconnect's wait: what the Mac said as it left, and iOS
+        /// keeping this app off the local network.
+        init?(known cause: Connection.Cause) {
+            switch cause {
+            case .localNetworkOff: self = .localNetworkOff
+            case .macAsleep: self = .macAsleep
+            case .macQuit: self = .macQuit
+            case .remoteOff: self = .remoteOff
+            case .unknown, .relayRefused, .noNetwork, .notResponding: return nil
+            }
+        }
     }
 
     enum State: Equatable {
@@ -214,6 +232,24 @@ final class MacConnection: Identifiable {
     @ObservationIgnored private var showing: Task<Void, Never>?
     static let blip: Duration = .milliseconds(800)
 
+    /// What the chip, the lists and the cards say: `state`, calmly. Most drops are over within seconds, so one says nothing
+    /// until `calm.after`, and what it says then stays for `calm.atLeast`, long enough to read. A reason that waiting
+    /// doesn't mend (asleep, removed, a new key) is said at once. What a person can do goes by `shown` instead: a reply
+    /// sent during a drop says that it waits, whatever the chip says.
+    private(set) var said: State
+    @ObservationIgnored private var saying: Task<Void, Never>?
+    @ObservationIgnored private var downAt = ContinuousClock.now
+    @ObservationIgnored private var upAt = ContinuousClock.now
+    @ObservationIgnored private var saidDownAt = ContinuousClock.now
+    @ObservationIgnored private var inFront = true
+    @ObservationIgnored var calm = (after: Duration.seconds(5), atLeast: Duration.seconds(2))
+
+    /// The phone itself has no network: known before `state` gives up on the reconnect it broke, and what is said about a
+    /// drop once there's something to say. Not sooner than any other drop: Wi-Fi handing over to mobile data looks the same.
+    @ObservationIgnored var phoneOffline = false {
+        didSet { if phoneOffline != oldValue { speak() } }
+    }
+
     var isAway: Bool {
         switch shown {
         case .reconnecting: true
@@ -223,15 +259,27 @@ final class MacConnection: Identifiable {
     }
 
     let id = UUID()
-    var reportedName: String
-    var nickname: String?
+    var reportedName: String { didSet { if reportedName != oldValue { onRename() } } }
+    var nickname: String? { didSet { if nickname != oldValue { onRename() } } }
+    /// Tells the link that `name` may have changed, for the words its errors use.
+    @ObservationIgnored var onRename: () -> Void = {}
     var name: String { nickname ?? reportedName }
     var isNicknamed: Bool { nickname.map { !$0.isEmpty && $0 != reportedName } ?? false }
     var tagColor: MacTagColor?
     var tagLabel: String?
     var kind: HostOS = .macos
     var state: State {
-        didSet { if state != oldValue { settle() } }
+        didSet {
+            guard state != oldValue else { return }
+            // One that comes back only to go again is still the same trouble, or it would never be said.
+            if oldValue == .live, upAt + calm.atLeast <= .now { downAt = .now }
+            if state == .live {
+                upAt = .now
+                if said != .live { downAt = .now }
+            }
+            settle()
+            speak()
+        }
     }
     var lastSeen: Date
     var onPower: Bool?
@@ -266,15 +314,15 @@ final class MacConnection: Identifiable {
         }
     }
 
-    /// What every visible line says about the connection: `shown`, as the chip does, so a blip of reconnecting never
-    /// reads "Reconnecting…" beside a green dot.
+    /// What every visible line says about the connection: `said`, as the chip does, so a short drop never reads
+    /// "Reconnecting…" beside a green dot.
     var status: String {
-        guard shown == .live, let route else { return shown.title }
+        guard said == .live, let route else { return said.title }
         return "Connected via \(route.title)"
     }
 
     init(name: String, nickname: String? = nil, state: State, lastSeen: Date) {
-        reportedName = name; self.nickname = nickname; self.state = state; self.lastSeen = lastSeen; shown = state
+        reportedName = name; self.nickname = nickname; self.state = state; self.lastSeen = lastSeen; shown = state; said = state
     }
 
     private func settle() {
@@ -285,6 +333,28 @@ final class MacConnection: Identifiable {
             guard !Task.isCancelled, let self else { return }
             shown = state
         }
+    }
+
+    private func speak() {
+        saying?.cancel()
+        guard inFront else { return }
+        let next: State = if case .reconnecting = state, phoneOffline { .offline(.noNetwork) } else { state }
+        let at: ContinuousClock.Instant? = switch (said, next) {
+        case (.live, .reconnecting), (.live, .offline(.noNetwork)): downAt + calm.after
+        case (.reconnecting, .live), (.offline(.noNetwork), .live): saidDownAt + calm.atLeast
+        default: nil
+        }
+        guard let at, at > .now else { return say(next) }
+        saying = Task { @MainActor [weak self] in
+            try? await Task.sleep(until: at, clock: .continuous)
+            if !Task.isCancelled { self?.say(next) }
+        }
+    }
+
+    private func say(_ next: State) {
+        guard said != next else { return }
+        if said == .live { saidDownAt = .now }
+        said = next
     }
 
     func rename(_ nickname: String?, macID: String, persist: Bool = true, in defaults: UserDefaults = SharedStorage.defaults) {
@@ -314,31 +384,28 @@ final class MacConnection: Identifiable {
 
     /// `engine` is the engine's connection as the app came forward, before it tries again.
     func foregrounded(now: Date = .now, engine: Connection? = nil) {
+        // The time away isn't time without an answer; a reason that came meanwhile is said before the next try.
+        downAt = .now
+        inFront = true
+        speak()
         switch state {
-        case .offline(.macUnreachable), .offline(.macAsleep), .offline(.noNetwork), .offline(.notResponding): state = .reconnecting(since: now)
+        // A drop still riding out its wait starts it over; the next refusal doesn't end it (`retryingFrom`).
+        case .reconnecting(let since) where now.timeIntervalSince(since) < Self.reconnectingFor(engine ?? .connecting):
+            state = .reconnecting(since: now)
+            return
+        case .reconnecting, .offline(.macUnreachable), .offline(.macAsleep), .offline(.macQuit), .offline(.remoteOff), .offline(.noNetwork),
+             .offline(.notResponding), .offline(.localNetworkOff):
+            state = .reconnecting(since: now)
         case .offline(.tailscaleOff) where vpnUp: state = .reconnecting(since: now)
         default: return
         }
         retryingFrom = engine
     }
-}
 
-enum MacNicknames {
-    static let key = "mac.nicknames"
-
-    static func nickname(for macID: String, in defaults: UserDefaults = SharedStorage.defaults) -> String? {
-        (defaults.dictionary(forKey: key) as? [String: String])?[macID]
-    }
-
-    static func set(_ nickname: String?, for macID: String, in defaults: UserDefaults = SharedStorage.defaults) {
-        var all = defaults.dictionary(forKey: key) as? [String: String] ?? [:]
-        let trimmed = nickname?.trimmingCharacters(in: .whitespacesAndNewlines)
-        all[macID] = trimmed?.isEmpty == false ? trimmed : nil
-        defaults.set(all, forKey: key)
-    }
-
-    static func name(_ reported: String, macID: String, in defaults: UserDefaults = SharedStorage.defaults) -> String {
-        nickname(for: macID, in: defaults) ?? reported
+    /// Nobody reads it, and a wait iOS suspends would be over the moment the app is back.
+    func backgrounded() {
+        inFront = false
+        saying?.cancel()
     }
 }
 
@@ -388,8 +455,4 @@ enum SettledDropsStore {
     static func forget(mac macID: String, in defaults: UserDefaults = .standard) {
         defaults.removeObject(forKey: key(for: macID))
     }
-}
-
-extension PairedMac {
-    var displayName: String { MacNicknames.name(endpoint.name, macID: endpoint.macID) }
 }

@@ -88,9 +88,7 @@ extension AccountStore {
 }
 
 extension AccountStore {
-    static func supportsLoginSwitching(_ provider: AgentProvider) -> Bool { provider == .claude || provider == .codex }
-
-    static func canStartPool(_ account: Account) -> Bool { account.ready && supportsLoginSwitching(account.provider) }
+    nonisolated static func supportsLoginSwitching(_ provider: AgentProvider) -> Bool { provider == .claude || provider == .codex }
 
     func shouldActivate(_ account: Account) throws -> Bool {
         guard Self.supportsLoginSwitching(account.provider) else { throw ProviderIssue("Choose this account when starting a session.") }

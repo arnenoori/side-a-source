@@ -9,6 +9,8 @@ nonisolated struct StateCache: Codable, Sendable {
     var finished: [SessionKey: FinishedSession]
     var accounts: [RemoteAccount]
     var transcripts: [SessionKey: [TranscriptMessage]]
+    /// When the Mac was last heard from, not when the file was written: leaving the app writes it whether or not the Mac
+    /// is there, and a Mac off for a week would read as just seen at the next launch.
     var savedAt: Date
     /// What was typed in each session's composer and not sent. Missing in a file written before drafts were kept.
     var drafts: [SessionKey: String]?
@@ -85,8 +87,8 @@ extension AppModel {
             if list.count <= StateCache.keptMessages { points[id] = transcripts.resume[id] }
         }
         let drafts = transcripts.keptDrafts.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        return StateCache(sessions: sessions.sessions, finished: finished, accounts: accounts.accounts, transcripts: kept, savedAt: .now,
-                          drafts: drafts.isEmpty ? nil : drafts, projects: tools.projects.isEmpty ? nil : tools.projects, options: tools.options,
+        return StateCache(sessions: sessions.sessions, finished: finished, accounts: accounts.accounts, transcripts: kept,
+                          savedAt: mac.state == .live ? .now : mac.lastSeen, drafts: drafts.isEmpty ? nil : drafts, projects: tools.projects.isEmpty ? nil : tools.projects, options: tools.options,
                           resume: points.isEmpty ? nil : points)
     }
 }

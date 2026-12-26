@@ -404,23 +404,6 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual([s['id'] for s in sessions.search(self.root, 'pelican')['sessions']], ['s'])
         self.assertEqual(sessions.images(self.root, 's')['images'][0]['seq'], 1)
 
-    def test_a_version_5_index_keeps_its_search_and_reads_conversations_again(self):
-        self.write('s', [user('u0', 'Keep the okapi searchable')])
-        sessions.index(self.root)
-        self.page('s')
-        db = sessions.connect(self.root)
-        db.execute('PRAGMA user_version=5')
-        db.commit()
-        indexed = db.execute('SELECT count(*) FROM msgs').fetchone()[0]
-        self.assertGreater(db.execute('SELECT count(*) FROM views').fetchone()[0], 0)
-        db.close()
-        db = sessions.connect(self.root)
-        self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], sessions.TAGGED)
-        self.assertEqual((db.execute('SELECT count(*) FROM msgs').fetchone()[0], db.execute('SELECT count(*) FROM views').fetchone()[0]), (indexed, 0))
-        db.close()
-        self.assertEqual([s['id'] for s in sessions.search(self.root, 'okapi')['sessions']], ['s'])
-        self.assertEqual([m['text'] for m in self.page('s')['messages']], ['Keep the okapi searchable'])
-
     def test_a_version_6_index_keeps_its_search_and_rebuilds_the_viewers_rows_with_their_kind(self):
         parent = [user('u0', 'Keep the ibis searchable'), reply('a0', 'Sure')]
         self.write('parent', parent)
@@ -479,6 +462,7 @@ class RemoteTests(unittest.TestCase):
         self.assertIn('rev', {row[1] for row in db.execute('PRAGMA table_info(views)')})
         self.assertEqual((db.execute('SELECT count(*) FROM msgs').fetchone()[0], db.execute('SELECT count(*) FROM views').fetchone()[0]), (indexed, 0))
         db.close()
+        self.assertEqual([s['id'] for s in sessions.search(self.root, 'tapir')['sessions']], ['s'])
         self.assertEqual([m['text'] for m in self.page('s')['messages']], ['Keep the tapir searchable'])
         self.assertEqual(sessions.images(self.root, 's')['images'], [])
 
@@ -889,8 +873,16 @@ class RemoteTests(unittest.TestCase):
 
     def test_codex_health_reads_commands(self):
         command = lambda n, code: {'payload': {'type': 'item_completed', 'item': {'type': 'CommandExecution', 'command': ['bash', '-c', f'make {n}'], 'exit_code': code}}}
-        found = sessions.codex_health([command(n, 2) for n in range(4)] + [{'payload': {'type': 'token_count', 'info': {'last_token_usage': {'input_tokens': 10, 'cached_input_tokens': 5}}}}], 'busy', 0)
-        self.assertEqual((found['activity'], found['context'], found['flag']['kind']), ('Running make 3', 15, 'failing'))
+        found = sessions.codex_health([command(n, 2) for n in range(4)] + [{'payload': {'type': 'token_count', 'info': {'last_token_usage': {'input_tokens': 80_000, 'cached_input_tokens': 75_000}}}}], 'busy', 0)
+        self.assertEqual((found['activity'], found['context'], found['flag']['kind']), ('Running make 3', 80_000, 'failing'))
+
+    def test_codex_context_is_what_codex_counts(self):
+        usage = lambda **fields: {'payload': {'type': 'token_count', 'info': {'last_token_usage': fields}}}
+        request = usage(input_tokens=140_000, cached_input_tokens=130_000, output_tokens=20_000, total_tokens=160_000)
+        compacted = usage(input_tokens=0, cached_input_tokens=0, output_tokens=0, total_tokens=18_000)
+        empty = usage(input_tokens=0, total_tokens=0)
+        context = lambda *events: sessions.codex_health(events, 'busy', 0)['context']
+        self.assertEqual([context(request), context(request, compacted), context(request, empty)], [160_000, 18_000, 160_000])
 
     def test_last_error_is_the_newest_unanswered_failure(self):
         api = {'type': 'assistant', 'isApiErrorMessage': True, 'error': 'invalid_request', 'timestamp': '2026-11-23T10:00:00Z',

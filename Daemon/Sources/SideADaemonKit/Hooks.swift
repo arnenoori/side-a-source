@@ -30,6 +30,13 @@ struct Hooks {
         return ([own] + AccountBook(state: paths.state, home: home).load().map(\.configDir)).map { ($0 as NSString).standardizingPath }.filter { seen.insert($0).inserted }
     }
 
+    /// Claude Code is used here and its own folder has no hook. Read from the file, so it needs no Python.
+    var areOff: Bool {
+        guard let own = folders().first, FileManager.default.fileExists(atPath: own) else { return false }
+        let settings = (try? String(contentsOfFile: own + "/settings.json", encoding: .utf8)) ?? ""
+        return !settings.contains("# side-a-island")
+    }
+
     /// Folders that were turned on, which `off` also visits when an account has since gone from the list.
     private func known() -> [String] {
         (try? JSONDecoder().decode([String].self, from: Data(contentsOf: remembered))) ?? []

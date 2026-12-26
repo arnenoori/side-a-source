@@ -14,19 +14,20 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
         // swiftlint:disable:next user_defaults_standard -- onboarding completion is local to this Mac.
         let defaults = UserDefaults.standard
         guard OnboardingModel.shouldPresentAtLaunch(hasConfig: hasConfig, isDemo: store.isDemo, defaults: defaults) else { return }
-        present(store: store, freshInstall: !hasConfig)
+        present(store: store, firstRun: !hasConfig || defaults.string(forKey: OnboardingModel.stepKey) != nil)
     }
 
-    func present(store: AccountStore, freshInstall: Bool) {
+    func present(store: AccountStore, firstRun: Bool) {
         if let existing = window {
             NSApp.activate(ignoringOtherApps: true)
             existing.makeKeyAndOrderFront(nil)
             return
         }
-        let model = OnboardingModel(system: .live(store: store), freshInstall: freshInstall)
+        let model = OnboardingModel(system: .live(store: store), firstRun: firstRun)
         self.model = model
         let hosting = NSHostingController(rootView: OnboardingView(model: model, onDone: { [weak self] in
             self?.close()
+            if firstRun { Self.arrive(store) }
         }))
         let panel = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: OnboardingView.width, height: OnboardingView.height),
@@ -56,14 +57,17 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
         panel.makeKeyAndOrderFront(nil)
     }
 
+    /// Where the first run leaves someone: in the window with their sessions, knowing where the rest is.
+    private static func arrive(_ store: AccountStore) {
+        store.openSessions()
+        MenuBarPointer.shared.show()
+    }
+
     func close() {
         window?.close()
     }
 
     func windowWillClose(_ notification: Notification) {
-        if let model, !model.completed {
-            model.dismissWithoutApplying()
-        }
         if let activeObserver {
             NotificationCenter.default.removeObserver(activeObserver)
             self.activeObserver = nil

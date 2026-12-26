@@ -11,8 +11,7 @@ struct MenuPlayer: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     @Environment(\.openURL) private var openURL
-    @AppStorage(Self.tourSeenKey) private var tourSeen = false
-    private static let tourSeenKey = "tourSeen"
+    @State private var rowsMoved = Date.distantPast
     static let enabledKey = "playerEnabled"
     @AppStorage(MenuPlayer.enabledKey) private var playerEnabled: Bool = PreferencesMirror.fallback(MenuPlayer.enabledKey)
     var body: some View {
@@ -34,28 +33,31 @@ struct MenuPlayer: View {
                     }
                 }
             }
-            if store.config.accounts.isEmpty {
+            if store.needsPython {
+                CommandLineToolsRow(store: store)
+            } else if store.config.accounts.isEmpty {
                 HStack {
                     Text("Add an account to see its limits.").font(.system(size: 12)).foregroundStyle(.secondary)
                     Spacer()
                     Button { store.openLibrary() } label: { Label("Add account", systemImage: "plus") }
-                        .controlSize(.small).tourAnchor(.add)
+                        .controlSize(.small)
                 }
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     ForEach(AgentProvider.allCases) { provider in
-                        ProviderSection(store: store, provider: provider, firstID: store.config.accounts.first?.id)
+                        ProviderSection(store: store, provider: provider)
                     }
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
             .frame(maxHeight: 440)
             .fixedSize(horizontal: false, vertical: true)
+            if let question = store.carryOnQuestion { CarryOnView(store: store, question: question).controlSize(.small) }
             if store.unknownLogins[.claude] == nil, let next = Planner.nextAvailable(store.config.accounts.filter { $0.provider == .claude }, usage: store.usage, full: store.config.moveAt, now: Date().timeIntervalSince1970),
                Planner.best(store.config.accounts.filter { $0.provider == .claude }, usage: store.usage, health: store.health, active: nil, full: store.config.moveAt, now: Date().timeIntervalSince1970) == nil {
                 Text("All limited. \(next.0.name) is back \(UsageBar.format(next.1)).")
-                    .font(.system(size: 11)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    .font(.system(size: 11)).foregroundStyle(Ink.limited).fixedSize(horizontal: false, vertical: true)
             }
             if let error = store.error {
                 HStack(alignment: .top, spacing: 6) {
@@ -106,13 +108,11 @@ struct MenuPlayer: View {
                     Button { openSessions() } label: { Image(systemName: "text.bubble") }.help("Sessions").accessibilityLabel("Sessions")
                     Button { store.openSettings() } label: { Image(systemName: "gearshape") }
                         .help("Settings").accessibilityLabel("Settings")
-                        .modifier(TourAnchorIf(step: .add, active: !store.config.accounts.isEmpty))
                     Button { NSApp.terminate(nil) } label: { Image(systemName: "power") }.help("Quit Side A").accessibilityLabel("Quit Side A")
                         .contextMenu { Button("Remove Side A…", role: .destructive) { store.confirmUninstall() } }
                 }
             }.buttonStyle(.borderless).font(.system(size: 12))
         }.padding(16).frame(width: 320)
-        .guidedTour(isPresented: Binding(get: { !tourSeen && !store.isDemo }, set: { if !$0 { tourSeen = true } }))
         .task { await store.refreshAll() }
         .onAppear {
             store.showSettings = { openSettings() }
@@ -130,19 +130,26 @@ struct MenuPlayer: View {
                     Text("Today \(TokenCount.short(today))")
                     Text("· 7 days \(TokenCount.short(week))").foregroundStyle(.secondary)
                 }.font(.system(size: 11)).lineLimit(1).minimumScaleFactor(0.8).contentShape(.rect)
-            }.buttonStyle(.plain).layoutPriority(1).help("Tokens by day, project and model").tourAnchor(.usage)
+            }.buttonStyle(.plain).layoutPriority(1).help("Tokens by day, project and model")
             .accessibilityLabel("Usage: today \(TokenCount.short(today)), 7 days \(TokenCount.short(week))")
             .accessibilityHint("Opens Usage in Settings")
         }
     }
 
-    /// Shows the waiting count and, when present, a critical memory or outage warning alongside it.
+    /// Who is waiting and for what, then who finished, then a critical memory or outage warning.
     @ViewBuilder private var statusLine: some View {
-        let waiting = store.island.pending.count, finished = store.island.ready.count
-        VStack(alignment: .leading, spacing: 6) {
-            if waiting > 0 {
-                status("hand.raised.fill", .orange, finished > 0 ? "\(waiting) waiting for you · \(finished) finished" : "\(waiting) waiting for you",
-                       help: "Answer or reply in Sessions", action: openSessions)
+        let waiting = MenuWaiting(store.island.pending) { store.sessions.title(of: $0) }, finished = store.island.ready.count
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(waiting.rows) { row in
+                MenuWaitingRow(island: store.island, row: row, moved: rowsMoved) { store.openSessions(row.sessionID) }
+            }
+            if waiting.more > 0 {
+                status("hand.raised.fill", Ink.amber, "\(waiting.more) more waiting", help: "Answer in Sessions") { store.openSessions() }
+            }
+            if finished > 0, !waiting.rows.isEmpty || store.memoryWarning == nil && store.outage == nil {
+                status("checkmark.circle.fill", Ink.ready, "\(finished) finished", help: "Reply in Sessions") {
+                    store.openSessions(store.island.ready.first?.finish.sessionID)
+                }
             }
             if let warning = store.memoryWarning {
                 status("memorychip", .orange, warning,
@@ -150,20 +157,19 @@ struct MenuPlayer: View {
             } else if let outage = store.outage {
                 status("exclamationmark.icloud", outage.major ? .red : .orange, "Claude: \(outage.name)",
                        help: "Open status.claude.com. Errors in sessions right now may be Anthropic's, not your accounts'.") { openURL(AccountStore.statusPage) }
-            } else if waiting == 0 {
-                if finished > 0 {
-                    status("checkmark.circle.fill", .green, "\(finished) finished", help: "Reply in Sessions", action: openSessions)
-                } else if let awake = store.keepAwake.line {
+            } else if waiting.rows.isEmpty, finished == 0 {
+                if let awake = store.keepAwake.line {
                     status("cup.and.saucer.fill", .secondary, awake, help: "Keep awake while agents work, in Settings > General",
                            label: store.keepAwake.accessibilityLine) { store.openSettings(at: .keepAwake) }
                         .foregroundStyle(.secondary)
-                } else if !store.config.smartMode {
+                } else if !store.config.smartMode, store.carryOnQuestion == nil {
                     status("pause.circle", .secondary, "Autopilot is off", help: "Turn it on in Settings > Autopilot") {
                         store.openSettings(at: .autopilot)
                     }.foregroundStyle(.secondary)
                 }
             }
         }
+        .onChange(of: waiting.rows.map(\.id)) { rowsMoved = Date() }
     }
     private func status(_ symbol: String, _ tint: Color, _ text: String, help: String, label: String? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -188,7 +194,6 @@ struct MenuPlayer: View {
 struct ProviderSection: View {
     @Bindable var store: AccountStore
     let provider: AgentProvider
-    let firstID: String?
     @State private var showLimited = false
 
     var body: some View {
@@ -206,7 +211,6 @@ struct ProviderSection: View {
                 .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                 ForEach(accounts.filter { account in !limited.contains { $0.id == account.id } }) { account in
                     AccountUsageRow(store: store, account: account)
-                        .modifier(TourAnchorIf(step: .limits, active: account.id == firstID))
                 }
                 if !limited.isEmpty {
                     // Instant: an animated height resizes the menu window every frame and flashes the scroller.
@@ -240,7 +244,7 @@ struct AccountUsageRow: View {
         let isActive = store.isActive(account)
         let usage = store.usage[account.id]
         return HStack(spacing: 8) {
-            Circle().fill(isActive ? Color.green : Color.secondary.opacity(0.35)).frame(width: 7, height: 7)
+            Circle().fill(isActive ? Ink.ready : Color.secondary.opacity(0.35)).frame(width: 7, height: 7)
                 .accessibilityLabel(isActive ? "Active on this Mac" : "Not active")
             VStack(alignment: .leading, spacing: 1) {
                 Text(account.name).font(.system(size: 12, weight: isActive ? .semibold : .regular)).lineLimit(1)
@@ -262,6 +266,9 @@ struct AccountUsageRow: View {
             }
             Group {
                 switch store.rowAction(for: account) {
+                case .busy where store.logins[account.id] != nil:
+                    Button("Cancel") { store.cancelSignIn(account.id) }.help("Stop waiting for this sign-in")
+                        .accessibilityLabel("Cancel sign-in to \(account.name)")
                 case .busy:
                     ProgressView().controlSize(.mini)
                 case .signIn:
@@ -271,7 +278,7 @@ struct AccountUsageRow: View {
                         .disabled(store.waking.contains(account.id))
                         .help("Has Claude Code renew this login; no model runs and no quota is used")
                 case .use:
-                    Button("Use") { Task { await store.activate(account.id) } }.tourAnchor(.use)
+                    Button("Use") { Task { await store.pick(account.id) } }
                         .help("New claude commands use this account")
                 case .inUse, .none:
                     Color.clear
@@ -280,7 +287,7 @@ struct AccountUsageRow: View {
         }
         .frame(minHeight: 28)
         .contextMenu {
-            if !isActive && account.ready && account.provider == .claude { Button("Use") { Task { await store.activate(account.id) } } }
+            if !isActive && account.ready && account.provider == .claude { Button("Use") { Task { await store.pick(account.id) } } }
             if account.ready && account.provider == .claude { Button("Open Terminal on \(account.name)") { Task { await store.openTerminal(account.id) } } }
             if !isActive { Button("Sign In Again") { Task { await store.signIn(account.id) } } }
             Button("Settings…") { store.openSettings(at: .account(account.id)) }
@@ -378,13 +385,5 @@ enum TokenCount {
     static func clock(_ minutes: Int) -> String {
         let value = (minutes % 1440 + 1440) % 1440
         return String(format: "%d:%02d", value / 60, value % 60)
-    }
-}
-
-struct TourAnchorIf: ViewModifier {
-    let step: TourStep
-    let active: Bool
-    func body(content: Content) -> some View {
-        if active { content.tourAnchor(step) } else { content }
     }
 }

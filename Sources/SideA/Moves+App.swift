@@ -22,6 +22,9 @@ struct LinkedComputer: Codable, Identifiable, Equatable, Sendable {
     var device: String?
     /// The device id this computer is known by there, which its signatures name.
     var me: String?
+
+    /// Whether `device` is this computer's way in here.
+    func admits(_ device: RemoteDevice) -> Bool { device.id == self.device || device.computer == id }
 }
 
 /// The two switches under Settings > Computers.
@@ -138,16 +141,17 @@ final class LinkedComputers {
 
     func cancel(_ pending: Pending) async { await pending.client.cancel(attempt: pending.attempt) }
 
-    /// Unlinks here at once, and tells the other computer so it forgets this one too.
+    /// Unlinks here at once, its way in first, and then tells the other computer so it forgets this one too: that can
+    /// take as long as a computer that is off takes not to answer.
     func remove(_ id: String, controller: RemoteController) {
         guard let computer = all.first(where: { $0.id == id }) else { return }
         let peer = RemotePeer(computer, info: Self.client(controller.mac)), me = controller.mac.id
         all.removeAll { $0.id == id }
         do { try save() } catch { RemoteLog.shared("couldn't save the linked computers: \(error.localizedDescription)") }
+        // Its own id too: a list that can't be read right now doesn't name it.
+        for device in Set(controller.devices.devices.filter(computer.admits).map(\.id) + [computer.device].compactMap(\.self)) { controller.revoke(device) }
         Task {
-            // Its own token is what lets it be told, so the device is revoked only after.
             do { try await peer.unlink(me) } catch { RemoteLog.shared("unlink: \(computer.name) couldn't be told") }
-            if let device = computer.device { controller.revoke(device) }
         }
     }
 
@@ -165,6 +169,11 @@ final class LinkedComputers {
 }
 
 extension RemoteController {
+    /// Computers that can come in here and that this Mac has no way back to. They still have access, so Settings lists them.
+    var oneWayComputers: [RemoteDevice] {
+        devices.devices.filter { device in device.computer != nil && !computers.all.contains { $0.admits(device) } }
+    }
+
     /// Makes the other computer a device of this one and says how it reaches this one: the second half of a link.
     func admit(_ computer: MacInfo) throws -> (link: ComputerLink, device: String) {
         guard let spki, let endpoints else { throw LinkedComputers.Failure.off }

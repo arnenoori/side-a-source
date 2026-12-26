@@ -56,6 +56,7 @@ final class StubRelay: @unchecked Sendable {
     private var http: Channel?
     private var connections_ = 0
     private var refusal: Int?
+    private var deaf = false
     private var address: URL?
     func url() throws -> URL { try #require(address) }
 
@@ -63,6 +64,12 @@ final class StubRelay: @unchecked Sendable {
     var refuseWith: Int? {
         get { lock.withLock { refusal } }
         set { lock.withLock { refusal = newValue } }
+    }
+
+    /// Answers 500 to every DELETE.
+    var failsDeletes: Bool {
+        get { lock.withLock { deaf } }
+        set { lock.withLock { deaf = newValue } }
     }
 
     var calls: [Call] { lock.withLock { calls_ } }
@@ -141,7 +148,7 @@ final class StubRelay: @unchecked Sendable {
                     let results = devices.map { "{\"device\":\"\($0)\",\"result\":\"ok\"}" }.joined(separator: ",")
                     answer = "{\"results\":[\(results)]}"
                 } else if method == "PUT" { answer = "{\"verified\":true}" } else { answer = "{}" }
-                let reply = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(answer.utf8.count)\r\n\r\n\(answer)"
+                let reply = "HTTP/1.1 \(method == "DELETE" && owner.failsDeletes ? "500 Broken" : "200 OK")\r\nContent-Type: application/json\r\nContent-Length: \(answer.utf8.count)\r\n\r\n\(answer)"
                 context.writeAndFlush(wrap(reply), promise: nil)
                 if rest.isEmpty { return }
                 buffer = rest
@@ -257,6 +264,25 @@ private func withRelay<T>(_ stub: StubRelay, _ body: (SideADaemon, URL) async th
     }
 }
 
+/// The relay keeps a phone's push registration, and tells it when this computer goes quiet, until it is asked to forget it.
+@Test func aRelayThatFailedForgetsAnUnpairedPhoneOnceItAnswers() async throws {
+    let stub = try StubRelay()
+    defer { stub.shutdown() }
+    try await withRelay(stub) { daemon, _ in
+        let link = try #require(daemon.relay)
+        link.retryAfter = .milliseconds(20)
+        let paired = try await FakePhone().pair(with: daemon, pin: daemon.identity.spkiHash)
+        let deletes = { stub.calls.filter { $0.method == "DELETE" && $0.path == "/v1/devices/\(paired.deviceID)" }.count }
+        let waiting = { try JSONRecord<Set<String>>(store: daemon.store, name: "relay-forgetting.json").load(default: []) }
+        stub.failsDeletes = true
+        await daemon.revoke(paired.deviceID)
+        #expect(await eventually { deletes() >= 2 })
+        #expect(try waiting() == [paired.deviceID])
+        stub.failsDeletes = false
+        #expect(await eventually { (try? waiting().isEmpty) == true })
+    }
+}
+
 @Test func aPhoneLookingAtTheAppIsNotPushedAndARevokedOneIsForgottenByTheRelay() async throws {
     let stub = try StubRelay()
     defer { stub.shutdown() }
@@ -271,6 +297,32 @@ private func withRelay<T>(_ stub: StubRelay, _ body: (SideADaemon, URL) async th
         #expect(!RelayLink.skips(EventHub.Presence(foreground: true, viewing: nil, at: Date(timeIntervalSinceNow: -60)), now: Date()))
         #expect(!RelayLink.skips(EventHub.Presence(foreground: false, viewing: nil, at: Date()), now: Date()))
     }
+}
+
+/// The hub's goodbye still has to cross loopback when the tunnel is told to stop: a phone away from home hears it only if
+/// the stream outlives it.
+@Test func whatTheHubSaidLastGoesOutBeforeTheTunnel() async throws {
+    let stub = try StubRelay()
+    defer { stub.shutdown() }
+    let accepted = stub.group.next().makePromise(of: (any Channel).self)
+    let listener = try await ServerBootstrap(group: stub.group).childChannelInitializer { channel in
+        accepted.succeed(channel)
+        return channel.eventLoop.makeSucceededVoidFuture()
+    }.bind(host: "127.0.0.1", port: 0).get()
+    let port = UInt16(try #require(listener.localAddress?.port))
+    let tunnel = try RelayTunnel(base: try stub.url(), key: Curve25519.Signing.PrivateKey(), loop: stub.group.next(), register: {}, target: { port })
+    tunnel.lastWords = .seconds(60)
+    tunnel.start()
+    try #require(await eventually { stub.connections == 1 })
+    stub.send(TunnelFrame(.open, 1 << 16))
+    let server = try await accepted.futureResult.get()
+    try #require(await eventually { await tunnel.streamCount() == 1 })
+    async let stopped: Void = tunnel.stop(goodbye: TunnelControl.Goodbye.quit)
+    server.writeAndFlush(ByteBuffer(string: "bye")).whenComplete { _ in server.close(promise: nil) }
+    await stopped
+    #expect(await eventually { stub.framesReceived(.data).map(\.payload) == [Data("bye".utf8)] })
+    #expect(await eventually { stub.texts.contains(TunnelControl.goodbye(TunnelControl.Goodbye.quit).text) })
+    try await listener.close().get()
 }
 
 @Test func aRelayThatIsNotAnAddressIsRefused() {
@@ -299,4 +351,53 @@ private func withRelay<T>(_ stub: StubRelay, _ body: (SideADaemon, URL) async th
     #expect(route("https://relay.example.test", device: id + "/") == nil)
     #expect(route("https://relay.example.test", secret: Data(repeating: 2, count: 16).base64URL) == nil)
     #expect(PeerTunnel.Route(relay: nil, deviceID: id, secret: secret) == nil)
+}
+
+/// The local side closed with bytes still waiting for credit, and the other end was still sending: what was read is
+/// delivered, then the FIN. A RESET would throw the end of an answer away.
+@Test func whatALocalSideSaidBeforeItClosedIsDeliveredWhateverArrivesAfter() async throws {
+    let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+    do {
+        let listener = try await ServerBootstrap(group: group).bind(host: "127.0.0.1", port: 0).get()
+        let channel = try await ClientBootstrap(group: group).connect(to: try #require(listener.localAddress)).get()
+        try await channel.eventLoop.submit {
+            var frames: [TunnelFrame] = []
+            let splice = TunnelSplice { frames.append($0) }
+            splice.attach(1, channel)
+            let extra = 40 << 10
+            splice.read(1, ByteBuffer(repeating: 42, count: TunnelSplice.window + extra))
+            channel.close(promise: nil)
+            // Refused by the closed socket before the splice hears of the close, then after it.
+            splice.received(TunnelFrame(.data, 1, Data(count: 10)))
+            splice.localEnded(1, failed: false)
+            splice.received(TunnelFrame(.data, 1, Data(count: 10)))
+            #expect(frames.allSatisfy { $0.kind == .data } && splice.count == 1)
+            splice.received(.credit(1, extra))
+            #expect(frames.reduce(0) { $0 + $1.payload.count } == TunnelSplice.window + extra)
+            #expect(frames.last?.kind == .fin && !frames.contains { $0.kind == .reset } && splice.isEmpty)
+        }.get()
+        try await listener.close().get()
+    } catch {
+        try await group.shutdownGracefully()
+        throw error
+    }
+    try await group.shutdownGracefully()
+}
+
+/// One OPEN after another for the same id, before the first has connected and after.
+@Test(arguments: [0, 300]) func anOpenForAStreamInUseEndsItInsteadOfAddingAConnection(wait: Int) async throws {
+    let stub = try StubRelay()
+    defer { stub.shutdown() }
+    try await withRelay(stub) { _, _ in
+        #expect(await eventually { stub.connections == 1 })
+        let id: UInt32 = 5 << 16 | 1
+        stub.send(TunnelFrame(.open, id))
+        // swiftlint:disable:next sleep_as_sync_in_tests -- lets the first OPEN connect or not; the answer is the same.
+        try await Task.sleep(for: .milliseconds(wait))
+        stub.send(TunnelFrame(.open, id))
+        #expect(await eventually(5) { stub.framesReceived(.reset).contains { $0.stream == id && $0.reason == "reopened" } })
+        // Neither is left behind: more for it finds no stream.
+        stub.send(TunnelFrame(.data, id, Data("x".utf8)))
+        #expect(await eventually(5) { stub.framesReceived(.reset).contains { $0.stream == id && $0.reason == "unknown" } })
+    }
 }

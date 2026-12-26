@@ -89,9 +89,9 @@ extension SessionStore {
     static let attentionListener = "sessions-window"
 
     /// New Session: the row and the window show it at once, and the launcher is awaited here, not by the sheet.
-    /// Without hosting there is nothing to wait for: the agent is typed into a terminal tab, as before.
+    /// Without Side A's own tmux there is nothing to wait for: the agent is typed into a terminal tab.
     func launch(_ start: StartHosted, terminal: Bool = true, select: Bool = true, images: [String] = [], base: String? = nil) {
-        guard store.isDemo || (store.hostingWanted && store.hosted.available) else {
+        guard store.isDemo || store.hosted.available else {
             return self.start(start) { [weak self] error in if let error { self?.error = error } }
         }
         var launch = Launch(id: UUID(), request: start, key: UUID().uuidString, terminal: terminal, at: .now)

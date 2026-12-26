@@ -10,6 +10,8 @@ public final class SessionServices: DaemonServices {
         public var root: URL
         /// The folders a phone may start a session in; every folder a session already runs in is allowed too.
         public var projects: [String]
+        /// Adds the folders Claude Code was used in lately. Nil when `projects` is the whole choice, as `--project` makes it.
+        var recent: RecentFolders?
         public var agents: [Hosting.Agent: String] = [:]
         public var environment: [String: String] = ProcessInfo.processInfo.environment
         public var poll: Duration = .seconds(2)
@@ -33,7 +35,7 @@ public final class SessionServices: DaemonServices {
         self.init(settings: settings, location: location, approvals: nil)
     }
 
-    public var capabilities: Set<Capability> { [.transcriptStream, .hosted, .options, .interrupt, .confirmSigned, .confirmActions] }
+    public var capabilities: Set<Capability> { [.transcriptStream, .hosted, .options, .interrupt, .quit, .confirmSigned, .confirmActions] }
 
     public func snapshot(into parts: StateParts) async -> StateParts { await engine.snapshot(into: parts) }
 
@@ -55,6 +57,8 @@ public final class SessionServices: DaemonServices {
             DaemonRoute("GET", "v1/sessions/{id}/messages/{seq}") { context in await engine.message(context) },
             DaemonRoute("POST", "v1/sessions/{id}/reply") { context in await engine.reply(context) },
             DaemonRoute("POST", "v1/sessions/{id}/interrupt") { context in await engine.interrupt(context) },
+            DaemonRoute("POST", "v1/sessions/quit-idle") { context in await engine.quitIdle(context) },
+            DaemonRoute("POST", "v1/sessions/{id}/quit") { context in await engine.quit(context) },
             DaemonRoute("GET", "v1/options") { _ in Wire.json(200, await engine.options()) },
             DaemonRoute("GET", "v1/projects") { _ in Wire.json(200, ProjectList(projects: await engine.projects())) },
             DaemonRoute("GET", "v1/hosted") { context in
@@ -80,9 +84,12 @@ actor SessionEngine {
     private let approvals: Approvals?
     private weak var daemon: SideADaemon?
     private(set) var rows: [LiveRow] = []
+    /// Whether the last look worked. When it didn't, `rows` are what was running before.
+    private(set) var rowsAreFresh = false
     private var sessions: [SessionKey: RemoteSession] = [:]
     private var hosted: [String: HostedSession] = [:]
     private var refreshedAt = Date.distantPast
+    private var recent: (folders: [(path: String, at: Double)], at: Date)?
     private var refreshing: Task<Void, Never>?
     private var loop: Task<Void, Never>?
     private var delivering: Set<SessionKey> = []
@@ -135,16 +142,23 @@ actor SessionEngine {
     func refresh(force: Bool = false) async {
         if let refreshing { await refreshing.value; return }
         if !force, Date().timeIntervalSince(refreshedAt) < 1.5 { return }
-        let task = Task { await self.read() }
+        // Cleared before anyone who waited goes on: `lookAgain` would take this look for one that starts after it.
+        let task = Task { await self.read(); refreshing = nil }
         refreshing = task
         await task.value
-        refreshing = nil
+    }
+
+    /// The same, by a look that starts now: one under way may have read the list before what just happened.
+    func lookAgain() async {
+        if let refreshing { await refreshing.value }
+        await refresh(force: true)
     }
 
     private func read() async {
         guard ready else { return }
         let live = (try? await bridge.live())
         let panes = await tmux.list()
+        rowsAreFresh = live != nil
         guard let live else { return }
         rows = live
         // Before the rows are built: a request answered in the terminal is closed, so no row names it.
@@ -157,7 +171,9 @@ actor SessionEngine {
             var session = LiveBuilder.session(row)
             session.openRequests = open[row.key] ?? []
             if movable { LiveBuilder.offerMove(&session, row: row) }
-            next[session.id] = session
+            if row.hosted == nil, !row.headless, row.id != nil, row.agent.tmuxAgent != nil, OwnPane.of(pid: row.pid) != nil { LiveBuilder.offerReply(&session) }
+            // Two terminals on one conversation share an id. The first is the one `row(_:)` finds, so it is the one shown.
+            if next[session.id] == nil { next[session.id] = session }
             if let name = row.hosted { named[name] = session.id }
         }
         for pane in panes where named[pane.name] == nil && !pane.dead {
@@ -207,11 +223,21 @@ actor SessionEngine {
 
     func projects() async -> [RemoteProject] {
         await refresh()
+        let used = recentFolders()
+        let last = Dictionary(used.map { ($0.path, $0.at) }) { first, _ in first }
         var paths = settings.projects
-        for session in sessions.values { if let cwd = session.cwd, !paths.contains(cwd) { paths.append(cwd) } }
+        for path in sessions.values.compactMap(\.cwd) + used.map(\.path) where !paths.contains(path) { paths.append(path) }
         return paths.filter { FileManager.default.fileExists(atPath: $0) }.map { path in
-            RemoteProject(path: path, name: (path as NSString).lastPathComponent, liveSessions: sessions.values.filter { $0.cwd == path }.count)
+            RemoteProject(path: path, name: (path as NSString).lastPathComponent, lastUsedAt: last[path], liveSessions: sessions.values.filter { $0.cwd == path }.count)
         }
+    }
+
+    /// Read again after fifteen seconds, as the Mac does.
+    private func recentFolders() -> [(path: String, at: Double)] {
+        if let recent, Date().timeIntervalSince(recent.at) < 15 { return recent.folders }
+        let folders = settings.recent?.list() ?? []
+        recent = (folders, Date())
+        return folders
     }
 
     // MARK: Transcripts
@@ -356,6 +382,15 @@ actor SessionEngine {
         guard let subject else { return .badJSON }
         let proof = ConfirmProof(ConfirmPolicy.reply(body, sessionMode: session.settings?.mode))
         if let refused = await daemon.confirm(context.request, device: context.device, purpose: purpose, subject: subject, needs: proof) { return refused }
+        if session.abilities.contains(.replyTyped), body.mode != .keys {
+            guard body.mode == .auto || body.mode == .followUp else { return refusal(.cannotDeliver, "That reply can't be delivered right now.") }
+            guard let row = rows.first(where: { $0.key == session.id }), let pane = OwnPane.of(pid: row.pid) else {
+                return refusal(.cannotDeliver, "The session isn't what its terminal shows right now.")
+            }
+            do { try await tmux.type(into: pane, agent: agent, text: body.text) } catch { return Self.typing(error) }
+            await refresh(force: true)
+            return Wire.json(200, ReplyResult(delivery: .typed, sessionID: session.id))
+        }
         guard let name = session.hosted else { return refusal(.notHosted, "Only a session Side A started can be typed into from the phone.") }
         switch decision {
         case .typed:
@@ -392,7 +427,7 @@ actor SessionEngine {
         case .waiting?: .apiError(409, .sessionWaiting, "It's waiting for an answer on the screen.")
         case .busy?: .apiError(409, .cannotDeliver, HostedTmux.Failure.draft, details: ["hint": "composerBusy"])
         case .refused(let message)?: .apiError(422, .invalidReply, message)
-        case .unavailable?: .apiError(503, .tmuxMissing, "Hosted sessions need tmux 3.4 or newer on this computer.", retryAfter: 60)
+        case .unavailable?: .apiError(503, .tmuxMissing, "Install tmux 3.4 or newer on the Linux computer, then try again.", retryAfter: 60)
         case .failed(let message)?: .apiError(502, .cannotDeliver, message)
         case nil: .apiError(500, .internalError, "Side A couldn't type that.")
         }
@@ -443,7 +478,7 @@ actor SessionEngine {
         }
         if let reason = Self.providerStartRefusal(body, agent: agent) { return .apiError(422, .badRequest, reason) }
         if let refused = Hosting.promptRefusal(body.prompt) { return refusal(.invalidReply, refused, 422) }
-        guard await tmux.available else { return .apiError(503, .tmuxMissing, "Hosted sessions need tmux 3.4 or newer on this computer.", retryAfter: 60) }
+        guard await tmux.available else { return .apiError(503, .tmuxMissing, "Install tmux 3.4 or newer on the Linux computer, then try again.", retryAfter: 60) }
         let allowed = await projects().contains { $0.path == body.cwd }
         guard allowed else { return .apiError(404, .notFound, "That folder isn't one of this computer's projects.") }
         guard body.attachments.isEmpty, !body.worktree, !body.fork, body.openOnMac != true else {
@@ -484,7 +519,7 @@ actor SessionEngine {
             return Wire.json(201, value)
         } catch let failure as HostedTmux.Failure {
             switch failure {
-            case .unavailable: return .apiError(503, .tmuxMissing, "Hosted sessions need tmux 3.4 or newer on this computer.", retryAfter: 60)
+            case .unavailable: return .apiError(503, .tmuxMissing, "Install tmux 3.4 or newer on the Linux computer, then try again.", retryAfter: 60)
             case .refused(let message): return .apiError(422, .badRequest, message)
             case .failed(let message): return .apiError(502, .cannotDeliver, message)
             case .waiting: return .apiError(409, .sessionWaiting, "It's waiting for an answer on the screen.")
@@ -500,7 +535,7 @@ actor SessionEngine {
         guard hosted[name] != nil else { return .apiError(404, .notFound, "That hosted session isn't running.") }
         if let refused = await daemon.confirm(context.request, device: context.device, purpose: .action,
                                               subject: ConfirmMessage.subject(action: .endHosted, target: name), needs: .unlock) { return refused }
-        _ = await tmux.end(name)
+        guard await tmux.end(name) else { return Self.stillRunning }
         await refresh(force: true)
         return HTTPResponse(status: 204)
     }
@@ -519,8 +554,19 @@ extension SideADaemon {
             return .apiError(401, .confirmRequired, keys.isEmpty ? "Pair this device again to do this from it." : what, details: details)
         case .failure(let failure):
             details["reason"] = failure.rawValue
-            return .apiError(401, .confirmInvalid, what, details: details)
+            return .apiError(401, .confirmInvalid, Self.clocksApart(request, now: Date().timeIntervalSince1970) ?? what, details: details)
         }
+    }
+}
+
+extension SideADaemon {
+    /// A signature is good for two minutes either way. When this computer's clock is further off than that (WSL's falls
+    /// behind while the PC sleeps), unlocking again can't help, so the refusal says what does.
+    static func clocksApart(_ request: HTTPRequest, now: Double) -> String? {
+        guard let at = request.headers[ConfirmSignature.header].flatMap(ConfirmSignature.init(header:))?.at else { return nil }
+        let apart = Double(at) - now
+        guard abs(apart) > ConfirmSignature.window else { return nil }
+        return "This computer's clock is \(DaemonCLI.duration(abs(apart))) \(apart > 0 ? "behind" : "ahead of") your phone's. Set it right, then try again."
     }
 }
 

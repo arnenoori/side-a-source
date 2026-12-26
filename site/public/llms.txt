@@ -1,6 +1,6 @@
 # Side A
 
-> A Mac menu bar app that shows the 5-hour and weekly limits of all your Claude Code and Codex accounts and keeps the Mac-wide login on the account whose quota is most at risk of going unused.
+> A Mac menu bar app that shows the 5-hour and weekly limits of all your Claude Code and Codex accounts and keeps your Mac on one account until it nears a limit, then moves to the one whose week resets soonest.
 
 The signed and Apple-notarized public preview is available. The website player uses demo accounts. Codex accounts are tracked, not switched (experimental).
 

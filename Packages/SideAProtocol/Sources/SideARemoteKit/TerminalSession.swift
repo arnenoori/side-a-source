@@ -14,12 +14,16 @@ public actor TerminalSession {
         case exit(status: Int?, reason: TermExitReason)
         /// Something to show in the terminal view, e.g. keys that may not have arrived.
         case notice(String)
+        /// `close` came in the middle of a paste and sent its end: what's left of it must not follow.
+        case pasteEnded
         /// Acks made room after `input` was refused for having 256 KiB unacked.
         case drained
         case closed(code: Int)
     }
 
     public static let maxUnacked = 256 * 1024
+    static let pasteStart = Data("\u{1B}[200~".utf8)
+    static let pasteEnd = Data("\u{1B}[201~".utf8)
     public static let maxImmediateReconnects = 3
     public static let restartNotice = "Side A restarted. Some keys may not have reached the session."
 
@@ -42,6 +46,9 @@ public actor TerminalSession {
     /// the Mac hasn't confirmed and nothing is replayed except by `ready` itself.
     private var isReady = false
     private var refusedFull = false
+    /// A paste's start went out and its end didn't. `tail` is the last bytes sent, since the end can be cut in two.
+    private var pasting = false
+    private var tail = Data()
     private var immediateReconnects = 0
     private var opened: (cols: Int, rows: Int, theme: TermTheme?)?
 
@@ -66,7 +73,7 @@ public actor TerminalSession {
             nextSeq = (unacked.last?.seq ?? 0) + 1
             loaded = true
         }
-        if closeExisting { close() }
+        if closeExisting { disconnect() }
         isReady = false
         opened = (cols, rows, theme)
         connection += 1
@@ -91,7 +98,16 @@ public actor TerminalSession {
         reader = Task { await self.read(socket, current) }
     }
 
-    public func close() {
+    /// Half a paste would leave the program waiting for its end, with everything typed later inside it, on the computer too.
+    public func close() async {
+        if pasting, isReady {
+            continuation.yield(.pasteEnded)
+            await send(Self.pasteEnd)
+        }
+        disconnect()
+    }
+
+    private func disconnect() {
         connection += 1
         isReady = false
         reader?.cancel()
@@ -99,6 +115,9 @@ public actor TerminalSession {
         socket?.close(code: 1000, reason: nil)
         socket = nil
     }
+
+    /// Bytes on their way that the computer hasn't confirmed.
+    public var unconfirmed: Int { unacked.reduce(0) { $0 + $1.bytes.count } }
 
     public func resize(cols: Int, rows: Int) async {
         guard let socket else { return }
@@ -109,14 +128,32 @@ public actor TerminalSession {
         }
     }
 
+    /// Leaves tmux's scroll mode. Only for a host with `Capability.terminalScroll`; an older one ignores it.
+    public func live() async {
+        guard let socket, isReady else { return }
+        do {
+            try await send(.live, on: socket)
+        } catch {
+            KitLog.log(.transport, "terminal live failed: \(KitLog.describe(error))")
+        }
+    }
+
     /// Sends keys or a paste, split into frames of at most 16 KiB. False when the view must stop
     /// taking keys: not connected yet, or 256 KiB already wait for acks.
     @discardableResult public func input(_ bytes: Data) async -> Bool {
-        guard let socket, isReady, let activeEpoch = epoch else { return false }
-        guard unacked.reduce(0, { $0 + $1.bytes.count }) + bytes.count <= Self.maxUnacked else {
+        guard isReady, epoch != nil else { return false }
+        guard unconfirmed + bytes.count <= Self.maxUnacked else {
             refusedFull = true
             return false
         }
+        return await send(bytes)
+    }
+
+    @discardableResult private func send(_ bytes: Data) async -> Bool {
+        guard let socket, isReady, let activeEpoch = epoch else { return false }
+        if bytes.starts(with: Self.pasteStart) { pasting = true }
+        tail = Data((tail + bytes).suffix(Self.pasteEnd.count))
+        if tail == Self.pasteEnd { pasting = false }
         let activeConnection = connection
         // Reserve sequence numbers and buffer every frame atomically before any await so a mid-paste
         // reconnect never leaves a partial paste to be retried in full with duplicate commands.
@@ -172,7 +209,8 @@ public actor TerminalSession {
     private func handle(_ control: TermControl, _ socket: any SocketConnection) async {
         switch control {
         case .ready(let epoch, let applied, let cols, let rows, let owner):
-            await ready(epoch: epoch, applied: applied, socket)
+            // Thrown away with what may not have arrived, a paste's end would leave the program taking all that follows for pasted text.
+            if await ready(epoch: epoch, applied: applied, socket) { await input(Self.pasteEnd) }
             continuation.yield(.size(cols: cols, rows: rows, owner: owner))
         case .ack(let seq, let error):
             unacked.removeAll { $0.seq <= seq }
@@ -193,23 +231,27 @@ public actor TerminalSession {
         }
     }
 
-    func ready(epoch: String, applied: UInt32?, _ socket: any SocketConnection) async {
+    /// True when the end of a paste was among the input it threw away.
+    func ready(epoch: String, applied: UInt32?, _ socket: any SocketConnection) async -> Bool {
         immediateReconnects = 0
         let uncertain = applied == nil || unacked.contains { $0.epoch != epoch } || (self.epoch.map { $0 != epoch } ?? false)
         self.epoch = epoch
         defer { isReady = true }
         if uncertain {
             if !unacked.isEmpty { continuation.yield(.notice(Self.restartNotice)) }
+            let endedPaste = unacked.reduce(Data()) { $0 + $1.bytes }.contains(Self.pasteEnd)
             unacked = []
+            tail = Data()
             await outbox.dropTerminalInput(viewer: viewer)
             nextSeq = 1
-            return
+            return endedPaste
         }
         let applied = applied ?? 0
         unacked.removeAll { $0.seq <= applied }
         await outbox.dropTerminalInput(viewer: viewer, through: applied)
         if unacked.isEmpty { nextSeq = applied &+ 1 }
         for frame in unacked { try? await socket.send(.data(TermFrame.input(seq: frame.seq, bytes: frame.bytes).data)) }
+        return false
     }
 
     private func send(_ control: TermControl, on socket: any SocketConnection) async throws {

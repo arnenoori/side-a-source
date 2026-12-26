@@ -8,7 +8,7 @@ struct MovedSection: View {
 
     static func matches(_ record: MoveRecord, _ query: String) -> Bool {
         query.split(whereSeparator: \.isWhitespace).allSatisfy { word in
-            [record.title, record.project, record.computerName].compactMap { $0 }.contains { $0.localizedStandardContains(word) }
+            [record.title, record.project, record.calledComputer].compactMap { $0 }.contains { $0.localizedStandardContains(word) }
         }
     }
 
@@ -99,7 +99,7 @@ struct MovedRow: View {
 
     @ViewBuilder private var actionButtons: some View {
         if let route = offers.open {
-            Button("Open on \(record.computerName)", systemImage: "arrow.up.forward.app") { openSession?(route) }
+            Button("Open on \(record.calledComputer)", systemImage: "arrow.up.forward.app") { openSession?(route) }
         }
         if offers.checks {
             Button("Check Again", systemImage: "arrow.clockwise") { actions.on(model).checkMove(record) }

@@ -3,9 +3,11 @@ import Network
 import SideARemoteKit
 import SideARemoteShared
 
-/// Points the kit's diagnostics at `RemoteLog`; each process calls `start` once as it launches.
+/// Points the kit's diagnostics at `RemoteLog`, and its memory of each Mac's route at the store the app and its extensions
+/// share; each process calls `start` once as it launches.
 nonisolated enum Diagnostics {
     static func start() {
+        Paths.routes = SharedStorage.defaults
         KitLog.sink = { category, message in
             RemoteLog.log(RemoteLog.Category(rawValue: category.rawValue) ?? .transport, message)
         }

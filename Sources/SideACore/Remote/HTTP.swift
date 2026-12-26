@@ -116,7 +116,7 @@ public struct HTTPParser: Sendable {
         if end == nil {
             if let line = buffer.firstRange(of: Data("\r\n".utf8)) {
                 if line.lowerBound - buffer.startIndex > limits.requestLine { return .failure(HTTPError(414, "The request line is too long.")) }
-            } else if buffer.count > limits.requestLine {
+            } else if buffer.count - (buffer.last == UInt8(ascii: "\r") ? 1 : 0) > limits.requestLine {
                 return .failure(HTTPError(414, "The request line is too long."))
             }
             return buffer.count > limits.head ? .failure(HTTPError(431, "The request headers are too large.")) : nil
@@ -171,7 +171,9 @@ public struct HTTPParser: Sendable {
         let pieces = target.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
         var path: [String] = []
         for raw in pieces[0].split(separator: "/", omittingEmptySubsequences: true) {
-            guard let segment = String(raw).removingPercentEncoding, segment != "..", segment != ".", !segment.contains("/") else { return nil }
+            guard let segment = String(raw).removingPercentEncoding, segment != "..", segment != ".",
+                  // By bytes: a combining mark after a `/` makes another Character of it.
+                  !segment.utf8.contains(UInt8(ascii: "/")) else { return nil }
             path.append(segment)
         }
         var query: [String: String] = [:]

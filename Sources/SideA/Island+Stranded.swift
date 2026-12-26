@@ -61,7 +61,7 @@ extension Island {
             Task { await type(joined, kept, for: session, into: pane) }
             return
         }
-        guard paused ? leaveNote(joined, to: running) : inbox.leave(joined, to: running) else {
+        guard paused ? leaveNote(joined, to: running) : inbox.leave(joined, to: running, from: kept.last?.origin?.device) else {
             RemoteLog.shared("queued: \(kept.count) for session \(session.prefix(8)) stranded and the inbox refused them; giving them back")
             for item in kept { reportDropped(session, item.text, .cannotWait, from: item.origin) }
             return

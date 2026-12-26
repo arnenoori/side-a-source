@@ -37,13 +37,13 @@ in your sessions then are likely Anthropic's, not your accounts'.
 
 ## Dynamic Island
 
-- **Nothing appears:** check that Settings > Notch is on, and its **Claude Code
-  requests** or **Codex requests** toggle. **Show a sample request** tests the panel.
+- **Nothing appears:** check that Settings > Notch is on, and **Answer Claude Code in Side A** or
+  **Answer Codex in Side A** below it. **Show a sample request** tests the panel.
 - **Codex requests don't arrive:** approve the hook once with `/hooks` in Codex.
-- **Go or Show terminal can't find the tab:** the session may have closed, or runs in tmux or over
+- **Go or Show in Terminal can't find the tab:** the session may have closed, or runs in tmux or over
   SSH. If Warp comes forward on the wrong tab, update Warp; builds without its focus link need Side A allowed in System Settings > Privacy & Security > Accessibility. For
   Terminal, iTerm and Ghostty, allow Side A when macOS asks to let it control them.
-- **Notes and stops are refused:** they need the island's Claude Code hooks turned on.
+- **Notes and stops are refused:** they need **Answer Claude Code in Side A** on.
 
 When Side A is closed, the hooks exit at once and the CLI asks in the terminal as usual.
 

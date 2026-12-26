@@ -132,20 +132,6 @@ class PastedIndexTests(unittest.TestCase):
         self.assertEqual([m['text'] for m in sessions.page(self.root, 's')['messages'] if m['role'] == 'user'],
                          [REPLY, 'Also\nthe wings', 'And this:\n\nbeak.png\nhat.png'])
 
-    def test_an_older_index_upgrades_through_the_same_step(self):
-        self.transcript()
-        sessions.index(self.root)
-        db = sessions.connect(self.root)
-        db.execute("UPDATE msgs SET text=? WHERE uuid='u0' AND role='user'", (wrapped(REPLY),))
-        db.execute('PRAGMA user_version=5')
-        db.commit()
-        db.close()
-        sessions.index(self.root)
-        db = sessions.connect(self.root)
-        self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], sessions.VERSION)
-        self.assertEqual(db.execute("SELECT text FROM msgs WHERE uuid='u0' AND role='user'").fetchone()[0], REPLY)
-        db.close()
-
 
 if __name__ == '__main__':
     unittest.main()

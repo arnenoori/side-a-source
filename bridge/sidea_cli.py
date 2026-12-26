@@ -36,14 +36,21 @@ STATUSES = ("waiting", "busy", "idle", "finished", "stopped")
 AGENTS = ("claude", "codex", "antigravity", "custom")
 REDACTED = "[redacted]"
 
-# Redact.swift's shapes, plus Side A's own sa1_ keys.
+# Redact.swift's shapes, plus Side A's own sa1_ keys. A name can be the end of a longer one (`DB_PASSWORD`), and its quotes
+# escaped, in JSON quoted inside JSON. ASCII words (`(?a)`): Chinese or Thai runs straight on into a key, with no space between.
 _SECRET_PATTERNS = [
-    (re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s:@]+(?::[^/\s@]+)?@"), r"\1" + REDACTED + "@"),
-    (re.compile(r"(?i)(\bauthorization[\"']?\s*[:=]\s*[\"']?)[^\r\n]+"), r"\1" + REDACTED),
-    (re.compile(r"(?i)(\bbearer\s+)[A-Za-z0-9._~+/=-]{12,}"), r"\1" + REDACTED),
-    (re.compile(r"(?i)(\b(?:api[_-]?key|x-api-key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|client[_-]?secret"
-                r"|password|passwd|authorization)[\"']?\s*[:=]\s*[\"']?)[^\s\"',;}]{6,}"), r"\1" + REDACTED),
-] + [(re.compile(pattern), REDACTED) for pattern in (
+    # First, and whole: `PRIVATE_KEY=-----BEGIN …` would otherwise lose only its first word, and the rest no longer looks like a key.
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)"), REDACTED),
+    # The scheme has a limit because the search tries every letter as its start: a long word took minutes without one.
+    (re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]{0,30}://)(?:[^/\s:@]+(?::[^/\s@]*)?|:[^/\s@]+)@"), r"\1" + REDACTED + "@"),
+    (re.compile(r"(?ai)(\bauthorization\\*[\"']?\s*[:=]\s*\\*[\"']?)[^\r\n]+"), r"\1" + REDACTED),
+    (re.compile(r"(?ai)(\bbearer\s+)[A-Za-z0-9._~+/=-]{12,}"), r"\1" + REDACTED),
+    (re.compile(r"(?ai)((?:\b|_)(?:api[_-]?key|x-api-key|access[_-]?key|secret[_-]?key|private[_-]?key|access[_-]?token"
+                r"|refresh[_-]?token|id[_-]?token|token|secret|client[_-]?secret|password|passwd|authorization)"
+                r"\\*[\"']?\s*[:=]\s*\\*[\"']?)"
+                # Not the next setting's name, as in `db_secret:` with `password: …` on the line below.
+                r"(?![\w.-]*(?:key|token|secret|password|passwd|authorization)\\*[\"']?\s*[:=]\s)[^\s\"',;}]{6,}"), r"\1" + REDACTED),
+] + [(re.compile(pattern, re.ASCII), REDACTED) for pattern in (
     r"sk-ant-[A-Za-z0-9_-]{8,}",
     r"\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}",
     r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}",
@@ -55,7 +62,6 @@ _SECRET_PATTERNS = [
     r"\bsa1_[A-Za-z0-9_-]{8,}",
     r"\bAIza[0-9A-Za-z_-]{35}",
     r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
-    r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)",
 )]
 
 

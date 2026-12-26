@@ -61,7 +61,7 @@ struct NewSessionSheet: View {
     @State private var plan = NewSessionPlan()
     @State private var projects: [RemoteProject]?
     @State private var options: [AgentOptions] = []
-    @State private var terminal = true
+    @State private var terminal = false
     @State private var height = ComposerField.lineHeight
     /// A folder picked with Choose…, which the recent list doesn't hold.
     @State private var chosen: String?
@@ -72,13 +72,21 @@ struct NewSessionSheet: View {
     private static let photos = "new-session"
 
     private var store: AccountStore { model.store }
-    private var hosting: Bool { store.isDemo || (store.hostingWanted && store.hosted.available) }
+    private var hosting: Bool { store.isDemo || store.hosted.available }
+    /// Side A looked for its own terminal and has none, or has no Python to look with.
+    private var stuck: Bool { !hosting && (store.hosted.looked || store.python == nil && !store.checkingDependencies) }
+    /// Why the choices only Side A's own terminal can carry out are locked.
+    private var locked: String? { hosting ? nil : stuck ? "Side A's own terminal didn't start" : "Side A's own terminal is still starting" }
+    /// Not while Side A's own terminal is still starting: the session would open somewhere else, without its options.
+    private var canStart: Bool { !plan.cwd.isEmpty && (hosting || stuck) }
     private var agent: AgentProvider { plan.agents.first ?? .claude }
     private var several: Bool { plan.agents.count > 1 }
     private var mine: AgentOptions? { options.first { $0.agent == agent } }
     private var picked: ModelOption? { mine?.models.first { $0.id == plan.model } }
     private var project: RemoteProject? { projects?.first { $0.path == plan.cwd } }
     private var accounts: [Account] { store.config.accounts.filter { $0.provider == agent && $0.ready } }
+    /// The account the folder's project runs on, which a start left on "" gets.
+    private var projectAccount: Account? { agent == .claude ? store.projectAccount(plan.cwd) : nil }
     private var installed: [AgentProvider] { options.filter(\.installed).map(\.agent) }
     private var efforts: [Effort] { picked?.efforts ?? (plan.model.isEmpty && agent == .claude ? RemoteOptions.claudeBase : []) }
     private var git: Bool { project?.gitRoot != nil || FileManager.default.fileExists(atPath: plan.cwd + "/.git") }
@@ -147,6 +155,12 @@ struct NewSessionSheet: View {
             .padding(.horizontal, 12).padding(.vertical, 10)
             .background(Ink.field, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             chips
+            if stuck {
+                HStack(spacing: 10) {
+                    Text("Side A's own terminal didn't start, so this opens in \(model.resumeTerminal.title).").font(.system(size: 12)).foregroundStyle(.secondary)
+                    Button("Check Setup…") { store.openSettings(at: .tools) }.controlSize(.small)
+                }
+            }
             HStack(spacing: 10) {
                 if hosting { Toggle("Open in \(model.resumeTerminal.title)", isOn: $terminal).toggleStyle(.checkbox).font(.system(size: 12)) }
                 Spacer()
@@ -157,13 +171,13 @@ struct NewSessionSheet: View {
                 Button(started == nil ? "Cancel" : "Done", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 if hosting {
                     Button("Start in Background") { start(background: true) }
-                        .disabled(plan.cwd.isEmpty)
+                        .disabled(!canStart)
                         .help("Start it and keep this open for the next one (⌘↩)")
                 }
                 Button(several ? "Start \(plan.agents.count)" : "Start") { start() }
                     .buttonStyle(.borderedProminent)
-                    .disabled(plan.cwd.isEmpty)
-                    .help("Start (↩)")
+                    .disabled(!canStart)
+                    .help(locked != nil && !stuck ? "Side A's own terminal is still starting" : "Start (↩)")
             }
         }
         .padding(20)
@@ -177,6 +191,8 @@ struct NewSessionSheet: View {
             plan.worktree = saved.worktree && git
             if let used = AgentProvider(rawValue: saved.agent), installed.contains(used), used != agent { choose([used]) }
         }
+        // The project's account, just chosen or found with the folder, comes before the one last used.
+        .onChange(of: projectAccount?.id) { _, id in if id != nil { plan.account = "" } }
         .onChange(of: plan.model) { if !efforts.map(\.rawValue).contains(plan.effort) { plan.effort = Effort.auto.rawValue } }
         .confirmationDialog("Start in \(confirming?.mode.title ?? "") mode?", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }), presenting: confirming) { ask in
             Button("Start", role: .destructive) { begin(background: ask.background) }
@@ -220,22 +236,23 @@ struct NewSessionSheet: View {
             }
             // Asked about once, at Start, when it takes effect.
             ModeMenu(modes: NewSessionPlan.modes(agent), selection: plan.mode, agent: agent, help: "Permission mode (⇧⌘Y)",
-                     state: ChipState(locked: !hosting ? "Needs terminal hosting or Remote" : several ? "Each agent starts in the mode last used with it" : nil),
+                     state: ChipState(locked: locked ?? (several ? "Each agent starts in the mode last used with it" : nil)),
                      confirms: false) { plan.mode = $0 }
             Menu {
                 Picker("Account", selection: $plan.account) {
-                    Text("Autopilot's pick").tag("")
+                    Text(projectAccount.map { "\($0.name) for \(folderName)" } ?? "Autopilot's pick").tag("")
                     ForEach(accounts) { account in Text(Self.account(account, usage: store.usage[account.id])).tag(account.id) }
                 }
                 .pickerStyle(.inline)
-            } label: { OptionChip(symbol: "person.crop.circle", text: accounts.first { $0.id == plan.account }?.name ?? "Autopilot") }
+                if agent == .claude { ProjectAccountMenu(store: store, folder: plan.cwd) }
+            } label: { OptionChip(symbol: "person.crop.circle", text: (accounts.first { $0.id == plan.account } ?? projectAccount)?.name ?? "Autopilot") }
                 .disabled(!hosting || several)
-                .help(hosting ? "Account (⇧⌘U)" : "Needs terminal hosting or Remote")
+                .help(locked ?? "Account (⇧⌘U)")
             // Last, so the model, effort and mode stay together.
             ToggleChip(text: plan.worktree && !plan.base.isEmpty ? "Worktree from \(plan.base)" : "Worktree",
                        isOn: Binding(get: { plan.worktree || several }, set: { plan.worktree = $0 }), help: "In a new worktree (⇧⌘B)",
-                       locked: !hosting ? "Needs terminal hosting or Remote" : !git ? "This folder isn't a Git repository"
-                           : several ? "Each agent starts in a worktree of its own" : nil)
+                       locked: locked ?? (!git ? "This folder isn't a Git repository"
+                           : several ? "Each agent starts in a worktree of its own" : nil))
                 .contextMenu { baseItems }
             if plan.worktree, !several, !(project?.branches ?? []).isEmpty {
                 Menu { baseItems } label: { OptionChip(symbol: nil, text: plan.base.isEmpty ? "from here" : "from \(plan.base)") }.help("The branch the worktree is cut from")
@@ -352,7 +369,7 @@ struct NewSessionSheet: View {
         let saved = remembered.agents[agent.rawValue] ?? .init()
         plan.model = options.first { $0.agent == agent }?.models.contains { $0.id == saved.model } == true ? saved.model : ""
         plan.effort = saved.effort.isEmpty ? Effort.auto.rawValue : saved.effort
-        plan.account = store.config.accounts.contains { $0.id == saved.account && $0.provider == agent && $0.ready } ? saved.account : ""
+        plan.account = projectAccount == nil && store.config.accounts.contains { $0.id == saved.account && $0.provider == agent && $0.ready } ? saved.account : ""
         let mode = PermissionMode(rawValue: saved.mode)
         // A mode that lifts the checks is chosen each time, never remembered into.
         plan.mode = NewSessionPlan.modes(agent).contains(mode) && !mode.raises ? mode : .default
@@ -361,7 +378,7 @@ struct NewSessionSheet: View {
     // MARK: Starting
 
     private func start(background: Bool = false) {
-        guard !plan.cwd.isEmpty else { return }
+        guard canStart else { return }
         if let mode = plan.raising(hosting: hosting) { return confirming = (mode, background) }
         begin(background: background)
     }

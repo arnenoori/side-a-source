@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Points this clone at .githooks (the pre-push gate) when nothing else is configured. core.hooksPath lives in the
+# Points this clone at .githooks (lint and the private-data scan before a push) when nothing else is configured. core.hooksPath lives in the
 # clone's config, which every worktree of the clone shares, so one run covers them all. A fresh clone gets it the
 # first time dev.sh or check.sh runs. A hooksPath someone chose on purpose is left alone.
 set -euo pipefail

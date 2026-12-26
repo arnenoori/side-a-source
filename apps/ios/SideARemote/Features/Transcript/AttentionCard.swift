@@ -71,7 +71,7 @@ struct AttentionCard: View {
 extension HostedAttention {
     var title: String {
         if kind == .trust { return "Waiting for you to trust this folder" }
-        return lines.first ?? (kind == .unsent ? "It may not have been sent." : "Look at the session.")
+        return lines.first ?? (kind == .unsent ? "It may not have been sent." : "Something in the terminal needs you.")
     }
 
     var detail: String? {

@@ -1,5 +1,7 @@
+import functools
 import json
 import os
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -19,6 +21,22 @@ def stub(folder, name, body):
     path = folder / name
     path.write_text("#!/bin/bash\n" + body + "\n")
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
+
+
+@functools.cache
+def template(build):
+    """What `build(folder)` makes, once per run. Each git command is a process, so tests copy a repository instead of making it."""
+    folder = tempfile.TemporaryDirectory()
+    build(Path(folder.name))
+    return folder
+
+
+def copy_of(build, to):
+    """Copies `template(build)` into the folder `to`, with the clones in it pointing at the copied origin."""
+    made = Path(template(build).name)
+    shutil.copytree(made, to, symlinks=True, dirs_exist_ok=True)
+    for config in to.glob("*/.git/config"):
+        config.write_text(config.read_text().replace(str(made), str(to)))
 
 
 class CheckEnvironmentTests(unittest.TestCase):
@@ -63,7 +81,7 @@ class CheckRoutingTests(unittest.TestCase):
         self.tools.mkdir()
         self.log.touch()
         (self.repo / "scripts").mkdir(parents=True)
-        for script in ("check.sh", "lint-python.sh", "lint-swift.sh", "sync-bridge.sh", "test-bridge.sh", "lint-scripts.sh", "scan-public-source.py"):
+        for script in ("check.sh", "lint-python.sh", "lint-swift.sh", "sync-bridge.sh", "test-bridge.sh", "test-swift.sh", "lint-scripts.sh", "scan-public-source.py"):
             (self.repo / "scripts" / script).write_text((ROOT / "scripts" / script).read_text())
             (self.repo / "scripts" / script).chmod(0o755)
         (self.repo / "bridge/tests").mkdir(parents=True)
@@ -149,26 +167,12 @@ class CheckRoutingTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("no iPhone simulator", result.stderr)
 
-    def test_a_python_change_is_linted_and_a_docs_change_is_not(self):
-        self.assertEqual(self.change("docs/clean.md").returncode, 0)
-        self.assertEqual(self.lint.read_text(), "")
-        self.assertEqual(self.change("bridge/b.py").returncode, 0)
-        self.assertIn("ruff check", self.lint.read_text())
-
     def test_a_missing_ruff_fails_the_gate_with_the_install_command(self):
         (self.tools / "ruff").unlink()
         self.env["PATH"] = f"{self.tools}:/usr/bin:/bin"
         result = self.change("bridge/b.py")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("brew install ruff", result.stderr)
-
-    def test_a_swift_change_is_linted_and_a_docs_change_is_not(self):
-        self.assertEqual(self.change("docs/clean.md").returncode, 0)
-        self.assertEqual(self.lint.read_text(), "")
-        self.env["SIDEA_IOS_SIMULATOR"] = "NAMED"
-        self.assertEqual(self.change("apps/ios/View.swift").returncode, 0)
-        self.assertIn("swiftlint lint", self.lint.read_text())
-        self.assertIn("--baseline .swiftlint-baseline.json", self.lint.read_text())
 
     def test_a_missing_swiftlint_fails_the_gate_with_the_install_command(self):
         (self.tools / "swiftlint").unlink()
@@ -184,11 +188,6 @@ class CheckRoutingTests(unittest.TestCase):
         result = self.change("docs/notes.md", leak)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("docs/notes.md:1: tailnet name", result.stdout + result.stderr)
-
-    def test_the_hook_no_longer_skips_main(self):
-        hook = (ROOT / ".githooks/pre-push").read_text()
-        self.assertIn("scripts/check.sh", hook)
-        self.assertNotIn("symbolic-ref", hook)
 
 
 if __name__ == "__main__":

@@ -6,6 +6,9 @@ struct RemotePrefs {
     static let portKey = "remotePort"
     static let lanKey = "remoteLAN"
     static let anywhereKey = "remoteAnywhere"
+    static let codeOfferedKey = "remotePairingCodeOffered"
+    static let forgettingKey = "remoteForgetting"
+    static let removedKey = "remoteRemoved"
 
     let defaults: UserDefaults
 
@@ -32,7 +35,25 @@ struct RemotePrefs {
         nonmutating set { defaults.set(newValue, forKey: Self.anywhereKey) }
     }
 
+    /// The pairing code opened by itself once.
+    var codeOffered: Bool {
+        get { defaults.bool(forKey: Self.codeOfferedKey) }
+        nonmutating set { defaults.set(newValue, forKey: Self.codeOfferedKey) }
+    }
+
+    /// Unpaired devices the relay hasn't dropped yet.
+    var forgetting: Set<String> {
+        get { Set(defaults.stringArray(forKey: Self.forgettingKey) ?? []) }
+        nonmutating set { defaults.set(newValue.isEmpty ? nil : newValue.sorted(), forKey: Self.forgettingKey) }
+    }
+
+    /// Unpaired devices the saved list still has.
+    var removed: Set<String> {
+        get { Set(defaults.stringArray(forKey: Self.removedKey) ?? []) }
+        nonmutating set { defaults.set(newValue.isEmpty ? nil : newValue.sorted(), forKey: Self.removedKey) }
+    }
+
     func resetEnabled() {
-        defaults.removeObject(forKey: Self.enabledKey)
+        for key in [Self.enabledKey, Self.codeOfferedKey, Self.forgettingKey, Self.removedKey] { defaults.removeObject(forKey: key) }
     }
 }

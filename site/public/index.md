@@ -1,6 +1,6 @@
 # Side A
 
-See every Claude Code and Codex account's 5-hour and weekly limits from your Mac's menu bar. Side A switches your Mac to whichever account has quota about to go unused. Made by [Arne Noori](https://arne.ai).
+When one Claude account runs low, Side A moves your running sessions to the next one: the one whose week resets soonest. It shows every Claude Code and Codex account's 5-hour and weekly limits in your Mac's menu bar. Free. Made by [Arne Noori](https://arne.ai).
 
 ## Why it helps
 
@@ -12,7 +12,7 @@ Quota you don't use before a window resets is gone. With more than one account, 
 - **Switching.** Running sessions move to a fresh account near a limit, with nothing to restart, and new `claude` commands follow.
 - **Autopilot.** Switches before you hit a limit, not after.
 - **Two accounts at once.** `sidea use <name>` keeps one terminal on an account for a long task while Autopilot moves the rest.
-- **Fable aware.** While you use Fable, ranks accounts by the Fable share they have left.
+- **Fable aware.** While you use Fable, plans by the Fable share each account has left.
 - **Across your Macs.** Optional iCloud Drive sync combines usage; logins never sync.
 - **Early windows.** Starts idle 5-hour windows before your usual start, so they reset sooner.
 - **Usage by project.** Tokens per project and per day, from your local transcripts.
@@ -21,27 +21,27 @@ Quota you don't use before a window resets is gone. With more than one account, 
 
 ## How it decides
 
-It reads the same numbers as `/usage` (and Codex's rate-limit call), then ranks accounts by weekly percent left divided by hours until the weekly reset, times plan size.
+It reads the same numbers as `/usage` (and Codex's rate-limit call). It stays on one account until its 5-hour or weekly limit reaches 97%, a level you can change, then moves to the account whose week resets soonest.
 
-- **Plan size:** Max 20x is 20, Max 5x is 5, Pro is 1.
+- **Room first:** moves to an account no other session is using, under 90% on both limits when there is one (lower if you lower that level), and skips any with less than a quarter of the room the roomiest has. If you put accounts in tiers, only the highest tier with room counts.
+- **Room:** the smaller of 5-hour and weekly percent left, times plan size. Max 20x is 20, Max 5x is 5, Pro is 1.
 - **Tie-break:** the 5-hour window that resets soonest.
-- **Thresholds:** leaves an account at 97%; only switches to one under 90%.
-- **Stability:** stays put unless another account is 1.5 times more urgent.
+- **Your order:** an account you set to First is used before the others, and one set to Last after them. That can move it before 97%.
 - **Forecasts:** weekly pace follows when you usually work, learned from your activity over the last four weeks.
 
-Example: 60% left, resets in a day: 2.5 per hour. 90% left, resets in six days: 0.6 per hour. The first one goes first.
+Example: two accounts on the same plan, with fresh 5-hour windows. One has 60% of its week left and resets in a day, the other has 90% left and resets in six days. The first one goes first.
 
 ## What it touches
 
-Reads each account's own login where its CLI keeps it, transcripts in `~/.claude/projects` and `~/.codex/sessions` (for usage and session search, indexed locally), and Claude Code's list of running sessions. Writes one marked line in `~/.zshrc` if you turn on switching, wraps the Claude Code statusline (your own command still runs, with the same input) to save each reply's limits, and its own folder in `~/Library/Application Support/SideA`. Never copies, logs or uploads a login; moving running sessions trades two logins' Keychain items, so each still lives in one place. When a Claude login's short-lived token expires, renews it the way Claude Code does, under Claude Code's own lock, so readings stay current.
+Reads each account's own login where its CLI keeps it, transcripts in `~/.claude/projects` and `~/.codex/sessions` (for usage and session search, indexed locally), and Claude Code's list of running sessions. Writes one marked line in `~/.zshrc` if you turn on switching, wraps the Claude Code statusline (your own command still runs, with the same input) to save each reply's limits, and its own folder in `~/Library/Application Support/SideA`. Your logins stay on your own computers. Moving running sessions trades two logins' Keychain items. Moving a session to another computer you linked can take its account's login there, and Side A says so first. When a Claude login's short-lived token expires, renews it the way Claude Code does, under Claude Code's own lock, so readings stay current.
 
-Never logs or uploads a token, moves your MCP server logins, runs your Claude hooks when it starts a window, or sends analytics unless you opt in.
+Never logs a token or sends one to us, moves your MCP server logins, runs your Claude hooks when it starts a window, or sends analytics unless you opt in.
 
 Relies on endpoints the CLIs use but don't document. Doesn't raise any limit. Starting a window costs a few tokens. Codex is tracked, not switched; that part is experimental.
 
 ## Download
 
-The signed and Apple-notarized public preview is available from [official releases](https://github.com/arnenoori/side-a-releases/releases). Only published stable releases containing a universal macOS DMG and SHA256SUMS.txt appear as downloads on the website. The interactive player on this website uses demo accounts.
+The signed and Apple-notarized public preview is available from [official releases](https://github.com/arnenoori/side-a-releases/releases). The website links to the newest release in the app's own update feed; SHA256SUMS.txt sits beside it. The interactive player on this website uses demo accounts.
 
 ## Setup
 
@@ -52,7 +52,7 @@ The signed and Apple-notarized public preview is available from [official releas
 ## Requirements
 
 - macOS 14 or later, Apple Silicon or Intel.
-- [Python 3.9 or later](https://www.python.org/downloads/macos/).
+- Python 3.9 or later. If it is missing, Side A offers Apple's installer.
 - [Claude Code](https://code.claude.com/docs/en/setup) or [Codex CLI](https://developers.openai.com/codex/cli).
 - A Claude or ChatGPT subscription with Claude Code or Codex access.
 
@@ -62,7 +62,7 @@ If an account shows "Usage unavailable", sign in to it again from Settings. Sett
 
 ## Privacy
 
-Your accounts and usage stay on your Mac. If you turn on sync, token totals, working hours, project paths, account names and emails, and Side A settings go to a Side A folder in your own iCloud Drive so your other Macs can combine them; logins never do. Claude and Codex handle sign-in and requests under their own policies. Anonymous app statistics are off by default: opt in during setup or in Settings to share setup and switch counts. App statistics use a new anonymous ID each launch and include no accounts, emails, code, or project paths. The website sends anonymous page views, download clicks, and demo interactions to PostHog in the US, with no cookies, recordings, or persistent visitor IDs. Turn website statistics off in Privacy; Do Not Track and Global Privacy Control are also respected. The page checks GitHub for public downloads. Side A is an independent app, not affiliated with Anthropic, OpenAI, or Sony.
+Your accounts and usage stay on your Mac, unless you turn on sync or link another computer. If you turn on sync, token totals, working hours, project paths, account names and emails, and Side A settings go to a Side A folder in your own iCloud Drive so your other Macs can combine them; logins never do. Claude and Codex handle sign-in and requests under their own policies. Anonymous app statistics are off by default: opt in during setup or in Settings to share setup and switch counts. App statistics use a new anonymous ID each launch and include no accounts, emails, code, or project paths. The website sends anonymous page views, download clicks, and demo interactions to PostHog in the US, with no cookies, recordings, or persistent visitor IDs. Turn website statistics off in Privacy; Do Not Track and Global Privacy Control are also respected. Downloads come from GitHub. Side A is an independent app, not affiliated with Anthropic, OpenAI, or Sony.
 
 ## Machine-readable resources
 

@@ -8,7 +8,6 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     nonisolated deinit {}
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
-        Diagnostics.start()
         Diagnostics.watchNetwork()
         DeviceLock.prepare()
         UNUserNotificationCenter.current().delegate = self
@@ -16,6 +15,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         Launch.afterFirstFrame {
             let info = Bundle.main.infoDictionary
             RemoteLog.log(.app, "launch \(info?["CFBundleShortVersionString"] ?? "?") (\(info?["CFBundleVersion"] ?? "?")) iOS \(UIDevice.current.systemVersion)"
+                          // swiftlint:disable:next computer_own_name_shown -- a log
                           + " paired \(PairedMac.all().map { "\($0.endpoint.name) at \($0.endpoint.addresses.map(\.absoluteString).joined(separator: ", "))" }.joined(separator: "; "))")
             Task { await PushRegistrar.shared.registerIfAllowed() }
             PushRegistrar.shared.watchActivities()
@@ -121,15 +121,15 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     private func open(_ url: URL) { UIApplication.shared.open(url) }
 
     static func link(for payload: PushPayload) -> URL? {
-        let path = payload.rid.map { "request/\(payload.mac)/\($0)" } ?? payload.sid.map { "session/\(payload.mac)/\($0)" }
-            ?? (PushOpener.grouped(payload) ? "mac/\(payload.mac)" : nil)
+        if let request = payload.requestLink { return request }
+        let path = payload.sid.map { "session/\(payload.mac)/\($0)" } ?? (PushOpener.grouped(payload) ? "mac/\(payload.mac)" : nil)
         return path.flatMap { URL(string: "sidea-remote://\($0)") }
     }
 
     private func notice(_ body: String, _ payload: PushPayload, replacing identifier: String? = nil, compose: Bool = false) async {
         let content = UNMutableNotificationContent()
         content.title = payload.title ?? "Side A needs you"
-        content.subtitle = payload.subtitle ?? ""
+        content.subtitle = PushOpener.words(payload, computer: PushOpener.computer(payload.mac)).subtitle
         content.body = body
         content.threadIdentifier = PushOpener.thread(payload)
         var info: [String: Any] = ["p": (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(payload))) ?? [:]]

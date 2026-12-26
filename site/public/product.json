@@ -1,7 +1,7 @@
 {
   "name": "Side A",
   "url": "https://getsidea.com/",
-  "description": "A Mac menu bar app that shows the 5-hour and weekly limits of all your Claude Code and Codex accounts and keeps the Mac-wide login on the account whose quota is most at risk of going unused.",
+  "description": "A Mac menu bar app that shows the 5-hour and weekly limits of all your Claude Code and Codex accounts and keeps your Mac on one account until it nears a limit, then moves to the one whose week resets soonest.",
   "platform": "macOS 14+",
   "architectures": [
     "Apple Silicon",

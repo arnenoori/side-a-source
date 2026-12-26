@@ -1,3 +1,4 @@
+<!-- date: 2026-11-25 -->
 # sidead 0.2.0
 
 - Allow and Deny from your iPhone: run `sidead hooks on` and Claude Code's permission requests on this computer go to Side A Remote, with Face ID for the risky ones. "Always" rules and "Allow and accept edits" work too. `sidead hooks off` takes the hook out again, and with the daemon stopped Claude Code asks in the terminal as usual.

@@ -23,21 +23,10 @@ struct SessionComposer: View {
     private var photos: [Upload] { model.attachments[id] ?? [] }
     private var queuesByDefault: Bool { target.queues && model.desk.queueByDefault }
     private var defaultSendHow: ComposerSend { queuesByDefault ? .afterTurn : .now }
-    private var showsQueueTip: Bool { target.queues && !model.desk.queueByDefault && !model.desk.isTipDismissed(.queueDefault) }
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let queued = model.queued(id)
         VStack(alignment: .leading, spacing: 6) {
-            if showsQueueTip {
-                MacInlineTip(symbol: "text.append", title: "Use queues as your default", actionTitle: "Use Queue") {
-                    withAnimation(reduceMotion ? nil : Ink.ease) { model.desk.queueByDefault = true }
-                } onDismiss: {
-                    withAnimation(reduceMotion ? nil : Ink.ease) { model.desk.dismissTip(.queueDefault) }
-                }
-                .padding(.leading, 30)
-                .transition(reduceMotion ? .opacity : Ink.rise(4))
-            }
             if !queued.isEmpty { QueuedList(model: model, id: id, replies: queued).padding(.leading, 30).padding(.trailing, 32) }
             if !photos.isEmpty { chips.padding(.leading, 30) }
             HStack(alignment: .bottom, spacing: 8) {
@@ -385,47 +374,5 @@ struct SuggestionList: View {
         .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Commands")
-    }
-}
-
-/// Compact macOS inline tip strip placed directly above the composer or session list.
-struct MacInlineTip: View {
-    let symbol: String
-    let title: String
-    let actionTitle: String
-    let onAction: () -> Void
-    let onDismiss: () -> Void
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: symbol)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
-                .accessibilityHidden(true)
-            Text(title)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Spacer(minLength: 4)
-            Button(actionTitle, action: onAction)
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-            Button(action: onDismiss) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 20, height: 20)
-                    .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .help("Dismiss tip")
-            .accessibilityLabel("Dismiss tip")
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Ink.line))
-        .accessibilityElement(children: .contain)
     }
 }

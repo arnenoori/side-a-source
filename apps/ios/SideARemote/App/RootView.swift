@@ -65,12 +65,14 @@ extension DeepLink {
 }
 
 enum DeepLink: Equatable {
-    case session(SessionKey, mac: String), request(RequestID, mac: String), mac(String), accounts, account(String), search, history, settings
+    case session(SessionKey, mac: String), mac(String), accounts, account(String), search, history, settings
+    /// `session` and `sent` are nil in a link from before they were carried.
+    case request(RequestID, mac: String, session: SessionKey? = nil, sent: Timestamp? = nil)
     case compose(SessionKey, mac: String)
 
     var targetMac: String? {
         switch self {
-        case .session(_, let mac), .compose(_, let mac), .request(_, let mac), .mac(let mac): mac
+        case .session(_, let mac), .compose(_, let mac), .request(_, let mac, _, _), .mac(let mac): mac
         case .accounts, .account, .search, .history, .settings: nil
         }
     }
@@ -82,7 +84,10 @@ enum DeepLink: Equatable {
         case "session" where parts.count == 2: self = .session(parts[1], mac: parts[0])
         case "compose" where parts.count == 2: self = .compose(parts[1], mac: parts[0])
         case "mac" where parts.count == 1: self = .mac(parts[0])
-        case "request" where parts.count == 2: self = .request(parts[1], mac: parts[0])
+        case "request" where parts.count == 2:
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            func value(_ name: String) -> String? { query.first { $0.name == name }?.value }
+            self = .request(parts[1], mac: parts[0], session: value("session"), sent: value("sent").flatMap(Timestamp.init))
         case "accounts" where parts.count == 1: self = .account(parts[0])
         case "accounts": self = .accounts
         case "search": self = .search
@@ -140,7 +145,7 @@ extension DeepLink {
     /// What a link leaves the tabs waiting for: its request, when that hasn't arrived yet. A link opened after it takes
     /// its place, so a request arriving late never pulls the screen from where the person went since.
     func awaiting(_ arrived: (RequestID, _ mac: String) -> Bool) -> DeepLink? {
-        guard case .request(let id, let mac) = self, !arrived(id, mac) else { return nil }
+        guard case .request(let id, let mac, _, _) = self, !arrived(id, mac) else { return nil }
         return self
     }
 }
@@ -276,7 +281,7 @@ struct MainTabs: View {
         .task {
             let arguments = ProcessInfo.processInfo.arguments
             guard let index = arguments.firstIndex(of: "--open-session"), index + 1 < arguments.count else { return }
-            let id = ["cache": DemoData.ID.cache, "ship": DemoData.ID.ship, "postgres": DemoData.ID.postgres][arguments[index + 1]] ?? DemoData.ID.lan
+            let id = ["sync": DemoData.ID.syncTest, "cache": DemoData.ID.cache, "ship": DemoData.ID.ship, "postgres": DemoData.ID.postgres][arguments[index + 1]] ?? DemoData.ID.lan
             try? await Task.sleep(for: .milliseconds(400))
             if arguments.contains("--compose-sheet") { approvals.note = NoteTarget(session: id) } else { sessionsPath = [.session(id, mac: root.model.macID)] }
         }
@@ -368,8 +373,16 @@ struct MainTabs: View {
         if landing.searching { keys.search = true }
         awaited = link.awaiting { id, mac in root.model(for: mac)?.requests.request(id) != nil }
         switch link {
-        case .request(let id, let mac):
-            if let request = root.model(for: mac)?.requests.request(id) { show(request, mac: mac) }
+        case .request(let id, let mac, let session, _):
+            if let request = root.model(for: mac)?.requests.request(id) {
+                show(request, mac: mac)
+            } else if let session, root.model(for: mac)?.sessions.session(session) != nil {
+                show(session, mac: mac)
+            } else {
+                // The list says whether that computer can be reached.
+                sessionsPath = []
+                if root.shown != nil { root.shown = mac }
+            }
         case .mac(let id):
             if root.macs.count > 1, root.model(for: id) != nil { root.shown = id }
         case .compose(let session, let mac):
@@ -386,6 +399,10 @@ struct MainTabs: View {
             if !request.isQuestion { approvals.request = request }
             return
         }
+        show(session, mac: mac)
+    }
+
+    private func show(_ session: SessionKey, mac: String) {
         let route = Route.session(session, mac: mac)
         guard sessionsPath.last != route else { return }
         if sessionsPath.isEmpty || RootLayout.of(idiom: UIDevice.current.userInterfaceIdiom, width: width) == .split {
@@ -396,16 +413,23 @@ struct MainTabs: View {
     }
 
     private func awaitRequest() async {
-        guard case .request(let id, let mac) = awaited else { return }
-        for _ in 0..<50 {
-            if let request = root.model(for: mac)?.requests.request(id) {
-                show(request, mac: mac)
-                break
-            }
-            try? await Task.sleep(for: .milliseconds(200))
-            if Task.isCancelled { return }
-        }
+        guard case .request(let id, let mac, let session, let sent) = awaited, let model = root.model(for: mac) else { return }
+        let path = sessionsPath, opened = Date.now
+        guard let fate = await model.fate(of: id), !Task.isCancelled else { return }
         awaited = nil
+        // Gone elsewhere meanwhile: nothing pulls the screen from there.
+        guard tab == .sessions, !covered, sessionsPath == path else { return }
+        switch fate {
+        case .open(let request): show(request, mac: mac)
+        case .settled(let why):
+            if let session, model.sessions.session(session) != nil {
+                show(session, mac: mac)
+                model.transcripts.sought[session] = AskedStep(request: id, sent: sent, opened: opened)
+            } else {
+                sessionsPath = []
+            }
+            Pill.show(RequestFate.pill(why))
+        }
     }
 
     private func show(_ request: RemoteRequest) {
@@ -425,11 +449,13 @@ struct MainTabs: View {
 
     /// For a notification that comes while the app is in front (`ForegroundPresentation`).
     private var inFront: InFront {
-        let covered = sheet != nil || showsNewSession || approvals.request != nil || approvals.note != nil || linked != nil
-        return InFront(screen: InFront.screen(tab: tab, path: sessionsPath, covered: covered, listMacs: root.visible.map(\.macID)),
-                       sheet: approvals.request?.id, calling: root.calls.current != nil,
-                       demoMacs: root.model.isDemo ? Set(root.macs.map(\.macID)) : [])
+        InFront(screen: InFront.screen(tab: tab, path: sessionsPath, covered: covered, listMacs: root.visible.map(\.macID)),
+                sheet: approvals.request?.id, calling: root.calls.current != nil,
+                demoMacs: root.model.isDemo ? Set(root.macs.map(\.macID)) : [])
     }
+
+    /// Something lies over the tabs.
+    private var covered: Bool { sheet != nil || showsNewSession || approvals.request != nil || approvals.note != nil || linked != nil }
 
     private var accessoryRequests: [RemoteRequest] {
         guard tab == .sessions, RootLayout.of(idiom: UIDevice.current.userInterfaceIdiom, width: width) != .split else { return [] }

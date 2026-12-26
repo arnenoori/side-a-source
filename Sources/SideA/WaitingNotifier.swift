@@ -18,8 +18,8 @@ final class WaitingNotifier {
     init(store: AccountStore) { self.store = store }
 
     func update() {
-        // Remote needs `sync` too, or a request answered in the terminal would stay open on the phone.
-        guard Self.enabled || Island.on || store.remote.active, Bundle.main.bundleURL.pathExtension == "app" else {
+        // Every place that holds a request needs `sync`, or one answered in the terminal would stay open there.
+        guard Self.enabled || Island.on || store.remote.active || store.island.connected, Bundle.main.bundleURL.pathExtension == "app" else {
             watcher = nil
             sweep?.cancel(); sweep = nil
             return
@@ -142,11 +142,11 @@ final class WaitingNotifier {
             store.island.show(.waiting, title, body, pid: session.pid, cwd: session.cwd)
         }
         guard Self.enabled, decision.deliverMacBanner else { return }
-        Self.deliver(id: session.id, title: title, subtitle: title == folder ? nil : folder, body: body)
+        deliver(id: session.id, title: title, subtitle: title == folder ? nil : folder, body: body)
     }
 
-    private nonisolated static func deliver(id: String, title: String, subtitle: String?, body: String) {
-        whenAllowed {
+    private func deliver(id: String, title: String, subtitle: String?, body: String) {
+        Self.whenAllowed(ifStill: { [weak self] in self.map { $0.waiting.contains(id) || $0.liveWaiting.contains(id) } ?? false }, post: {
             let content = UNMutableNotificationContent()
             content.title = title
             if let subtitle { content.subtitle = subtitle }
@@ -154,14 +154,14 @@ final class WaitingNotifier {
             content.userInfo = ["session": id]
             content.threadIdentifier = "waiting"
             UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "waiting-" + id, content: content, trigger: nil))
-        }
+        })
     }
 
     nonisolated static let requestPrefix = "request-"
 
     /// A permission request answerable from the notification. Destructive ones, questions and plans only open
     /// Sessions: they need a click there, or more than yes or no.
-    static func deliver(_ item: Island.Pending) {
+    static func deliver(_ item: Island.Pending, ifStill asked: @escaping @MainActor @Sendable () -> Bool) {
         let request = item.request
         let simple: Bool
         switch request.action {
@@ -173,7 +173,7 @@ final class WaitingNotifier {
         let subtitle = "\(request.agent.title) asks to \(request.headline.prefix(1).lowercased() + request.headline.dropFirst())"
         let body = String(request.detail.prefix(240))
         let session = request.sessionID
-        whenAllowed {
+        whenAllowed(ifStill: asked, post: {
             let content = UNMutableNotificationContent()
             content.title = title
             content.subtitle = subtitle
@@ -182,15 +182,30 @@ final class WaitingNotifier {
             content.userInfo = ["request": id, "session": session ?? ""]
             content.threadIdentifier = "requests"
             UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: requestPrefix + id, content: content, trigger: nil))
-        }
+        })
     }
 
+    /// Whether a banner would come up now: Side A's switch, and what the person chose in System Settings.
+    static func bannersShow() async -> Bool {
+        guard enabled, Bundle.main.bundleURL.pathExtension == "app" else { return false }
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        return [.authorized, .provisional].contains(settings.authorizationStatus) && settings.alertStyle != .none
+    }
+
+    /// Only from a click that turns notifications on. Never at launch: the first one there is to show asks by itself
+    /// (`whenAllowed`).
     nonisolated static func requestPermission() { whenAllowed {} }
 
     /// Every notification Side A posts asks with the same options, so whichever asks first doesn't leave the rest
     /// without sound. `post` runs on a background queue once allowed.
     nonisolated static func whenAllowed(_ post: @escaping @Sendable () -> Void) {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, _ in if granted { post() } }
+    }
+
+    /// macOS's question can stay open until long after the request was answered elsewhere, and a banner for one that is
+    /// gone would stay up with buttons that do nothing.
+    private nonisolated static func whenAllowed(ifStill due: @escaping @MainActor @Sendable () -> Bool, post: @escaping @Sendable () -> Void) {
+        whenAllowed { Task { @MainActor in if due() { post() } } }
     }
 }
 
@@ -212,7 +227,7 @@ final class NotificationRouter: NSObject, UNUserNotificationCenterDelegate, @unc
         center.delegate = self
         let allow = UNNotificationAction(identifier: "allow", title: "Allow")
         let deny = UNNotificationAction(identifier: "deny", title: "Deny")
-        let remove = UNNotificationAction(identifier: Self.removeDevice, title: "Remove Device", options: [.destructive])
+        let remove = UNNotificationAction(identifier: Self.removeDevice, title: "Unpair", options: [.destructive])
         center.setNotificationCategories([
             UNNotificationCategory(identifier: Self.answerable, actions: [allow, deny], intentIdentifiers: []),
             UNNotificationCategory(identifier: Self.openOnly, actions: [], intentIdentifiers: []),
@@ -227,13 +242,13 @@ final class NotificationRouter: NSObject, UNUserNotificationCenterDelegate, @unc
         return account
     }
 
-    /// A paired phone's notification address moved, with Remove Device on it. One per device: a later one replaces it.
+    /// A paired phone's notification address moved, with Unpair on it. One per device: a later one replaces it.
     nonisolated static func deviceMoved(_ device: String, name: String) {
         guard Bundle.main.bundleURL.pathExtension == "app" else { return }
         WaitingNotifier.whenAllowed {
             let content = UNMutableNotificationContent()
             content.title = "\(name) has a new notification address"
-            content.body = "If you didn't restore or reinstall it, remove it."
+            content.body = "If you didn't restore or reinstall it, unpair it."
             content.categoryIdentifier = deviceChanged
             content.userInfo = ["device": device]
             UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: deviceChanged + "-" + device, content: content, trigger: nil))

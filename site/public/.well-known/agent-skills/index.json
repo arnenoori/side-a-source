@@ -6,7 +6,7 @@
       "type": "skill-md",
       "description": "Check Side A downloads and help set up Claude Code or Codex accounts in Side A on a Mac.",
       "url": "/.well-known/agent-skills/side-a-setup/SKILL.md",
-      "digest": "sha256:68031aafaeef6dc7be83de8ca4cb7fc7bfc37013fd4704ea2814543beb0b95a5"
+      "digest": "sha256:78cf9c5a836f68f8904dd377918b3956ea8d622aab76c8fc0f92ca0f116fdf8d"
     }
   ]
 }

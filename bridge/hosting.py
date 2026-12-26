@@ -44,6 +44,11 @@ unbind -q -n MouseDown3StatusLeft
 unbind -q -n M-MouseDown3StatusLeft
 unbind -q -n MouseDown3Empty
 unbind -q -n M-MouseDown3Empty
+# A wheel step moves the history five lines. With Option held it moves one, which a phone's finger needs to stay on its line.
+bind -T copy-mode    M-WheelUpPane   send-keys -X scroll-up
+bind -T copy-mode    M-WheelDownPane send-keys -X scroll-down
+bind -T copy-mode-vi M-WheelUpPane   send-keys -X scroll-up
+bind -T copy-mode-vi M-WheelDownPane send-keys -X scroll-down
 set -g  destroy-unattached off
 set -g  remain-on-exit on
 set -g  remain-on-exit-format "Session ended (#{?pane_dead_status,status #{pane_dead_status},signal #{pane_dead_signal}})."
@@ -63,6 +68,9 @@ set-hook -g client-detached[50]  "wait-for -S sidea-changed"
 set-hook -g client-active[50]    "wait-for -S sidea-changed"
 set-hook -g client-resized[50]   "wait-for -S sidea-changed"
 """
+
+# The arguments by which `claude` goes on with an earlier conversation, which may be another account's, as a zsh pattern.
+EARLIER = "-c|-cp|-pc|-r|-pr|-r?*|--continue|--resume|--resume=*|--fork-session|--from-pr|--from-pr=*"
 
 # zsh, not sh: ${(q)@} quotes arguments exactly and zsystem flock serializes starts.
 LAUNCHER = r"""#!/bin/zsh -f
@@ -124,12 +132,15 @@ make_worktree() {
   fi
   git -C $top ls-files --others --ignored --exclude-standard --directory -z 2>/dev/null | while IFS= read -r -d '' f; do
     [[ ${f:t} == .env* && $f != */ && -f $top/$f ]] || continue
+    # The commit the worktree is cut from may not ignore it yet: `git add -A` there would then commit the keys.
+    git -C $tree check-ignore -q -- ./$f </dev/null || { print -u2 -r -- "Not copied, because this commit doesn't ignore it: $f"; continue; }
     mkdir -p -- ${tree}/${f:h} && cp -p -- $top/$f $tree/$f && print -r -- $f >> $dir/copied.txt
   done
   [[ -s $dir/copied.txt ]] && print -r -- $top > $dir/copied-from
   # git reports resolved paths (/private/tmp, not /tmp).
   local here=${cwd:A}
-  [[ $here == $top(|/*) ]] && cwd=$tree${here#$top} || cwd=$tree
+  # An ignored or untracked folder isn't in the worktree.
+  [[ $here == $top(|/*) && -d $tree${here#$top} ]] && cwd=$tree${here#$top} || cwd=$tree
 }
 
 finish() {
@@ -138,16 +149,17 @@ finish() {
 }
 
 # host <claude|codex|antigravity> [--detach] [--cwd DIR] [--pin NAME] [--origin X] [--session ID] [--key K]
-#      [--env NAME=VALUE]... [--worktree BASE] [--prompt-file F] -- ARGS...
+#      [--command PATH] [--env NAME=VALUE]... [--worktree BASE] [--prompt-file F] -- ARGS...
 host() {
   local agent=${1:-}; shift
   local executable=$agent prompt_flag=-- launch_prefix=
-  local detach=0 cwd=$PWD pin= origin=terminal session= promptfile= key= name= existing= lock worktree= repo= tree= branch=
+  local detach=0 command= cwd=$PWD pin= origin=terminal session= promptfile= key= name= existing= lock worktree= repo= tree= branch=
   local -a envs
   while (( $# )); do
     case $1 in
       (--detach) detach=1;; (--cwd) cwd=$2; shift;; (--pin) pin=$2; shift;;
       (--origin) origin=$2; shift;; (--session) session=$2; shift;; (--prompt-file) promptfile=$2; shift;;
+      (--command) command=$2; shift;;
       (--key) key=$2; shift;; (--env) envs+=(-e "$(arg "$2")"); shift;; (--worktree) worktree=$2; shift;;
       (--) shift; break;; (*) break;;
     esac; shift
@@ -170,6 +182,7 @@ host() {
     fi
     HOME="${SIDE_A_AGY_HOME:-$HOME}" '
   fi
+  [[ -n $command ]] && executable=$command
   [[ -d $cwd ]] || { print -u2 "No such folder: $cwd"; return 66; }
   ensure_server || return 69
   mkdir -p -m 700 $root/runtime/hosted && : >> $root/runtime/hosted/.lock
@@ -193,7 +206,20 @@ host() {
   [[ -n $promptfile ]] && mv -f -- $promptfile $dir/prompt.txt
   {
     print -r -- "cd -- ${(q)cwd} || exit 66"
-    print -r -- '(( $+functions[_side_a_select] )) && _side_a_select'
+    if [[ $agent == claude ]]; then
+      # An earlier conversation, resumed here, may be another account's: Claude Code still asks about it.
+      local word earlier=
+      for word in "$@"; do [[ $word == (@EARLIER@) ]] && earlier=-c; done
+      # Without the shell line, Claude Code's account dialog is turned off here by the same rules (shell_snippet),
+      # and an account the session was started on is used all the same.
+      print -r -- "if (( \$+functions[_side_a_select] )); then _side_a_select claude claude 'claude $earlier'; elif [[ -n \"\${SIDE_A_PIN:-}\" ]]; then"
+      print -r -- "  [[ -f ${(q)root}/runtime/accounts/\$SIDE_A_PIN ]] && export CLAUDE_SECURESTORAGE_CONFIG_DIR=\"\$(<${(q)root}/runtime/accounts/\$SIDE_A_PIN)\""
+      print -r -- "elif [[ -z '$earlier' && "'-z "${ANTHROPIC_BASE_URL:-}${ANTHROPIC_AUTH_TOKEN:-}" && -z "${CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG+x}" ]]; then'
+      print -r -- "  [[ -f ${(q)root}/runtime/continue-accounts ]] && read -r _side_a_app < ${(q)root}/runtime/continue-accounts && kill -0 \"\$_side_a_app\" 2>/dev/null && export CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1"
+      print -r -- 'fi'
+    else
+      print -r -- '(( $+functions[_side_a_select] )) && _side_a_select'
+    fi
     if [[ -f $dir/prompt.txt ]]; then
       print -r -- "_side_a_prompt=\$(<${(q)dir}/prompt.txt); rm -f -- ${(q)dir}/prompt.txt"
       print -r -- "$launch_prefix${(q)executable} ${(j: :)${(q)@}} $prompt_flag \"\$_side_a_prompt\""
@@ -203,7 +229,9 @@ host() {
   } > $dir/launch.zsh
   # User arguments travel in launch.zsh; the pane's argv holds only fixed words. The options are
   # set in the same invocation, so nothing can see the session without them.
-  $T new-session -d -s $name -c "$(arg "$cwd")" -x 120 -y 40 -e SIDE_A_HOSTED=$name \
+  # The folder isn't given with -c: tmux reads that as a format, and a folder named `#(command)` would run the command
+  # before Claude Code asks whether to trust it. Without -c the pane starts in the folder tmux was called from.
+  (cd -q -- $cwd && $T new-session -d -s $name -x 120 -y 40 -e SIDE_A_HOSTED=$name \
        ${pin:+-e} ${pin:+"$(arg "SIDE_A_PIN=$pin")"} $envs \
        -- /bin/zsh -lic 'source "$1"' zsh $dir/launch.zsh \; \
      set -t "=$name:" @sidea_v 1 \; set -t "=$name:" @sidea_agent $agent \; set -t "=$name:" @sidea_cwd "$(arg "$cwd")" \
@@ -211,7 +239,7 @@ host() {
      \; set -t "=$name:" @sidea_account "$(arg "$pin")" \; set -t "=$name:" @sidea_key "$(arg "$key")" \
      \; set -t "=$name:" @sidea_repo "$(arg "$repo")" \; set -t "=$name:" @sidea_worktree "$(arg "$tree")" \
      \; set -t "=$name:" @sidea_branch "$(arg "$branch")" \
-     \; set -t "=$name:" @sidea_created $EPOCHSECONDS \; set -F -t "=$name:" @sidea_pane '#{pane_id}' \
+     \; set -t "=$name:" @sidea_created $EPOCHSECONDS \; set -F -t "=$name:" @sidea_pane '#{pane_id}') \
      || { zsystem flock -u $lock; rm -rf -- $dir; return 70; }
   zsystem flock -u $lock
   finish $name
@@ -271,7 +299,7 @@ case $cmd in
   (warm) ensure_server;;
   (*) print -u2 "usage: sidea-tmux host|attach|ls|warm"; exit 64;;
 esac
-"""
+""".replace("@EARLIER@", EARLIER)
 
 
 def runtime(root):

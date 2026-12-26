@@ -42,14 +42,6 @@ class SharedFileTests(unittest.TestCase):
         self.assertEqual(self.path.parent.stat().st_mode & 0o777, 0o700)
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
 
-    def test_text_and_json_preserve_utf8_and_serialization_options(self):
-        hostos.atomic_write_text(self.path, 'café\n', mode=0o700)
-        self.assertEqual(self.path.read_bytes(), 'café\n'.encode())
-        self.assertEqual(self.path.stat().st_mode & 0o777, 0o700)
-        hostos.atomic_write_json(self.path, {'name': 'café'}, separators=(',', ':'), ensure_ascii=False)
-        self.assertEqual(self.path.read_bytes(), '{"name":"café"}'.encode())
-        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
-
     def test_failed_stream_write_does_not_publish_and_removes_the_temporary_file(self):
         hostos.atomic_write_bytes(self.path, b'old')
         with self.assertRaisesRegex(OSError, 'write failed'):

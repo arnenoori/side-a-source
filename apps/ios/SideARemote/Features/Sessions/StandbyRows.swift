@@ -10,7 +10,7 @@ struct StandbySection: View {
 
     static func matches(_ copy: StandbyCopy, _ query: String) -> Bool {
         query.split(whereSeparator: \.isWhitespace).allSatisfy { word in
-            [copy.title, copy.project, copy.computerName].compactMap { $0 }.contains { $0.localizedStandardContains(word) }
+            [copy.title, copy.project, copy.calledComputer].compactMap { $0 }.contains { $0.localizedStandardContains(word) }
         }
     }
 

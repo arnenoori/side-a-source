@@ -20,7 +20,7 @@ extension SessionStore {
             error = "Its folder no longer exists (\(cwd.replacingOccurrences(of: NSHomeDirectory(), with: "~"))), so it can't be resumed there."
             return
         }
-        guard store.hostingWanted, store.hosted.available else { return legacyResume(session, fork: fork, in: app) }
+        guard store.hosted.available else { return legacyResume(session, fork: fork, in: app) }
         Sounds.play(.spinUp)
         Task {
             do {
@@ -47,7 +47,7 @@ extension SessionStore {
             error = "This session can’t be forked. Start a new session or resume it from the CLI."; return
         }
         let app = resumeTerminal
-        guard store.hostingWanted, store.hosted.available else {
+        guard store.hosted.available else {
             Sounds.play(.spinUp)
             let bare = HostedSessions.resumeCommand(agent, id: id, fork: true)
             return open("cd \(Shell.quote(cwd)) && \(bare)", bare: bare, cwd: cwd, in: app, file: "fork-\(id.prefix(8))")
@@ -62,13 +62,13 @@ extension SessionStore {
 
     func start(_ start: StartHosted, then done: @escaping @MainActor (String?) -> Void) {
         let app = resumeTerminal
-        guard store.hostingWanted, store.hosted.available else {
+        guard store.hosted.available else {
             guard let agent = Hosting.Agent(provider: start.agent) else { return done("Custom providers use ACP.") }
             guard let provider = store.providers.instance(agent.rawValue), provider.enabled else {
                 return done("Enable \(start.agent.title) in Settings › Providers.")
             }
             if start.fork && !Hosting.supportsFork(agent) { return done("Antigravity sessions can’t be forked.") }
-            if start.accountID != nil, agent == .antigravity { return done("Turn on hosted sessions to start on an Antigravity account.") }
+            if start.accountID != nil, agent == .antigravity { return done("Side A's own terminal didn't start, so this can't start on an Antigravity account.") }
             guard provider.environment.allSatisfy({ $0.secretRef == nil }) else {
                 return done("Use Test Connection in Settings › Providers to run with Keychain variables.")
             }

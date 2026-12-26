@@ -5,13 +5,15 @@ import ServiceManagement
 /// State and actions for the first-launch desktop onboarding flow.
 @MainActor @Observable
 final class OnboardingModel {
-    enum Step: Int, CaseIterable, Hashable {
+    /// The raw value is what `stepKey` saves, so a step keeps its name when others come or go around it.
+    enum Step: String, CaseIterable, Hashable {
         case welcome
         case dock
         case loginItem
 
-        var next: Step? { Step(rawValue: rawValue + 1) }
-        var previous: Step? { Step(rawValue: rawValue - 1) }
+        var number: Int { Self.allCases.firstIndex(of: self) ?? 0 }
+        var next: Step? { Self.allCases.dropFirst(number + 1).first }
+        var previous: Step? { Self.allCases.prefix(number).last }
     }
 
     enum LoginStatus: Equatable {
@@ -31,8 +33,6 @@ final class OnboardingModel {
     struct System {
         let isDemo: Bool
         let bundleURL: URL
-        let bundleID: String?
-        let dockPin: DockPin
         let readMenuBarOnly: @MainActor () -> Bool
         let applyMenuBarOnly: @MainActor (Bool) -> Void
         let readLoginStatus: @MainActor () -> LoginStatus
@@ -44,8 +44,6 @@ final class OnboardingModel {
             System(
                 isDemo: store.isDemo,
                 bundleURL: Bundle.main.bundleURL,
-                bundleID: Bundle.main.bundleIdentifier,
-                dockPin: DockPin(),
                 readMenuBarOnly: { store.config.menuBarOnly },
                 applyMenuBarOnly: { store.setMenuBarOnly($0) },
                 readLoginStatus: { LoginStatus(SMAppService.mainApp.status) },
@@ -63,32 +61,42 @@ final class OnboardingModel {
         }
     }
 
+    /// The first run was finished or skipped.
     static let seenKey = "onboardingSeen"
-    static let windowID = "onboarding"
+    /// Where a first run that is neither stands, so quitting or closing its window only puts it off to the next launch.
+    static let stepKey = "onboardingStep"
 
     private let system: System
+    /// The new install's own run, not one opened from the Help menu: it is remembered until it ends.
+    let firstRun: Bool
 
-    var step: Step = .welcome
+    private(set) var step: Step = .welcome
     /// +1 when advancing forward, -1 when going back, for directional step transitions.
     var direction: Int = 1
-    var attachToDock: Bool
+    var showInDock: Bool
     var openAtLogin: Bool
     var loginStatus: LoginStatus
     var needsLoginApproval = false
     var errorMessage: String?
     var completed = false
 
-    init(system: System, freshInstall: Bool = false) {
+    init(system: System, firstRun: Bool = false) {
         self.system = system
+        self.firstRun = firstRun
         let currentLogin = system.readLoginStatus()
         self.loginStatus = currentLogin
-        if freshInstall {
-            self.attachToDock = true
+        if firstRun {
+            let saved = system.isDemo ? nil : system.defaults.string(forKey: Self.stepKey)
+            let step = saved.flatMap(Step.init(rawValue:)) ?? .welcome
+            self.step = step
+            // The Dock's answer was applied as it was given.
+            self.showInDock = step.number <= Step.dock.number || !system.readMenuBarOnly()
             self.openAtLogin = true
         } else {
-            self.attachToDock = !system.readMenuBarOnly() || system.dockPin.isPinned(bundleURL: system.bundleURL, bundleID: system.bundleID)
+            self.showInDock = !system.readMenuBarOnly()
             self.openAtLogin = currentLogin == .enabled || currentLogin == .requiresApproval
         }
+        remember()
     }
 
     static func shouldPresentAtLaunch(
@@ -98,20 +106,30 @@ final class OnboardingModel {
         defaults: UserDefaults
     ) -> Bool {
         if arguments.contains("--onboarding") { return true }
-        if isDemo || hasConfig { return false }
-        return !defaults.bool(forKey: seenKey)
+        if isDemo || defaults.bool(forKey: seenKey) { return false }
+        // The config file is written seconds after the first launch, so only the step tells a run cut short from an install
+        // that never had one.
+        return !hasConfig || defaults.string(forKey: stepKey) != nil
     }
 
     static func markSeen(in defaults: UserDefaults, isDemo: Bool = false) {
         guard !isDemo else { return }
         defaults.set(true, forKey: seenKey)
+        defaults.removeObject(forKey: stepKey)
+    }
+
+    private func remember() {
+        guard firstRun, !system.isDemo else { return }
+        system.defaults.set(step.rawValue, forKey: Self.stepKey)
     }
 
     func advance() {
         errorMessage = nil
         if let next = step.next {
+            if firstRun, step == .dock { system.applyMenuBarOnly(!showInDock) }
             direction = 1
             step = next
+            remember()
         } else {
             finish()
         }
@@ -123,6 +141,7 @@ final class OnboardingModel {
         guard let previous = step.previous else { return }
         direction = -1
         step = previous
+        remember()
     }
 
     func refreshLoginStatus() {
@@ -138,14 +157,11 @@ final class OnboardingModel {
     @discardableResult
     func finish() -> Bool {
         errorMessage = nil
-        system.applyMenuBarOnly(!attachToDock)
+        system.applyMenuBarOnly(!showInDock)
         if !system.isDemo {
-            if attachToDock {
-                _ = system.dockPin.pin(bundleURL: system.bundleURL, bundleID: system.bundleID)
-            }
             if system.bundleURL.pathExtension == "app" {
                 let currentStatus = system.readLoginStatus()
-                let desiredMatchesCurrent = openAtLogin ? (currentStatus == .enabled) : (currentStatus == .disabled)
+                let desiredMatchesCurrent = openAtLogin ? (currentStatus == .enabled || needsLoginApproval) : (currentStatus == .disabled)
                 if !desiredMatchesCurrent {
                     do {
                         try system.applyLoginItem(openAtLogin)
@@ -156,7 +172,6 @@ final class OnboardingModel {
                 loginStatus = system.readLoginStatus()
                 if openAtLogin && loginStatus == .requiresApproval && !needsLoginApproval {
                     needsLoginApproval = true
-                    Self.markSeen(in: system.defaults, isDemo: system.isDemo)
                     return false
                 }
             }
@@ -166,7 +181,9 @@ final class OnboardingModel {
         return true
     }
 
-    func dismissWithoutApplying() {
+    /// Ends the first run with nothing more applied. Closing the window doesn't: that run comes back at the next launch.
+    func skip() {
         Self.markSeen(in: system.defaults, isDemo: system.isDemo)
+        completed = true
     }
 }

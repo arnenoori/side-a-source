@@ -17,7 +17,10 @@ extension AccountStore {
         let provider = AgentProvider.claude
         let context = SteerContext(provider: provider, accounts: config.accounts.filter { $0.provider == provider },
                                    initialCurrent: activeIDs[provider], plannable: planning(plannable), now: now)
-        let fable = plannable.compactMapValues { $0.forFable(now: now) }
+        if claudeLoginUnread {
+            // Taken for no login, new commands would be sent to another account.
+            autopilotLog.note("unread", "Whose login the Mac's is can't be checked right now; new commands stay on it.")
+        } else { autopilotLog.note("unread", nil) }
         // Logins running sessions read, by slot. Unknown (processes can't be listed) means no
         // trades; only new commands move.
         var slots = busyLogins ?? [:]
@@ -26,12 +29,8 @@ extension AccountStore {
         autopilotLog.note("busy", busyLogins == nil ? "Running sessions couldn't be listed (\(busyProblem ?? "unknown")); only new commands move." : nil)
 
         for slot in slots.keys.sorted(by: { slots[$0] == context.initialCurrent && slots[$1] != context.initialCurrent }) {
-            let slotUsage: [String: AccountUsage] = switch Planner.needsFable(slotModels[slot]) {
-            case true?: fable
-            case false?: plannable
-            case nil: context.plannable
-            }
-            await steerSlot(slot, context: context, slotUsage: slotUsage, slots: &slots, held: &held)
+            guard let id = slots[slot] else { continue }
+            await steerSlot(slot, context: context, slotUsage: usageForPlanning(slot: slot, account: id, now: now), slots: &slots, held: &held)
         }
         await steerNewCommands(context: context, slots: slots)
         checkStuckAndExhausted(context: context, slots: slots)
@@ -39,6 +38,11 @@ extension AccountStore {
 
     private func accountName(_ id: String) -> String {
         config.accounts.first { $0.id == id }?.name ?? ""
+    }
+
+    /// When Autopilot last moved a login or new commands to `account`, from its records, which outlive a restart.
+    private func lastMove(to account: Account) -> Double? {
+        rotationRecords.records.last { ($0.kind == .moved || $0.kind == .newCommands) && $0.to == account.name }?.at
     }
 
     private func makeHeldMove(slot: String, from id: String, to best: String, share: Bool, reason: String) -> HeldMove {
@@ -61,13 +65,21 @@ extension AccountStore {
             autopilotLog.note(key, "\(account.name): \(account.allowAuto ? "signing in" : "Autopilot is off for this account"); not moved.")
             return
         }
+        guard !Planner.awaitsReading(account, usage: usage[id], health: health[id]) else {
+            autopilotLog.note(key, "\(account.name): its usage hasn't been read yet, so it isn't moved.")
+            return
+        }
+        if let projects = keptLogins[slot] {
+            noteKept(account, slot: slot, by: projects, usage: slotUsage[id], now: now)
+            return
+        }
         // Trade only with an account no session is using, so no session lands on the full one.
         let busyIDs = Set(slots.values)
         let free = config.accounts.filter { $0.provider == context.provider && ($0.id == id || (!busyIDs.contains($0.id) && !signingIn.contains($0.id))) }
         var target = Planner.best(free, usage: slotUsage, health: health, active: id, full: config.moveAt, now: now)
         var partner: String?
         if target == nil, let share = Planner.fableShare(for: slot, slots: slots, models: slotModels, accounts: context.accounts, usage: plannable, health: health,
-                                                         excluded: Set([context.initialCurrent].compactMap { $0 }).union(signingIn).union(failingIDs), full: config.moveAt, now: now) {
+                                                         excluded: Set([context.initialCurrent].compactMap { $0 }).union(signingIn).union(failingIDs).union(keptAccountIDs), full: config.moveAt, now: now) {
             target = share.account; partner = share.slot
         }
         guard let best = target, best != id else {
@@ -79,7 +91,7 @@ extension AccountStore {
             return
         }
         if let targetAccount = config.accounts.first(where: { $0.id == best }),
-           Planner.priorityMoveWaits(from: account, to: targetAccount, usage: slotUsage[id], movedAt: slotMovedAt[slot], full: config.moveAt, now: now) {
+           Planner.priorityMoveWaits(from: account, to: targetAccount, usage: slotUsage[id], movedAt: slotMovedAt[slot] ?? lastMove(to: account), full: config.moveAt, now: now) {
             if autopilotLog.note(key, "\(account.name) → \(targetAccount.name): this login moved recently, so a move only for priority waits.") {
                 recordRotation(RotationRecord(at: now, kind: .priorityWait, from: account.name, to: targetAccount.name, reason: "Moved recently"))
             }
@@ -131,14 +143,15 @@ extension AccountStore {
     }
 
     private func steerNewCommands(context: SteerContext, slots: [String: String]) async {
-        let busyIDs = Set(slots.values)
         if config.smartMode, shellSwitching, let current = activeIDs[context.provider], !signingIn.contains(current),
-           config.accounts.first(where: { $0.id == current })?.allowAuto != false,
+           let from = config.accounts.first(where: { $0.id == current }), from.allowAuto,
            !(perAccount[current]?.failing == true && usage[current]?.stale != true),
-           let best = Planner.best(config.accounts.filter { $0.provider == context.provider && ($0.id == current || !busyIDs.contains($0.id)) },
-                                   usage: context.plannable, health: health, active: current, full: config.moveAt, now: context.now), best != current {
-            let from = config.accounts.first { $0.id == current }, to = config.accounts.first { $0.id == best }
-            let reason = from.flatMap { from in to.map { MoveReason.text(from: from, to: $0, usage: context.plannable[current], now: context.now, full: config.moveAt) } } ?? ""
+           !Planner.awaitsReading(from, usage: usage[current], health: health[current]),
+           let best = Planner.newCommands(from: current, among: config.accounts.filter { $0.provider == context.provider && ($0.id == current || !signingIn.contains($0.id)) },
+                                          usage: context.plannable, health: health, busy: Set(slots.values), kept: keptAccountIDs, full: config.moveAt, now: context.now),
+           let to = config.accounts.first(where: { $0.id == best }),
+           !Planner.priorityMoveWaits(from: from, to: to, usage: context.plannable[current], movedAt: commandsMovedAt ?? lastMove(to: from), full: config.moveAt, now: context.now) {
+            let reason = MoveReason.text(from: from, to: to, usage: context.plannable[current], now: context.now, full: config.moveAt)
             await activate(best)
             autopilotLog.write("New commands: \(accountName(current)) → \(accountName(best))\(activeIDs[context.provider] == best ? "" : " failed\(error.map { ": \($0)" } ?? "")").")
             if activeIDs[context.provider] == best {
@@ -148,7 +161,7 @@ extension AccountStore {
                 island.show(.track, "Now playing: \(accountName(best))", "New claude commands use \(accountName(best)).")
             }
         }
-        if config.smartMode, activeIDs[context.provider] == nil, shellSwitching,
+        if config.smartMode, activeIDs[context.provider] == nil, !claudeLoginUnread, shellSwitching,
            let best = Planner.best(context.accounts, usage: context.plannable, health: health, active: nil, full: config.moveAt, now: context.now) {
             await activate(best)
         }

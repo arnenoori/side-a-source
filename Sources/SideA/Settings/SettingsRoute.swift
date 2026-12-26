@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import SideACore
 import SideAProtocol
 
 /// A row Settings can land on, from search, a row in another pane, or a link from the menu bar. Every setting has one
@@ -12,7 +13,7 @@ enum SettingsRow: Hashable {
     case totals, thisWeek, paidUsage, tokensPerDay, whenYouWork
     case hostTerminal, searchIndex, storage
     case tools, switchInTerminal, liveLimits, limitHook, terminalMessages, claudeSetup
-    case island, claudeRequests, codexRequests, antigravityRequests, sessionsFinish, automatedRuns, clearFinished, islandEvents, islandWaiting, showOn,
+    case island, claudeRequests, codexRequests, antigravityRequests, madMax, sessionsFinish, automatedRuns, clearFinished, islandEvents, islandWaiting, showOn,
          islandShortcuts, islandSample
     case sessionNeedsYou, weeklyAlert, soundEffects, volume
     case remote, pairIPhone, screenShare, screenControl, openAIKey, calls, wifi, reachAnywhere, remoteDiagnostics
@@ -28,7 +29,7 @@ enum SettingsRow: Hashable {
         .totals, .thisWeek, .paidUsage, .tokensPerDay, .whenYouWork,
         .hostTerminal, .searchIndex, .storage,
         .tools, .switchInTerminal, .liveLimits, .limitHook, .terminalMessages, .claudeSetup,
-        .island, .claudeRequests, .codexRequests, .antigravityRequests, .sessionsFinish, .automatedRuns, .clearFinished, .islandEvents, .islandWaiting, .showOn,
+        .island, .claudeRequests, .codexRequests, .antigravityRequests, .madMax, .sessionsFinish, .automatedRuns, .clearFinished, .islandEvents, .islandWaiting, .showOn,
         .islandShortcuts, .islandSample,
         .sessionNeedsYou, .weeklyAlert, .soundEffects, .volume,
         .remote, .pairIPhone, .screenShare, .screenControl, .openAIKey, .calls, .wifi, .reachAnywhere, .remoteDiagnostics,
@@ -36,23 +37,32 @@ enum SettingsRow: Hashable {
         .openAtLogin, .menuBarOnly, .player, .appIcon, .keepAwake, .lidClosed, .onBattery, .sync, .updates, .privacy,
     ]
 
+    static func answers(_ agent: IslandAgent) -> SettingsRow {
+        switch agent {
+        case .claude: .claudeRequests
+        case .codex: .codexRequests
+        case .antigravity: .antigravityRequests
+        }
+    }
+
     /// Settings shown as a second control in another pane, bound to the same setting, because that pane needs it at hand.
     /// Search and links still go to the row's home, `tab`.
     static let mirrors: [SettingsRow: Set<SettingsTab>] = [
-        .switchInTerminal: [.autopilot], .terminalMessages: [.autopilot, .iphone], .claudeRequests: [.iphone], .codexRequests: [.iphone],
+        .switchInTerminal: [.autopilot], .terminalMessages: [.autopilot, .iphone],
+        .claudeRequests: [.notch, .iphone], .codexRequests: [.notch, .iphone], .antigravityRequests: [.notch],
         .keepAwake: [.iphone], .remote: [.computers],
     ]
 
     var tab: SettingsTab {
         switch self {
         case .addAccount, .accountList, .otherMacs, .account: .accounts
-        case .builtInProviders, .antigravityProvider, .addProvider: .providers
+        case .builtInProviders, .antigravityProvider, .addProvider, .claudeRequests, .codexRequests, .antigravityRequests: .providers
         case .autopilot, .moveAt, .followFable, .answerRecommended, .continueStopped, .upNext, .yourDay: .autopilot
         case .poolMode, .testPool, .poolShare: .pool
         case .totals, .thisWeek, .paidUsage, .tokensPerDay, .whenYouWork: .usage
         case .hostTerminal, .searchIndex, .storage: .sessions
         case .tools, .switchInTerminal, .liveLimits, .limitHook, .terminalMessages, .claudeSetup: .terminal
-        case .island, .claudeRequests, .codexRequests, .antigravityRequests, .sessionsFinish, .automatedRuns, .clearFinished, .islandEvents, .islandWaiting, .showOn,
+        case .island, .madMax, .sessionsFinish, .automatedRuns, .clearFinished, .islandEvents, .islandWaiting, .showOn,
              .islandShortcuts, .islandSample: .notch
         case .sessionNeedsYou, .weeklyAlert, .soundEffects, .volume: .notifications
         case .remote, .pairIPhone, .screenShare, .screenControl, .openAIKey, .calls, .wifi, .reachAnywhere, .remoteDiagnostics: .iphone
@@ -77,6 +87,13 @@ enum SettingsRow: Hashable {
     func request(_ row: SettingsRow, preview: Bool = false) {
         previewing = preview
         target = row
+        requests += 1
+    }
+
+    /// A whole pane was asked for, so a search still typed in Settings makes way for it.
+    func requestPane() {
+        previewing = false
+        target = nil
         requests += 1
     }
 
@@ -116,6 +133,12 @@ extension AccountStore {
     func openSettings(at row: SettingsRow) {
         settingsTab = row.tab
         settingsRoute.request(row)
+        openSettings()
+    }
+
+    func openSettings(on tab: SettingsTab) {
+        settingsTab = tab
+        settingsRoute.requestPane()
         openSettings()
     }
 }

@@ -67,14 +67,14 @@ struct MoveSheet: View {
     }
 
     private var title: String {
-        (record?.computerName ?? computer?.name).map { "Move to \($0)" } ?? "Move Session"
+        (record?.calledComputer ?? computer?.calledName).map { "Move to \($0)" } ?? "Move Session"
     }
 
     @ViewBuilder private var content: some View {
         if let record {
             progress(record)
         } else if unsure {
-            unknown(computer?.name ?? "the other computer")
+            unknown(computer?.calledName ?? "the other computer")
         } else if let computers, computers.isEmpty {
             ContentUnavailableView("No Computers to Move To", systemImage: "desktopcomputer")
         } else if computers == nil, let error {
@@ -101,7 +101,7 @@ struct MoveSheet: View {
                 Section {
                     Picker("Computer", selection: $chosen) {
                         ForEach(computers) { computer in
-                            Label(computer.name, systemImage: computer.symbol).tag(Optional(computer.id))
+                            Label(computer.calledName, systemImage: computer.symbol).tag(Optional(computer.id))
                         }
                     }
                     .pickerStyle(.inline)
@@ -150,11 +150,11 @@ struct MoveSheet: View {
         case .moving:
             busy(MoveText.status(record))
         case .away where destination != nil:
-            busy("Opening on \(record.computerName)…")
+            busy("Opening on \(record.calledComputer)…")
         case .away:
             ContentUnavailableView(MoveText.status(record), systemImage: "checkmark.circle")
         case .unknown:
-            unknown(record.computerName)
+            unknown(record.calledComputer)
         default:
             ContentUnavailableView {
                 Label("It didn't move", systemImage: "exclamationmark.triangle")

@@ -67,6 +67,90 @@ private func handshake(_ socket: ProofSocket, hello: Hello, replay: Bool) throws
     try socket.push(EventEnvelope(at: 1, event: .bye(reason: ServerEvent.byeSleep)))
     socket.close(code: 1000, reason: nil)
     try await awaitProof { await engine.stored.connection.cause == .macAsleep }
+    #expect(await engine.stored.heardAt == 100)
+    await engine.stop()
+}
+
+/// Asleep, quit and off are repeated until the Mac answers; any other word, from this Mac or a later one, is a Mac on its
+/// way back and says no more than a dropped socket.
+@Test(arguments: zip(["sleep", "quit", "off", "update", "shutdown", "", "later"],
+                     [.macAsleep, .macQuit, .remoteOff, .unknown, .unknown, .unknown, .unknown] as [Connection.Cause]))
+func whatTheMacSaidAsItLeftHoldsUntilItAnswers(reason: String, cause: Connection.Cause) async throws {
+    let dir = try proofDirectory()
+    defer { do { try FileManager.default.removeItem(at: dir) } catch { Issue.record(error) } }
+    let transport = ProofTransport()
+    let engine = try proofEngine(transport, outbox: Outbox(file: dir.appendingPathComponent("queue")))
+    let hello = try JSONDecoder().decode(Hello.self, from: Fixtures.data("Hello.paired"))
+    var sockets = transport.sockets.stream.makeAsyncIterator()
+    await engine.start()
+    let first = try #require(await sockets.next())
+    try handshake(first, hello: hello, replay: false)
+    try await awaitProof { await engine.stored.connection.isLive }
+    try first.push(EventEnvelope(at: 1, event: .bye(reason: reason)))
+    first.close(code: 1001, reason: reason)
+    try await awaitProof { if case .offline(_, _, cause) = await engine.stored.connection { return true }; return false }
+    await engine.reconnectNow()
+    let second = try #require(await sockets.next())
+    try handshake(second, hello: hello, replay: true)
+    try await awaitProof { await engine.stored.connection.isLive }
+    #expect(await engine.cause == .unknown)
+    await engine.stop()
+}
+
+private final class LockedError: @unchecked Sendable {
+    private let lock = NSLock()
+    private var error: any Error
+
+    init(_ error: any Error) { self.error = error }
+
+    var value: any Error {
+        get { lock.withLock { error } }
+        set { lock.withLock { error = newValue } }
+    }
+}
+
+/// iOS keeping the app off the local network is the reason only where that network is the one way to the Mac, and only
+/// until a try fails another way.
+@Test(arguments: ["https://192.168.1.4:47800", "https://100.101.102.103:47800", "https://[fd7a:115c:a1e0::1]:47800"])
+func localNetworkOffIsTheReasonOnlyWithoutAnotherRoute(other: String) async throws {
+    let dir = try proofDirectory()
+    defer { do { try FileManager.default.removeItem(at: dir) } catch { Issue.record(error) } }
+    let failure = LockedError(LocalNetworkDenied())
+    let transport = ProofTransport { _ in throw failure.value }
+    let endpoint = Endpoint(macID: "you", baseURL: try #require(URL(string: "https://192.168.1.3:47800")),
+                            alternates: [try #require(URL(string: other))], serverKeyHash: "pin", name: "you")
+    let engine = try proofEngine(transport, outbox: Outbox(file: dir.appendingPathComponent("queue")), endpoint: endpoint)
+    let onlyLocal = other.contains("192.168")
+    await engine.start()
+    try await awaitProof { if case .offline(_, _, onlyLocal ? .localNetworkOff : .unknown) = await engine.stored.connection { return true }; return false }
+    failure.value = URLError(.cannotConnectToHost)
+    await engine.reconnectNow()
+    try await awaitProof { if case .offline(_, let reason, .unknown) = await engine.stored.connection { return !reason.contains("Local Network") }; return false }
+    await engine.stop()
+}
+
+/// Try Now while the Mac is stuck and its socket is still up: it's asked again at once, not at the next `Retry-After`.
+@Test func tryingAgainAsksAStuckMac() async throws {
+    let dir = try proofDirectory()
+    defer { do { try FileManager.default.removeItem(at: dir) } catch { Issue.record(error) } }
+    let transport = ProofTransport { request in
+        switch request.url?.path {
+        case "/v1/hello": return (200, try Fixtures.data("Hello.paired"))
+        case "/v1/ping": return (200, try JSONEncoder().encode(Ping(t: 100)))
+        default: return (503, Data(#"{"error":{"code":"busy","message":"Busy","retryable":true,"details":{"what":"main","seconds":"12"}}}"#.utf8))
+        }
+    }
+    let engine = try proofEngine(transport, outbox: Outbox(file: dir.appendingPathComponent("queue")))
+    var sockets = transport.sockets.stream.makeAsyncIterator()
+    await engine.start()
+    try handshake(try #require(await sockets.next()), hello: try JSONDecoder().decode(Hello.self, from: Fixtures.data("Hello.paired")), replay: false)
+    try await awaitProof { await engine.stored.connection.isLive }
+    await #expect(throws: RemoteFailure.self) { try await engine.refresh() }
+    await engine.stallChanged()
+    #expect(await engine.stored.stall != nil)
+    await engine.reconnectNow()
+    #expect(await engine.stored.stall == nil)
+    #expect(await engine.stored.connection.isLive)
     await engine.stop()
 }
 
@@ -307,3 +391,48 @@ func undecodableNextFrameRepairsOrRewinds(refreshWorks: Bool) async throws {
 }
 
 
+
+@Test(arguments: [true, false])
+func theSocketOpensBesideTheHelloWhichStillDecides(paired: Bool) async throws {
+    let dir = try proofDirectory()
+    defer { do { try FileManager.default.removeItem(at: dir) } catch { Issue.record(error) } }
+    actor Gate {
+        private var open = false
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+        func pass() async { if !open { await withCheckedContinuation { waiting.append($0) } } }
+        func release() {
+            open = true
+            for waiter in waiting { waiter.resume() }
+            waiting = []
+        }
+    }
+    actor Opened {
+        private(set) var sockets: [ProofSocket] = []
+        func add(_ socket: ProofSocket) { sockets.append(socket) }
+    }
+    var fields = try #require(try JSONSerialization.jsonObject(with: Fixtures.data("Hello.paired")) as? [String: Any])
+    fields["paired"] = paired
+    let answer = try JSONSerialization.data(withJSONObject: fields)
+    let hello = try JSONDecoder().decode(Hello.self, from: answer)
+    let gate = Gate(), opened = Opened()
+    let transport = ProofTransport { _ in
+        await gate.pass()
+        return (200, answer)
+    }
+    let collecting = Task { for await socket in transport.sockets.stream { await opened.add(socket) } }
+    defer { collecting.cancel() }
+    let engine = try proofEngine(transport, outbox: Outbox(file: dir.appendingPathComponent("queue")))
+    await engine.start()
+    // Open and greeted while `GET /v1/hello` is still out.
+    #expect(await eventually { await opened.sockets.first?.output.count == 1 })
+    let socket = try #require(await opened.sockets.first)
+    try handshake(socket, hello: hello, replay: false)
+    for _ in 0..<100 { await Task.yield() }
+    #expect(await engine.stored.connection == .connecting)
+
+    await gate.release()
+    #expect(await eventually { let now = await engine.stored.connection; return paired ? now.isLive : now == .unpaired })
+    #expect(socket.closedCode == (paired ? nil : 1000))
+    #expect(await opened.sockets.count == 1)
+    await engine.stop()
+}

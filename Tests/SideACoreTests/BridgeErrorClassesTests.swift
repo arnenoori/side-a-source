@@ -100,6 +100,21 @@ func aRefusalNoPrivacySettingCanGrantIsNoFolderFailure(_ text: String) {
         ("stripe sk_test_0123456789abcdefABCDEF", "0123456789abcdef"),
         ("stripe rk_live\(cut)_0123456789abcdefABCDEF", "0123456789abcdef"),
         ("-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBF0123456789\n-----END PGP PRIVATE KEY BLOCK-----", "lQOYBF0123456789"),
+        ("PRIVATE_KEY=\"-----BEGIN PRIVATE KEY-----\nlQOYBF0123456789\n-----END PRIVATE KEY-----\"", "lQOYBF0123456789"),
+        ("Authorization: -----BEGIN PRIVATE KEY-----\nlQOYBF0123456789\n-----END PRIVATE KEY-----", "lQOYBF0123456789"),
+        ("请使用ghp_0123456789abcdefghijABCDEFGHIJ0123推送", "ghp_"),
+        ("ไทยtoken=abcdef123456", "abcdef"),
+        ("db.password=hunter2hunter2", "hunter2"),
+        ("credential git:ghp_0123456789abcdefghijABCDEFGHIJ0123", "ghp_"),
+        ("AWS_SECRET_ACCESS_KEY=hunter2hunter2", "hunter2"),
+        ("GITHUB_TOKEN=opaque0123456789", "opaque0123"),
+        ("export DB_PASSWORD='hunter2hunter2'", "hunter2"),
+        (#"body: {\"password\":\"hunter2hunter2\"}"#, "hunter2"),
+        (#"{\"Authorization\":\"Basic dXNlcjpwYXNz\"}"#, "dXNlcjpwYXNz"),
+        ("redis://:hunter2hunter2@localhost:6379/0", "hunter2"),
+        ("clone https://0123456789token:@github.com/you/app.git", "0123456789token"),
+        ("db_secret:\n  password: hunter2hunter2", "hunter2"),
+        ("db_secret =\npassword = hunter2hunter2", "hunter2"),
     ]
     for (text, secret) in cases {
         let redacted = Redact.secrets(text)
@@ -108,4 +123,11 @@ func aRefusalNoPrivacySettingCanGrantIsNoFolderFailure(_ text: String) {
     let plain = "Prompt is too long: 213456 tokens > 200000 maximum in /Users/you/code/app at commit 3f2a9c1d"
     #expect(Redact.secrets(plain) == plain)
     #expect(Redact.secrets("fatal: Authentication failed for 'https://github.com/you/app.git/'") == "fatal: Authentication failed for 'https://github.com/you/app.git/'")
+    for kept in ["max_tokens: 200000", "tokens=213456", "http://127.0.0.1:8787/v1/state?at=you@example.com", "no_password_needed"] { #expect(Redact.secrets(kept) == kept) }
+}
+
+/// One long word, such as a pasted file in base64, used to be searched again from each of its letters: hours for this one.
+@Test(.timeLimit(.minutes(1))) func aLongWordIsSearchedOnce() {
+    let word = String(repeating: "a", count: 200_000)
+    #expect(Redact.secrets(word) == word)
 }

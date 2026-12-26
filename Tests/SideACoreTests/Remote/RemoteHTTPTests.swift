@@ -71,3 +71,16 @@ private func status(_ text: String) -> Int? {
     #expect(text == "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
     #expect(String(decoding: HTTPResponse(status: 204).encoded(close: false), as: UTF8.self) == "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
 }
+
+@Test func aSegmentHoldingASlashIsRefusedWhateverFollowsIt() {
+    for segment in ["%2F", "a%2Fb", "%2F%CC%81", "..%2F%EF%B8%8F"] { #expect(status("GET /v1/\(segment) HTTP/1.1\r\n\r\n") == 400, "\(segment)") }
+}
+
+@Test func aRequestLineAtTheLimitIsTakenHoweverItsLineEndArrives() {
+    let line = "GET /" + String(repeating: "a", count: 8 * 1024 - 14) + " HTTP/1.1"
+    #expect(line.utf8.count == 8 * 1024)
+    var parser = HTTPParser()
+    #expect(parser.feed(Data((line + "\r").utf8)).isEmpty)
+    #expect(parser.feed(Data("\n\r\n".utf8)).count == 1)
+    #expect(status(line + "a") == 414)
+}

@@ -55,8 +55,7 @@ struct LimitBanner: View {
         if let id = session.sessionID, let text = model.limitText(session) {
             let on = model.continues(id)
             HStack(spacing: 8) {
-                Image(systemName: "hourglass").foregroundStyle(.orange)
-                Text(text).font(.callout).foregroundStyle(.secondary)
+                Label(text, systemImage: "hourglass").font(.callout).foregroundStyle(Ink.limited)
                 Spacer(minLength: 8)
                 if model.store.config.continueStopped != false {
                     Button(on ? "Don't Continue" : "Continue at Reset") { model.setContinues(id, !on) }

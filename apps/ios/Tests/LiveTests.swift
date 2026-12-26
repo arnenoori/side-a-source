@@ -1,3 +1,4 @@
+import CoreTransferable
 import SideAProtocol
 import SideARemoteShared
 import XCTest
@@ -14,6 +15,45 @@ final class LiveTests: XCTestCase {
         XCTAssertNil(PairingLink.invitation(try XCTUnwrap(URL(string: "https://evil.example/pair" + fragment))))
         XCTAssertNil(PairingLink.invitation(try XCTUnwrap(URL(string: "sidea-remote://session/pair" + fragment))))
         XCTAssertNil(PairingLink.invitation(try XCTUnwrap(URL(string: "http://getsidea.com/pair" + fragment))))
+    }
+
+    /// A pasted link does what a tapped one does, which for a computer is "Pair with X?".
+    func testAPastedPairingLinkAsksAsATappedOneDoes() throws {
+        func action(_ text: String) -> LinkAction { PairingLink.pasted(text).map { LinkAction.of($0, pairedMacs: 1) } ?? LinkAction.none }
+        let link = "https://getsidea.com/pair#v=2&a=100.101.12.4:47800&fp=g1deSK0gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&n=MacBook%20Pro&m=m1&c=ABCD2345"
+        guard case .pair(let invitation) = action(link) else { return XCTFail("not a pairing link") }
+        XCTAssertEqual(PairingRun.name(invitation), "MacBook Pro")
+        XCTAssertEqual(action("  \(link)\n"), .pair(invitation))
+        // Copied out of a terminal that wrapped it.
+        let wrapped = stride(from: 0, to: link.count, by: 40).map { String(link.dropFirst($0).prefix(40)) }.joined(separator: "\r\n")
+        XCTAssertEqual(action(wrapped), .pair(invitation))
+        XCTAssertEqual(action("https://getsidea.com/pair#review=GVCDWQ37LE"), .confirmDemo)
+        for other in ["", " \n", "482 913", "https://example.com/pair", "https://evil.example/pair#v=2&a=1.2.3.4&fp=x&m=y&c=z",
+                      "https://getsidea.com/pair", "Pair with \(link)", String(repeating: "a", count: 100_000)] {
+            XCTAssertEqual(action(other), LinkAction.none, String(other.prefix(60)))
+        }
+    }
+
+    /// Copy Link copies text; Safari and Messages copy a URL.
+    func testALinkPastesAsTextOrAsAURL() async throws {
+        let link = "https://getsidea.com/pair#v=2"
+        let url = try XCTUnwrap(URL(string: link))
+        for provider in [NSItemProvider(object: link as NSString), NSItemProvider(object: url as NSURL)] {
+            let pasted: PastedLink = try await withCheckedThrowingContinuation { done in
+                _ = provider.loadTransferable(type: PastedLink.self) { done.resume(with: $0) }
+            }
+            XCTAssertEqual(pasted.text, link)
+        }
+    }
+
+    /// Try Again only where it can help: not without a scanner, nor while iOS holds the camera back.
+    func testTheScannerSaysWhyItCantScan() {
+        XCTAssertEqual(ScannerMode(supported: true, failed: false, access: .authorized), .camera)
+        XCTAssertEqual(ScannerMode(supported: true, failed: false, access: .notDetermined), .asking)
+        XCTAssertEqual(ScannerMode(supported: true, failed: true, access: .authorized), .failed)
+        XCTAssertEqual(ScannerMode(supported: true, failed: true, access: .denied), .refused)
+        XCTAssertEqual(ScannerMode(supported: true, failed: false, access: .restricted), .unavailable)
+        XCTAssertEqual(ScannerMode(supported: false, failed: false, access: .denied), .unavailable)
     }
 
     func testReviewCodeOpensTheDemoOnlyInAPairingLink() throws {

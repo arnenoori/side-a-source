@@ -1,17 +1,7 @@
 import { islandShortcut } from './demo-core.mjs';
+import { type Ask, type Item, type Rows, answered, glyph, items, keepFocus, printed } from './island-parts';
 
 type State = 'rest' | 'compact' | 'ask' | 'ok' | 'done' | 'reply';
-type Item =
-  | { kind: 'ask'; agent: 'claude' | 'codex'; title: string; place: string; cmd: string; prompt: string; ran: string }
-  | { kind: 'done'; agent: 'claude' | 'codex'; title: string; summary: string; prompt: string };
-
-const items: Array<Item> = [
-  { kind: 'ask', agent: 'claude', title: 'api', place: 'Personal', cmd: 'pytest -k retry', prompt: 'fix the retry and run the tests', ran: '48 passed in 3.1s' },
-  { kind: 'done', agent: 'claude', title: 'docs', summary: 'Added the changelog entry.', prompt: 'add a changelog entry for the retry fix' },
-  { kind: 'ask', agent: 'codex', title: 'web', place: 'Work', cmd: 'npm run build', prompt: 'ship the new pricing page', ran: 'Built in 4.2s' },
-  { kind: 'done', agent: 'codex', title: 'api', summary: 'All 48 tests pass.', prompt: 'run the full test suite' },
-];
-
 const LARGE: Array<State> = ['ask', 'done', 'reply'];
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
@@ -25,6 +15,7 @@ export function mountIsland(demo: HTMLElement, section: Element) {
   const termWindow = $('.term');
   const announce = $('[data-announce]');
   const keys = $<HTMLButtonElement>('.keys');
+  const again = $<HTMLButtonElement>('.again');
   const letter = $('[data-key=letter]');
   const keysLabel = $('.keys-label');
   const field = $<HTMLInputElement>('.i-field');
@@ -36,23 +27,13 @@ export function mountIsland(demo: HTMLElement, section: Element) {
   let started = false;
   let collapsedAt = 0;
   const item = (): Item => {
-    const found = items[index % items.length];
+    const found = items[Math.min(index, items.length - 1)];
     if (!found) throw new Error('The island demo has no items');
     return found;
   };
   const later = (ms: number, run: () => void) => { clearTimeout(timer); timer = window.setTimeout(run, ms); };
 
-  const glyph = (agent: Item['agent']) =>
-    `<svg class="glyph ${agent}" aria-hidden="true"><use href="#i-${agent === 'claude' ? 'asterisk' : 'code'}" /></svg>`;
-
-  const term = (rows: Array<[string, string?]>) => {
-    lines.replaceChildren(...rows.map(([text, cls]) => {
-      const p = document.createElement('p');
-      p.textContent = text;
-      if (cls) p.className = cls;
-      return p;
-    }));
-  };
+  const term = (rows: Rows) => lines.replaceChildren(...printed(rows));
 
   const fit = () => {
     const w = screen.clientWidth;
@@ -66,6 +47,7 @@ export function mountIsland(demo: HTMLElement, section: Element) {
   };
 
   const show = (next: State) => {
+    const refocus = keepFocus(island, keys);
     state = next;
     demo.dataset.state = next;
     island.classList.toggle('large', LARGE.includes(next));
@@ -81,21 +63,25 @@ export function mountIsland(demo: HTMLElement, section: Element) {
     keys.disabled = !(next === 'ask' || next === 'done' || next === 'compact');
     keys.setAttribute('aria-label', next === 'done' ? `Reply to ${current.title} (Control Option R)` : 'Allow (Control Option Y)');
     fit();
+    refocus();
   };
 
   const arrive = () => {
-    if (!visible) { started = false; return; }
+    if (!visible && !reducedMotion.matches) { started = false; return; }
     const current = item();
     for (const el of $$('[data-glyph]')) el.innerHTML = glyph(current.agent);
     for (const el of $$('[data-title]')) el.textContent = current.title;
     $('[data-agent]').textContent = current.agent === 'claude' ? 'Claude Code' : 'Codex';
+    field.placeholder = `Next task for ${current.title}…`;
     $('[data-term-title]').textContent = `${current.title} — ${current.agent}`;
     const compact = panes.get('compact')!;
     $('.strip-r', compact).innerHTML = current.kind === 'ask' ? '<span class="beacon"></span>' : '<svg class="result sent" aria-hidden="true"><use href="#i-check" /></svg>';
+    $('.strip-l', compact).innerHTML = current.kind === 'ask' ? glyph(current.agent) : '<span class="disc"></span>';
     compact.setAttribute('aria-label', current.kind === 'ask' ? 'A request is waiting. Open it.' : `${current.title} is done. Open it.`);
     if (current.kind === 'ask') {
       $('[data-place]').textContent = `  ·  ${current.place}`;
       $('[data-cmd]').textContent = current.cmd;
+      $('[data-always]').textContent = current.always;
       term([[`> ${current.prompt}`], [`⏺ Bash(${current.cmd})`], ['  Waiting for permission…', 'wait']]);
       announce.textContent = `${current.agent === 'claude' ? 'Claude Code' : 'Codex'} wants to run ${current.cmd}`;
     } else {
@@ -103,20 +89,32 @@ export function mountIsland(demo: HTMLElement, section: Element) {
       term([[`> ${current.prompt}`], [`⏺ ${current.summary}`, 'ran']]);
       announce.textContent = `${current.title} is done`;
     }
+    const open = current.kind === 'ask' ? 'ask' : 'done';
+    if (reducedMotion.matches) return show(open);
     show('compact');
-    later(reducedMotion.matches ? 300 : 650, () => show(current.kind === 'ask' ? 'ask' : 'done'));
+    later(650, () => show(open));
   };
 
   const settle = (result: 'allow' | 'deny' | 'sent', message: string) => {
     const mark = result === 'deny' ? 'x' : 'check';
     $('[data-result]').innerHTML = `<svg class="result ${result}" aria-hidden="true"><use href="#i-${mark}" /></svg>`;
     announce.textContent = message;
+    const focused = demo.contains(document.activeElement);
     show('ok');
     later(1300, () => {
       show('rest');
       index++;
-      later(2400, arrive);
+      if (index < items.length) { later(2400, arrive); return; }
+      keys.hidden = true;
+      again.hidden = false;
+      if (focused) again.focus({ preventScroll: true });
     });
+  };
+
+  const answer = (request: Ask, action: string) => {
+    const { rows, result, message } = answered(request, action);
+    term(rows);
+    settle(result, message);
   };
 
   const act = (action: string) => {
@@ -124,13 +122,7 @@ export function mountIsland(demo: HTMLElement, section: Element) {
     switch (action) {
       case 'expand': if (state === 'compact') show(current.kind === 'ask' ? 'ask' : 'done'); break;
       case 'collapse': case 'dismiss': collapsedAt = performance.now(); show(state === 'reply' ? 'done' : 'compact'); break;
-      case 'allow': case 'always': case 'deny': {
-        if (current.kind !== 'ask') return;
-        const allowed = action !== 'deny';
-        term([[`> ${current.prompt}`], [`⏺ Bash(${current.cmd})`], allowed ? [`  ${current.ran}`, 'ran'] : ['  Denied. Trying another way.', 'wait']]);
-        settle(allowed ? 'allow' : 'deny', action === 'always' ? `Always allowed ${current.cmd.split(' ')[0]}` : allowed ? 'Allowed' : 'Denied');
-        break;
-      }
+      case 'allow': case 'always': case 'deny': case 'hand-off': if (current.kind === 'ask') answer(current, action); break;
       // oxlint-disable-next-line typescript/no-meaningless-void-operator -- reading offsetWidth forces a reflow, so the animation restarts
       case 'terminal': termWindow.classList.remove('raised'); void termWindow.offsetWidth; termWindow.classList.add('raised'); break;
       case 'reply': if (current.kind === 'done') { show('reply'); field.value = ''; field.focus({ preventScroll: true }); } break;
@@ -146,6 +138,14 @@ export function mountIsland(demo: HTMLElement, section: Element) {
     act(target.dataset.act!);
   });
   $('[data-pane=compact]').addEventListener('pointerenter', () => { if (performance.now() - collapsedAt > 700) act('expand'); });
+
+  again.addEventListener('click', () => {
+    index = 0;
+    again.hidden = true;
+    keys.hidden = false;
+    arrive();
+    $('[data-pane=compact]').focus({ preventScroll: true });
+  });
 
   $<HTMLFormElement>('.i-reply').addEventListener('submit', e => {
     e.preventDefault();
@@ -176,6 +176,7 @@ export function mountIsland(demo: HTMLElement, section: Element) {
 
   new ResizeObserver(fit).observe(screen);
   show('rest');
+  if (reducedMotion.matches) return arrive();
 
   new IntersectionObserver(([entry]) => {
     if (!entry) return;

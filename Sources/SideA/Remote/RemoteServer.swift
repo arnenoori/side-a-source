@@ -79,6 +79,10 @@ final class RemoteServer: @unchecked Sendable {
     var clock: @Sendable () -> TimeInterval = { Date().timeIntervalSince1970 }
     /// Asked before each request whether what it would wait on is stuck; the app's own, or a test's.
     var watchdog = StallWatchdog.shared
+    /// On the queue: the last greeting the main thread gave, for a paired phone that asks while it is stuck.
+    var savedHello: (@Sendable () -> Hello?)?
+    /// After a request that may have changed what the greeting says.
+    var changed: (@Sendable () -> Void)?
     private var waitingForFirst: [String: [@Sendable () -> Void]] = [:]
     /// Monotonic pairing generation per device ID; bumped on same-ID replacement or revocation.
     private var deviceGenerations: [String: UInt64] = [:]
@@ -117,23 +121,47 @@ final class RemoteServer: @unchecked Sendable {
             }
             hosts = Set(addresses.map { $0.lowercased() }).union(names.map { $0.lowercased() })
             for address in Array(listeners.keys) where !addresses.contains(address) { stopListener(address) }
+            // One that failed has no listener left, only its state, which isn't about the port asked for now.
+            for address in Array(states.keys) where !addresses.contains(address) { states[address] = nil }
             for address in addresses where listeners[address] == nil { startListener(address) }
             report()
         }
     }
 
-    func stop() {
-        queue.sync {
+    /// How long a phone's connection has to take the server's last words.
+    static let lastWords: TimeInterval = 0.5
+
+    /// A connection still taking its `goodbye` closes itself, within `lastWords`. `flush` waits for that, for an app about
+    /// to exit, whose unsent bytes go with it.
+    func stop(flush: Bool = false) {
+        let gone = DispatchGroup()
+        let fronts = queue.sync {
+            let fronts = Array(listeners.values)
             trafficTimer?.cancel(); trafficTimer = nil
             tunnel = false
             for address in Array(listeners.keys) { stopListener(address) }
             stopInner()
             answerPortWaiters()
             for socket in sockets.values { socket.close(1001, "") }
-            for connection in connections.values { connection.cancel() }
+            for connection in connections.values where !connection.leaving { connection.cancel() }
+            let leaving = connections.values.filter(\.leaving)
+            for connection in leaving {
+                gone.enter()
+                connection.gone = { [weak connection] in
+                    connection?.gone = nil
+                    gone.leave()
+                }
+            }
+            if !leaving.isEmpty { queue.asyncAfter(deadline: .now() + Self.lastWords) { for connection in leaving { connection.cancel() } } }
             connections = [:]; sockets = [:]
             report()
+            return fronts
         }
+        guard flush else { return }
+        let deadline = DispatchTime.now() + Self.lastWords
+        _ = gone.wait(timeout: deadline)
+        // Closed here isn't sent yet: the fronts still copy the last bytes to the phones' own sockets.
+        while fronts.contains(where: { $0.open > 0 }), DispatchTime.now() < deadline { usleep(5_000) }
     }
 
     func setTunnel(_ on: Bool) {
@@ -372,6 +400,7 @@ final class RemoteServer: @unchecked Sendable {
 
     var beforeRecording: (@Sendable (HTTPRequest) -> Void)?
 
+    /// Tells every phone connected now why the Mac is leaving, and closes its sockets.
     func goodbye(_ reason: String) {
         queue.sync {
             for socket in sockets.values {
@@ -503,7 +532,7 @@ final class RemoteServer: @unchecked Sendable {
         if device != nil, !open, let build = RemotePolicy.clientBuild(request.headers["X-SideA-Client"]), build < RemotePolicy.minClientBuild {
             return reply(Self.error(426, .upgradeClient, "Update Side A Remote to use it with this Mac."))
         }
-        if let answer = answeredHere(request) { return reply(answer) }
+        if let answer = answeredHere(request, device: device) { return reply(answer) }
         let caller = Caller(device: device, connection: connection.id, source: connection.source, rejected: device == nil && presented)
         if request.path.count >= 2, request.path[0] == "v1", request.path[1] == "ws" {
             guard let device else { return reply(Self.error(401, .unauthorized, "This device isn't paired with Side A. Pair it again.")) }
@@ -554,7 +583,7 @@ final class RemoteServer: @unchecked Sendable {
     }
 
     private func run(_ request: HTTPRequest, _ caller: Caller, _ reply: @escaping @Sendable (HTTPResponse) -> Void) {
-        let handler = handler, reply = untilStalled(request, reply)
+        let handler = handler, reply = untilStalled(request, device: caller.device, reply)
         Task { reply(await handler(request, caller)) }
     }
 
@@ -599,9 +628,11 @@ final class RemoteServer: @unchecked Sendable {
                     note("idempotency record couldn't be written")
                     complete(Self.error(503, .notReady, "Side A couldn't record this request, so it didn't run."), key: waitingKey, reply: reply)
                 case .run:
-                    let handler = handler
+                    let handler = handler, changed = changed
                     Task {
                         let response = await handler(request, caller)
+                        // Not waited for: the answer mustn't hang on a main thread that stops now.
+                        changed?()
                         self.queue.async { [self] in
                             guard self.deviceGenerations[device, default: 0] == generation else {
                                 self.complete(response, key: waitingKey, reply: reply)

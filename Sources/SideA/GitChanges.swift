@@ -208,7 +208,7 @@ enum GitChanges {
 }
 
 /// A remark on one line of a diff, gathered with others into one message to the agent.
-struct DiffComment: Identifiable, Equatable {
+struct DiffComment: Identifiable, Equatable, Codable {
     let id: UUID
     /// Which changes it was made on: the same file and line in another commit is another line.
     var scope = ""

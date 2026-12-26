@@ -20,7 +20,8 @@ protocol MoveLogins {
     /// The other computer holds it: this computer's copy is deleted.
     func release(_ account: String, to peer: String) async
     /// It did not leave: back into use here.
-    func restore(_ account: String) async
+    /// False when a login held aside could not go back yet: asked again later.
+    func restore(_ account: String) async -> Bool
     /// Stores a login that arrived, under the account with its email or a new one.
     func receive(_ login: MoveLogin, agent: AgentProvider) async throws -> (id: String, added: Bool)
     /// Deletes a login that arrived with a move that then did not start.
@@ -38,7 +39,7 @@ struct NoLogins: MoveLogins {
     func staying(_ account: String, besides session: LiveSession) async -> String? { "Logins don't move from this computer." }
     func hold(_ account: String) async throws -> MoveLogin { throw MoveFailure.refused("Logins don't move from this computer.") }
     func release(_ account: String, to peer: String) async {}
-    func restore(_ account: String) async {}
+    func restore(_ account: String) async -> Bool { true }
     func receive(_ login: MoveLogin, agent: AgentProvider) async throws -> (id: String, added: Bool) {
         throw MoveFailure.refused("This computer can't take a login.")
     }
@@ -115,10 +116,14 @@ final class AppLogins: MoveLogins {
         setLent(account, peer)
     }
 
-    func restore(_ account: String) async {
-        guard (try? await ask(["action": "login-restore", "account": account]))?["restored"] as? Bool == true else { return }
-        setReady(account, true)
-        setLent(account, nil)
+    func restore(_ account: String) async -> Bool {
+        guard let answer = try? await ask(["action": "login-restore", "account": account]) else { return false }
+        // Nothing was held when it says false.
+        if answer["restored"] as? Bool == true {
+            setReady(account, true)
+            setLent(account, nil)
+        }
+        return true
     }
 
     func receive(_ login: MoveLogin, agent: AgentProvider) async throws -> (id: String, added: Bool) {

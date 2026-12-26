@@ -2,13 +2,22 @@
 # Installs sidead for the current user from this folder; no root needed.
 #   ./install.sh                 into ~/.local, with a systemd user service that starts now and at login
 #   ./install.sh --no-service    the files only
+#   ./install.sh --no-linger     the service, but it stops when you log out
 #   PREFIX=/opt/side-a ./install.sh
-# Uninstall with ~/.local/share/side-a/uninstall.sh (under the prefix, share/side-a). Nothing outside the prefix and ~/.config is touched.
+# Uninstall with ~/.local/share/side-a/uninstall.sh (under the prefix, share/side-a). Nothing outside the prefix and ~/.config is touched,
+# but for one login setting: systemd is told to keep your services running after you log out (loginctl enable-linger).
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 prefix="${PREFIX:-$HOME/.local}"
 service=yes
-[[ "${1:-}" == --no-service ]] && service=no
+linger=yes
+for option in "$@"; do
+  case "$option" in
+    --no-service) service=no ;;
+    --no-linger) linger=no ;;
+    *) echo "install.sh: there's no option $option (--no-service, --no-linger)." >&2; exit 2 ;;
+  esac
+done
 
 [[ "$(uname -s)" == Linux ]] || { echo "install.sh: this package is for Linux." >&2; exit 1; }
 [[ -x "$here/bin/sidead" ]] || { echo "install.sh: run it from the unpacked folder." >&2; exit 1; }
@@ -50,6 +59,24 @@ SIDEAD_ARGS=
 ENV
 fi
 
+# Without this systemd stops sidead, and every session it started, some seconds after your last login ends. A user may turn it on
+# for themselves without sudo where polkit runs. The mark keeps an upgrade from turning it on again for someone who turned it off.
+keep_running() {
+  local me mark="$prefix/share/side-a/linger"
+  me="$(id -un)"
+  if [[ "$(loginctl show-user "$me" -p Linger --value 2>/dev/null)" == yes ]]; then
+    echo "The sidead service is running."
+  elif [[ "$linger" == no || -e "$mark" ]]; then
+    echo off >"$mark"
+    echo "The sidead service is running. It and its sessions stop when you log out. To keep them: loginctl enable-linger"
+  elif timeout 10 loginctl --no-ask-password enable-linger "$me" 2>/dev/null; then
+    echo on >"$mark"
+    echo "The sidead service is running, and your services now keep running after you log out (undo: loginctl disable-linger)."
+  else
+    echo "The sidead service is running, but it and its sessions stop when you log out. To keep them: sudo loginctl enable-linger $me"
+  fi
+}
+
 if [[ "$service" == yes ]]; then
   if command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then
     unit="$config/systemd/user"
@@ -58,7 +85,7 @@ if [[ "$service" == yes ]]; then
     systemctl --user daemon-reload
     systemctl --user enable sidead.service
     systemctl --user restart sidead.service
-    echo "The sidead service is running. To keep it running when you are logged out: sudo loginctl enable-linger $USER"
+    keep_running
   else
     echo "No systemd user session here, so no service was set up. Start it with: $prefix/bin/sidead run" >&2
   fi

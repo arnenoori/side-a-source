@@ -2,12 +2,6 @@ export function formatMemory(mb) {
   return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`;
 }
 
-export const TIGHT_MB = 10 * 1024;
-
-export function memoryWarning(totalMB) {
-  return totalMB >= TIGHT_MB ? `Sessions hold ${Math.round(totalMB / 1024)} GB · memory is tight` : null;
-}
-
 const SHORTCUTS = {
   ask: { KeyY: 'allow', KeyN: 'deny', KeyA: 'always', KeyT: 'terminal' },
   done: { KeyR: 'reply', KeyG: 'go' },

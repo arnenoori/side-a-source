@@ -18,12 +18,12 @@ Run everything below, and every check, lint and test, outside any command sandbo
 | Mac app: build only | `scripts/build-app.sh debug` (output in `dist`) |
 | Mac app and core tests | `scripts/sync-bridge.sh && swift test` |
 | Protocol package tests | `swift test --package-path Packages/SideAProtocol` |
-| iOS | `cd apps/ios && xcodegen --quiet && xcodebuild test -project SideARemote.xcodeproj -scheme SideARemote -destination "id=<simulator udid>" -derivedDataPath build/check -parallel-testing-enabled NO -quiet` |
+| iOS | `cd apps/ios && xcodegen --quiet && xcodebuild test -project SideARemote.xcodeproj -scheme SideARemote -destination "id=<simulator udid>" -derivedDataPath build/check -parallel-testing-enabled NO -skipPackagePluginValidation -quiet` |
 | Bridge | `scripts/test-bridge.sh` (also runs on `/usr/bin/python3` when that is 3.9, the oldest supported) |
 | Relay | `cd relay && npm run typecheck && npm run lint && npm test` |
 | Site | `npm --prefix site ci && npm --prefix site run lint && npm --prefix site test && npm --prefix site run build` |
 | Linux (Docker) | `scripts/linux-check.sh` (`--amd64` for x86_64, `--here` on a Linux host) |
-| Daemon | `swift test --package-path Daemon` |
+| Daemon | `swift test --package-path Daemon --disable-build-manifest-caching` (without the flag a kept build misses added and removed files) |
 | Daemon end to end (Mac, Docker) | `scripts/linux-e2e.sh` |
 | Script tests | `python3 -m unittest discover -s scripts/tests` |
 | Lint | `scripts/lint-swift.sh`, `scripts/lint-python.sh`, `scripts/lint-scripts.sh` |
@@ -31,9 +31,9 @@ Run everything below, and every check, lint and test, outside any command sandbo
 
 ## The gate
 
-- `scripts/check.sh` runs the gates the changed files need (against `origin/main`; `--all` runs every one). The pre-push hook (`.githooks/pre-push`) runs it; `scripts/setup-hooks.sh` installs the hook and `dev.sh` and `check.sh` call it. Hosted builds and tests run only on manual dispatch; `pr-text.yml` checks every pull request's body (one or two lines on top, the rest inside `<details>`).
-- A pass against `origin/main` (fetched first) or `--all`, on a clean tree with nothing skipped, posts a `local-check` status on the commit. `scripts/merge-pr.sh <number>` refuses a pull request without it and squash-merges. Merge only that way, squash only, and never use `--no-verify` or `gh pr merge`.
-- A terminal Side A launched in pool mode breaks the gate (three bridge tests fail): run `scripts/check.sh`, and a `git push` (its hook runs it), as `env -u SIDE_A_POOL -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_SECURESTORAGE_CONFIG_DIR ...`.
+- `scripts/check.sh` runs the gates the changed files need (against `origin/main`; `--all` runs every one). The pre-push hook (`.githooks/pre-push`) runs only its linters and the scan for private data (`--lint`), so a push takes seconds; the builds and tests run when `scripts/merge-pr.sh` merges. `scripts/setup-hooks.sh` installs the hook and `dev.sh` and `check.sh` call it. Hosted builds and tests run only on manual dispatch; `pr-text.yml` checks every pull request's body (one or two lines on top, the rest inside `<details>`).
+- A pass against `origin/main` (fetched first) or `--all`, on a clean tree with nothing skipped, posts a `local-check` status on the commit. `scripts/merge-pr.sh <number>` refuses a pull request without it and squash-merges. Given several numbers it checks them together on top of `main`, once, and then merges each by itself: use that when more than one is ready. Merge only that way, squash only, and never use `--no-verify` or `gh pr merge`.
+- A terminal Side A launched in pool mode breaks the gate (three bridge tests fail): run `scripts/check.sh` and `scripts/merge-pr.sh` as `env -u SIDE_A_POOL -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_SECURESTORAGE_CONFIG_DIR ...`.
 - Judge a gate by its exit status, never by piped output: `| tail` hides a failure.
 - A skipped gate means no pass is recorded. `CONTRIBUTING.md` ("Landing a branch") has the steps from a worktree and the traps on the way.
 - **A cutover takes work already merged to `main` live:** the Mac release (`scripts/ship.sh`, which also publishes the source and the site mirror), the Linux release (`scripts/ship-sidead.sh --publish`), TestFlight and App Store submissions, and the relay deploy. Run it from a clean, up-to-date `main`, never from a feature branch. It needs no separate yes from the owner (decided 2026-12-03).

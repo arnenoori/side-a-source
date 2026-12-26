@@ -25,6 +25,10 @@ final class RelayLink: @unchecked Sendable {
     private var tunnelStatus: RelayTunnel.Status = .off
     /// What a waiting request has sent a phone, and what is still open to answer.
     let requests = RequestPushes()
+    /// Unpaired devices the relay hasn't dropped yet, kept over a restart.
+    private var forgetting: Set<String>
+    private let forgettingRecord: JSONRecord<Set<String>>
+    private var stopped = false
     /// How long to wait before registering a phone again after the relay refused; tests shorten it.
     var retryAfter: Duration = .seconds(15)
 
@@ -32,6 +36,11 @@ final class RelayLink: @unchecked Sendable {
         url = config.url
         key = try RelayIdentity.loadOrCreate(in: store)
         http = RelayHTTP(base: config.url, key: key, fetch: config.fetch)
+        forgettingRecord = JSONRecord(store: store, name: "relay-forgetting.json")
+        do { forgetting = try forgettingRecord.load(default: []) } catch {
+            DaemonLog.line("couldn't read which devices the relay is to forget: \(error.localizedDescription)")
+            forgetting = []
+        }
         installID = http.installID
         wantsTunnel = config.tunnel
     }
@@ -73,7 +82,7 @@ final class RelayLink: @unchecked Sendable {
     }
 
     func stop() async {
-        retrying?.cancel()
+        lock.withLock { stopped = true; return retrying }?.cancel()
         requests.stop()
         let tunnel = lock.withLock { self.tunnel }
         await tunnel?.stop(goodbye: TunnelControl.Goodbye.quit)
@@ -100,8 +109,11 @@ final class RelayLink: @unchecked Sendable {
     // MARK: Registering phones
 
     func register(_ device: PairedDevice, _ registration: PushRegistration, daemon: SideADaemon) async {
-        if await put(device, registration) { return }
-        lock.withLock { unacknowledged.insert(device.id) }
+        let registered = await put(device, registration)
+        // Unpaired while this was on its way: it is not to stay there.
+        guard await daemon.devices.device(id: device.id) != nil else { return forget(device.id, daemon: daemon) }
+        if registered { return }
+        lock.withLock { _ = unacknowledged.insert(device.id) }
         scheduleRetry(daemon)
     }
 
@@ -123,7 +135,7 @@ final class RelayLink: @unchecked Sendable {
 
     private func scheduleRetry(_ daemon: SideADaemon) {
         lock.lock(); defer { lock.unlock() }
-        guard retrying == nil, !unacknowledged.isEmpty else { return }
+        guard !stopped, retrying == nil, !unacknowledged.isEmpty || !forgetting.isEmpty else { return }
         let wait = retryAfter * min(1 << min(attempts, 4), 10)
         attempts += 1
         retrying = Task { [weak self, weak daemon] in
@@ -140,18 +152,43 @@ final class RelayLink: @unchecked Sendable {
     }
 
     private func retryUnacknowledged(_ daemon: SideADaemon) async {
+        await forgetUnpaired(daemon)
         let ids = lock.withLock { unacknowledged }
-        guard !ids.isEmpty else { return lock.withLock { attempts = 0 } }
         for device in await daemon.devices.devices where ids.contains(device.id) {
             guard let registration = device.push else { lock.withLock { _ = unacknowledged.remove(device.id) }; continue }
             _ = await put(device, registration)
         }
-        if !lock.withLock({ unacknowledged.isEmpty }) { scheduleRetry(daemon) } else { lock.withLock { attempts = 0 } }
+        if !lock.withLock({ unacknowledged.isEmpty && forgetting.isEmpty }) { scheduleRetry(daemon) } else { lock.withLock { attempts = 0 } }
     }
 
-    func forget(_ device: String) {
+    /// Now, or once the relay answers: until then it would go on telling that phone when this computer goes quiet.
+    func forget(_ device: String, daemon: SideADaemon) {
         lock.withLock { _ = unacknowledged.remove(device) }
-        Task { try? await http.delete(device) }
+        changeForgetting { $0.insert(device) }
+        retryNow(daemon)
+    }
+
+    private func forgetUnpaired(_ daemon: SideADaemon) async {
+        for device in lock.withLock({ forgetting }).sorted() {
+            // Paired again meanwhile: the relay is to keep it.
+            if await daemon.devices.device(id: device) == nil {
+                do { try await http.delete(device) } catch let failure as RelayHTTP.Failure where failure.status == 400 || failure.status == 409 {
+                    DaemonLog.line("the relay refused to forget a device: \(failure)")
+                } catch { continue }
+            }
+            // An answer that comes after `stop` writes nothing: the next start asks again.
+            changeForgetting(unlessStopped: true) { $0.remove(device) }
+        }
+    }
+
+    private func changeForgetting(unlessStopped: Bool = false, _ change: (inout Set<String>) -> Void) {
+        lock.withLock {
+            if unlessStopped, stopped { return }
+            change(&forgetting)
+            do { try forgettingRecord.save(forgetting) } catch {
+                DaemonLog.line("couldn't save which devices the relay is to forget: \(error.localizedDescription)")
+            }
+        }
     }
 
     // MARK: Pushes

@@ -17,8 +17,8 @@ Debug builds use ids ending in `.dev` (`com.arnenoori.sidea.remote.dev`, `group.
    ```
 
    It generates the project, builds Debug for any iPhone, then installs and launches on the connected one. With several phones connected, choose one with `DEVICE="Arne's iPhone"` (its name, UDID or devicectl identifier).
-6. Put the iPhone and the Mac on the same tailnet: Tailscale on both, signed in to the same account. It also works through the relay tunnel, or on the same Wi-Fi after turning that on in Settings > Remote.
-7. On the Mac, run a debug build of Side A, open Settings › Remote, turn Remote on and click **Pair iPhone…**. Scan the QR code with the app's scanner, then check that the comparison code matches on both screens.
+6. Put the iPhone and the Mac on the same tailnet: Tailscale on both, signed in to the same account. It also works through the relay tunnel, or on the same Wi-Fi after turning that on in Settings > iPhone.
+7. On the Mac, run a debug build of Side A, open Settings › iPhone, turn Remote on and click **Pair iPhone…**. Scan the QR code with the app's scanner, then check that the comparison code matches on both screens.
 
 The team must be a paid Apple Developer Program membership: a free personal team can't sign the push notification entitlement the app keeps on.
 
@@ -26,12 +26,12 @@ The team must be a paid Apple Developer Program membership: a free personal team
 
 ```sh
 xcodegen
-xcodebuild -project SideARemote.xcodeproj -scheme SideARemote -destination 'generic/platform=iOS Simulator' -derivedDataPath build/dd build
+xcodebuild -project SideARemote.xcodeproj -scheme SideARemote -destination 'generic/platform=iOS Simulator' -derivedDataPath build/dd -skipPackagePluginValidation build
 xcrun simctl install booted build/dd/Build/Products/Debug-iphonesimulator/SideARemote.app
 xcrun simctl launch booted com.arnenoori.sidea.remote.dev --demo
 ```
 
-`--demo` uses the built-in sample data, with no Mac needed.
+`--demo` uses the built-in sample data, with no Mac needed. Add `--open-session sync --open-terminal` to start on a session's terminal, which shows one drawn screen (`Demo/DemoTerminal.swift`), and `--open-look` for the theme sheet over it.
 
 ## Transport
 

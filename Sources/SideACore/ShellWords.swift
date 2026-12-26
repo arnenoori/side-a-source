@@ -14,11 +14,17 @@ enum ShellWords {
         var piped = false
         /// A heredoc or here-string is its stdin.
         var hereInput = false
+        /// Which of `Parsed.bodies` it reads.
+        var bodies: [Int] = []
+        /// The elements of `name=(…)`: data, though they look like a command.
+        var array = false
     }
 
     struct Parsed: Equatable {
         var segments: [Segment] = []
         var unreadable = false
+        /// What each heredoc holds, in the order they are named.
+        var bodies: [String] = []
     }
 
     static func parse(_ command: String) -> Parsed {
@@ -32,42 +38,34 @@ enum ShellWords {
         guard depth < 8 else { parsed.unreadable = true; return }
         var segment = Segment()
         var word = String.UnicodeScalarView()
-        var inWord = false, dynamic = false, redirect = false, hereDelimiter = false
-        var heredocs: [String] = []
-        var i = 0
+        var inWord = false, dynamic = false, redirect = false, hereDelimiter = false, quoted = false, inArray = false
+        var heredocs: [Heredoc] = []
+        var i = 0, tries = 64
 
         func inner(_ body: [Unicode.Scalar], _ parsed: inout Parsed) { scan(body, into: &parsed, depth: depth + 1) }
 
-        func endWord() {
+        func endWord(_ parsed: inout Parsed, redirecting: Bool = false) {
+            // `2>&1`: the digit in front names a descriptor and is no word of the command.
+            if redirecting, !quoted, !redirect, !hereDelimiter, digits(word) { word = String.UnicodeScalarView(); inWord = false }
             guard inWord else { return }
             let text = String(word)
-            if hereDelimiter { heredocs.append(text); hereDelimiter = false }
-            else if redirect { segment.writes.append(text); redirect = false }
+            if hereDelimiter {
+                segment.bodies.append(parsed.bodies.count)
+                heredocs.append(Heredoc(delimiter: text, quoted: quoted, slot: parsed.bodies.count))
+                parsed.bodies.append("")
+                hereDelimiter = false
+            } else if redirect { segment.writes.append(text); redirect = false }
             else { segment.words.append(text); segment.dynamic.append(dynamic) }
-            word = String.UnicodeScalarView(); inWord = false; dynamic = false
+            word = String.UnicodeScalarView(); inWord = false; dynamic = false; quoted = false
         }
         func endSegment(_ parsed: inout Parsed) {
-            endWord()
+            endWord(&parsed)
             redirect = false
+            segment.array = inArray
             let empty = segment.words.isEmpty && segment.writes.isEmpty
             if !empty { parsed.segments.append(segment) }
             // `a | (sh)`: the pipe still feeds what comes next.
             segment = Segment(piped: empty && segment.piped)
-        }
-        /// `$(…)`'s end, quotes respected. Nil when it never closes.
-        func closing(from start: Int) -> Int? {
-            var depthHere = 1, j = start, quote: Unicode.Scalar?
-            while j < text.count {
-                let c = text[j]
-                if let open = quote {
-                    if c == "\\", open == "\"" { j += 1 } else if c == open { quote = nil }
-                } else if c == "'" || c == "\"" { quote = c }
-                else if c == "\\" { j += 1 }
-                else if c == "(" { depthHere += 1 }
-                else if c == ")" { depthHere -= 1; if depthHere == 0 { return j } }
-                j += 1
-            }
-            return nil
         }
         /// At `$(` or a backtick: parses what's inside as commands of their own; true when it could.
         func substitution(_ parsed: inout Parsed) -> Bool {
@@ -80,7 +78,9 @@ enum ShellWords {
                 i = j + 1
                 return true
             }
-            guard let end = closing(from: i + 2) else { return false }
+            // `$((a + b))` is a number, though a substitution in it still runs.
+            if let end = pastArithmetic(text, at: i + 1, &tries, into: &parsed, depth: depth) { word.append("$"); inWord = true; dynamic = true; i = end; return true }
+            guard let end = closing(text, from: i + 2) else { return false }
             inner(Array(text[(i + 2)..<end]), &parsed)
             word.append("$"); inWord = true; dynamic = true
             i = end + 1
@@ -92,15 +92,15 @@ enum ShellWords {
             switch c {
             case "\\":
                 if i + 1 < text.count {
-                    if text[i + 1] != "\n" { word.append(text[i + 1]); inWord = true }
+                    if text[i + 1] != "\n" { word.append(text[i + 1]); inWord = true; quoted = true }
                     i += 2
                 } else { parsed.unreadable = true; i += 1 }
             case "'":
                 guard let end = text[(i + 1)...].firstIndex(of: "'") else { parsed.unreadable = true; endSegment(&parsed); return }
-                word.append(contentsOf: text[(i + 1)..<end]); inWord = true
+                word.append(contentsOf: text[(i + 1)..<end]); inWord = true; quoted = true
                 i = end + 1
             case "\"":
-                inWord = true
+                inWord = true; quoted = true
                 i += 1
                 var closed = false
                 while i < text.count {
@@ -124,22 +124,17 @@ enum ShellWords {
                     word.append(c); inWord = true; dynamic = true; i += 1
                 }
             case " ", "\t":
-                endWord(); i += 1
+                endWord(&parsed); i += 1
             case "\n":
                 endSegment(&parsed); i += 1
-                // A heredoc's body is data: it ends at a line holding only its delimiter.
-                for delimiter in heredocs {
-                    var line = String.UnicodeScalarView()
-                    while i < text.count {
-                        let d = text[i]; i += 1
-                        if d != "\n" { line.append(d); continue }
-                        if String(line).trimmingCharacters(in: CharacterSet(charactersIn: "\t")) == delimiter { break }
-                        line = String.UnicodeScalarView()
-                    }
-                }
+                read(heredocs, text, from: &i, into: &parsed, depth: depth)
                 heredocs = []
+            case "(" where inWord && !quoted && assigns(word):
+                endSegment(&parsed); inArray = true; i += 1
             case ";", "(", ")":
+                if c == "(", !inWord, segment.words.allSatisfy(beforeCommand.contains), let end = pastArithmetic(text, at: i, &tries, into: &parsed, depth: depth) { i = end; continue }
                 endSegment(&parsed); i += 1
+                if c == ")" { inArray = false }
             case "|":
                 endSegment(&parsed)
                 let next = i + 1 < text.count ? text[i + 1] : nil
@@ -150,18 +145,15 @@ enum ShellWords {
                 if i > 0, text[i - 1] == ">" || text[i - 1] == "<" { i += 1; while i < text.count, text[i].properties.numericType != nil || text[i] == "-" { i += 1 } }
                 else { endSegment(&parsed); i += 1 }
             case ">":
-                endWord(); redirect = true; i += 1
+                endWord(&parsed, redirecting: true); redirect = true; i += 1
                 if i < text.count, text[i] == ">" || text[i] == "|" { i += 1 }
             case "<":
-                endWord(); i += 1
+                endWord(&parsed, redirecting: true); i += 1
                 if i < text.count, text[i] == "<" {
                     segment.hereInput = true
                     i += 1
-                    if i < text.count, text[i] == "<" { i += 1 }
-                    else {
-                        if i < text.count, text[i] == "-" { i += 1 }
-                        hereDelimiter = true
-                    }
+                    hereDelimiter = i >= text.count || text[i] != "<"
+                    if i < text.count, text[i] == "<" || text[i] == "-" { i += 1 }
                 }
             case "#" where !inWord:
                 while i < text.count, text[i] != "\n" { i += 1 }
@@ -170,6 +162,119 @@ enum ShellWords {
             }
         }
         endSegment(&parsed)
+    }
+
+    private static let beforeCommand: Set<String> = ["if", "elif", "while", "until", "for", "then", "else", "do", "!", "{"]
+
+    private struct Heredoc { let delimiter: String, quoted: Bool, slot: Int }
+
+    private static func assigns(_ word: String.UnicodeScalarView) -> Bool {
+        String(word).range(of: #"^[A-Za-z_][A-Za-z0-9_]*\+?=$"#, options: .regularExpression) != nil
+    }
+
+    /// The bodies of the heredocs a line names, from the line after it. A body is data, but unless its delimiter is quoted
+    /// the shell runs the substitutions in it.
+    private static func read(_ heredocs: [Heredoc], _ text: [Unicode.Scalar], from i: inout Int, into parsed: inout Parsed, depth: Int) {
+        for heredoc in heredocs {
+            let body = heredocBody(text, from: &i, until: heredoc.delimiter)
+            parsed.bodies[heredoc.slot] = String(String.UnicodeScalarView(body))
+            if !heredoc.quoted { substitutions(body, into: &parsed, depth: depth + 1) }
+        }
+    }
+
+    /// A heredoc's lines from `i`, which ends past the line holding only its delimiter.
+    private static func heredocBody(_ text: [Unicode.Scalar], from i: inout Int, until delimiter: String) -> [Unicode.Scalar] {
+        let start = i
+        while i < text.count {
+            let lineStart = i
+            while i < text.count, text[i] != "\n" { i += 1 }
+            let line = String(String.UnicodeScalarView(text[lineStart..<i]))
+            if i < text.count { i += 1 }
+            if line.trimmingCharacters(in: CharacterSet(charactersIn: "\t")) == delimiter { return Array(text[start..<lineStart]) }
+        }
+        return Array(text[start..<i])
+    }
+
+    /// What `$(…)` and backticks in an unquoted heredoc run. Quotes mean nothing there; a backslash still escapes.
+    private static func substitutions(_ body: [Unicode.Scalar], into parsed: inout Parsed, depth: Int) {
+        var i = 0
+        while i < body.count {
+            let c = body[i]
+            if c == "\\" { i += 2; continue }
+            var end: Int?
+            var start = i + 1
+            if c == "`" {
+                end = body[start...].firstIndex(of: "`")
+            } else if c == "$", start < body.count, body[start] == "(" {
+                start += 1
+                end = closing(body, from: start)
+            } else { i += 1; continue }
+            guard let end else { parsed.unreadable = true; return }
+            scan(Array(body[start..<end]), into: &parsed, depth: depth)
+            i = end + 1
+        }
+    }
+
+    /// Past an `((…))` at `i`: `((n = 1 << 3))` is no command and no heredoc, though a substitution in it still runs. Nil for
+    /// anything else, such as a subshell in a subshell. Each try reads on to where it closes, so text full of `((` gets only
+    /// so many.
+    private static func pastArithmetic(_ text: [Unicode.Scalar], at i: Int, _ tries: inout Int, into parsed: inout Parsed, depth: Int) -> Int? {
+        guard tries > 0, i + 2 < text.count, text[i] == "(", text[i + 1] == "(" else { return nil }
+        tries -= 1
+        guard let end = closing(text, from: i + 2, arithmetic: 0), end + 1 < text.count, text[end + 1] == ")" else { return nil }
+        substitutions(Array(text[(i + 2)..<end]), into: &parsed, depth: depth + 1)
+        return end + 2
+    }
+
+    private static func digits(_ word: String.UnicodeScalarView) -> Bool { word.allSatisfy { ("0"..."9").contains($0) } }
+
+    /// `$(…)`'s end, with quotes and the heredocs inside it respected: a commit message in one may hold a lone `'`. Nil
+    /// when it never closes.
+    private static func closing(_ text: [Unicode.Scalar], from start: Int, arithmetic outer: Int? = nil) -> Int? {
+        var depth = 1, j = start, quote: Unicode.Scalar?
+        var heredocs: [String] = [], arithmetic = outer
+        while j < text.count {
+            let c = text[j]
+            if let open = quote {
+                if c == "\\", open == "\"" { j += 1 } else if c == open { quote = nil }
+            } else if c == "'" || c == "\"" { quote = c }
+            else if c == "\\" { j += 1 }
+            else if c == "(" {
+                // `$((1 << 3))`: a shift, not a heredoc.
+                if arithmetic == nil, j == start || (j + 1 < text.count && text[j + 1] == "(") { arithmetic = depth }
+                depth += 1
+            } else if c == ")" {
+                depth -= 1
+                if depth == 0 { return j }
+                if depth == arithmetic { arithmetic = nil }
+            } else if c == "<", arithmetic == nil, j + 1 < text.count, text[j + 1] == "<" {
+                if j + 2 < text.count, text[j + 2] == "<" { j += 3; continue }
+                heredocs.append(delimiter(text, from: &j))
+                continue
+            } else if c == "\n", !heredocs.isEmpty {
+                j += 1
+                for delimiter in heredocs { _ = heredocBody(text, from: &j, until: delimiter) }
+                heredocs = []
+                continue
+            }
+            j += 1
+        }
+        return nil
+    }
+
+    /// At `<<`: the word that ends its heredoc, quotes gone, leaving `j` past it.
+    private static func delimiter(_ text: [Unicode.Scalar], from j: inout Int) -> String {
+        j += 2
+        if j < text.count, text[j] == "-" { j += 1 }
+        while j < text.count, text[j] == " " || text[j] == "\t" { j += 1 }
+        var word = String.UnicodeScalarView(), quote: Unicode.Scalar?
+        while j < text.count, text[j] != "\n", quote != nil || !" \t;&|()<>".unicodeScalars.contains(text[j]) {
+            if text[j] == quote { quote = nil }
+            else if quote == nil, text[j] == "'" || text[j] == "\"" { quote = text[j] }
+            else if quote != nil || text[j] != "\\" { word.append(text[j]) }
+            j += 1
+        }
+        return String(word)
     }
 
     /// A command with the words in front of it gone (assignments, `then`, `command`, `env`, `nice` …) and its name without
@@ -181,7 +286,7 @@ enum ShellWords {
             while let first = words.first, first.hasPrefix("-"), first.count > 1 { drop(taking.contains(first) ? 2 : 1) }
         }
         while let first = words.first {
-            if first.range(of: #"^[A-Za-z_][A-Za-z0-9_]*\+?="#, options: .regularExpression) != nil { drop(1); continue }
+            if first.range(of: #"^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?="#, options: .regularExpression) != nil { drop(1); continue }
             switch first {
             case "if", "then", "elif", "else", "do", "while", "until", "!", "{", "}", "time", "builtin", "nohup", "busybox", "caffeinate": drop(1)
             case "command":
@@ -269,7 +374,7 @@ enum ShellWords {
         guard let name = words.first else { return nil }
         let args = words.dropFirst()
         if ["awk", "gawk", "mawk", "nawk"].contains(name) { return args.joined(separator: " ") }
-        guard interpreter(name), args.contains(where: { $0 == "--eval" || $0 == "--print" || $0 == "eval" || $0.range(of: #"^-[a-zA-Z]*[cepr]$"#, options: .regularExpression) != nil }) else { return nil }
+        guard interpreter(name), args.contains(where: { ["--eval", "--print"].contains(String($0.prefix { $0 != "=" })) || $0 == "eval" || $0.range(of: #"^-[a-zA-Z]*[cepr]$"#, options: .regularExpression) != nil || (name == "perl" && $0 == "-E") }) else { return nil }
         return args.joined(separator: " ")
     }
 
@@ -298,28 +403,39 @@ enum ShellWords {
     static func inlineScript(_ words: [String]) -> String? {
         guard let name = words.first else { return nil }
         if name == "eval" { return words.dropFirst().joined(separator: " ") }
-        guard shells.contains(name),
-              let flag = words.dropFirst().firstIndex(where: { $0.hasPrefix("-") && !$0.hasPrefix("--") && $0.hasSuffix("c") }), flag + 1 < words.count else { return nil }
-        return words[flag + 1]
+        guard shells.contains(name) else { return nil }
+        // Only what stands before a script's name is the shell's: `bash build.sh -scheme x` runs a file.
+        var i = 1
+        while i < words.count, words[i].hasPrefix("-") || words[i].hasPrefix("+"), words[i] != "--" {
+            let option = words[i], long = option.hasPrefix("--")
+            // `-o pipefail`, also at the end of a bundle.
+            let takes = long ? ["--rcfile", "--init-file"].contains(option) : option.hasSuffix("o") || option.hasSuffix("O")
+            i += takes ? 2 : 1
+            guard !long, option.hasPrefix("-"), option.contains("c") else { continue }
+            if i < words.count, words[i] == "--" { i += 1 }
+            return i < words.count ? words[i] : nil
+        }
+        return nil
     }
 
     private static let riskyGitKey = #"^(alias\.|core\.(sshcommand|hookspath|fsmonitor|pager|editor|gitproxy|askpass|attributesfile)|credential\.|diff\.(external|.*\.(textconv|command))|merge\..*\.driver|filter\.|protocol\.ext|include\.|includeif\.|gpg\.|pager\.|sequence\.editor|interactive\.difffilter|web\.browser|browser\.|man\.|remote\..*\.(uploadpack|receivepack|vcs|proxy)|uploadpack\.packobjectshook)"#
     private static let ranThroughGit = "Runs code through git's settings"
 
-    private static func riskyKey(_ word: String) -> Bool { word.lowercased().range(of: riskyGitKey, options: .regularExpression) != nil }
+    static func riskyKey(_ word: String) -> Bool { word.lowercased().range(of: riskyGitKey, options: .regularExpression) != nil }
 
     /// `GIT_SSH_COMMAND=x git fetch` runs x as surely as `core.sshCommand` does.
     static func riskyGitEnvironment(_ word: String) -> Bool {
         word.range(of: #"^GIT_(SSH|SSH_COMMAND|EXEC_PATH|CONFIG[A-Z_]*|ASKPASS|EDITOR|PAGER|SEQUENCE_EDITOR|EXTERNAL_DIFF|PROXY_COMMAND)="#, options: .regularExpression) != nil
     }
 
-    /// Git's own options are in the way of a rule on its subcommand: `git -C . reset --hard`, `git -c a=b push --force`.
-    static func gitRisk(_ words: [String]) -> String? {
+    /// Git's own options, which are in the way of a rule on its subcommand: `git -C . reset --hard`, `git -c a=b push --force`.
+    /// `config` is what `-c` and `--config-env` set, `rest` the subcommand with what follows it.
+    static func gitParts(_ words: [String]) -> (config: [String], execPath: Bool, rest: [String]) {
         var i = 1
         var config: [String] = []
         while i < words.count, words[i].hasPrefix("-") {
             let option = words[i]
-            if option.hasPrefix("--exec-path=") { return ranThroughGit }
+            if option.hasPrefix("--exec-path=") { return (config, true, []) }
             if option.hasPrefix("--config-env=") { config.append(String(option.dropFirst(13))); i += 1 }
             else if option.hasPrefix("-c"), !option.hasPrefix("--"), option.count > 2 { config.append(String(option.dropFirst(2))); i += 1 }
             else if ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix", "--config-env"].contains(option) {
@@ -327,30 +443,46 @@ enum ShellWords {
                 i += 2
             } else { i += 1 }
         }
-        if config.contains(where: riskyKey) { return ranThroughGit }
-        guard i < words.count else { return nil }
-        let args = Array(words[(i + 1)...])
-        let shortFlag = { (letter: Character) in args.contains { $0.hasPrefix("-") && !$0.hasPrefix("--") && $0.contains(letter) } }
-        let thrownAway = "Throws away uncommitted work"
+        return (config, false, i < words.count ? Array(words[i...]) : [])
+    }
+
+    static func gitRisk(_ words: [String]) -> String? {
+        let git = gitParts(words)
+        if git.execPath || git.config.contains(where: riskyKey) { return ranThroughGit }
+        guard let subcommand = git.rest.first else { return nil }
+        let args = Array(git.rest.dropFirst())
         let runs = ["--upload-pack", "--receive-pack", "--exec", "--extcmd"]
         if args.contains(where: { arg in runs.contains { arg == $0 || arg.hasPrefix($0 + "=") } }) { return ranThroughGit }
-        switch words[i] {
-        case "push":
-            let over = args.contains { $0 == "--force" || $0.hasPrefix("--force-") || $0 == "--mirror" || $0 == "--delete" || $0 == "--prune" || $0.hasPrefix("+") || $0.hasPrefix(":") }
-            return over || shortFlag("f") || shortFlag("d") ? "Force-pushes over remote history" : nil
-        case "reset": return args.contains("--hard") || args.contains("--merge") ? thrownAway : nil
-        case "clean": return shortFlag("f") || args.contains("--force") ? thrownAway : nil
-        case "checkout": return args.contains("--") || shortFlag("f") || args.contains("--force") ? thrownAway : nil
-        case "switch": return shortFlag("f") || args.contains("--force") || args.contains("--discard-changes") ? thrownAway : nil
-        case "restore": return args.contains(".") || args.contains("--") || args.contains(":/") ? thrownAway : nil
-        case "branch": return args.contains("-D") || (args.contains("--delete") && args.contains("--force")) ? thrownAway : nil
-        case "stash": return args.first == "drop" || args.first == "clear" ? thrownAway : nil
-        case "update-ref": return shortFlag("d") ? thrownAway : nil
-        case "filter-branch", "filter-repo": return "Force-pushes over remote history"
-        case "rebase": return shortFlag("x") ? ranThroughGit : nil
+        switch subcommand {
+        case "rebase": return shortFlag("x", in: args) ? ranThroughGit : nil
         case "bisect": return args.first == "run" ? ranThroughGit : nil
         case "submodule": return args.contains("foreach") ? ranThroughGit : nil
         case "config": return args.contains(where: riskyKey) ? ranThroughGit : nil
+        default: return gitLoss(subcommand, args)
+        }
+    }
+
+    private static func shortFlag(_ letter: Character, in args: [String]) -> Bool {
+        args.contains { $0.hasPrefix("-") && !$0.hasPrefix("--") && $0.contains(letter) }
+    }
+
+    /// Why a git subcommand loses work or history, or nil.
+    static func gitLoss(_ subcommand: String, _ args: [String]) -> String? {
+        let has = { (letter: Character) in shortFlag(letter, in: args) }
+        let thrownAway = "Throws away uncommitted work"
+        switch subcommand {
+        case "push":
+            let over = args.contains { $0 == "--force" || $0.hasPrefix("--force-") || $0 == "--mirror" || $0 == "--delete" || $0 == "--prune" || $0.hasPrefix("+") || $0.hasPrefix(":") }
+            return over || has("f") || has("d") ? "Force-pushes over remote history" : nil
+        case "reset": return args.contains("--hard") || args.contains("--merge") ? thrownAway : nil
+        case "clean": return has("f") || args.contains("--force") ? thrownAway : nil
+        case "checkout": return args.contains("--") || has("f") || args.contains("--force") ? thrownAway : nil
+        case "switch": return has("f") || args.contains("--force") || args.contains("--discard-changes") ? thrownAway : nil
+        case "restore": return args.contains(".") || args.contains("--") || args.contains(":/") ? thrownAway : nil
+        case "branch": return args.contains("-D") || (args.contains("--delete") && args.contains("--force")) ? thrownAway : nil
+        case "stash": return args.first == "drop" || args.first == "clear" ? thrownAway : nil
+        case "update-ref": return has("d") ? thrownAway : nil
+        case "filter-branch", "filter-repo": return "Force-pushes over remote history"
         default: return nil
         }
     }

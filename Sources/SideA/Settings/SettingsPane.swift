@@ -5,6 +5,9 @@ enum SettingsWindow {
     /// The panes were laid out 520 wide when they were tabs; the detail keeps that width beside the sidebar.
     static let width: CGFloat = sidebar + 520
     static let height: CGFloat = 600
+    @MainActor fileprivate(set) static weak var window: NSWindow?
+    /// Open, and not wholly behind other windows, on another desktop or on a screen that's asleep.
+    @MainActor static var inSight: Bool { window?.occlusionState.contains(.visible) ?? true }
 }
 
 /// One pane, which scrolls to the row a search or a link asked for and marks it.
@@ -63,11 +66,18 @@ struct SettingsPane: View {
 }
 
 extension AccountStore {
-    /// The row a search or link lands on: "Sign in again" is the first account that needs it, else the first account.
+    /// The row a search or link lands on: "Sign in again" is the first account that needs it, else the first account. An
+    /// agent's switch is behind Configure… on the agent's row.
     func landing(for row: SettingsRow) -> SettingsRow {
-        guard row == .accountList else { return row }
-        let account = config.accounts.first { rowAction(for: $0) == .signIn } ?? config.accounts.first
-        return account.map { .account($0.id) } ?? .addAccount
+        switch row {
+        case .accountList:
+            let account = config.accounts.first { rowAction(for: $0) == .signIn } ?? config.accounts.first
+            return account.map { .account($0.id) } ?? .addAccount
+        case .claudeRequests: return .builtInProviders(.claude)
+        case .codexRequests: return .builtInProviders(.codex)
+        case .antigravityRequests: return .antigravityProvider
+        default: return row
+        }
     }
 }
 
@@ -116,6 +126,7 @@ struct SettingsWindowStyle: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             window?.toolbarStyle = .unified
+            if let window { SettingsWindow.window = window }
         }
     }
 }

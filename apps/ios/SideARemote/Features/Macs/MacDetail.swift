@@ -27,7 +27,7 @@ struct MacDetailView: View {
             MacActionsSection()
             Section {
                 NavigationLink(value: SettingsPage.name(model.macID)) {
-                    LabeledContent("Name & Label") {
+                    LabeledContent("Name") {
                         HStack(spacing: Space.xs) {
                             if let label = model.mac.tagLabel {
                                 MacTagBadge(label: label, color: model.mac.tagColor)
@@ -41,18 +41,9 @@ struct MacDetailView: View {
                         }
                     }
                 }
-                if let link {
-                    LabeledContent("Address", value: (link.address ?? link.mac.endpoint.baseURL).host() ?? "")
-                    if let hello = link.hello {
-                        LabeledContent("Side A", value: hello.versionLine)
-                    }
-                    LabeledContent("This \(ThisDevice.kind)", value: link.mac.deviceName)
-                    LabeledContent("Security key") {
-                        Text(String(link.mac.endpoint.serverKeyHash.prefix(8)) + "…").monospaced()
-                    }
-                }
+                if let hello = link?.hello { LabeledContent("Side A", value: hello.app) }
                 NavigationLink("Test Connection", value: SettingsPage.test(model.macID))
-                if Self.offersPairAgain(model.mac.shown) {
+                if Self.offersPairAgain(model.mac.said) {
                     Button("Pair Again", systemImage: "qrcode.viewfinder") { pairingAgain = true }
                 }
             }
@@ -78,7 +69,7 @@ struct MacDetailView: View {
                 withAnimation(animation) { root.forget(macID) }
             }
         } message: {
-            Text("You'll need to pair again to use it.")
+            Text(MacCardStatus.unpairing)
         }
     }
 
@@ -102,7 +93,7 @@ private struct MacLiveSection: View {
     @State private var keepAwakeError: String?
 
     var body: some View {
-        if model.mac.shown == .live {
+        if model.mac.said == .live {
             let vitals = MacVitals(model.mac)
             let keepAwake = model.tools.can(.mac) && model.mac.keepAwake != nil
             if vitals != nil || keepAwake {
@@ -126,6 +117,7 @@ private struct MacLiveSection: View {
                             Label("Keep Awake While Agents Work", systemImage: "cup.and.saucer")
                             if let keepAwakeError { Text(keepAwakeError).foregroundStyle(.red) }
                         }
+                        .disabled(model.mac.shown != .live)
                     }
                 }
             }
@@ -139,7 +131,7 @@ private struct MacActionsSection: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        if !model.mac.shown.isOffline {
+        if !model.mac.said.isOffline {
             Section {
                 ScreenButton(title: "Screen")
                 if model.tools.can(.cleanup) {
@@ -172,7 +164,7 @@ private struct MacHero: View {
                     .foregroundStyle(.secondary)
             }
             MacStatusLines(status: status, alignment: .center)
-            if model.mac.shown == .live { MacActivityLine(activity: MacActivity(model)) }
+            if model.mac.said == .live { MacActivityLine(activity: MacActivity(model)) }
             if let fix = status.button {
                 MacFixButton(fix: fix).padding(.top, Space.xs)
             }
@@ -180,7 +172,7 @@ private struct MacHero: View {
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .contain)
-        .modifier(ConnectionClock(state: model.mac.shown, tried: model.mac.lastTriedAt, now: $now))
+        .modifier(ConnectionClock(state: model.mac.said, tried: model.mac.lastTriedAt, now: $now))
     }
 }
 
@@ -194,12 +186,12 @@ struct MacPage: View {
         case .mac(let id), .name(let id), .test(let id):
             if let mac = root.model(for: id) {
                 switch page {
-                case .name: MacNameView(mac: mac.mac, macID: id, persist: !mac.isDemo)
+                case .name: MacNamePage(mac: mac.mac, macID: id, persist: !mac.isDemo)
                 case .test: if let link = mac.link { TestConnectionView(link: link) } else { TestConnectionView(demo: mac.mac.name) }
                 default: MacDetailView(model: mac)
                 }
             }
-        case .privacy, .acknowledgements, .notifications, .macNotifications:
+        case .privacy, .acknowledgements, .terminalTheme, .notifications, .macNotifications:
             EmptyView()
         }
     }

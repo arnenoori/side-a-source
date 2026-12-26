@@ -4,7 +4,6 @@ Nothing here writes to any file. MCP env values and headers can hold secrets, so
 names leave this module; URLs leave as scheme://host[:port] and commands as the program's name.
 """
 from __future__ import annotations
-from concurrent.futures import ThreadPoolExecutor
 import hostos
 from hostos import codex_home
 import os
@@ -332,6 +331,7 @@ def agents():
 
 
 def overview(root=None):
+    from concurrent.futures import ThreadPoolExecutor  # Loads logging, and every bridge command imports this file.
     with ThreadPoolExecutor(max_workers=3) as pool:
         tools = pool.map(tool, ("claude", "codex", "agy"))
         result = {"mcpServers": mcp_servers(root), "hooks": hooks(), "skills": skills(), "agents": agents()}

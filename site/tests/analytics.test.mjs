@@ -53,12 +53,12 @@ test('opt-out persists only the preference and resets the visit identity', () =>
   const { analytics, requests, values, dependencies } = fixture();
   analytics.capture('$pageview');
   analytics.setDisabled(true);
-  analytics.capture('setup_opened');
+  analytics.capture('release_list_opened');
   createAnalytics(dependencies).capture('$pageview');
   assert.equal(requests.length, 1);
   assert.deepEqual([...values], [['side-a-analytics-disabled', '1']]);
   analytics.setDisabled(false);
-  analytics.capture('setup_opened');
+  analytics.capture('release_list_opened');
   assert.notEqual(JSON.parse(requests[0][1].body).distinct_id, JSON.parse(requests[1][1].body).distinct_id);
   assert.equal(values.size, 0);
 });

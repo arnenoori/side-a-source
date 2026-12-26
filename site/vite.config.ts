@@ -2,7 +2,8 @@ import { defineConfig } from 'vite';
 import { existsSync, readFileSync } from 'node:fs';
 import { INITIAL_VISIBLE } from './src/changelog-core.mjs';
 import { renderChangelogHTML } from './src/changelog-render.mjs';
-import { BADGE, appStoreURL, availabilityHTML } from './src/remote-availability.mjs';
+import { fillDownload } from './src/release.mjs';
+import { BADGE, appStoreURL, availabilityHTML, remoteLine } from './src/remote-availability.mjs';
 const remoteAvailability = {
   name: 'remote-availability',
   transformIndexHtml(html: string, ctx: { path: string }) {
@@ -12,7 +13,7 @@ const remoteAvailability = {
       throw new Error(`Add Apple's official badge at public/${BADGE} before setting appStoreURL`);
     }
     const root = '../'.repeat(ctx.path.split('/').length - 2) || './';
-    return html.replaceAll('<!-- remote-availability -->', availabilityHTML(config, root));
+    return html.replaceAll('<!-- remote-availability -->', availabilityHTML(config, root)).replaceAll('<!-- remote-line -->', remoteLine(config));
   },
 };
 const changelogPreRender = {
@@ -32,11 +33,19 @@ const changelogPreRender = {
       .replaceAll('<!-- changelog-archive-button -->', archiveButton);
   },
 };
+// The newest Mac release goes into the page when it is built, so the button works before any script or request does.
+const downloadLink = {
+  name: 'download-link',
+  transformIndexHtml(html: string) {
+    if (!html.includes('<!-- download-url -->')) return html;
+    return fillDownload(html, JSON.parse(readFileSync(new URL('./src/generated/download.json', import.meta.url), 'utf8')));
+  },
+};
 export default defineConfig({
   base: './',
   // Several pages, so an unknown path is a 404 rather than the home page (/pair must never load the home page's scripts).
   appType: 'mpa',
-  plugins: [remoteAvailability, changelogPreRender],
+  plugins: [remoteAvailability, changelogPreRender, downloadLink],
   build: {
     modulePreload: { polyfill: false },
     rollupOptions: {
@@ -49,6 +58,7 @@ export default defineConfig({
         linux: 'linux/index.html',
         windows: 'windows/index.html',
         changelog: 'changelog/index.html',
+        'not-found': '404.html',
       },
     },
   },

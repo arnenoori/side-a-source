@@ -41,14 +41,13 @@ extension DaemonMoves {
         return dropped || named
     }
 
-    /// `sidead unlink`: forgets the computer here at once, tells it so it forgets this one too, then closes its way in.
+    /// `sidead unlink`: forgets the computer here and closes its way in at once, then tells it so it forgets this one too.
     func unlink(_ text: String) async throws -> LinkedComputer {
         guard let computer = await links.find(text) else { throw MoveFailure.refused("No linked computer is called \(text).") }
+        for device in await daemon?.devices.devices ?? [] where device.id == computer.device || device.computer == computer.id { await daemon?.revoke(device.id) }
         try await links.remove(computer.id)
         await engine.refresh(force: true)
-        // Its own token is what lets it be told, so the device is revoked only after.
         do { try await LinkedPeer(computer).unlink(daemon?.config.hostID ?? "") } catch { DaemonLog.line("unlink: \(computer.name) couldn't be told") }
-        if let device = computer.device { await daemon?.revoke(device) }
         return computer
     }
 

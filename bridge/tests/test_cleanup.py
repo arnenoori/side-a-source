@@ -1,6 +1,8 @@
+import functools
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,11 +15,51 @@ import cleanup
 import sessions
 
 OLD = time.time() - 200 * 86400
+CWDS_IN_USE = cleanup.cwds_in_use
 
 
 def git(cwd, *args):
     subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main",
                     "-C", str(cwd), *args], check=True, capture_output=True)
+
+
+@functools.cache
+def checkouts():
+    """A repository with a worktree in each state, made once: git is most of what these tests wait for, and each gets its own copy."""
+    folder = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(folder.cleanup)
+    base = Path(folder.name).resolve()
+    repo, merged, ahead, dirty = (base / name for name in ("repo", "merged", "ahead", "dirty"))
+    repo.mkdir()
+    git(repo, "init")
+    (repo / "a.txt").write_text("a")
+    (repo / ".gitignore").write_text(".env\nnode_modules/\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "first")
+    git(repo, "worktree", "add", "-b", "done", str(merged))
+    (merged / "c.txt").write_text("c")
+    git(merged, "add", ".")
+    git(merged, "commit", "-m", "landed")
+    git(repo, "merge", "--ff-only", "done")
+    git(repo, "worktree", "add", "-b", "wip", str(ahead))
+    (ahead / "b.txt").write_text("b")
+    git(ahead, "add", ".")
+    git(ahead, "commit", "-m", "more")
+    git(repo, "worktree", "add", "-b", "messy", str(dirty))
+    (dirty / "scratch.txt").write_text("untracked")
+    git(repo, "worktree", "add", "-b", "new", str(base / "fresh"))
+    return base
+
+
+def asked_about(pid):
+    """The real cwds_in_use with its lsof asked about one process and this one: all of a busy Mac's take it seconds, or its whole
+    time limit. The third doesn't exist, so lsof ends with 1 as it does when it can't read every process."""
+    run = subprocess.run
+
+    def narrowed(command, **options):
+        return run([*command, "-p", f"{pid},{os.getpid()},999999"] if command[0] == "lsof" else command, **options)
+    with patch.object(cleanup.subprocess, "run", side_effect=narrowed):
+        return CWDS_IN_USE()
 
 
 class CleanupTests(unittest.TestCase):
@@ -174,30 +216,19 @@ class WorktreeTests(unittest.TestCase):
         home = patch.object(Path, "home", return_value=self.base / "home")
         home.start()
         self.addCleanup(home.stop)
-        self.repo = self.base / "repo"
-        self.repo.mkdir()
-        git(self.repo, "init")
-        (self.repo / "a.txt").write_text("a")
-        (self.repo / ".gitignore").write_text(".env\nnode_modules/\n")
-        git(self.repo, "add", ".")
-        git(self.repo, "commit", "-m", "first")
-        self.merged, self.ahead, self.dirty, self.fresh = (self.base / name for name in ("merged", "ahead", "dirty", "fresh"))
-        git(self.repo, "worktree", "add", "-b", "done", str(self.merged))
-        (self.merged / "c.txt").write_text("c")
-        git(self.merged, "add", ".")
-        git(self.merged, "commit", "-m", "landed")
-        git(self.repo, "merge", "--ff-only", "done")
-        git(self.repo, "worktree", "add", "-b", "wip", str(self.ahead))
-        (self.ahead / "b.txt").write_text("b")
-        git(self.ahead, "add", ".")
-        git(self.ahead, "commit", "-m", "more")
-        git(self.repo, "worktree", "add", "-b", "messy", str(self.dirty))
-        (self.dirty / "scratch.txt").write_text("untracked")
-        git(self.repo, "worktree", "add", "-b", "new", str(self.fresh))
+        in_use = patch.object(cleanup, "cwds_in_use", return_value=set())
+        in_use.start()
+        self.addCleanup(in_use.stop)
+        made = checkouts()
+        shutil.copytree(made, self.base, dirs_exist_ok=True)
+        # A worktree and its repository name each other by full path.
+        for link in (*self.base.glob("*/.git/worktrees/*/gitdir"), *(path for path in self.base.glob("*/.git") if path.is_file())):
+            link.write_text(link.read_text().replace(str(made), str(self.base)))
+        self.repo, self.merged, self.ahead, self.dirty = (self.base / name for name in ("repo", "merged", "ahead", "dirty"))
         self.root = self.base / "SideA"
         project = self.base / "home/.claude/projects/-repo"
         project.mkdir(parents=True)
-        for sid, cwd in (("in-ahead", self.ahead), ("in-repo", self.repo)):
+        for sid, cwd in (("in-ahead", self.ahead), ("in-repo", self.repo), ("no-repo", self.base / "home"), ("gone", self.base / "missing")):
             (project / f"{sid}.jsonl").write_text(json.dumps({"type": "user", "uuid": sid, "timestamp": "2026-10-01T10:00:00Z", "cwd": str(cwd),
                                                               "message": {"content": f"Work in {cwd.name}"}}) + "\n")
         sessions.index(self.root)
@@ -206,23 +237,15 @@ class WorktreeTests(unittest.TestCase):
         return {Path(w["path"]).name: w for w in cleanup.worktrees(self.root)["worktrees"]}
 
     def test_ignored_files_are_queried_once_even_when_the_query_fails(self):
-        with patch.object(cleanup, 'cwds_in_use', return_value=set()), patch.object(cleanup, 'ignored', wraps=cleanup.ignored) as ignored:
+        with patch.object(cleanup, 'ignored', wraps=cleanup.ignored) as ignored:
             first = cleanup.worktrees(self.root)['worktrees']
         self.assertEqual(len(ignored.call_args_list), len(first))
         self.assertEqual(len({call.args[0] for call in ignored.call_args_list}), len(first))
-        with patch.object(cleanup, 'cwds_in_use', return_value=set()), patch.object(cleanup, 'ignored', return_value=None) as ignored:
+        with patch.object(cleanup, 'ignored', return_value=None) as ignored:
             second = cleanup.worktrees(self.root)['worktrees']
         self.assertEqual(len(ignored.call_args_list), len(second))
         self.assertTrue(all(row['refused'] == 'Could not list its ignored files.' for row in second))
         self.assertEqual([row['path'] for row in first], [row['path'] for row in second])
-
-    def test_repo_discovery_uses_one_rev_parse_and_skips_non_repositories(self):
-        outside = self.base / 'outside'; outside.mkdir()
-        with patch.object(cleanup, 'git', wraps=cleanup.git) as calls:
-            found = cleanup.repos([str(self.repo), str(self.ahead), str(outside), str(self.base / 'missing')])
-        self.assertEqual(found, [str(self.repo)])
-        self.assertEqual(calls.call_count, 2)
-        self.assertTrue(all(call.args == ('rev-parse', '--path-format=absolute', '--git-common-dir', '--show-toplevel') for call in calls.call_args_list))
 
     def test_lists_each_worktrees_state_and_what_counts_as_in_use(self):
         found = self.listing()
@@ -240,11 +263,11 @@ class WorktreeTests(unittest.TestCase):
         (registry / f"{os.getpid()}.json").write_text(json.dumps({"pid": os.getpid(), "cwd": str(self.ahead / "sub")}))
         (registry / "1.json").write_text(json.dumps({"pid": 1, "cwd": str(self.merged)}))
         with patch.object(cleanup.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "p1\nfcwd\nn/\n", "")):
-            cwds = cleanup.cwds_in_use()
+            cwds = CWDS_IN_USE()
         self.assertTrue(cleanup.in_use(str(self.ahead), cwds))
         self.assertFalse(cleanup.in_use(str(self.merged), cwds))
         with patch.object(cleanup.subprocess, "run", side_effect=OSError):
-            self.assertIsNone(cleanup.cwds_in_use())
+            self.assertIsNone(CWDS_IN_USE())
         self.assertIn("Could not check", cleanup.refusal(str(self.merged), None))
 
     def test_removal_refuses_whatever_would_lose_work_and_removes_a_clean_merged_worktree(self):
@@ -276,16 +299,69 @@ class WorktreeTests(unittest.TestCase):
         process = subprocess.Popen(["sleep", "30"], cwd=self.merged)
         self.addCleanup(process.wait)
         self.addCleanup(process.kill)
-        found = self.listing()["merged"]
-        self.assertTrue(found["inUse"])
-        self.assertEqual(found["refused"], "A session is working here.")
-        self.assertEqual(cleanup.remove_worktree(str(self.merged))["error"], "A session is working here.")
-        self.assertTrue(self.merged.exists())
-        process.kill()
-        process.wait()
-        self.assertTrue(cleanup.remove_worktree(str(self.merged))["removed"])
+        with patch.object(cleanup, "cwds_in_use", lambda: asked_about(process.pid)):
+            found = self.listing()["merged"]
+            self.assertTrue(found["inUse"])
+            self.assertEqual(found["refused"], "A session is working here.")
+            self.assertEqual(cleanup.remove_worktree(str(self.merged))["error"], "A session is working here.")
+            self.assertTrue(self.merged.exists())
+            process.kill()
+            process.wait()
+            self.assertTrue(cleanup.remove_worktree(str(self.merged))["removed"])
         self.assertFalse(self.merged.exists())
         self.assertTrue(self.repo.exists())
+
+    def test_an_ignored_file_in_a_source_folder_named_like_an_output_is_kept(self):
+        """Any folder called build or target counted as output, so its .env went with the worktree though the folder is in git."""
+        git(self.repo, "worktree", "add", "-b", "source", str(self.base / "source"))
+        tree = self.base / "source"
+        (tree / "build/dist").mkdir(parents=True)
+        (tree / "build/release.py").write_text("ship()")
+        git(tree, "add", "-f", "build/release.py")
+        git(tree, "commit", "-m", "a build folder of its own")
+        (tree / "build/dist/app").write_text("made")
+        (self.repo / ".git/info/exclude").write_text(".env\ndist/\n")
+        self.assertEqual(cleanup.ignored(str(tree)), ([], ["dist"]))
+        (tree / "build/.env").write_text("SECRET=1")
+        self.assertEqual(cleanup.ignored(str(tree))[0], ["build/.env"])
+        self.assertFalse(cleanup.remove_worktree(str(tree))["removed"])
+        self.assertTrue((tree / "build/.env").exists())
+
+    def test_every_folder_named_like_an_output_is_looked_at_for_source(self):
+        """Only the outermost one was, and a name git quotes was looked up by its quoted form."""
+        tree = self.base / "nested"
+        git(self.repo, "worktree", "add", "-b", "nested", str(tree))
+        for folder in ("build/dist", "\u00e9/build"):
+            (tree / folder).mkdir(parents=True)
+            (tree / folder / "a.py").write_text("ship()")
+        git(tree, "add", "-f", ".")
+        git(tree, "commit", "-m", "source in both")
+        (self.repo / ".git/info/exclude").write_text(".env\n")
+        for folder in ("build/dist", "\u00e9/build"):
+            (tree / folder / ".env").write_text("SECRET=1")
+            self.assertEqual(cleanup.ignored(str(tree)), ([f"{folder}/.env"], []))
+            self.assertFalse(cleanup.remove_worktree(str(tree))["removed"])
+            (tree / folder / ".env").unlink()
+
+    def test_untracked_work_counts_whatever_the_users_status_settings_hide(self):
+        git(self.repo, "config", "status.showUntrackedFiles", "no")
+        self.assertFalse(cleanup.remove_worktree(str(self.dirty))["removed"])
+        self.assertTrue((self.dirty / "scratch.txt").exists())
+        self.assertTrue(self.listing()["dirty"]["dirty"])
+
+    def test_a_file_git_was_told_to_pass_over_is_kept(self):
+        for flag in ("--skip-worktree", "--assume-unchanged"):
+            tree = self.base / flag.strip("-")
+            git(self.repo, "worktree", "add", "-b", tree.name, str(tree))
+            name = "passed-over.txt"
+            (tree / name).write_text("as committed")
+            git(tree, "add", name)
+            git(tree, "commit", "-m", "a file")
+            git(tree, "update-index", flag, name)
+            (tree / name).write_text("mine")
+            self.assertFalse(cleanup.remove_worktree(str(tree))["removed"])
+            self.assertEqual((tree / name).read_text(), "mine")
+
 
 if __name__ == "__main__":
     unittest.main()

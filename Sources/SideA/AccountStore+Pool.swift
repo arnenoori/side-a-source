@@ -81,6 +81,7 @@ extension AccountStore: PoolDecisions {
     }
 
     func setPool(_ enabled: Bool) async {
+        config.asksToCarryOn = false
         config.pool = enabled
         persist()
         if enabled && !shellSwitching { await setShellSwitching(true) }
@@ -216,8 +217,15 @@ extension AccountStore: PoolDecisions {
         }
     }
 
+    func checkPoolHelper() {
+        let blocked = poolHelper.status == .requiresApproval
+        if poolHelperBlocked != blocked { poolHelperBlocked = blocked }
+    }
+
     private func registerPoolHelper() {
-        guard !isDemo, poolHelper.status != .enabled else { return }
+        guard !isDemo else { return }
+        defer { checkPoolHelper() }
+        guard poolHelper.status != .enabled else { return }
         do {
             try poolHelper.register()
         } catch {
@@ -255,7 +263,7 @@ extension AccountStore: PoolDecisions {
             members.contains { $0.id == id } && planned[id].map { Planner.hasHeadroom($0, full: full, now: now) } ?? true
         }
         let chosen = poolRouter.route(session: session, now: now, usable: usable) {
-            Planner.best(members, usage: planned, health: health, active: activeIDs[provider], full: full, now: now)
+            Planner.best(members, usage: planned, health: health, active: activeIDs[provider], full: full, now: now, moves: false)
                 // Unread or stale accounts are still worth a try before refusing the request.
                 ?? members.first { usable($0.id) }?.id
                 // Codex serves a full account from its credits and says 429 if it has none, so that call is OpenAI's.

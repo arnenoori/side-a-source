@@ -14,47 +14,72 @@ struct ScannerScreen: View {
     @State private var model = LensModel()
     @State private var notSideA = 0
     @State private var showsNotSideA = false
+    @State private var wrong = LensCopy.notACode
     @State private var torch = false
     @State private var scannerFailed = false
     @State private var otherTailnet: OtherTailnet?
     @State private var identity: OtherTailnet?
     @State private var askingDemo = false
+    /// A pasted link, asked about on the screen a link from outside opens.
+    @State private var pasted: PairingTarget?
     var title: String?
 
-    private var supported: Bool { (DataScannerViewController.isSupported || Self.demoCamera) && !scannerFailed }
     private var scanning: Bool { model.stage == .scanning }
+    /// A pasted link is asked about over the camera, which reads nothing meanwhile.
+    private var asking: Bool { pasted != nil || askingDemo }
+    private var aiming: Bool { scanning && !asking }
+    private var mode: ScannerMode {
+        #if DEBUG
+        if let mode = PairingDemo.scanner { return mode }
+        if Self.demoCamera { return .camera }
+        #endif
+        return ScannerMode(supported: DataScannerViewController.isSupported, failed: scannerFailed, access: access)
+    }
 
     var body: some View {
         NavigationStack {
             ZStack {
                 Color.black.ignoresSafeArea()
-                switch (supported, Self.demoCamera ? .authorized : access) {
-                case (true, .authorized):
+                switch mode {
+                case .camera:
                     camera
                     LensScreen(model: model, camera: true, hintShown: !showsNotSideA, back: back, finish: finish)
-                case (true, .notDetermined):
+                        // Kept in the layout while locked, as the hint is: the lens is offset from the viewfinder.
+                        .safeAreaInset(edge: .bottom, spacing: 0) {
+                            if model.stage.aims {
+                                PasteLink(paste: paste)
+                                    .padding(.bottom, Space.l)
+                                    .opacity(scanning ? 1 : 0)
+                                    .disabled(!scanning)
+                            }
+                        }
+                case .asking:
                     Color.clear.task {
                         _ = await AVCaptureDevice.requestAccess(for: .video)
                         access = AVCaptureDevice.authorizationStatus(for: .video)
                     }
-                case (true, _):
+                case .refused, .failed, .unavailable:
                     ContentUnavailableView {
-                        Label("Camera Access Needed", systemImage: "camera")
+                        Label(mode.title, systemImage: "camera")
                     } description: {
-                        Text("Camera access is needed to pair.")
+                        Text(mode.detail)
                     } actions: {
-                        Button("Open Settings") {
-                            if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                        PasteLink(paste: paste).controlSize(.large)
+                        if mode == .refused {
+                            Button("Open Settings") {
+                                if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                            }
+                            .buttonStyle(.borderless)
+                        } else if mode == .failed {
+                            Button("Try Again") { scannerFailed = false }
+                                .buttonStyle(.borderless)
                         }
-                        .buttonStyle(.glassProminent)
                     }
-                default:
-                    ContentUnavailableView("Can't Scan Here", systemImage: "qrcode.viewfinder")
                 }
             }
             .overlay(alignment: .bottom) {
                 if showsNotSideA {
-                    Text("That isn't a Side A pairing code.")
+                    Text(wrong)
                         .font(.subheadline.weight(.medium))
                         .padding(.horizontal, Space.m)
                         .padding(.vertical, Space.s)
@@ -76,7 +101,7 @@ struct ScannerScreen: View {
                         dismiss()
                     }
                 }
-                if scanning, supported, access == .authorized || Self.demoCamera, Torch.available {
+                if scanning, mode == .camera, Torch.available {
                     ToolbarItem(placement: .primaryAction) {
                         Button(torch ? "Turn Off Light" : "Turn On Light", systemImage: torch ? "flashlight.on.fill" : "flashlight.off.fill") {
                             torch.toggle()
@@ -88,7 +113,7 @@ struct ScannerScreen: View {
         }
         .sensoryFeedback(.warning, trigger: notSideA)
         .onChange(of: torch, initial: false) { _, on in Torch.set(on) }
-        .onChange(of: scanning) { _, scanning in if !scanning, torch { torch = false } }
+        .onChange(of: aiming) { _, aiming in if !aiming, torch { torch = false } }
         .onDisappear {
             if torch { Torch.set(false) }
             model.close(commit)
@@ -111,11 +136,14 @@ struct ScannerScreen: View {
             }
             Button("Cancel", role: .cancel) { model.release() }
         }
+        .fullScreenCover(item: $pasted) { target in
+            PairingScreen(invitation: target.invitation, paired: { dismiss() })
+        }
         .demoConfirmation(isPresented: $askingDemo) {
             root.openDemo(review: true)
             dismiss()
         }
-        .onChange(of: askingDemo) { _, asking in if !asking, model.run == nil { model.release() } }
+        .onChange(of: askingDemo) { _, asking in if !asking, !scanning, model.run == nil { model.release() } }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { access = AVCaptureDevice.authorizationStatus(for: .video) }
         }
@@ -126,7 +154,7 @@ struct ScannerScreen: View {
     private var camera: some View {
         #if DEBUG
         if Self.demoCamera {
-            PairingDemoCamera(frozen: model.frozen, found: found, moved: model.follow, lost: model.lost)
+            PairingDemoCamera(frozen: model.frozen || asking, found: found, moved: model.follow, lost: model.lost)
         } else {
             liveCamera
         }
@@ -136,7 +164,7 @@ struct ScannerScreen: View {
     }
 
     private var liveCamera: some View {
-        QRScanner(frozen: model.frozen, found: found, moved: model.follow, lost: model.lost, started: { model.haptics.prepare(after: .scanning) },
+        QRScanner(frozen: model.frozen || asking, found: found, moved: model.follow, lost: model.lost, started: { model.haptics.prepare(after: .scanning) },
                   failed: { scannerFailed = true })
             .equatable()
             .ignoresSafeArea()
@@ -153,7 +181,7 @@ struct ScannerScreen: View {
 
     private func found(_ code: ScannedCode) {
         // The camera keeps reading the code behind an alert; a re-read must not skip its Pair Anyway.
-        guard scanning, identity == nil, otherTailnet == nil, code.payload != model.spent else { return }
+        guard aiming, identity == nil, otherTailnet == nil, code.payload != model.spent else { return }
         if let url = URL(string: code.payload), ReviewDemo.matches(url) {
             lock(code)
             guard root.action(for: url) == .openDemo else { return askingDemo = true }
@@ -161,10 +189,7 @@ struct ScannerScreen: View {
             return dismiss()
         }
         guard let url = URL(string: code.payload), let invitation = PairingLink.invitation(url) else {
-            if !showsNotSideA {
-                notSideA += 1
-                withAnimation(Motion.smooth(reduceMotion)) { showsNotSideA = true }
-            }
+            if !showsNotSideA { refuse(LensCopy.notACode) }
             return
         }
         lock(code)
@@ -173,6 +198,26 @@ struct ScannerScreen: View {
             return
         }
         proceed(invitation)
+    }
+
+    /// A pasted link does what the same link does when it is tapped: "Pair with X?" first, then the code to compare.
+    private func paste(_ text: String) {
+        guard aiming else { return }
+        switch PairingLink.pasted(text).map(root.action(for:)) ?? LinkAction.none {
+        case .pair(let invitation): pasted = PairingTarget(invitation: invitation)
+        case .confirmDemo: askingDemo = true
+        case .openDemo:
+            root.openDemo(review: true)
+            dismiss()
+        case .deep, .none: refuse(LensCopy.notALink)
+        }
+    }
+
+    private func refuse(_ words: String) {
+        wrong = words
+        notSideA += 1
+        withAnimation(Motion.smooth(reduceMotion)) { showsNotSideA = true }
+        AccessibilityNotification.Announcement(words).post()
     }
 
     private func lock(_ code: ScannedCode) {
@@ -208,6 +253,59 @@ struct ScannerScreen: View {
         if model.run?.scripted == true { return }
         #endif
         withAnimation(Motion.smooth(reduceMotion)) { root.paired(mac) }
+    }
+}
+
+/// What the scanner shows: the camera, or why it can't and the way to pair without it.
+enum ScannerMode: Equatable {
+    case camera, asking, refused, failed, unavailable
+
+    init(supported: Bool, failed: Bool, access: AVAuthorizationStatus) {
+        self = switch (supported, access) {
+        // Screen Time or a profile holds the camera back: this app's page in Settings has no switch for it.
+        case (false, _), (_, .restricted): .unavailable
+        case (_, .denied): .refused
+        case (_, .notDetermined): .asking
+        default: failed ? .failed : .camera
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .refused: "Camera Access Is Off"
+        case .failed: "The Camera Isn't Working"
+        case .camera, .asking, .unavailable: "Can't Scan Here"
+        }
+    }
+
+    var detail: String {
+        self == .refused ? "Turn on the camera in Settings, or copy the link on your Mac and paste it here."
+            : "Copy the link on your Mac and paste it here."
+    }
+}
+
+/// The system's Paste: the pasteboard is read only when it is tapped, so iOS asks nothing first.
+private struct PasteLink: View {
+    let paste: @MainActor (String) -> Void
+
+    var body: some View {
+        // The system may call back off the main thread, which a main-actor closure would trap on.
+        PasteButton(payloadType: PastedLink.self) { @Sendable [paste] pasted in
+            guard let text = pasted.first?.text else { return }
+            Task { @MainActor in paste(text) }
+        }
+        .buttonBorderShape(.capsule)
+        .accessibilityHint("Pairs with the link copied on your Mac")
+    }
+}
+
+/// A link copied as text (Copy Link on the Mac) or as a URL (Safari, Messages).
+nonisolated struct PastedLink: Transferable {
+    let text: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        ProxyRepresentation(importing: { (text: String) in PastedLink(text: text) })
+        ProxyRepresentation(importing: { (url: URL) in PastedLink(text: url.absoluteString) })
     }
 }
 
@@ -366,6 +464,13 @@ enum PairingLink {
             || (scheme == "https" && host == "getsidea.com" && ["/pair", "/pair/"].contains(url.path()))
         return form && url.user() == nil && url.port == nil && url.query() == nil
     }
+
+    /// Pasted text as the link it is. One copied out of a terminal comes with the line breaks it was wrapped at, and no
+    /// link has white space of its own.
+    static func pasted(_ text: String) -> URL? { URL(string: String(text.prefix(longest).filter { !$0.isWhitespace })) }
+
+    /// Several times the longest link a computer makes.
+    private static let longest = 4096
 
     static func invitation(_ url: URL) -> PairingClient.Invitation? {
         guard isForm(url), let invitation = PairingClient.Invitation(url: url), !invitation.fp.isEmpty,

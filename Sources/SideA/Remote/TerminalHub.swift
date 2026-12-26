@@ -10,6 +10,8 @@ final class TerminalHub: @unchecked Sendable {
     static let maxViewers = 4
     static let remembered: TimeInterval = 120
     static let evaluateEvery: TimeInterval = 5
+    /// A phone that lost its connection comes back within this and keeps its place in the history.
+    static let scrollKept: TimeInterval = 30
 
     let queue: DispatchQueue
     let epoch: String
@@ -20,6 +22,11 @@ final class TerminalHub: @unchecked Sendable {
     private var applied: [String: RemoteTerminal.Size] = [:]
     private var evaluating: Set<String> = []
     private var again: Set<String> = []
+    /// Sessions a phone's swipe put in tmux's scroll mode.
+    private(set) var scrolled: Set<String> = []
+    /// Sessions in the scroll mode, whoever put them there.
+    private var inHistory: Set<String> = []
+    var scrollKept = TerminalHub.scrollKept
     private var timer: DispatchSourceTimer?
     var launch: (@Sendable (TerminalViewer.Command) -> TerminalViewer.Command)?
 
@@ -39,7 +46,10 @@ final class TerminalHub: @unchecked Sendable {
             // nothing (applied nil) and the phone replays none of it.
             if let key = viewer.recordKey { records[key] = viewer.partial ? nil : (viewer.written, Date().addingTimeInterval(Self.remembered)) }
             if !viewers.values.contains(where: { $0.name == name }) { endings[name] = nil }
+            // Gone before anyone looked at what its last swipe did.
+            if viewer.sinceWheel < 2, !inHistory.contains(name) { scrolled.insert(name) }
             evaluate(name)
+            queue.asyncAfter(deadline: .now() + scrollKept) { [weak self] in self?.leaveAbandoned(name) }
         }
         let hosted = hosted, launch = launch
         Task { @MainActor in
@@ -59,6 +69,22 @@ final class TerminalHub: @unchecked Sendable {
     func typed(_ name: String) {
         let hosted = hosted
         Task { @MainActor in hosted()?.cancelVerifier(name) }
+    }
+
+    /// The pane's scroll mode holds every screen on it, the Mac's tab included.
+    func live(_ name: String) {
+        let hosted = hosted
+        Task { @MainActor in
+            _ = await hosted()?.command(["if-shell", "-F", "-t", "=\(name):", "#{pane_in_mode}", "send-keys -t '=\(name):' -X cancel"])
+            self.queue.async { self.evaluate(name) }
+        }
+    }
+
+    /// The phone that scrolled went away without `live`: the Mac's tab must not stay in the history.
+    private func leaveAbandoned(_ name: String) {
+        guard scrolled.contains(name), !viewers.values.contains(where: { $0.name == name }) else { return }
+        scrolled.remove(name)
+        live(name)
     }
 
     func isLatest(_ viewer: TerminalViewer) -> Bool {
@@ -128,6 +154,12 @@ final class TerminalHub: @unchecked Sendable {
         evaluating.remove(name)
         if let window {
             applied[name] = window.size
+            if !window.copy {
+                scrolled.remove(name)
+                inHistory.remove(name)
+            } else if inHistory.insert(name).inserted, viewers.values.contains(where: { $0.name == name && $0.sinceWheel < 2 }) {
+                scrolled.insert(name)
+            }
             for viewer in viewers.values where viewer.name == name { viewer.show(window) }
         }
         if again.remove(name) != nil { evaluate(name) }
@@ -141,6 +173,8 @@ final class TerminalViewer: @unchecked Sendable {
     static let coalesce: DispatchTimeInterval = .milliseconds(4)
     static let ackEvery: DispatchTimeInterval = .milliseconds(50)
     static let queryWindow: TimeInterval = 6
+    /// Wheel steps closer together than this are one swipe.
+    static let swipe: TimeInterval = 0.5
 
     let peer: WebSocketPeer
     let name: String
@@ -161,6 +195,8 @@ final class TerminalViewer: @unchecked Sendable {
     private var ready = false
     private var shown: (cols: Int, rows: Int, owner: String)?
     private var copy: Bool?
+    private var wheeled = Date.distantPast
+    private var settled: DispatchWorkItem?
     private var pid: pid_t = 0
     private var reaped = false
     private var master: Int32 = -1
@@ -213,6 +249,7 @@ final class TerminalViewer: @unchecked Sendable {
             case .resize(let cols, let rows)?:
                 size(cols, rows)
                 hub?.evaluate(name)
+            case .live?: hub?.live(name)
             case .hello?: peer.close(4426, "hello twice")
             default: break
             }
@@ -337,7 +374,29 @@ final class TerminalViewer: @unchecked Sendable {
             active = Date().timeIntervalSince1970
             if !latest { hub?.evaluate(name) }
             outbox.append((seq, bytes)); pump()
+            if copy == true || TermMouse.isWheel(bytes) { scrolling(TermMouse.isWheel(bytes)) }
         }
+    }
+
+    var sinceWheel: TimeInterval { Date().timeIntervalSince(wheeled) }
+
+    /// tmux says nothing when a wheel step or a key turns its scroll mode on or off, and the phone's way back can't wait for the next
+    /// round: look as a swipe starts and once it settles.
+    private func scrolling(_ wheel: Bool) {
+        let starts = sinceWheel > Self.swipe
+        if wheel { wheeled = Date() }
+        if starts { look(after: .milliseconds(60)) }
+        settled?.cancel()
+        settled = look(after: .milliseconds(250))
+    }
+
+    @discardableResult private func look(after delay: DispatchTimeInterval) -> DispatchWorkItem {
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !stopped else { return }
+            hub?.evaluate(name)
+        }
+        queue.asyncAfter(deadline: .now() + delay, execute: work)
+        return work
     }
 
     private func pump() {
@@ -413,8 +472,8 @@ final class TerminalViewer: @unchecked Sendable {
             send(.size(cols: window.cols, rows: window.rows, owner: owner))
         }
         if copy != window.copy {
-            if copy != nil || window.copy { send(.mode(copy: window.copy)) }
             copy = window.copy
+            send(.mode(copy: window.copy))
         }
     }
 
@@ -426,7 +485,7 @@ final class TerminalViewer: @unchecked Sendable {
     func stop() {
         guard !stopped else { return }
         stopped = true
-        flushing?.cancel(); acking?.cancel()
+        flushing?.cancel(); acking?.cancel(); settled?.cancel()
         writer?.cancel(); writer = nil
         if let reader {
             if paused { reader.resume() }

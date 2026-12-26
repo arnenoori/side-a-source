@@ -91,6 +91,7 @@ final class HTTPConnection: ChannelInboundHandler {
 
     static let maxQueued = 4
     static let requestsPerConnection = 1_000
+    static let part = 64 << 10
 
     private let id: UInt64
     private let handler: DaemonServer.Handler
@@ -99,6 +100,11 @@ final class HTTPConnection: ChannelInboundHandler {
     private var queued: [HTTPRequest] = []
     private var busy = false
     private var closing = false
+    /// A request that couldn't be parsed, answered once the ones before it are.
+    private var refused: HTTPError?
+    /// Parts of responses still being written, and whether one finished since the connection was last found idle.
+    private var writing = 0
+    private var progressed = false
     private var served = 0
     private var peer: SocketPeer?
 
@@ -116,12 +122,7 @@ final class HTTPConnection: ChannelInboundHandler {
             case .success(let request):
                 queued.append(request)
             case .failure(let error):
-                queued.removeAll()
-                closing = true
-                var response = HTTPResponse.apiError(error.status, .badRequest, error.message)
-                stamp(&response)
-                write(context, response, close: true)
-                return
+                refused = error
             }
         }
         if queued.count > Self.maxQueued { context.close(promise: nil); return }
@@ -129,7 +130,14 @@ final class HTTPConnection: ChannelInboundHandler {
     }
 
     private func next(_ context: ChannelHandlerContext) {
-        guard !busy, !closing, !queued.isEmpty else { return }
+        guard !busy, !closing else { return }
+        if queued.isEmpty {
+            guard let refused else { return }
+            closing = true
+            var response = HTTPResponse.apiError(refused.status, .badRequest, refused.message)
+            stamp(&response)
+            return write(context, response, close: true)
+        }
         let request = queued.removeFirst()
         busy = true
         served += 1
@@ -170,8 +178,10 @@ final class HTTPConnection: ChannelInboundHandler {
 
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
         if event is IdleStateHandler.IdleStateEvent {
-            // A pairing long-poll is a request in flight, and a socket has its own pings.
-            if !busy && peer == nil { context.close(promise: nil) }
+            // A pairing long-poll is a request in flight, a socket has its own pings, and a client taking a long answer over a
+            // slow link sends nothing until it has it all. One that stopped taking it is closed at the next check.
+            if !busy && peer == nil && !(writing > 0 && progressed) { context.close(promise: nil) }
+            progressed = false
         } else { context.fireUserInboundEventTriggered(event) }
     }
 
@@ -185,8 +195,18 @@ final class HTTPConnection: ChannelInboundHandler {
     private func write(_ context: ChannelHandlerContext, _ response: HTTPResponse, close: Bool) {
         var out = context.channel.allocator.buffer(capacity: 0)
         out.writeBytes(response.encoded(close: close))
-        let written = context.writeAndFlush(wrapOutboundOut(out))
-        if close { written.whenComplete { _ in context.close(promise: nil) } }
+        // In parts, so that a slow client can be told from one that stopped reading. Each is flushed by itself: TLS makes
+        // one write, with one end, of everything a flush covers.
+        progressed = true
+        while let part = out.readSlice(length: min(Self.part, out.readableBytes)), part.readableBytes > 0 {
+            writing += 1
+            let last = out.readableBytes == 0
+            context.writeAndFlush(wrapOutboundOut(part)).whenComplete { [self] _ in
+                writing -= 1
+                progressed = true
+                if last, close { context.close(promise: nil) }
+            }
+        }
     }
 }
 

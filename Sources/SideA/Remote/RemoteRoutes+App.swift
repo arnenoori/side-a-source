@@ -124,7 +124,7 @@ extension RemoteRoutes {
             }
         }
         return await onMain(context) { store in
-            let name = context.controller.devices.devices.first { $0.id == context.device }?.name ?? "iPhone"
+            let name = context.controller.devices.name(context.device) ?? "iPhone"
             switch store.island.remoteAnswer(rid, body.answer, mode: body.mode, device: context.device, name: name, proven: proven) {
             case .done(let resolution): return json(200, resolution)
             case .unknown: return noRequest

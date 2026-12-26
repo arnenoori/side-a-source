@@ -33,6 +33,23 @@ public extension StateSnapshot {
         return copy
     }
 
+    /// With what `events`, those recorded since, opened and closed. A phone acts on a snapshot the moment it has it: it gives up
+    /// an answer kept for a request that isn't there and clears its notification, before the events behind it are read.
+    func opening(_ events: [ServerEvent]) -> StateSnapshot {
+        var requests = requests, finished = finished
+        for event in events {
+            switch event {
+            case .requestAdd(let added): requests = requests.filter { $0.id != added.id } + [added]
+            case .requestResolve(let resolution): requests.removeAll { $0.id == resolution.requestID }
+            case .finishedAdd(let added): finished = finished.filter { $0.sessionID != added.sessionID } + [added]
+            case .finishedResolve(let session, _): finished.removeAll { $0.sessionID == session }
+            default: break
+            }
+        }
+        return StateSnapshot(seq: seq, epoch: epoch, sessions: sessions, finished: finished, requests: requests, hosted: hosted, accounts: accounts,
+                             mac: mac, incidents: incidents, autopilot: autopilot, droppedReplies: droppedReplies)
+    }
+
     /// What one device may read: its own dropped replies, and only that one of the others' exists.
     func scoped(to device: String) -> StateSnapshot {
         var scoped = self
@@ -143,10 +160,17 @@ public struct TranscriptDelta: Codable, Hashable, Sendable {
 public enum ServerEvent: Hashable, Sendable {
     case welcome(Welcome)
     case snapshot(StateSnapshot)
-    /// quit, update, sleep
+    /// quit, off, sleep, update, shutdown
     case bye(reason: String)
-    /// The `bye` reason that says the Mac is going to sleep. Any other reason, or none, is a Mac on its way back.
+    /// The `bye` reasons the phone repeats, since the Mac stays away until it wakes or someone there acts: it is going to
+    /// sleep, Side A was quit, Remote was turned off. Any other reason, or none, reads as a Mac on its way back.
     public static let byeSleep = "sleep"
+    public static let byeQuit = "quit"
+    public static let byeOff = "off"
+    /// Side A is opening again as a new version.
+    public static let byeUpdate = "update"
+    /// The whole computer is going: shut down, restarted or logged out, so nobody can open Side A there now.
+    public static let byeShutdown = "shutdown"
     case sessionUpsert(RemoteSession)
     case sessionRemove(id: SessionKey, replacedBy: SessionKey?)
     case requestAdd(RemoteRequest)

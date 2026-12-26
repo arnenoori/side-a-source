@@ -17,12 +17,15 @@ clock, and its rules (S1 to S5, C3, C11) are tested on their own in `ReconcilerT
 
 `Connection` is `idle`, `connecting`, `live(since)`, `offline(retryAt, reason)`, `unpaired`, `needsUpdate(mac)` and
 `keyChanged`. `unpaired`, `needsUpdate` and `keyChanged` are **terminal**: no wait or retry replaces them, only the
-Mac's next answer does. The run loop is `greet` (`GET /v1/hello`), then `connect` (the events socket), then a wait.
+Mac's next answer does. The run loop is `greet` (`GET /v1/hello`), then `connect` (the events socket), then a wait. The
+socket is opened beside the hello and sends its own at once (`dialEarly`), but `connect` reads it only after `greet` has
+said to go on; otherwise it is closed 1000 unread.
 
 | Row | From | Event | To | Test |
 | --- | --- | --- | --- | --- |
 | C1 | idle | `start()` | connecting; hello answered keeps `hello` and `address`; welcome makes it `live` | `startShowsConnectingUntilHelloAnswersThenLiveOnWelcome` |
 | C1 | any | no token in the credential store | unpaired, loop ends | `closeCodesSetTheConnection` |
+| C1 | connecting | the welcome comes before `GET /v1/hello` is answered | still connecting; live once it is, or as the hello says | `theSocketOpensBesideTheHelloWhichStillDecides` |
 | C2 | live | welcome with `replay` and the same epoch | events apply at once | `aSkippedEventReconnectsWithLastSeq` |
 | C2 | live | welcome without `replay`, or another epoch | events held until a snapshot | `aWelcomeThatCannotReplayHoldsEventsUntilTheSnapshot`, `aNewEpochTakesTheSnapshotWholesale` |
 | C2 | live | welcome, then the snapshot or the last replayed event (`seq` reaches the welcome's) | `caughtUp` false from the welcome until then; held replies wait for it | not pinned yet |
@@ -60,26 +63,31 @@ Mac's next answer does. The run loop is `greet` (`GET /v1/hello`), then `connect
 
 ## Why the Mac can't be reached
 
-`Connection.offline(retryAt, reason, cause)` carries what the Mac or the relay said about why: `unknown`, `macAsleep` or
-`relayRefused`. It is one value, so the two can't both be true, and no other state has one. The engine keeps the last
-`cause` it was told and puts it on every `offline` it publishes; while it is set, the loop leaves the `offline`
-connection in place instead of publishing `connecting`, so the phone keeps saying "asleep" through the attempts.
-`noNetwork` is the fourth: not kept as the engine's `cause` but put on an `offline` whose cause would otherwise be
-`unknown` while the path monitor (`setNetwork`) says the phone has no network.
+`Connection.offline(retryAt, reason, cause)` carries what the Mac or the relay said about why: `unknown`, `macAsleep`,
+`macQuit`, `remoteOff` or `relayRefused`. It is one value, so two can't both be true, and no other state has one. The
+engine keeps the last `cause` it was told and puts it on every `offline` it publishes; while it is set, the loop leaves
+the `offline` connection in place instead of publishing `connecting`, so the phone keeps saying "asleep" or "quit"
+through the attempts. `noNetwork` is not kept as the engine's `cause` but put on an `offline` whose cause would
+otherwise be `unknown` while the path monitor (`setNetwork`) says the phone has no network. `localNetworkOff` is about
+one try: the next one forgets it and finds out again.
 
 | Row | Event | Result | Test |
 | --- | --- | --- | --- |
 | F1 | `bye(sleep)` | cause `macAsleep`, shown by the next `offline` (the connection stays `live` until the socket closes) | `aGoodbyeForSleepSaysSoUntilTheMacAnswers`, `theSleepGoodbyeIsNotReplacedByRelayRefusalsOrByAnAttempt` |
-| F1 | `bye(other)` | nothing | `anyOtherGoodbyeIsntSleep` |
+| F1 | `bye(quit)`, `bye(off)` | cause `macQuit`, `remoteOff`, in the same way | `whatTheMacSaidAsItLeftHoldsUntilItAnswers` |
+| F1 | `bye(other)`: `update`, `shutdown`, or a word a later Mac says | nothing | `whatTheMacSaidAsItLeftHoldsUntilItAnswers` |
 | F2 | a hello answers | cause `unknown` on the down connection at once | `aHelloThatAnswersClearsTheCauseBeforeTheWelcome` |
 | F2 | a welcome comes | `live`, cause `unknown` | `aGoodbyeForSleepSaysSoUntilTheMacAnswers`, `repeatedRefusalsOfferPairAgainAndAnAnswerTakesItBack` |
 | F3 | 3 rounds of all addresses in a row, each turned away by the relay | cause `relayRefused`, unless the Mac already said it is asleep | `repeatedRefusalsOfferPairAgainAndAnAnswerTakesItBack`, `theSleepGoodbyeIsNotReplacedByRelayRefusalsOrByAnAttempt` |
+| F3 | a round where iOS kept the app off the local network, on a Mac with no Tailscale address and no relay | cause `localNetworkOff`; with another route it stays `unknown` | `localNetworkOffIsTheReasonOnlyWithoutAnotherRoute` |
 | F3 | rounds that fail any other way | cause stays `unknown` | `anUnreachableMacOffersNothing` |
 | F4 | `stop()`, then `start()` | `idle`; the cause is forgotten, so the first failed round after the restart is not "asleep" | `aRestartAfterStopDoesNotReportAsleep` |
 | F4 | a missed pong, or a normal close, after `bye(sleep)` | the `offline` connection carries `macAsleep` (the loop ends on a normal close) | `aMissedPongAfterASleepGoodbyeStillSaysAsleep`, `aNormalCloseAfterASleepGoodbyeStillSaysAsleep` |
 | F5 | a terminal state | no wait replaces it | `aTerminalStateIsNotReplacedByTheWaitsThatFollow`, `aRetryThatCantReachTheMacDoesntChangeWhatsShown` |
 | F6 | a 503 `busy` to any request, or a ping carrying `stall` (capability `ping`) | `stall` set and cause `notResponding`; a live socket stays live; the outbox holds; `ping` every `Retry-After` | `aReplyMeetingABusyMacWaitsUnderItsKeyAndTheMacIsStuckNotGone`, `aHelloAnsweredBusyIsNotRespondingUntilAPingSaysItRuns` |
+| F6 | the events socket opened, to a Mac with `ping` | one ping at once: a stuck Mac opens from what it last saved, and says so only here | `openingAStuckMacSaysSoAtOnce` |
 | F6 | a ping without `stall`, or any other answer | `stall` nil, cause `unknown`; the outbox drains, each item under its key; a down connection tries again at once | the same |
+| F6 | `reconnectNow()` while the socket is live and `stall` is set | a ping at once, in place of the next `Retry-After`'s | `tryingAgainAsksAStuckMac` |
 | F6 | a hello that times out, from a Mac with `ping` | cause `notResponding` only if a ping then carries `stall` | `aMacWithPingIsNotRespondingOnlyWhenItSaysSo` |
 
 ## State from the Mac

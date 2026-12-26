@@ -25,10 +25,10 @@ final class NotificationCardModel {
     @ObservationIgnored var onSent: () -> Void = {}
     @ObservationIgnored var onHeight: (CGFloat) -> Void = { _ in }
 
-    init(category: String, payload: PushPayload?) {
+    init(category: String, payload: PushPayload?, computer: String? = nil) {
         self.category = category
         self.payload = payload
-        let words = payload.map(PushOpener.words)
+        let words = payload.map { PushOpener.words($0, computer: computer) }
         title = words?.title ?? "Side A"
         subtitle = words?.subtitle ?? ""
         body = words?.body ?? ""
@@ -149,7 +149,7 @@ struct NotificationCard: View {
     @ViewBuilder private var content: some View {
         switch card.sending {
         case .sent:
-            Outcome(symbol: "checkmark.circle.fill", tint: .green, line: "Sent")
+            Outcome(symbol: "checkmark.circle.fill", tint: StatusColor.ready.color, line: "Sent")
         case .answeredElsewhere:
             Outcome(symbol: "checkmark.circle", tint: .secondary, line: "Answered on \(card.payload.flatMap { PairedMac.load($0.mac) }?.endpoint.kind.the() ?? "the Mac")")
         case .queued(let mac):
@@ -468,7 +468,7 @@ private struct AmberCardButton: ButtonStyle {
             .foregroundStyle(isEnabled ? AnyShapeStyle(.black) : AnyShapeStyle(.tertiary))
             .lineLimit(1)
             .frame(maxWidth: .infinity, minHeight: 50)
-            .background(isEnabled ? Color("Amber") : Color(.tertiarySystemFill), in: .capsule)
+            .background(isEnabled ? StatusColor.waitingFill.color : Color(.tertiarySystemFill), in: .capsule)
             .overlay { Capsule().fill(.primary.opacity(configuration.isPressed ? 0.15 : 0)) }
             .contentShape(.capsule)
             .animation(configuration.isPressed ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)

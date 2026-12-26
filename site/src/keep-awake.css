@@ -17,6 +17,7 @@
 .ka .glass { transition: background-color 600ms ease, box-shadow 600ms ease; }
 .ka.night .glass { background: rgba(30, 34, 58, .5); box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .14), inset 0 1px 0 rgba(255, 255, 255, .12), 0 0 0 .5px rgba(0, 0, 0, .4), 0 24px 60px rgba(0, 0, 0, .35); }
 .ka.night .glass::before { opacity: .15; }
+.ka.night .ka-status .link-btn { color: #7cbcff; }
 .ka.night .switch:not([aria-checked=true]) { background: rgba(255, 255, 255, .16); }
 .ka .ka-lid { transition: background-color 600ms ease, box-shadow 600ms ease, transform 160ms var(--m-glide); }
 .ka.night .ka-lid { background: rgba(255, 255, 255, .14); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .22), 0 0 0 .5px rgba(255, 255, 255, .22), 0 2px 8px rgba(0, 0, 0, .3); }
@@ -63,12 +64,9 @@
 .ka-top { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
 .ka-title { font-size: 12.5px; font-weight: 500; }
 .ka-sub { min-width: 0; font-size: 11px; color: var(--m-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ka-row .mini-bar { height: 4px; }
-.ka-row .mini-bar i { transition: background-color 300ms ease; }
 .ka-row .ok { display: none; font-size: 12px; color: var(--m-green); }
 .ka-row.finished .eq { display: none; }
 .ka-row.finished .ok { display: block; }
-.ka-row.finished .mini-bar i { background: var(--m-green); }
 .ka.asleep .eq i { animation-play-state: paused; }
 .how .desk .ka-status { display: flex; align-items: center; gap: 7px; min-height: 22px; margin-top: 6px; padding-top: 8px; border-top: .5px solid var(--m-line); font-size: 11.5px; font-weight: 500; }
 .ka-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--m-green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--m-green) 22%, transparent); transition: background-color 300ms ease, box-shadow 300ms ease; }
@@ -76,8 +74,8 @@
 .ka .ka-status .link-btn { margin-left: auto; color: var(--m-accent); }
 .ka-settings .f-row { padding: 9px 0; }
 .ka-settings .f-label { font-size: 12.5px; }
-.ka-settings .f-label small { font-size: 10.5px; }
 .ka-sub-row { padding-left: 14px !important; }
+.ka-sub-row[hidden] { display: none; }
 .ka-settings .switch:disabled { opacity: .4; cursor: default; }
 .ka-settings .ka-head + .f-row { border-top: 0; }
 

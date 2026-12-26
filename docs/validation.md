@@ -10,7 +10,7 @@ folders with fake CLIs and a fake Keychain. What only real accounts can show is 
 1. `actionlint` on the workflows and `shellcheck` on `scripts/*.sh`.
 2. Packaging and release tests (`scripts/tests`): release tags, notes and the update feed.
 3. Bridge tests (`bridge/tests`).
-4. Copies the bridge into the app's resources, then `swift test`.
+4. Copies the bridge into the app's resources, then runs the app and protocol package tests.
 5. The download page in `site/`: install, test and build.
 6. Release builds for arm64 and x86_64, joined into a universal app. Intel is cross-compiled;
    it is not run on this Mac.
@@ -20,7 +20,7 @@ GitHub runs the same suites on native Apple Silicon and Intel runners (`.github/
 
 ## Bridge tests
 
-`python3 -m unittest discover -s bridge/tests -v`
+`scripts/test-bridge.sh`
 
 - **Logins** (`test_bridge.py`): Keychain slot names match the CLI's; a slot holding another
   account's login is refused; reading usage never writes a login; a renewal spends its refresh

@@ -4,8 +4,9 @@ import { b64url, fromB64url, sha256, utf8 } from './bytes';
 import { errorBody } from './errors';
 import { deliver, type Outcome } from './apns';
 import { PAGE_AFTER, probe } from './health';
-import type { Ledger } from './ledger';
-import type { ApnsRoute, Answer, DeviceInput, DeviceResult, Install, MacOp, PhoneOp, Plan, Reply, Report, Target } from './install';
+import type { Install } from './install';
+import type { Answer, ApnsRoute, DeviceInput, DeviceResult, MacOp, PhoneOp, Plan, Reply, Report, Target } from './ops';
+import { clientKey, dayKey, site } from './networks';
 import { DEFAULT_BUNDLE, DEFAULT_BUNDLES, FEATURES, Invalid, MAX_APNS_PAYLOAD, parseSend } from './send';
 
 export { Install } from './install';
@@ -14,6 +15,7 @@ export { Ledger } from './ledger';
 
 const MAX_BODY = 8192;
 const REGISTRATIONS_PER_DAY = 50;
+const SITE_REGISTRATIONS_PER_DAY = 500;
 const TOKEN = /^[0-9a-fA-F]{64,200}$/;
 const OPAQUE = /^[A-Za-z0-9_-]{1,64}$/;
 const VERSION = /^[0-9A-Za-z.+() -]{1,32}$/;
@@ -124,44 +126,28 @@ function deviceInput(body: Json, env: Env): DeviceInput {
 const paused = (env: Env) => /^(1|true|yes)$/i.test(env.RELAY_PAUSED ?? '');
 const tunnelPaused = (env: Env) => /^(1|true|yes)$/i.test(env.RELAY_TUNNEL_PAUSED ?? '');
 
-// An IPv6 customer usually holds a whole /64, so that's what counts as one address.
-export function network(ip: string): string {
-  if (!ip.includes(':')) return ip;
-  const [head, tail = ''] = ip.toLowerCase().split('::');
-  const left = head ? head.split(':') : [];
-  const right = tail ? tail.split(':') : [];
-  const groups = [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
-  return groups.slice(0, 4).map(group => group.replace(/^0+(?=.)/, '')).join(':');
-}
-
-// The IP is only ever held as HMAC(today's key, network) for the rest of the day, never logged.
-async function clientKey(env: Env, ip: string, day: number): Promise<string> {
-  const hmac = async (secret: Uint8Array, text: string) => {
-    const key = await crypto.subtle.importKey('raw', secret, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-    return new Uint8Array(await crypto.subtle.sign('HMAC', key, utf8(text)));
-  };
-  const todaysKey = await hmac(utf8(env.RATE_KEY), `register day ${day}`);
-  return b64url(await hmac(todaysKey, network(ip)));
-}
-
 interface RegistrationGate {
   limited?: Reply;
-  ledger?: DurableObjectStub<Ledger>;
-  dayEnds: number;
+  count?: () => Promise<unknown>;
   fullFor: number;
 }
 
 // POST /installs: 10 a minute per network and location (the binding), and 50 new installs a day per
-// network everywhere (the ledger). A Mac already registered never counts and is never turned away.
+// network everywhere (the ledger), about 500 for an IPv6 site (a burst can pass it). A Mac already registered never counts and is never turned away.
 async function registrationGate(request: Request, env: Env, now: number): Promise<RegistrationGate> {
   const day = Math.floor(now / 86_400_000);
   const dayEnds = (day + 1) * 86_400_000;
-  const client = await clientKey(env, request.headers.get('cf-connecting-ip') ?? 'unknown', day);
+  const ip = request.headers.get('cf-connecting-ip') ?? 'unknown';
+  const client = await clientKey(env, ip, day);
   const { success } = await env.REGISTER_LIMIT.limit({ key: client });
-  if (!success) return { limited: failure(429, 'rate_limited', 'Too many registrations from this network', 60), dayEnds, fullFor: 0 };
-  const ledger = env.LEDGER.get(env.LEDGER.idFromName(`registrations:${day}:${client}`));
-  const full = await ledger.registrations() >= REGISTRATIONS_PER_DAY;
-  return { ledger, dayEnds, fullFor: full ? Math.ceil((dayEnds - now) / 1000) : 0 };
+  if (!success) return { limited: failure(429, 'rate_limited', 'Too many registrations from this network', 60), fullFor: 0 };
+  const ipv6Site = site(ip);
+  const counts = [{ name: client, most: REGISTRATIONS_PER_DAY }];
+  if (ipv6Site) counts.push({ name: await dayKey(env, ipv6Site, day), most: SITE_REGISTRATIONS_PER_DAY });
+  const ledgers = counts.map(({ name }) => env.LEDGER.get(env.LEDGER.idFromName(`registrations:${day}:${name}`)));
+  const spent = await Promise.all(ledgers.map(ledger => ledger.registrations()));
+  const full = counts.some(({ most }, index) => (spent[index] ?? 0) >= most);
+  return { count: () => Promise.all(ledgers.map(ledger => ledger.registered(dayEnds))), fullFor: full ? Math.ceil((dayEnds - now) / 1000) : 0 };
 }
 
 async function requestGate(request: Request, env: Env, now: number): Promise<Reply | undefined> {
@@ -310,8 +296,14 @@ async function route(request: Request, env: Env, ctx: ExecutionContext, url: URL
   if (op.op === 'register' && gate) op.fullFor = gate.fullFor;
   const stub = env.INSTALLS.get(env.INSTALLS.idFromName(signature.install));
   const message = await signedString(method, path, signature.ts, signature.nonce, body);
-  const result = await stub.mac(signature.install, { message, sig: signature.sig, nonce: signature.nonce, ts: signature.ts }, op, now);
-  if (gate && 'reply' in result && (result.reply as Reply).status === 201) await gate.ledger?.registered(gate.dayEnds);
+  const settled = (async () => {
+    const answered = await stub.mac(signature.install, { message, sig: signature.sig, nonce: signature.nonce, ts: signature.ts }, op, now);
+    if (gate && 'reply' in answered && (answered.reply as Reply).status === 201) await gate.count?.();
+    return answered;
+  })();
+  // A caller that hangs up before the answer would otherwise get its install without it counting.
+  ctx.waitUntil(settled);
+  const result = await settled;
   if (!isPlan(result)) return { reply: await challenge(env, stub, result, now, ctx), install: signature.install };
   return { reply: await send(env, stub, op.op === 'send' ? op.send.devices : [], result, now), install: signature.install };
 }

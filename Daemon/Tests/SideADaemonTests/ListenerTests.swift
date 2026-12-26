@@ -47,7 +47,10 @@ extension MoveTests {
             let row = try await first.host(folder, prompt: "outlive the daemon")
             let name = try #require(row.hosted)
             // While it runs, the listener is the daemon's alone: not the tmux server's, the agent's or the bridge's.
-            if let holders = await listeners(port) { #expect(holders == [getpid()], "\(holders)") }
+            // On a busy machine one reading can miss the listener; a process that wrongly holds it is in every one.
+            let own: Set<Int32> = [getpid()]
+            var holders = own
+            #expect(await eventually { holders = await listeners(port) ?? own; return holders == own }, "\(holders)")
             try await first.daemon.stop()
             // The session goes on without it.
             #expect(await first.engine.tmux.list().contains { $0.name == name && !$0.dead })

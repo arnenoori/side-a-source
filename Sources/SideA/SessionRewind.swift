@@ -30,7 +30,7 @@ extension SessionStore {
     }
 
     private func begin(_ conversation: String, in cwd: String, saying text: String) {
-        guard store.hostingWanted, store.hosted.available else {
+        guard store.hosted.available else {
             drafts[conversation] = text
             let bare = "claude --resume \(conversation)"
             return open("cd \(Shell.quote(cwd)) && \(bare)", bare: bare, cwd: cwd, in: resumeTerminal, file: "rewind-\(conversation.prefix(8))")

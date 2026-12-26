@@ -36,7 +36,7 @@ struct LaunchRow: View {
                 Button("Try Again") { model.retry(launch.id) }
                 Button("Edit…") { model.edit(launch.id) }
             }
-            if launch.hosted != nil { Button("Show in Terminal") { model.showLaunch(launch.id) } }
+            if launch.hosted != nil { Button("Show in \(model.resumeTerminal.title)") { model.showLaunch(launch.id) } }
             if launch.settled { Button("Remove") { model.dismiss(launch.id) } }
         }
         .accessibilityElement(children: .ignore)
@@ -64,7 +64,7 @@ struct LaunchRow: View {
     private var tint: Color {
         switch launch.state {
         case .failed: .red
-        case .attention: Ink.amber
+        case .attention: Ink.amberText
         case .launching, .booting: .secondary
         }
     }
@@ -116,7 +116,7 @@ struct LaunchPane: View {
                 WorkingMark()
                 Text("Starting").foregroundStyle(.secondary)
                 if launch.hosted != nil {
-                    Button("Show in Terminal") { model.showLaunch(launch.id) }
+                    Button("Show in \(model.resumeTerminal.title)") { model.showLaunch(launch.id) }
                         .buttonStyle(.bordered).controlSize(.small)
                         .tint(slow ? Color.accentColor : nil)
                 }
@@ -131,7 +131,7 @@ struct LaunchPane: View {
                     if kind == "trust", launch.request.agent == .claude {
                         Button("Trust and Start") { model.trust(launch.id) }.buttonStyle(.borderedProminent)
                     }
-                    Button("Show in Terminal") { model.showLaunch(launch.id) }.buttonStyle(.bordered)
+                    Button("Show in \(model.resumeTerminal.title)") { model.showLaunch(launch.id) }.buttonStyle(.bordered)
                 }
             }
             .padding(14)
@@ -145,7 +145,7 @@ struct LaunchPane: View {
                 HStack(spacing: 8) {
                     Button("Try Again") { model.retry(launch.id) }.buttonStyle(.borderedProminent)
                     Button("Edit…") { model.edit(launch.id) }.buttonStyle(.bordered)
-                    if launch.hosted != nil { Button("Show in Terminal") { model.showLaunch(launch.id) }.buttonStyle(.bordered) }
+                    if launch.hosted != nil { Button("Show in \(model.resumeTerminal.title)") { model.showLaunch(launch.id) }.buttonStyle(.bordered) }
                     Button("Remove") { model.dismiss(launch.id) }.buttonStyle(.bordered)
                 }
             }

@@ -36,7 +36,7 @@ struct ProvidersSettings: View {
         .formStyle(.grouped)
         .sheet(isPresented: $adding) { AddProviderSheet(model: model) }
         .sheet(item: $editing) { provider in
-            ProviderEditorSheet(model: model, provider: provider, saving: { await store.refreshDependencies() })
+            ProviderEditorSheet(store: store, provider: provider)
         }
         .confirmationDialog("Remove \(removing?.displayName ?? "provider")?", isPresented: Binding(
             get: { removing != nil }, set: { if !$0 { removing = nil } }

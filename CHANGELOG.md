@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.5.77 — 2026-12-25
+
+Answer Claude and Codex in the Sessions window, without the notch or a phone: press Connect on a waiting Claude session, or turn on "Answer Claude Code in Side A" or "Answer Codex in Side A" with Configure… in Settings > Providers. ⌘↩, ⌘⌫ and 1 to 4 answer too, and "Always" names what it allows.
+Sessions you start in Side A now run in Side A, so mode, account and worktree always work. Opening them in your terminal is a choice, not the default.
+The menu shows which sessions wait for you and what they ask, and you can allow or deny plain commands there. The menu bar icon shows how many are waiting.
+⌘K also finds actions, accounts and settings, and shows each action's shortcut.
+While Sessions or Settings is open, Side A is in ⌘Tab and shows its menus. The menu and the Sessions window open without a tour or tips drawn over them.
+The first run comes back where it stopped if you quit halfway, has a Skip Setup button, and ends in Sessions. Choosing the Dock no longer restarts it or edits its list.
+Side A asks before it adds its line to `~/.zshrc` and before it carries your sessions on with a second account. It asks for notifications when the first one is due, not at the first launch.
+The menu says when Side A needs Apple's Command Line Tools, and installs them.
+New `claude` and `codex` commands run without Pool when Side A isn't there to answer, and Settings > Pool says when quitting Side A would stop your running sessions.
+Sessions that start, finish or ask something show up sooner, and Side A uses much less processor time, also while a request waits in the notch.
+Search finds what your sessions just wrote almost at once.
+A Codex session's context is no longer shown at up to twice its size.
+Add to Message in Changes keeps the Sessions window open, and comments you haven't sent survive switching sessions and quitting.
+A question from Claude shows once in Sessions, without an empty bar.
+Waiting, ready and limited sessions are easier to tell apart in light mode, and Increase Contrast makes them stronger.
+The first time you turn on Side A Remote, the pairing code opens by itself. Settings > iPhone says how your Mac can be reached, no longer asks for Tailscale when it isn't needed, and says what to do when Side A can't open a port.
+Paired iPhones and iPads are listed by model, apart from linked computers, and you can rename them. After you pair a new iPhone, Side A offers to unpair the old one, and unpairing works at once, even when the Keychain or the network fails.
+You can pair an iPhone without its camera: click Copy Link on the Mac and tap Paste in the scanner.
+On the iPhone, the terminal has themes and a choice of fonts, scrolls back with one finger, and always has ⇧Tab, ⌃C and a new-line key on its key bar. Its colours are easier to read, long pastes arrive whole, a tap no longer pastes text copied on the Mac, and Face ID is asked for once, not on every reconnect.
+Side A Remote connects faster and opens even while the Mac's app is stuck. It says when Side A was quit or Remote was turned off, says at once when your Mac has lost power or its connection, and a short drop no longer flashes Reconnecting.
+On the iPhone, a computer has the same name everywhere, also in widgets, notifications and errors and after you rename it on the computer. With more than one computer, a notification says which one is asking, and one that is off no longer makes All Macs look broken.
+On the iPhone, a notification you already answered opens its session and says so, a stuck session's card opens its terminal, and search says which computers were offline. Errors say what couldn't be done, a computer's addresses and keys are under Test Connection, and the Privacy screen says what calls and dictation send.
+When you pair a Linux or Windows computer, the iPhone gives that computer's steps once it has reached it, not a Mac's.
+On Linux, Side A and its sessions keep running after you log out, and you can reply from your iPhone to Claude Code or Codex running in your own tmux. The phone offers the folders you used Claude Code in lately when you start a session, and `sidead rename` names a paired phone. `sidead` says in one sentence what is wrong with a command.
+A folder whose name contains tmux's own codes, like `#(…)`, can no longer run a command when a session starts in it.
+A project can now keep one Claude account. In New Session, open the account menu and choose **Account for** your project; the same choice is in the "…" menu of any of its sessions. Its sessions start on that account, `claude` typed in the project's folders and worktrees uses it too with Switch in Terminal, and Autopilot leaves them there. When that account is full they wait for it, and when it is signed out Side A asks you to sign in instead of using another. `sidea use` and an account picked for one session still win.
+A request with a very long address or name now reaches your iPhone as a notification instead of being dropped.
+Keys and passwords written as settings, like DB_PASSWORD or AWS_SECRET_ACCESS_KEY, are now hidden in errors and summaries sent to your iPhone.
+Side A no longer writes cache files inside its own app, which broke the app's signature and made updates download in full instead of as a small patch.
+Autopilot now changes accounts much less. It stays on an account until a limit is really near, moves next to an account without a 5-hour limit when there is one, and no longer moves because an account's usage hasn't been read yet, because the Mac's login couldn't be checked while offline, or because of a reading left over from before a move.
+A First account now takes over from a Normal one only when it has plenty of room, and at most once a day; it still goes first whenever a move is needed. New `claude` commands join the account your sessions already use when it has no 5-hour limit, instead of starting on another one.
+Claude Code sessions started while Autopilot and Continue sessions once a limit lifts are on now start with Claude Code's own "This session belongs to another account" question turned off, in any terminal with Switch in Terminal and in sessions Side A hosts. Pinned terminals, `claude --continue` and `--resume`, and a value you set yourself are left alone. For sessions already running, Side A now also answers that question in a narrow window, such as one opened from your iPhone, and when it appears well after a move. (Reading wrapped messages is an idea from brandedDaniel's fork.)
+Mad Max, a new switch in Settings > Notch that is off until you turn it on, accepts every permission request from Claude Code, Codex and Antigravity at once, including the ones Claude Code still asks for with permissions skipped. Questions and plans still come to you.
+Mad Max's guards block what it should never run, such as `rm -rf`, force pushes, sudo, credentials files and changes to agent settings, also in sessions that skip permissions. You can turn each guard off, add your own lines, or have guarded calls in Claude Code ask you instead.
+History and conversations no longer miss messages, or keep one that was withdrawn, after Claude Code takes back a reply; a conversation with half an emoji in it, or one whose subagent's transcript was rewritten, shows up in search again.
+Removing a worktree from Side A now always keeps ignored files such as `.env` inside a source folder named `build` or `target`, untracked files your Git settings hide, and your changes to files you told Git to skip.
+Account logins now survive a session renewing one right after a swap was cut short, and moving a session to another computer while its account is being swapped no longer signs the other account out.
+A conversation is no longer lost when Side A stops while putting it away for a move, and one unreadable transcript no longer empties the usage report.
+A session in a new worktree no longer gets a copy of an `.env` file that the worktree's commit doesn't ignore, so the agent can't commit your keys by accident.
+Your iPhone no longer gets false or repeated notices that your Mac has gone quiet, and learns sooner when the Mac is offline.
+While a sign-in waits for your browser, its account now shows Cancel instead of a spinner, so after closing the tab you can end it there, and automatic updates no longer wait for it.
+On Linux and Windows (WSL 2), limits keep updating instead of stopping when Anthropic asks for fewer reads, and an account nobody used for a while no longer says "Sign in again": the phone can start the session that renews it.
+On Linux and Windows (WSL 2), Side A Remote can now quit sessions, a second Ctrl-C ends `sidead` at once, and `sidead pair` stops waiting for an iPhone that went away.
+
 ## 0.5.76 — 2026-12-22
 
 Side A now adds much less work to a Claude Code session: its status line wrapper starts no processes of its own, and a tool call starts the Notch's mail check only when a note or a stop is waiting.

@@ -62,7 +62,7 @@ extension Approvals {
             }
             proven = judged.needs
         }
-        let name = await context.daemon.devices.device(id: context.device)?.name ?? "iPhone"
+        let name = await context.daemon.devices.device(id: context.device)?.shownName ?? "iPhone"
         switch await answer(rid, body.answer, mode: body.mode, device: context.device, name: name, proven: proven) {
         case .done(let resolution): return Wire.json(200, resolution)
         case .unknown: return .noRequest

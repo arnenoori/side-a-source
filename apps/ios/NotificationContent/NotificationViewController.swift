@@ -15,7 +15,7 @@ final class NotificationViewController: UIViewController, UNNotificationContentE
         let content = notification.request.content
         // The card shows and answers only a payload this phone opened from a sealed push, never the push's own words.
         let payload = PushOpener.verified(notification.request)
-        let card = NotificationCardModel(category: content.categoryIdentifier, payload: payload)
+        let card = NotificationCardModel(category: content.categoryIdentifier, payload: payload, computer: PushOpener.computer(on: content))
         if let actions = NotificationCategories.actions(for: payload) { extensionContext?.notificationActions = actions }
         card.onWriteOwn = { [weak self] in self?.offerTextInput() }
         card.onOpen = { [weak self] in self?.extensionContext?.performNotificationDefaultAction() }

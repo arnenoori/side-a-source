@@ -63,8 +63,9 @@ CREATE INDEX IF NOT EXISTS handoffs_to ON handoffs(to_conversation);
 # message to its session; matching and deleting never touch the text. A version 3 index gets it at the
 # start of the next index pass; until then search reads the session from the FTS row. A version 7 index
 # holds prompts with Claude Code's paste tags, which the next index pass takes off (`unwrap_indexed`).
-VERSION = 9
-PREVIOUS_VERSION = 8
+# A version 8 or 9 index may have passed over a whole transcript, which is read again (`forget_missed`).
+VERSION = 10
+PREVIOUS_VERSIONS = (8, 9)
 TAGGED = 7
 TITLE_RANK = {"custom": 0, "codex": 1, "ai": 2, "agent": 3, "summary": 4, "prompt": 5}
 TEXT_LIMIT = 8000
@@ -162,7 +163,7 @@ def migrate_schema(db):
     if version == VERSION:
         db.commit()
         return
-    if version not in (3, 4, 5, 6, TAGGED, PREVIOUS_VERSION):
+    if version not in (3, 4, 5, 6, TAGGED, *PREVIOUS_VERSIONS):
         for table in ("files", "sessions", "msgs", "rows", "views", "view_state", "images"):
             db.execute(f"DROP TABLE IF EXISTS {table}")
         version = VERSION
@@ -179,7 +180,8 @@ def migrate_schema(db):
         db.execute("DELETE FROM views")
         db.execute("DELETE FROM view_state")
         version = TAGGED
-    elif version == PREVIOUS_VERSION:
+    elif version in PREVIOUS_VERSIONS:
+        forget_missed(db)
         version = VERSION
     db.execute(f"PRAGMA user_version={version}")
     db.commit()
@@ -197,8 +199,19 @@ def upgrade(db):
         version = TAGGED
     if version == TAGGED:
         unwrap_indexed(db)
+        forget_missed(db)
         db.execute(f"PRAGMA user_version={VERSION}")
         db.commit()
+
+
+def forget_missed(db):
+    """Transcripts marked as read whose words aren't there: one holding half an emoji was passed over whole, and a
+    conversation lost its own lines when a subagent's transcript was rewritten. Forgotten, they are read at the next pass."""
+    db.execute("DELETE FROM files WHERE session IS NULL")
+    for (session,) in db.execute("SELECT id FROM sessions WHERE prompts=0").fetchall():
+        delete_rows(db, session)
+        db.execute("DELETE FROM files WHERE session=?", (session,))
+        db.execute("DELETE FROM sessions WHERE id=?", (session,))
 
 
 def unwrap_indexed(db):
@@ -486,9 +499,22 @@ def blank(line):
 def parse(line):
     try:
         entry = json.loads(blank(line))
+        if b"\\ud" in line or b"\\uD" in line:
+            entry = whole_characters(entry)
     except ValueError:
         return None
     return entry if isinstance(entry, dict) else None
+
+
+def whole_characters(entry):
+    """Claude Code cuts text by UTF-16 units, so an emoji at the cut leaves half of itself, which neither SQLite nor the
+    app can read: the whole conversation would be missing for it. Each half becomes the replacement character."""
+    text = json.dumps(entry, ensure_ascii=False)
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        return json.loads(text.encode("utf-16", "surrogatepass").decode("utf-16", "replace"))
+    return entry
 
 
 def sniff(data):
@@ -751,7 +777,7 @@ def queued_prompt(entry):
 def index_claude(db, path, offset, state):
     sub = path.parent.name == "subagents"
     session_id = path.parent.parent.name if sub else path.stem
-    session = load(db, session_id, "claude", path)
+    session = load(db, session_id, "claude", path.parent.parent.with_name(f"{session_id}.jsonl") if sub else path)
     if not sub:
         session.row["path"] = str(path)
     rows = []
@@ -913,11 +939,7 @@ def index_codex(db, path, offset, state, thread_for):
                 session.row["messages"] = (session.row.get("messages") or 0) + 1
                 rows.append((text[:TEXT_LIMIT], session_id, payload.get("id") or "", role, ts))
             elif kind in ("function_call", "custom_tool_call"):
-                raw = payload.get("arguments") or payload.get("input") or ""
-                try:
-                    value = json.loads(raw) if isinstance(raw, str) and raw.startswith("{") else {"command": str(raw)}
-                except ValueError:
-                    value = {"command": str(raw)}
+                value = codex_arguments(payload.get("arguments") or payload.get("input") or "")
                 rows.append((tool_summary(payload.get("name", "tool"), value), session_id, payload.get("call_id") or "", "tool", ts))
     if session is not None:
         thread = thread_for(session_id) or {}
@@ -996,19 +1018,22 @@ def _index(root, seconds, paths=None):
             threads[session_id] = codex_threads(root, [session_id]).get(session_id)
         return threads[session_id]
 
-    updated = set()
+    updated, indexed, waiting = set(), set(), {str(path) for _, _, path, _ in found}
     done = 0
     for _, agent, path, stat in found:
         if time.time() > deadline:
             break
         row = known.get(str(path))
-        offset, state = (row[2], json.loads(row[5] or "{}")) if row and row[3] <= stat.st_size else (0, {})
-        if row and offset == 0:
-            db.execute("DELETE FROM images WHERE path=?", (str(path),))
-        if row and offset == 0 and row[1]:
-            delete_rows(db, row[1])
-            db.execute("DELETE FROM sessions WHERE id=?", (row[1],))
+        indexed.add(str(path))
+        try:
+            offset, state = resumed(path, row, stat)
+        except OSError:
+            continue
+        siblings = forget_file(db, path, row[1] if row and row[2] else None) if offset == 0 else []
         saved = json.dumps(state)
+        if state.get("img", 0) == offset:
+            # A view that ran ahead of this may have filed images from lines that have since been taken back.
+            db.execute("DELETE FROM images WHERE path=? AND line_offset>=?", (str(path), offset))
         try:
             if agent == "claude":
                 session, offset, state = index_claude(db, path, offset, state)
@@ -1022,13 +1047,23 @@ def _index(root, seconds, paths=None):
             # A line no parser here expected. What's there now is passed over, or a transcript still being written
             # would stop at that line on every pass; what it writes next is indexed.
             db.rollback()
-            session, offset, state = row[1] if row else None, stat.st_size, json.loads(saved)
+            session, offset, state, siblings = row[1] if row else None, stat.st_size, json.loads(saved), []
         else:
             if session and paths is not None:
                 updated.add(session)
+        with contextlib.suppress(OSError):
+            state["end"] = print_before(path, offset)
         rows[str(path)] = (stat.st_mtime, session, offset, json.dumps(state))
         db.execute("INSERT OR REPLACE INTO files VALUES(?,?,?,?,?,?)", (str(path), session, offset, stat.st_size, stat.st_mtime, rows[str(path)][3]))
         db.commit()
+        for sibling in siblings:
+            # What it added went with the conversation it shares, so it is read again too, now or by the next pass. Only
+            # once that is saved: a rebuild that failed was undone, and leaves the others as they were.
+            known.pop(sibling, None)
+            rows.pop(sibling, None)
+            with contextlib.suppress(OSError):
+                if sibling in indexed or sibling not in waiting:
+                    found.append((0, agent, Path(sibling), Path(sibling).stat()))
         done += 1
     if paths is None:
         views = db.execute("SELECT id, path, agent FROM sessions WHERE prompts > 0 ORDER BY last_ts DESC LIMIT 20").fetchall()
@@ -1050,6 +1085,36 @@ def _index(root, seconds, paths=None):
     result["sessions"] = db.execute("SELECT count(*) FROM sessions").fetchone()[0]
     db.close()
     return result
+
+
+def print_before(path, offset):
+    """A print of what was read just before `offset`. A transcript is appended to, but Claude Code also takes back a
+    reply it dropped and writes on from there: once it has grown past `offset` again, only this tells."""
+    start = max(0, offset - 4096)
+    with open(path, "rb") as stream:
+        stream.seek(start)
+        return hashlib.blake2b(stream.read(offset - start), digest_size=8).hexdigest()
+
+
+def resumed(path, row, stat):
+    """Where indexing goes on in a transcript, and its state there: the start of one that was rewritten."""
+    if row and row[3] <= stat.st_size:
+        state = json.loads(row[5] or "{}")
+        if state.get("end") in (None, print_before(path, row[2])):
+            return row[2], state
+    return 0, {}
+
+
+def forget_file(db, path, session):
+    """Takes a transcript about to be read again out of the index, and with it its conversation, whose rows don't say which
+    file they came from. Returns the conversation's other files."""
+    siblings = [row[0] for row in db.execute("SELECT path FROM files WHERE session=? AND path!=?", (session, str(path)))] if session else []
+    db.executemany("DELETE FROM images WHERE path=?", [(item,) for item in (str(path), *siblings)])
+    db.executemany("DELETE FROM files WHERE path=?", [(item,) for item in siblings])
+    if session:
+        delete_rows(db, session)
+        db.execute("DELETE FROM sessions WHERE id=?", (session,))
+    return siblings
 
 
 VIEWS_KEPT = 300
@@ -1637,14 +1702,22 @@ def command_text(command):
     return str(command or "")
 
 
+def codex_arguments(raw):
+    try:
+        if isinstance(raw, str) and raw.startswith("{"):
+            value = json.loads(raw)
+            # JSON inside JSON: half an emoji in it comes out only here.
+            return whole_characters(value) if "\\ud" in raw or "\\uD" in raw else value
+    except ValueError:
+        pass
+    return {"command": str(raw)}
+
+
 def codex_input(payload):
     raw = payload.get("arguments") or payload.get("input") or ""
     if payload.get("type") == "custom_tool_call":
         return {"code": raw} if isinstance(raw, str) else raw, {"command": str(raw)}
-    try:
-        value = json.loads(raw) if isinstance(raw, str) and raw.startswith("{") else {"command": str(raw)}
-    except ValueError:
-        value = {"command": str(raw)}
+    value = codex_arguments(raw)
     return value, value
 
 
@@ -1945,12 +2018,20 @@ def read_messages(path, agent, offset=0, rows=None, refs=None, sub=False):
 USED_STALE = 60
 
 
+def view_resumes(state, path, head, size):
+    """Whether a kept view goes on from where it stopped: the same file, which starts and, up to there, ends the same. A
+    transcript under 512 bytes grows its head as it's appended to."""
+    start, _, rest = (state[2] or "-").partition(".")
+    return state[0] == str(path) and head.startswith(start) and state[1] <= size and bool(state[4]) \
+        and rest.partition(".")[0] in ("", print_before(path, state[1]))
+
+
 def update_view(db, session_id, path, agent, sub=False, owner=None):
     size = path.stat().st_size
     head = head_of(path)
     owner = owner or (session_id, None)
     state = db.execute("SELECT path, offset, head, count, generation, used FROM view_state WHERE session=?", (session_id,)).fetchone()
-    if state and state[0] == str(path) and head.startswith(state[2] or "-") and state[1] == size and state[4]:
+    if state and state[1] == size and view_resumes(state, path, head, size):
         if time.time() - (state[5] or 0) > USED_STALE:
             db.execute("UPDATE view_state SET used=? WHERE session=?", (time.time(), session_id))
             db.commit()
@@ -1958,14 +2039,15 @@ def update_view(db, session_id, path, agent, sub=False, owner=None):
     db.execute("BEGIN IMMEDIATE")
     try:
         state = db.execute("SELECT path, offset, head, count, generation, rev, calls, unnamed_subagents FROM view_state WHERE session=?", (session_id,)).fetchone()
-        # A transcript under 512 bytes grows its head as it's appended to; only a different start means a rewrite.
-        if state and state[0] == str(path) and head.startswith(state[2] or "-") and state[1] <= size and state[4]:
+        last_ts = ""
+        if state and view_resumes(state, path, head, size):
             offset, count, generation, rev, calls = state[1], state[3], state[4], state[5] or 0, json.loads(state[6] or "{}")
             if offset == size:
                 db.execute("UPDATE view_state SET used=? WHERE session=?", (time.time(), session_id))
                 db.commit()
                 return count, []
             pending = view_subagents(db, session_id, state[7]) if agent == "claude" and not sub else {}
+            last_ts = (state[2] or "").partition(".")[2].partition(".")[2]
         else:
             db.execute("DELETE FROM views WHERE session=?", (session_id,))
             offset, count, generation, rev, calls = 0, 0, secrets.token_hex(6), 0, {}
@@ -1980,6 +2062,8 @@ def update_view(db, session_id, path, agent, sub=False, owner=None):
         # The last row can still grow: a tool call merges into the tool row before it.
         seed = fetch(count - 1) if count else None
         rows = Rows(count - 1 if seed else count, [seed] if seed else [], fetch, {k: int(v) for k, v in calls.items()})
+        # How long Claude thought is counted from the entry before, which may be one that made no row.
+        rows.last_ts = float(last_ts) if last_ts else rows.last_ts
         rows, offset = read_messages(path, agent, offset, rows, image_refs(db, path, agent, *owner), sub)
         changed, written = [], []
         for seq, row in sorted([(rows.start + n, row) for n, row in enumerate(rows.new)] + list(rows.old.items()), key=lambda item: item[0]):
@@ -2003,7 +2087,7 @@ def update_view(db, session_id, path, agent, sub=False, owner=None):
         count = rows.start + len(rows.new)
         calls = dict(list(rows.calls.items())[-CALLS_KEPT:])
         db.execute("INSERT OR REPLACE INTO view_state VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                   (session_id, str(path), offset, head, count, time.time(), generation, rev, json.dumps(calls), owner[1], json.dumps(pending)))
+                   (session_id, str(path), offset, f"{head}.{print_before(path, offset)}.{rows.last_ts or ''}", count, time.time(), generation, rev, json.dumps(calls), owner[1], json.dumps(pending)))
         db.commit()
         return count, changed
     except BaseException:
@@ -2767,14 +2851,57 @@ def health(path, status):
 
 
 def process_tree():
-    """Each process's resident memory in MB, its children, its start time, its command line and its state, from one ps
-    call; empty when ps fails. The start time tells a process from a later one that reuses its pid, before Side A
+    """Each process's resident memory in MB, its children, its start time, its command line and its state; empty when
+    they can't be listed. The start time tells a process from a later one that reuses its pid, before Side A
     signals it. The state's first letter is T for one stopped (Control-Z in its terminal) and Z for one that ended
-    and wasn't reaped, which signal 0 still reaches."""
+    and wasn't reaped, which signal 0 still reaches. Memory is None where `measure` has yet to read it."""
+    found = hostos.processes()
+    if found is None:
+        return listed_tree()
+    children = {}
+    for pid, parent, *_ in found:
+        children.setdefault(parent, []).append(pid)
+    return dict.fromkeys(entry[0] for entry in found), children, {entry[0]: entry[2] for entry in found}, commands(found), \
+        {entry[0]: entry[3] for entry in found}
+
+
+COMMANDS = {}
+
+
+def commands(found):
+    """The first two words of each process's command line, all that `is_codex_session` reads. Asked for once: another
+    program in the same process has another name. One called codex is asked every time, since its arguments decide."""
+    kept = {}
+    for pid, _, started, _, name in found:
+        known = COMMANDS.get(pid)
+        if known is None or known[0] != (started, name) or name.startswith(b"codex"):
+            known = ((started, name), " ".join(hostos.command_line(pid).split(None, 2)[:2]))
+        kept[pid] = known
+    COMMANDS.clear()
+    COMMANDS.update(kept)
+    return {pid: words for pid, (_, words) in kept.items()}
+
+
+def measure(memory, pids):
+    """Reads the memory `process_tree` left out, for the processes under a session: nobody asks about the others."""
+    others = []
+    for pid in pids:
+        if memory.get(pid, 0) is None:
+            size = hostos.resident(pid)
+            memory[pid] = (size or 0) / 1048576
+            if size is None:
+                others.append(pid)
+    if others:
+        # Something run with sudo. ps is setuid root, so it may ask.
+        memory.update((pid, size) for pid, size in listed_tree(others)[0].items() if pid in memory)
+
+
+def listed_tree(pids=None):
+    """`process_tree` from ps: on Linux, and on a Mac whose kernel didn't answer as expected."""
     import subprocess
     try:
-        listing = subprocess.run(["ps", "-axo", "pid=,ppid=,stat=,rss=,lstart=,args="], capture_output=True, text=True, timeout=10,
-                                 env={**os.environ, "LC_ALL": "C"}, check=False).stdout
+        listing = subprocess.run(["ps", *(["-p", ",".join(map(str, pids))] if pids else ["-ax"]), "-o", "pid=,ppid=,stat=,rss=,lstart=,args="],
+                                 capture_output=True, text=True, timeout=10, env={**os.environ, "LC_ALL": "C"}, check=False).stdout
     except (OSError, subprocess.TimeoutExpired):
         return {}, {}, {}, {}, {}
     memory, children, started, args, states = {}, {}, {}, {}, {}
@@ -2822,6 +2949,7 @@ def descendants(pid, memory, children):
 
 def footprint(pid, memory, children):
     seen = descendants(pid, memory, children)
+    measure(memory, seen)
     return round(sum(memory[p] for p in seen)), len(seen)
 
 
@@ -2829,6 +2957,7 @@ def resources(pid, memory, children, started, ports):
     if not memory:
         return {"memory": None, "processes": None, "ports": []}
     seen = descendants(pid, memory, children)
+    measure(memory, seen)
     return {"memory": round(sum(memory[p] for p in seen)), "processes": len(seen),
             "ports": sorted(({**entry, "started": started.get(p)} for p in seen - {pid} for entry in ports.get(p, [])), key=lambda e: e["port"])}
 
@@ -3185,7 +3314,8 @@ def codex_health_facts(entries, previous=None):
         if kind == "token_count":
             usage = (payload.get("info") or {}).get("last_token_usage") or {}
             if usage:
-                context = int(usage.get("input_tokens") or 0) + int(usage.get("cached_input_tokens") or 0)
+                # Codex's own measure, cached input and output included. After a compaction it is the only field filled in.
+                context = int(usage.get("total_tokens") or usage.get("input_tokens") or 0) or context
         elif kind == "item_completed":
             item = payload.get("item") or {}
             if item.get("type") == "CommandExecution":

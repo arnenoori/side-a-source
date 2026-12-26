@@ -35,7 +35,7 @@ import SideAProtocol
             case ("not_hosted", _): "Keys only go to sessions Side A hosts."
             case (_, "continueOnPhone"?): continueHere
             case (_, "queueFull"?): "Five replies are already waiting for this session."
-            case (_, "setup"?): "Turn on Claude Code requests in Side A's Settings > Notch to reach this session."
+            case (_, "setup"?): "On your Mac, turn on “Answer Claude Code in Side A” in Side A's Settings > iPhone to reach this session."
             default: "Side A can't get this to the session right now."
             }
             return Failure(status: 409, code: ErrorCode(rawValue: refusal.code), message: message, details: refusal.hint.map { ["hint": $0] })
@@ -66,7 +66,7 @@ import SideAProtocol
             switch hint {
             // Not a typing failure that also points the phone at Continue: those say what went wrong.
             case "continueOnPhone"? where message == Self.continueHere: "This session isn't running where Side A can reach it. Resume it to reply."
-            case "setup"?: "Turn on Notch or Side A Remote in Settings to reach this session."
+            case "setup"?: "Turn on “Answer Claude Code in Side A” in Settings > Providers > Claude Code to reach this session."
             default: message
             }
         }
@@ -379,7 +379,7 @@ import SideAProtocol
                 do throws(Failure) { try mail(.note, text: text, to: live) } catch { return .failed(error) }
                 return .done(ReplyResult(delivery: .note, sessionID: target.key))
             }
-            if state == .idle, message.mode != .keys, let inboxed = inbox(text, target: target) { return inboxed }
+            if state == .idle, message.mode != .keys, let inboxed = inbox(text, target: target, from: message.origin?.device) { return inboxed }
             if state == .idle, message.mode == .auto || message.mode == .followUp, let live = target.live, store.remote.typer.types(live) {
                 return .terminal(live, key: target.key, text: text)
             }
@@ -388,9 +388,9 @@ import SideAProtocol
     }
 
     /// Leaves the reply in the session's inbox when one of its hooks waits there; nil when none does.
-    private func inbox(_ text: String, target: Target) -> Plan? {
+    private func inbox(_ text: String, target: Target, from device: String?) -> Plan? {
         guard let live = target.live, live.provider == .claude, live.hosted == nil, store.remote.inbox.watching(live) else { return nil }
-        guard store.remote.inbox.leave(text, to: live) else {
+        guard store.remote.inbox.leave(text, to: live, from: device) else {
             return .failed(Self.internalFailure("Side A couldn't leave the message for this session."))
         }
         return .done(ReplyResult(delivery: .inbox, sessionID: target.key))

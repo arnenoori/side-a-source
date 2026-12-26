@@ -166,7 +166,9 @@ public enum CodexAppServer {
             turnID = params["turnId"]?.string
             itemID = params["itemId"]?.string
             // The command as the model wrote it, not the shell wrapper the daemon shows (`/bin/zsh -lc '…'`).
-            command = params["commandActions"]?.array?.compactMap { $0["command"]?.string }.first ?? params["command"]?.string
+            // One action of several is only a part of it.
+            let actions = params["commandActions"]?.array ?? []
+            command = actions.count == 1 ? actions[0]["command"]?.string ?? params["command"]?.string : params["command"]?.string ?? actions.first?["command"]?.string
             cwd = params["cwd"]?.string
             reason = params["reason"]?.string
         }

@@ -10,7 +10,7 @@ struct AutopilotSettings: View {
                 Toggle(isOn: Binding(get: { store.config.smartMode }, set: { _ in store.toggleSmart() })) {
                     Text("Autopilot").font(.headline)
                     // Counted on the sidebar's Autopilot badge when Terminal can't switch, so marked the same way.
-                    if !store.shellSwitching && store.config.smartMode {
+                    if store.cantSwitchTerminal {
                         Text("\(Text(Image(systemName: "exclamationmark.triangle.fill")).foregroundStyle(.yellow)) Turn on Switch in Terminal below.")
                     } else if let status {
                         Text(status)
@@ -83,7 +83,7 @@ struct UpNext: View {
                 }.frame(height: 8)
                 Text(score < 0.05 ? "–" : String(format: "%.1f/h", score)).monospacedDigit().frame(width: 52, alignment: .trailing)
                 Text(account.id == pick ? (store.activeIDs[.claude] == account.id ? "In use" : "Next") : Planner.hasHeadroom(usage, full: store.config.moveAt, now: now) ? "" : "Limited")
-                    .font(.caption.weight(.medium)).foregroundStyle(account.id == pick ? .green : .secondary).frame(width: 48, alignment: .trailing)
+                    .font(.caption.weight(.medium)).foregroundStyle(account.id == pick ? Ink.ready : .secondary).frame(width: 48, alignment: .trailing)
             }
         }
     }

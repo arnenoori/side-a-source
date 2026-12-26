@@ -286,12 +286,6 @@ final class PreferencesMirror {
         defaults.removeObject(forKey: Self.pendingKey)
     }
 
-    /// What Dynamic Island's toggle would do. Remote keeps the hooks when the notch goes; turning on leaves Codex's as it is.
-    static func islandChange(on: Bool, claudeInstalled: Bool, remoteActive: Bool) -> (agent: IslandAgent?, state: String)? {
-        if on { return claudeInstalled ? nil : (.claude, "on") }
-        return remoteActive ? nil : (nil, "off")
-    }
-
     /// Read-only, through this copy's own defaults. Side A isn't sandboxed, so each copy can see the other's.
     nonisolated static func installedDomains() -> [Domain] {
         let preferences = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences")

@@ -112,7 +112,7 @@ private struct SampleNotification: View {
                 Text("Deny").frame(maxWidth: .infinity, minHeight: 32)
                     .background(.fill.tertiary, in: .rect(cornerRadius: 10, style: .continuous))
                 Text("Allow").foregroundStyle(.black).frame(maxWidth: .infinity, minHeight: 32)
-                    .background(Color.amber, in: .rect(cornerRadius: 10, style: .continuous))
+                    .background(Color.amberFill, in: .rect(cornerRadius: 10, style: .continuous))
             }
             .font(.subheadline.weight(.medium))
         }

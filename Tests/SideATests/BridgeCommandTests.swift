@@ -66,7 +66,7 @@ private func bridgeRefusals(_ commands: [[String]]) throws -> [[String]: String]
     var commands: [[String]] = [
         ["login", account], ["logout", account], ["forget", account], ["status", account], ["activate", account],
         ["adopt", account], ["usage", account], ["renew", account], ["prime", account],
-        ["swap", "mac", account], ["swap", "mac", account, "--share"], ["active"],
+        ["swap", "mac", account], ["swap", "mac", account, "--share"], ["swap", "mac", account, "--share", "--folder", "/code/app", "--folder", "/code/other"], ["active"],
         ["report"], ["report", "--sync", "/tmp/sync"],
         ["codex-pool-home"], ["codex-pool-home", "--url", "http://127.0.0.1:1", "--remote"],
         ["hosting", "install"], ["hosting", "install", "--bundled", "/Applications/Side A.app/Contents/Helpers/tmux"],

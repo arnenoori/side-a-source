@@ -84,7 +84,7 @@ All JSON, all under `/v1`, bodies capped at 8 KB.
 | `POST /installs/rotate` | `{newPublicKey}`, signed with the old key. The id stays the same; the old key stops working at once. |
 | `DELETE /installs` | Remove Side A / Remote turned off: deletes the install and all its devices. |
 | `PUT /devices/{deviceId}` | `{apnsToken, environment: "sandbox"\|"production", secretHash, pushToStartToken?, appVersion, notifyQuiet?}`. `notifyQuiet`: whether this device wants the word that its Mac went quiet (below); absent leaves it as it was. Creates or replaces a device (`development` is accepted as an alias for `sandbox`). Sent when the phone first reports its tokens (`POST /v1/devices/push`) and whenever they change. A new or changed APNs token starts **unverified** (below). |
-| `DELETE /devices/{deviceId}` | Revoke from Settings > iPhone. |
+| `DELETE /devices/{deviceId}` | Unpair from Settings > iPhone. |
 | `POST /send` | One push to one or more of this install's devices (below). Returns a result per device. |
 
 **From the phone (Bearer `d1.<installId>.<deviceId>.<deviceSecret>`):**
@@ -219,10 +219,12 @@ What the Mac says as it leaves decides what happens:
 | `goodbye: sleep` (`NSWorkspace.willSleepNotification`), `quit` (app quit, logout, shutdown), or `off` (Remote or Anywhere turned off) | Never: intentional sleep and shutdown do not alert |
 
 A goodbye counts only if the Mac's last word came within 2 minutes after it, so one followed by hours of
-pings was withdrawn. A Mac shut out because the relay's day budget for it ran out doesn't count as quiet
+pings was withdrawn. The last word is the socket's clean close, or else its last ping: a socket that dies in
+sleep can be reported many minutes late. A relay deploy drops every socket without a word, so a row that is up
+with no socket counts as down from when the relay finds it, not from the connect. A Mac shut out because the relay's day budget for it ran out doesn't count as quiet
 either. A relay that is paused (`RELAY_PAUSED`, `RELAY_TUNNEL_PAUSED`), unconfigured, over the install's
 per-minute or per-day send limit, or told to retry by APNs holds the alert and tries again in one to five
-minutes; each alert is a send for those limits. **Never alerted:** an install that never opened a tunnel
+minutes, and only for the phones that haven't had it; each alert is a send for those limits. **Never alerted:** an install that never opened a tunnel
 (no row), and a Mac that never said `watch` (an older app), so a relay deployed ahead of the Macs says nothing
 about their sleep.
 
@@ -234,13 +236,15 @@ category `MAC_QUIET`, `thread-id` and `apns-collapse-id` `mac-quiet-<macID>` (on
 `"q": "<macID>"` for the tap, no `e` and no `mutable-content`. The alert is priority 5, passive, silent, and
 expires after 6 hours; the all-clear is a background push (`content-available`, priority 5, no alert, no collapse id,
 expires after 1 hour) with `"back": "<macID>"`; the app removes that Mac's delivered alert and shows
-nothing. The all-clear is sent only if the alert was. The relay knows no name for the Mac, so the alert can't
+nothing. The all-clear goes only to the phones that had the alert or may have, and only after Apple has answered for the alert. The relay knows no name for the Mac, so the alert can't
 name it.
 
 Storage, in tables made when first needed: `tunnel_mac(id, up, since, watch, goodbye, goodbye_at, alerted)`
-(one row from the Mac's first connect) and `quiet_devices(id)`. Nothing the Mac wrote is stored but the
-word `quit`, `off` or `sleep`. While a watching Mac is connected the object's alarm runs about every
-10 minutes, and goes back to its daily round when the Mac is gone for good.
+(one row from the Mac's first connect), `quiet_devices(id)` and `quiet_told(id, outage)`, the phones that have an
+alert on screen and the `since` of the outage it was for. Nothing the Mac wrote is stored but the
+word `quit`, `off` or `sleep`. While a watching Mac is connected and at least one phone asked to be told, the object's
+alarm runs about every 10 minutes. Otherwise it keeps to its daily round: every wake is billed. The first phone to ask
+starts the watch, and an outage that began before anyone asked is not told.
 
 ### Storage
 
@@ -296,7 +300,7 @@ reports `gone` tokens back to the object.
 What a thief can do with an install key: send "Side A needs you" to that install's own verified
 phones, within the limits. Registering someone else's known APNs token gets them nothing: the
 token stays unverified because only the real phone receives the challenge. They can't write text
-and can't read anything. Key rotation (`/installs/rotate`) and Revoke recover from it. App Attest on the phone is
+and can't read anything. Key rotation (`/installs/rotate`) and Unpair recover from it. App Attest on the phone is
 a later hardening for the phone endpoints; the Mac is Developer ID, so it has no equivalent.
 
 ### APNs authentication
@@ -451,7 +455,7 @@ didReceive(request, contentHandler):
   sealed = userInfo["e"]                          → none: deliver as is
   key    = keychain[keyId]                        → missing: "Open Side A Remote to reconnect"
   open ChaChaPoly with AAD from aps + deviceId    → fails: deliver the generic text, Open only
-  content.title / subtitle / body  = payload
+  content.title / subtitle / body  = payload; with several computers paired, the one asking first in the subtitle
   content.threadIdentifier         = project
   content.relevanceScore           = needs-you ? 1 : 0.3
   content.userInfo["rid"], ["sid"], ["turnID"] = payload   (actions post with these)
@@ -563,7 +567,8 @@ App Group lookup degrades better.
   a Settings > iPhone action; also after a restore to a new Mac (the Keychain item is
   `ThisDeviceOnly`, so a migrated Mac registers a new install and asks the phone to re-pair).
 - **Unpair** on either side deletes the push key on both, the device at the relay and the token.
-  An app deleted from the phone stops at APNs's 410.
+  An app deleted from the phone stops at APNs's 410. A computer whose relay doesn't answer keeps the device's id and
+  asks again until it does.
 
 ## Privacy
 
@@ -717,8 +722,8 @@ internal build. Builds expire after 90 days. "What to Test" comes from `releases
 
 ### `scripts/ios-release.sh`
 
-Replaces the `scripts/ios-testflight.sh` named in remote.md's layout. Same shape as
-`scripts/ship.sh`: run from an up-to-date `main`, refuse anything else, one command.
+A design, not a script in the tree: `scripts/ios-archive.sh` archives, exports and checks the .ipa
+today, and the upload is by hand. Same shape as `scripts/ship.sh`: run from an up-to-date `main`, refuse anything else, one command.
 
 ```bash
 #!/usr/bin/env bash
@@ -741,11 +746,11 @@ auth=(-authenticationKeyPath "$ASC_KEY_PATH" -authenticationKeyID "$ASC_KEY_ID" 
 (cd apps/ios && xcodegen generate --quiet)
 swift test --package-path Packages/SideAProtocol
 xcodebuild test -project apps/ios/SideARemote.xcodeproj -scheme SideARemote \
-  -destination 'platform=iOS Simulator,name=iPhone 17' -quiet
+  -destination 'platform=iOS Simulator,name=iPhone 17' -skipPackagePluginValidation -quiet
 out="dist/ios/$tag"; rm -rf "$out"; mkdir -p "$out"
 xcodebuild archive -project apps/ios/SideARemote.xcodeproj -scheme SideARemote -configuration Release \
   -destination 'generic/platform=iOS' -archivePath "$out/SideARemote.xcarchive" \
-  CURRENT_PROJECT_VERSION="$build" "${auth[@]}" -quiet
+  CURRENT_PROJECT_VERSION="$build" "${auth[@]}" -skipPackagePluginValidation -quiet
 xcodebuild -exportArchive -archivePath "$out/SideARemote.xcarchive" -exportPath "$out" \
   -exportOptionsPlist apps/ios/ExportOptions.plist "${auth[@]}"    # method app-store-connect, destination upload
 git tag "$tag" && git push -q origin "$tag"

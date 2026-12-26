@@ -65,7 +65,7 @@ step "bridge: the host seam"
 python3 -m unittest bridge/tests/test_hostos.py
 
 step "sidead: build, test (TLS 1.3 hello over a pinned key, pairing, sessions through tmux and the bridge), and start the binary"
-sw daemon Daemon build --build-tests
+sw daemon Daemon build --build-tests --disable-build-manifest-caching # why: check.sh
 sw daemon Daemon test --skip-build
 daemon_bin="$(sw daemon Daemon build --show-bin-path)/sidead"
 daemon_log="$(mktemp)"

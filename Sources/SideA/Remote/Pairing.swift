@@ -24,7 +24,7 @@ final class PairingSession {
         case code
         case confirm(Attempt)
         case pairing(Attempt)
-        case paired(String)
+        case paired(DeviceInfo)
         case stopped(Stop)
     }
 
@@ -35,7 +35,7 @@ final class PairingSession {
         case mismatch = "Codes Didn’t Match"
         case timeout = "Pairing Timed Out"
         case cancelled = "Pairing Cancelled"
-        case unsaved = "Couldn’t Save This iPhone"
+        case unsaved = "Couldn’t Save the Pairing"
     }
 
     enum Decision: Sendable { case pair, cancel, mismatch, timeout }
@@ -191,7 +191,7 @@ final class PairingSession {
 
     func finished(_ attemptID: String, saved: Bool) {
         guard case .pairing(let attempt) = phase, attempt.id == attemptID else { return }
-        phase = saved ? .paired(attempt.request.device.name) : .stopped(.unsaved)
+        phase = saved ? .paired(attempt.request.device) : .stopped(.unsaved)
     }
 
     private func finish(_ id: String, _ decision: Decision) {

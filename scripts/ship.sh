@@ -2,6 +2,7 @@
 # Pushes the version in scripts/Info.plist to every user: signed release, update feed, tag, public
 # source, site mirror. Run from an up-to-date main after the version bump and releases/vX.Y.Z.md
 # have merged. If a step fails, fix it and run ship.sh again: it skips whatever already happened.
+# SIDEA_FINISH=<commit> finishes a run that signed and notarized that commit's app but stopped before publishing it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 tag="v$(plutil -extract CFBundleShortVersionString raw scripts/Info.plist)"
@@ -14,6 +15,12 @@ if [[ -n "$(git status --porcelain -- site)" ]]; then
 fi
 python3 scripts/check-release.py "$tag"
 commit="$(git rev-parse HEAD)"
+source_commit="$commit"
+if [[ -n "${SIDEA_FINISH:-}" ]]; then
+  source_commit="$(git rev-parse -q --verify "$SIDEA_FINISH^{commit}")" || { echo "SIDEA_FINISH names no commit: $SIDEA_FINISH" >&2; exit 1; }
+  git merge-base --is-ancestor "$source_commit" HEAD || { echo "SIDEA_FINISH must be a commit on main." >&2; exit 1; }
+  git diff --quiet "$source_commit" HEAD -- scripts/Info.plist || { echo "scripts/Info.plist changed since $source_commit, so its app isn't this release." >&2; exit 1; }
+fi
 # Everything that could stop the source step is checked now: past this point the binary is public.
 remote="${SOURCE_REMOTE:-https://github.com/arnenoori/side-a-source.git}"
 git ls-remote -q "$remote" HEAD >/dev/null || { echo "Can't reach $remote." >&2; exit 1; }
@@ -59,7 +66,7 @@ release() {
     -q '[.[] | select(.status != "completed" and .headSha == "'"$commit"'")][0].databaseId // empty')"
   before="$(runs)"
   if [[ -n "$run" ]]; then echo "Release run $run for $commit is already going; watching it."
-  else gh workflow run local-release.yml --ref main -f tag="$tag"; fi
+  else gh workflow run local-release.yml --ref main -f tag="$tag" ${SIDEA_FINISH:+-f "finish=$source_commit"}; fi
   for _ in $(seq 60); do
     [[ -n "$run" ]] && break
     sleep 3
@@ -96,8 +103,8 @@ esac
 if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
   if git ls-remote -q --exit-code origin "refs/tags/$tag" >/dev/null; then
     git fetch -q origin "refs/tags/$tag:refs/tags/$tag"
-  elif [[ "$dispatched" == 1 ]]; then
-    git tag "$tag" "$commit"
+  elif [[ "$dispatched" == 1 || -n "${SIDEA_FINISH:-}" ]]; then
+    git tag "$tag" "$source_commit"
   else
     built=$(gh run list --workflow local-release.yml --status success --limit 50 --json headSha -q '.[].headSha' | sort -u | while read -r sha; do
       plist="$(git show "$sha:scripts/Info.plist" 2>/dev/null)" || continue
@@ -111,8 +118,8 @@ if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
     git tag "$tag" "$built"
   fi
 fi
-if [[ "$dispatched" == 1 && "$(git rev-parse "$tag^{commit}")" != "$commit" ]]; then
-  echo "The local tag $tag points at $(git rev-parse "$tag^{commit}"), not the commit just released ($commit). Stopping." >&2
+if [[ "$dispatched" == 1 && "$(git rev-parse "$tag^{commit}")" != "$source_commit" ]]; then
+  echo "The local tag $tag points at $(git rev-parse "$tag^{commit}"), not the commit just released ($source_commit). Stopping." >&2
   exit 1
 fi
 pushed="$(git ls-remote -q origin "refs/tags/$tag" | cut -f1)"

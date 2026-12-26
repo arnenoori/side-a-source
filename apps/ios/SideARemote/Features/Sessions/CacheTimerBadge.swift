@@ -20,7 +20,7 @@ struct CacheTimerBadge: View {
                         .monospacedDigit()
                 }
                 .font(compact ? .caption2.monospacedDigit() : .footnote.monospacedDigit())
-                .foregroundStyle(warning ? Color.amber : Color.secondary)
+                .foregroundStyle(warning ? Color.amberText : Color.secondary)
                 .lineLimit(1)
                 .fixedSize()
                 .accessibilityLabel("Prompt cache expires in \(remaining / 60) minutes \(remaining % 60) seconds")

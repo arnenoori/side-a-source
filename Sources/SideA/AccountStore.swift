@@ -21,16 +21,12 @@ final class AccountStore {
         didSet {
             if config.accounts != oldValue.accounts || config.swapAt != oldValue.swapAt || config.followFable != oldValue.followFable { remoteUsageChanged() }
             if config.accounts != oldValue.accounts || config.moveAt != oldValue.moveAt { writePoolPlan() }
-            // Pool mode is the default from the first signed-in account on; an empty pool would refuse every command,
-            // and installs that loaded with accounts keep what they had.
-            if config.pool == nil, !isDemo, !oldValue.accounts.isEmpty, !oldValue.accounts.contains(where: Self.canStartPool),
-               config.accounts.contains(where: Self.canStartPool) {
-                Task { await setPool(true) }
-            }
+            // Pool mode never turns itself on. One account has nothing to move to; a second brings the question.
+            if config.pool == nil, !isDemo || checksLogins, config.gainedSpare(since: oldValue) { Task { askToCarryOn() } }
             if config.smartMode != oldValue.smartMode || config.swapAt != oldValue.swapAt || config.followFable != oldValue.followFable { remote.events?.autopilotChanged() }
         }
     }
-    private(set) var dependencies = DependencyReport()
+    var dependencies = DependencyReport()
     private(set) var checkingDependencies = false
     let analytics: AppAnalytics
     var error: String? { didSet { errorSubject = nil } }; var errorSubject: ErrorSubject?
@@ -76,6 +72,11 @@ final class AccountStore {
     /// Keychain slots running claude processes read, with the account whose login is in each;
     /// nil when processes can't be listed.
     var busyLogins: [String: String]?
+    /// The logins in use that a project keeps, by slot, with those projects' names (AccountStore+Projects).
+    var keptLogins: [String: [String]] = [:]
+    @ObservationIgnored var slotFolders: [String: [String]] = [:]
+    /// The repository each running session's folder was in when last seen, for one deleted under it.
+    @ObservationIgnored var folderRepositories: [String: String] = [:]
     @ObservationIgnored private(set) var slotModels: [String: [String?]] = [:]
     @ObservationIgnored var slotQuiet: [String: Double] = [:]
     @ObservationIgnored var limitHits: [String: (limit: String, at: Double, sessions: [String])] = [:]
@@ -86,6 +87,10 @@ final class AccountStore {
     @ObservationIgnored private var limitMarkerDate: Date?
     var usage: [String: AccountUsage] = [:] { didSet { remoteUsageChanged(); writePoolPlan() } }
     var signingIn: Set<String> = []
+    /// The `claude auth login` each sign-in waits for. It ends when the page in the browser does, which a closed tab never
+    /// does, and while it waits no update installs itself (`relaunchActivity`): Cancel ends it.
+    private(set) var logins: [String: Task<Void, any Error>] = [:]
+    func cancelSignIn(_ id: String) { logins[id]?.cancel() }
     /// Bridge commands under way that change logins or files; an update waits for them rather than cut one off.
     @ObservationIgnored var bridgeChanges = 0
     var health: [String: LoginHealth] = [:] { didSet { remoteUsageChanged(); writePoolPlan() } }
@@ -111,6 +116,8 @@ final class AccountStore {
     var held = false
     @ObservationIgnored private var verifying: [String: Task<Result<Bool, Error>, Never>] = [:]
     @ObservationIgnored var checksLogins = false
+    /// Answers the question about `~/.zshrc` in place of its alert.
+    @ObservationIgnored var testShellLineAnswer: ((String) -> Bool)?
     private(set) var startupError = false
     let root: URL
     let isDemo: Bool
@@ -122,7 +129,8 @@ final class AccountStore {
     // swiftlint:disable unowned_variable_capture -- the store owns HostedSessions and outlives it.
     @ObservationIgnored lazy var hosted = HostedSessions(root: root, bridge: { [unowned self] in try await self.bridgeOutput($0) },
                                                                       live: { [unowned self] in await self.sessions.freshLive() },
-                                                                      changed: { [unowned self] in await self.sessions.refreshLive() }, providerEnabled: { [unowned self] in self.providers.instance($0.rawValue)?.enabled == true })
+                                                                      changed: { [unowned self] in await self.sessions.refreshLive() }, providerEnabled: { [unowned self] in self.providers.instance($0.rawValue)?.enabled == true },
+                                                                      projectPin: { [unowned self] in try await self.projectPin($0) })
     // swiftlint:enable unowned_variable_capture
     enum PoolRun {
         case off, starting
@@ -130,6 +138,8 @@ final class AccountStore {
         case failed(String)
     }
     var poolRun: PoolRun = .off
+    /// macOS keeps the pool's helper from running: Side A is switched off in Login Items.
+    var poolHelperBlocked = false
     var pool: PoolProxy? { if case .running(let proxy, _) = poolRun { proxy } else { nil } }
     var poolPort: UInt16? { if case .running(_, let port) = poolRun { port } else { nil } }
     var poolConversations: [String: Int] = [:]
@@ -154,6 +164,11 @@ final class AccountStore {
     var remotePool: (url: String, answered: Bool?, codexAccounts: Int, detail: String)?
     @ObservationIgnored var stuckNotified: Set<String> = []
     @ObservationIgnored var slotMovedAt: [String: Double] = [:]
+    /// When new commands were last sent to another account, by Autopilot or by the user, whose choice then holds a day,
+    /// as long as Side A stays open.
+    @ObservationIgnored var commandsMovedAt: Double?
+    /// The Mac has a Claude login whose owner couldn't be looked up, which isn't the same as having none.
+    @ObservationIgnored private(set) var claudeLoginUnread = false
     @ObservationIgnored var codexPoolHomes: [Bool: String] = [:]
     @ObservationIgnored var poolBlocked = PoolRests()
     @ObservationIgnored var signInWarned: Set<String> = []
@@ -167,8 +182,8 @@ final class AccountStore {
     func startNotifications() {
         guard Bundle.main.bundleURL.pathExtension == "app", !isDemo else { return }
         if notificationRouter == nil { notificationRouter = NotificationRouter(store: self) }
-        if WaitingNotifier.enabled { WaitingNotifier.requestPermission() }
         waitingNotifier.update()
+        island.handBackUnseen()
     }
 
     init(demo: Bool = ProcessInfo.processInfo.arguments.contains("--demo"), root folder: URL? = nil) {
@@ -277,6 +292,7 @@ final class AccountStore {
         let retrying = startupError
         do {
             config = try PrivateFile.read(Configuration.self, from: configURL).validated()
+            config.settleCarryOn()
             startupError = false
             if retrying {
                 error = nil
@@ -383,29 +399,16 @@ final class AccountStore {
         }
     }
     func setIsland(_ agent: IslandAgent?, _ state: String) async {
-        // The demo's hooks would point Claude Code and Codex at its temporary folder.
-        guard !isDemo else {
-            if state != "sync" { self.error = "The demo doesn't install hooks." }
-            return
-        }
-        do {
-            let data = try await bridgeOutput(["island", state] + (agent.map { ["--agent", $0.rawValue] } ?? []))
-            let states = try JSONDecoder().decode([String: Bool].self, from: data)
-            island.installed.merge(Dictionary(uniqueKeysWithValues: states.compactMap { key, value in IslandAgent(rawValue: key).map { ($0, value) } })) { _, current in current }
-        } catch { if state != "sync" { self.error = error.localizedDescription } }
+        do { try await changeIsland(agent, state) } catch { if state != "sync" { self.error = error.localizedDescription } }
         await readCodexMailTrust()
     }
 
     private func applyPreferences(_ keys: Set<String>) async {
-        if keys.contains(Island.onKey), let change = PreferencesMirror.islandChange(on: Island.on, claudeInstalled: island.installed[.claude] == true,
-                                                                                     remoteActive: remote.active) {
-            await setIsland(change.agent, change.state)
-        }
+        if keys.contains(Island.onKey), Island.on, island.installed[.claude] != true { await setIsland(.claude, "on") }
         if keys.contains(KeepAwakeController.enabledKey) {
             let enabled = UserDefaults.standard.bool(forKey: KeepAwakeController.enabledKey)
             if keepAwake.settings.enabled != enabled { keepAwake.setEnabled(enabled) }
         }
-        if keys.contains(WaitingNotifier.enabledKey), WaitingNotifier.enabled, Bundle.main.bundleURL.pathExtension == "app" { WaitingNotifier.requestPermission() }
         if !keys.isDisjoint(with: [Island.onKey, Island.waitingKey, WaitingNotifier.enabledKey]) { island.settingChanged(); startNotifications() }
     }
 
@@ -444,14 +447,19 @@ final class AccountStore {
     func refreshDependencies() async {
         guard !checkingDependencies else { return }
         checkingDependencies = true
-        let hadPython = python != nil
+        let hadPython = python != nil, neededPython = needsPython
         let commands = providerCommands, scanned = await DependencyCheck.scan(commands: providerCommands, includeAntigravity: !isDemo)
         checkingDependencies = false; if commands != providerCommands { Task { await refreshDependencies() }; return }; dependencies = DependencyCheck.keepingWorking(dependencies, scanned, commands: commands)
         if !hadPython, python != nil {
             for (id, state) in health where state == .offline { perAccount[id]?.backoffUntil = nil }
+            // It was just installed: the accounts are read now, not at the next check, and what launch couldn't set up is.
+            if neededPython { kicked = true; Task { await loadIntegrations() } }
         }
+        // Python or tmux may have been added since Side A last looked.
+        if python != nil, hosted.looked, !hosted.available { await syncHosting() }
     }
-    var bridgeURL: URL? { AppResources.bridge("sidea_bridge.py") }
+    /// Runs `sidea_bridge.py` from the compiled form it keeps in `runtime/compiled`.
+    var bridgeURL: URL? { AppResources.bridge("cached_bridge.py") }
 
     @discardableResult func persist() -> Bool {
         guard !startupError else { return false }
@@ -466,9 +474,9 @@ final class AccountStore {
     }
     func setAutopilot(_ enabled: Bool) {
         guard config.smartMode != enabled else { return }
+        if config.agentWithSpare != nil { config.asksToCarryOn = false }
         config.smartMode = enabled; persist()
-        // Autopilot moves Terminal's account, which needs the shell line; turning it on is the consent.
-        if config.smartMode && !shellSwitching && !isDemo { Task { await setShellSwitching(true) } }
+        syncAccountDialog()
     }
     func setAnswerRecommended(_ enabled: Bool) {
         guard (config.answerRecommended == true) != enabled else { return }
@@ -486,7 +494,7 @@ final class AccountStore {
     }
     func openTerminal(_ id: String) async {
         guard let account = config.accounts.first(where: { $0.id == id }), !isDemo else { return }
-        if !shellSwitching { await setShellSwitching(true) }
+        guard await addShellLine(to: "keep a terminal on \(account.name)") else { return }
         await refreshActive()  // writes the per-account pins
         let pin = Self.pinName(account.name)
         let url = root.appendingPathComponent("runtime/open-\(pin).command")
@@ -507,6 +515,7 @@ final class AccountStore {
     func setAuto(_ id: String, _ allowed: Bool) {
         guard let index = config.accounts.firstIndex(where: { $0.id == id }) else { return }
         config.accounts[index].allowAuto = allowed; persist()
+        syncAccountDialog()
         remote.events?.autopilotChanged()
     }
     func openLibrary() {
@@ -516,8 +525,10 @@ final class AccountStore {
         Task { await refreshDependencies() }
         openSettings()
     }
+    @ObservationIgnored let dock = DockPresence()
     @ObservationIgnored var showSettings: (() -> Void)?
     func openSettings() {
+        dock.expectWindow()
         NSApp.activate(ignoringOtherApps: true)
         showSettings?()
     }
@@ -528,6 +539,7 @@ final class AccountStore {
     func openSessions(_ id: String? = nil) {
         sessionsRequested = true
         sessions.warm()
+        dock.expectWindow()
         NSApp.activate(ignoringOtherApps: true)
         showSessions?()
         if let id { sessions.open(id) }
@@ -570,9 +582,16 @@ final class AccountStore {
             error = "Switch to another account before signing in to this one again."; return false
         }
         guard !signingIn.contains(id) else { return false }
-        signingIn.insert(id); defer { signingIn.remove(id) }
-        do { _ = try await bridgeOutput(["login", id], timeout: 600) }
-        catch { report("Sign-in did not finish. Try again.", for: .account(id)); return false }
+        let login = Task { _ = try await bridgeOutput(["login", id], timeout: 600) }
+        signingIn.insert(id); logins[id] = login
+        defer { signingIn.remove(id); logins[id] = nil }
+        do { try await login.value } catch {
+            // Cancelled as the browser came back, the login can be saved all the same.
+            if login.isCancelled { return await verify(id, reportError: false) }
+            report("Sign-in did not finish. Try again.", for: .account(id))
+            return false
+        }
+        logins[id] = nil
         let ok = await verify(id)
         if ok { perAccount[id]?.backoffUntil = nil; await refreshUsage(id) }
         return ok
@@ -601,6 +620,7 @@ final class AccountStore {
             }
         }
         config.accounts.removeAll { $0.id == id }
+        config.projectAccounts = ProjectAccounts.forgetting(id, in: config.projectAccounts)
         if config.selectedID == id { config.selectedID = config.accounts.first?.id }
         persist()
         clearAntigravityLogin(id); forgetState(id)
@@ -686,7 +706,17 @@ final class AccountStore {
     func play() {
         guard !held, let account = selected else { return }
         guard account.ready else { openLibrary(); return }
-        Task { await activate(account.id) }
+        Task { await pick(account.id) }
+    }
+    /// Use, from a click. New `claude` commands follow it only through the line in `~/.zshrc`.
+    func pick(_ id: String) async {
+        guard let account = config.accounts.first(where: { $0.id == id }), await agreesToUse(account) else { return }
+        await activate(id)
+    }
+    /// False when the person was asked about that line and said no.
+    func agreesToUse(_ account: Account) async -> Bool {
+        guard account.provider == .claude, !isDemo || testBridge != nil else { return true }
+        return await addShellLine(to: "run new claude commands as \(account.name)")
     }
     func activate(_ id: String) async {
         do { try await use(id); resolve(.account(id)) } catch { report(error.localizedDescription, for: .account(id)) }
@@ -694,11 +724,13 @@ final class AccountStore {
     func use(_ id: String) async throws {
         guard let account = config.accounts.first(where: { $0.id == id }), try shouldActivate(account) else { return }
         guard !isDemo else { activeIDs[account.provider] = id; return }
-        // Use means "run claude as this account", which only the shell line makes true.
-        if account.provider == .claude && !shellSwitching { await setShellSwitching(true) }
         _ = try await bridgeOutput(["activate", id])
         selectionGeneration += 1
         activeIDs[account.provider] = id
+        if account.provider == .claude {
+            commandsMovedAt = Date().timeIntervalSince1970
+            syncAccountDialog()
+        }
         Sounds.play(.trackChange)
         analytics.capture(.handoffReady, provider: account.provider)
     }
@@ -708,6 +740,10 @@ final class AccountStore {
         guard isDemo || busyLogins?[move.slot] == move.from else {
             heldMoves[move.slot] = nil
             throw BridgeFailure(message: "\(name(move.from)) isn't in that slot any more, so nothing moved.")
+        }
+        guard keptLogins[move.slot] == nil, !keptAccountIDs.contains(move.to) else {
+            heldMoves[move.slot] = nil
+            throw BridgeFailure(message: "A project keeps one of these accounts, so nothing moved.")
         }
         let moved = rotationSessions(on: move.from), limited = limitedSessions
         let reason = move.share ? "Fable share" : "Moved now from the phone"
@@ -822,7 +858,8 @@ final class AccountStore {
     func takeLive(_ windows: [UsageWindow], for id: String, at: Double, exact: Bool = false) -> Bool {
         guard !windows.isEmpty, at > (readAt[id]?.timeIntervalSince1970 ?? 0) else { return false }
         // A reply that began before a trade reports the previous login's limits; its weekly reset gives it away.
-        if !exact, Planner.belongsElsewhere(windows, known: usage[id], now: Date().timeIntervalSince1970) { return false }
+        if !exact, Planner.belongsElsewhere(windows, known: usage[id], others: usage.filter { $0.key != id && isClaudeAccount($0.key) }.map(\.value),
+                                            now: Date().timeIntervalSince1970) { return false }
         var merged = usage[id] ?? AccountUsage(windows: [])
         for window in windows {
             if let index = merged.windows.firstIndex(where: { $0.id == window.id }) { merged.windows[index] = window } else { merged.windows.append(window) }
@@ -845,6 +882,7 @@ final class AccountStore {
         perAccount[id]?.samples.removeAll { now - $0.0 > 1200 }
     }
     func refreshAll(force: Bool = false) async {
+        if config.pool == true, !isDemo { checkPoolHelper() }
         await refreshActive()
         Task { await refreshReport() }
         await refresh(config.accounts.filter { $0.ready
@@ -929,7 +967,7 @@ final class AccountStore {
     func isFresh(_ id: String, now: Double) -> Bool {
         perAccount[id]?.failing != true && now - (readAt[id]?.timeIntervalSince1970 ?? 0) < 3600
     }
-    var fableMode: Bool { config.followFable != false && claudeModel?.localizedCaseInsensitiveContains("fable") == true }
+    var fableMode: Bool { config.followFable != false && claudeModel?.localizedCaseInsensitiveContains("fable") == true && !Planner.onlyKeptRunFable(slotModels, kept: Set(keptLogins.keys)) }
     func planning(_ values: [String: AccountUsage]) -> [String: AccountUsage] { fableMode ? values.compactMapValues { $0.forFable(now: Date().timeIntervalSince1970) } : values }
     func setPriority(_ id: String, _ priority: AccountPriority) {
         guard let index = config.accounts.firstIndex(where: { $0.id == id }) else { return }
@@ -1002,7 +1040,7 @@ final class AccountStore {
     }
     @discardableResult func refreshActive() async -> Bool {
         let generation = selectionGeneration
-        struct Active: Decodable { let busyProblem: String?; let healed: [String]?; let accountID: String?; let email: String; let codexAccountID: String?; let codexEmail: String; let antigravityAccountID: String?; let antigravityEmail: String?; let claudeModel: String?; let logins: [String: Double]?; let loginEnds: [String: Double]?; let live: [String: Live]?; let busy: [Busy]?; let limits: [String: Hit]?; let stalled: [String: Stall]?; let models: [String: [String?]]?; let quiet: [String: Double]? }
+        struct Active: Decodable { let busyProblem: String?; let healed: [String]?; let accountID: String?; let email: String; let unread: Bool?; let codexAccountID: String?; let codexEmail: String; let antigravityAccountID: String?; let antigravityEmail: String?; let claudeModel: String?; let logins: [String: Double]?; let loginEnds: [String: Double]?; let live: [String: Live]?; let busy: [Busy]?; let limits: [String: Hit]?; let stalled: [String: Stall]?; let models: [String: [String?]]?; let quiet: [String: Double]?; let folders: [String: [String]]? }
         struct Hit: Decodable { let limit: String; let at: Double; let sessions: [String]? }
         struct Stall: Decodable { let error: String; let at: Double }
         struct Busy: Decodable { let slot: String; let account: String? }
@@ -1025,6 +1063,7 @@ final class AccountStore {
         guard generation == selectionGeneration else { return false }; let antigravity = antigravityMacLogin(accountID: value.antigravityAccountID, email: value.antigravityEmail)
         activeIDs = [.claude: value.accountID, .codex: value.codexAccountID, .antigravity: antigravity.account].compactMapValues { $0 }
         claudeModel = value.claudeModel
+        claudeLoginUnread = value.accountID == nil && value.unread == true
         // A login that changed (signed in again, or refreshed by Claude Code) is read now:
         // the back-off and any old reading belonged to the previous login.
         for (id, stamp) in value.logins ?? [:] {
@@ -1038,6 +1077,7 @@ final class AccountStore {
         slotModels = value.models ?? [:]
         slotQuiet = value.quiet ?? [:]
         busyLogins = value.busy.map { Dictionary($0.compactMap { busy in busy.account.map { (busy.slot, $0) } }, uniquingKeysWith: { a, _ in a }) }
+        noteKeptLogins(folders: value.folders ?? [:])
         // Each reply's limits, as a session saw them: newer than the last endpoint read wins.
         var changed = false
         for (id, live) in value.live ?? [:] { perAccount[id, default: PerAccount()].liveAt = live.at }
@@ -1052,7 +1092,7 @@ final class AccountStore {
             if let account = config.accounts.first(where: { $0.id == id }), Date().timeIntervalSince1970 - hit.at < 300 {
                 let limit = hit.limit == "seven_day" ? "weekly" : UsageWindow.label(of: hit.limit).replacingOccurrences(of: "Weekly ", with: "")
                 island.show(.limit, "\(account.name) hit its \(limit) limit",
-                            config.smartMode && account.allowAuto ? "Autopilot is moving its sessions to another account." : "Its sessions wait until the limit resets.")
+                            config.smartMode && account.allowAuto && !keptAccountIDs.contains(id) ? "Autopilot is moving its sessions to another account." : "Its sessions wait until the limit resets.")
             }
             usage[id] = (usage[id] ?? AccountUsage(windows: [])).hitting(hit.limit, at: hit.at)
             readAt[id] = Date(timeIntervalSince1970: hit.at)
@@ -1155,6 +1195,6 @@ final class AccountStore {
 
     func setMenuBarOnly(_ value: Bool) {
         config.menuBarOnly = value; persist()
-        NSApp.setActivationPolicy(value ? .accessory : .regular)
+        dock.set(menuBarOnly: value)
     }
 }

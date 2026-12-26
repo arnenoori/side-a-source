@@ -80,6 +80,13 @@ stops it, since dispatching again would fail in `publish-release.sh`. It waits a
 3 minutes for the dispatched run to appear, picks it by commit, and cancels it and stops if
 `main` moved and the run builds a different commit.
 
+When a run signed and notarized the app but stopped before publishing (a timeout while it made the
+update patches, say), `SIDEA_FINISH=<commit it built> ./scripts/ship.sh` finishes it without building
+again. The run reuses the `dist/` left on the runner. `scripts/sign-feed.sh` refuses it unless
+`dist/built-commit` names that commit and the app inside both archives passes the bundle, signature,
+team and notarization checks. It makes patches from the last 3 versions instead of 10, and the tag
+names the commit the app was built from.
+
 Signing keys live in a temporary keychain on the Mac's one-job runner, and each key
 file is on disk only for the step that needs it. Credentials are removed even when
 signing fails. Rejected or timed-out notarization prevents publication; use Apple's
@@ -123,9 +130,11 @@ It dispatches the signed release on the `side-a-release` runner, waits for it, a
 ## Download website
 
 `site/` is the minimal Three.js page. Its meshes are derived from the same Blender
-export as the app, deduplicated and compressed during the build. The download CTA
-requires a published release with the matching DMG and checksum; before that it
-shows Coming soon. A failed GitHub lookup links to the releases list.
+export as the app, deduplicated and compressed during the build. The build
+looks up the newest Mac release in the live `appcast.xml`, checks that its DMG
+exists and writes the link into the page. The page asks `/appcast.xml` only for
+something newer. If the build can't read the feed, the button links to the
+releases list until the page can.
 
 ```sh
 npm --prefix site ci

@@ -68,8 +68,16 @@ final class RelayTunnel: @unchecked Sendable {
         }
     }
 
+    /// How long what the hub said on its way out has to cross loopback before the streams it's on are dropped.
+    var lastWords: Duration = .milliseconds(250)
+
     /// Leaving on purpose: the relay is told why before the socket goes, so it doesn't call this computer quiet to the phones.
+    /// The streams the hub has closed end first, once their last bytes have gone to the relay.
     func stop(goodbye reason: String? = nil) async {
+        let end = ContinuousClock.now + lastWords
+        while await streamCount() > 0, ContinuousClock.now < end {
+            do { try await Task.sleep(for: .milliseconds(5)) } catch { break }
+        }
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             loop.execute { [self] in
                 if let reason { sendText(TunnelControl.goodbye(reason).text) }
@@ -291,6 +299,9 @@ final class RelayTunnel: @unchecked Sendable {
     }
 
     private func open(_ frame: TunnelFrame) {
+        // An id still in use names two streams at once: neither can go on.
+        if opening.removeValue(forKey: frame.stream) != nil { return sendFrame(.reset(frame.stream, "reopened")) }
+        if splice.ids.contains(frame.stream) { return splice.reset(frame.stream, "reopened") }
         let slot = frame.stream >> 16
         let fromSlot = splice.ids.filter { $0 >> 16 == slot }.count + opening.keys.filter { $0 >> 16 == slot }.count
         guard splice.count + opening.count < Self.total, fromSlot < Self.perSlot else {

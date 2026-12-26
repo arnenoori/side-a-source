@@ -124,7 +124,8 @@ without yielding, so concurrent requests can't both spend one nonce or overwrite
 counts. The last
 successful send is written at most once a day. `POST /installs` is limited to 10 a minute per
 network and location by the Rate Limiting binding, and to 50 new installs a day per network by a
-`Ledger` Durable Object, which holds everywhere. A network is an IPv4 address or an IPv6 /64. Its
+`Ledger` Durable Object, which holds everywhere. A network is an IPv4 address or an IPv6 /64, and
+an IPv6 /48, the block one site gets, stops at about 500 a day in all (a burst can pass it). The
 key is HMAC(HMAC(`RATE_KEY`, day), network), so it can't be reversed to an address, and the object
 deletes itself a day later. A Mac already registered isn't counted or refused.
 Every other signed or bearer request, and every tunnel upgrade, passes a per-network Rate Limiting

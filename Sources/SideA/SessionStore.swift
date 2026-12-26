@@ -162,7 +162,11 @@ final class SessionStore {
         let finished = self.finished
         let done = Set(finished.compactMap(\.finish.sessionID))
         let rest = running.filter { !done.contains($0.sessionID ?? "") }
-        return Listed(waiting: waiting, finished: finished, working: rest.filter(\.status.isWorking), idle: rest.filter { !$0.status.isWorking })
+        // Codex, and a Claude session whose subagent asks, are at work to their own lists while Side A holds the request.
+        let held = Set(store.island.pending.compactMap(\.request.sessionID))
+        let asks = { (session: LiveSession) in session.sessionID.map(held.contains) ?? false }
+        return Listed(waiting: waiting + rest.filter(asks), finished: finished, working: rest.filter { $0.status.isWorking && !asks($0) },
+                      idle: rest.filter { !$0.status.isWorking && !asks($0) })
     }
 
     var listed: Listed { held.map(kept) ?? current }
@@ -252,6 +256,11 @@ final class SessionStore {
     // Conversations get their own process, so parsing a long transcript never delays a keystroke's search.
     @ObservationIgnored var reader: SessionBridge?
     @ObservationIgnored private var liveBridge: SessionBridge?
+    /// Takes in what sessions write, up to every two seconds: a process of its own, so a long pass never holds up a
+    /// conversation someone is opening.
+    @ObservationIgnored var indexer: SessionBridge?
+    @ObservationIgnored var indexerRest: Task<Void, Never>?
+    @ObservationIgnored private(set) var indexDeletions = 0
     @ObservationIgnored var remoteSearchBridge: SessionBridge?
     @ObservationIgnored let metadataCache = RemoteCache()
     @ObservationIgnored var wireDetails: [String: SessionDetail] = [:]
@@ -266,7 +275,9 @@ final class SessionStore {
     @ObservationIgnored var searchTask: Task<Void, Never>?
     @ObservationIgnored var changeTask: Task<Void, Never>?
     @ObservationIgnored var changed: Set<String> = []
-    @ObservationIgnored var registryChanged = false
+    @ObservationIgnored var changedAt = ContinuousClock.now
+    @ObservationIgnored var lookedAt = ContinuousClock.now
+    @ObservationIgnored lazy var liveLooks = Paced(spacing: .milliseconds(300)) { [weak self] in await self?.refreshLive() }
     @ObservationIgnored var unindexed: Set<String> = []
     @ObservationIgnored var indexedAt = ContinuousClock.now - .seconds(60)
     static let indexSpacing: Duration = .seconds(2)
@@ -305,6 +316,7 @@ final class SessionStore {
             bridge = SessionBridge(python: python, bridge: url, root: store.root)
             reader = SessionBridge(python: python, bridge: url, root: store.root)
             liveBridge = SessionBridge(python: python, bridge: url, root: store.root)
+            indexer = SessionBridge(python: python, bridge: url, root: store.root)
         }
         Task { [bridge, reader] in try? await bridge?.warm(); try? await reader?.warm() }
         paintSnapshot()
@@ -367,6 +379,7 @@ final class SessionStore {
             await self.bridge?.stop()
             await self.reader?.stop()
             await self.liveBridge?.stop()
+            await self.indexer?.stop()
             await self.remoteSearchBridge?.stop()
         }
     }
@@ -375,10 +388,7 @@ final class SessionStore {
     /// a file that just changed is someone waiting to see it.
     @discardableResult
     func index(paths: [String]? = nil) async -> Int {
-        struct Progress: Decodable { let remaining: Int; let indexed: Int; let sessions: Int }
-        let args = ["sessions", "index", "--seconds", "8"] + (paths ?? []).flatMap { ["--path", $0] }
-        guard let data = try? await store.bridgeOutput(args, timeout: 60, priority: paths == nil ? .background : .userInitiated),
-              let progress = try? JSONDecoder().decode(Progress.self, from: data) else { return 0 }
+        guard let progress = await indexed(paths) else { return 0 }
         // -1: another indexer holds the lock; the caller tries again.
         if paths == nil { updateIndexRemaining(progress.remaining) }
         if progress.sessions > 0 { total = progress.sessions }
@@ -396,9 +406,11 @@ final class SessionStore {
     }
 
     func deleteIndex() async {
+        indexDeletions += 1
         await bridge?.stop()
         await reader?.stop()
         await liveBridge?.stop()
+        await indexer?.stop()
         await remoteSearchBridge?.stop()
         for url in indexFiles { try? FileManager.default.removeItem(at: url) }
         listGeneration += 1
@@ -535,6 +547,7 @@ final class SessionStore {
     }
 
     func refreshLive() async {
+        lookedAt = .now
         guard let value = try? await liveBridge?.request(["live"], as: LiveSessionsEnvelope.self) else { return }
         guard value.sessions != live else { return }
         let waiting = Set(live.filter(\.status.isWaiting).map(\.pid))

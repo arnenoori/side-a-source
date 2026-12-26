@@ -107,7 +107,7 @@ struct NewSessionSheet: View {
                     if launch == nil {
                         NewSessionContext(form: form, folders: folders, tools: tools, computer: model.mac.name) { picking = true }
                     } else {
-                        StartingTitleMenu(tools: tools)
+                        StartingTitleMenu(model: model)
                     }
                 }
                 .toolbar { toolbar }
@@ -352,7 +352,7 @@ struct NewSessionSheet: View {
                 NewSessionConnection()
             } else if let out = accountOut {
                 ComposerNotice(symbol: "gauge.with.dots.needle.100percent", title: "\(out.account.name) is out",
-                               detail: out.back.map { "Back \(Formatting.until($0, now: .now))" }, tone: AnyShapeStyle(Color.amberText),
+                               detail: out.back.map { "Back \(Formatting.until($0, now: .now))" }, tone: AnyShapeStyle(Color.limited),
                                action: out.spare.map { spare in (title: "Use \(spare.name)", perform: { accountID = spare.id }) })
             }
         }

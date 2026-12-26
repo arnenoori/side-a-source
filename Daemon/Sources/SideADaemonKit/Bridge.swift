@@ -8,7 +8,15 @@ public struct BridgeLocation: Sendable {
 
     public var script: String { directory.appendingPathComponent("sidea_bridge.py").path }
 
-    public static func find(environment: [String: String] = ProcessInfo.processInfo.environment, executable: String = CommandLine.arguments.first ?? "") -> BridgeLocation? {
+    /// The running program's own file. `argv[0]` is what was typed, so for a `sidead` found on the `PATH` it names no folder.
+    public static var running: String {
+        #if os(Linux)
+        if let path = try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/exe") { return path }
+        #endif
+        return Bundle.main.executablePath ?? CommandLine.arguments.first ?? ""
+    }
+
+    public static func find(environment: [String: String] = ProcessInfo.processInfo.environment, executable: String = running) -> BridgeLocation? {
         guard let python = environment["SIDEAD_PYTHON"].flatMap({ Run.which($0, environment: environment) }) ?? Run.which("python3", extra: ["/usr/bin", "/usr/local/bin"], environment: environment) else { return nil }
         let binary = URL(fileURLWithPath: executable).resolvingSymlinksInPath().deletingLastPathComponent()
         var candidates = [environment["SIDEAD_BRIDGE"].map { URL(fileURLWithPath: $0) }].compactMap { $0 }

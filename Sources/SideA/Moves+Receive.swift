@@ -59,7 +59,7 @@ extension Moves {
         guard Self.supportsMove(offer.agent) else { throw MoveFailure.refused("This provider’s sessions can’t move between computers.") }
         guard Self.wellFormed(move: offer.id), Self.wellFormed(conversation: offer.conversationID) else { throw MoveFailure.refused("That move can't be received here.") }
         guard accepts() else { throw MoveFailure.refused("\(me().name) isn't accepting sessions. Turn that on in its Settings > Computers.") }
-        guard hosted.available else { throw MoveFailure.refused("\(me().name) can't host sessions yet. Turn on hosting there first.") }
+        guard hosted.available else { throw MoveFailure.refused("\(me().name) can't host sessions yet. Open Settings › Terminal there and check tmux.") }
         // One that is away comes back from wherever it runs now: the computer it went to, or one it went on to.
         guard journal.mayReceive(offer.conversationID), await live()?.contains(where: { $0.sessionID == offer.conversationID }) != true else {
             throw MoveFailure.refused("That session is already running on \(me().name).")

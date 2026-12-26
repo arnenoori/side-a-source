@@ -14,7 +14,7 @@ struct GeneralSettings: View {
             Section {
                 Toggle("Open at login", isOn: Binding(get: { launchAtLogin }, set: setLaunchAtLogin))
                     .settingsRow(.openAtLogin)
-                Toggle("Show only in the menu bar", isOn: Binding(get: { store.config.menuBarOnly }, set: { store.setMenuBarOnly($0) }))
+                Toggle("Keep in the Dock with no window open", isOn: Binding(get: { !store.config.menuBarOnly }, set: { store.setMenuBarOnly(!$0) }))
                     .settingsRow(.menuBarOnly)
                 KeepAwakeSettings(keepAwake: store.keepAwake)
                 Toggle(isOn: Binding(get: { store.config.sync == true }, set: { store.setSync($0) })) {

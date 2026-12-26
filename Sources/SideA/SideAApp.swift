@@ -4,6 +4,8 @@ import SwiftUI
 struct SideAApp: App {
     @State private var store: AccountStore
     @StateObject private var updates: Updates
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
     init() {
         AppCopies.claimLaunch()
         let store = AccountStore()
@@ -11,7 +13,7 @@ struct SideAApp: App {
         _store = State(initialValue: store)
         let updates = Updates()
         updates.willRelaunch = { store.keepAwake.handOff(); store.remote.handOff() }
-        updates.cancelRelaunchHandoff = { store.keepAwake.cancelHandOff() }
+        updates.cancelRelaunchHandoff = { store.keepAwake.cancelHandOff(); store.remote.cancelHandOff() }
         updates.drainPool = { timeout in
             guard let pool = store.pool else { return true }
             pool.beginDrain()
@@ -35,6 +37,13 @@ struct SideAApp: App {
         }
     }
     var body: some Scene {
+        // The menu sets these too, but only once it has been opened: before that, the end of the first run or a click on a
+        // notification had no window to open. Theirs stay: this runs again with every new percentage in the menu bar.
+        if store.showSessions == nil { store.showSessions = { openWindow(id: "sessions") } }
+        if store.showSettings == nil { store.showSettings = { openSettings() } }
+        return windows
+    }
+    @SceneBuilder private var windows: some Scene {
         Window("Side A", id: "player") {
             PlayerView(store: store)
         }
@@ -45,7 +54,7 @@ struct SideAApp: App {
         .commands {
             CommandGroup(after: .appInfo) { UpdateButton(updates: updates) }
             CommandGroup(after: .help) {
-                Button("Welcome to Side A…") { OnboardingWindowController.shared.present(store: store, freshInstall: false) }
+                Button("Welcome to Side A…") { OnboardingWindowController.shared.present(store: store, firstRun: false) }
                 Button("Save Diagnostics…") { store.saveDiagnostics(updateError: updates.failure) }
             }
             CommandGroup(before: .windowList) {
@@ -64,10 +73,19 @@ struct SideAApp: App {
         MenuBarExtra {
             MenuPlayer(store: store, updates: updates)
         } label: {
-            if let percent = menuPercent {
+            let percent = menuPercent, waiting = MenuWaiting(store.island.pending).count
+            if waiting > 0 {
+                let icon = Image(nsImage: MenuBarIcon.image(Self.gauge(percent ?? 0), waiting: waiting))
+                if let percent {
+                    Label { Text("\(percent)%") } icon: { icon }.labelStyle(.titleAndIcon)
+                        .accessibilityLabel("\(MenuBarIcon.label(waiting: waiting)), \(percent)% used")
+                } else {
+                    icon.accessibilityLabel(MenuBarIcon.label(waiting: waiting))
+                }
+            } else if let percent {
                 Label("\(percent)%", systemImage: Self.gauge(percent)).labelStyle(.titleAndIcon)
             } else {
-                Label("Side A", systemImage: "gauge.with.dots.needle.0percent").labelStyle(.iconOnly)
+                Label("Side A", systemImage: Self.gauge(0)).labelStyle(.iconOnly)
             }
         }
         .menuBarExtraStyle(.window)

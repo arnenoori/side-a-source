@@ -6,6 +6,23 @@ extension AccountStore {
     func setContinueStopped(_ enabled: Bool) {
         guard (config.continueStopped != false) != enabled else { return }
         config.continueStopped = enabled ? nil : false; persist()
+        syncAccountDialog()
+    }
+
+    /// `runtime/continue-accounts` holds this app's pid while a session Side A moves to another account in the library is
+    /// to carry on without Claude Code asking about it: Autopilot and this setting are on, and new commands use an
+    /// account Autopilot may use and has another to move them to. The shell line and hosted sessions then start `claude`
+    /// with its account dialog off. A session that started without that has it answered on its screen instead.
+    func syncAccountDialog() {
+        guard !isDemo || testBridge != nil else { return }
+        let url = root.appendingPathComponent("runtime/continue-accounts")
+        let movable = config.accounts.filter { $0.provider == .claude && $0.ready && $0.allowAuto }.map(\.id)
+        let wanted = config.smartMode && config.continueStopped != false && movable.count > 1 && activeIDs[.claude].map(movable.contains) == true
+            ? "\(ProcessInfo.processInfo.processIdentifier)\n" : nil
+        guard (try? String(contentsOf: url, encoding: .utf8)) != wanted else { return }
+        do {
+            if let wanted { try PrivateFile.write(text: wanted, to: url) } else { try FileManager.default.removeItem(at: url) }
+        } catch { autopilotLog.note("dialog", "Couldn't save whether moved sessions carry on by themselves: \(error.localizedDescription)") }
     }
 
     var stoppedURL: URL { root.appendingPathComponent("runtime/stopped.json") }
@@ -50,6 +67,7 @@ extension AccountStore {
     }
 
     func continueStopped(now: Double) async {
+        syncAccountDialog()
         guard config.continueStopped != false else { return }
         Task { await continueOnThisLogin() }
         // Before the sessions are listed, nothing is known to have gone.

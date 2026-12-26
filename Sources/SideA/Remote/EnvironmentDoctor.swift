@@ -48,7 +48,7 @@ enum EnvironmentDoctor {
         } else {
             checks.append(DoctorCheck(id: "hooks", title: "Agent Hooks", status: .warning,
                                       detail: "Permission & Stop hooks are off.",
-                                      fixHint: "Enable Notch or Remote to install non-invasive agent hooks."))
+                                      fixHint: "Turn on “Answer Claude Code in Side A” in Settings > Providers > Claude Code."))
         }
 
         // 4. GitHub CLI (`gh`) for PR & CI Hub

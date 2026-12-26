@@ -100,7 +100,8 @@ public struct WebSocketFrames: Sendable {
         if strict, control {
             guard fin, length <= 125 else { return .failure(.splitControl) }
         }
-        guard length <= UInt64(maxMessage), !strict || fragments.count + Int(length) <= maxMessage else { return .failure(.tooLarge) }
+        // A control frame is no part of the message it interrupts.
+        guard length <= UInt64(maxMessage), !strict || control || fragments.count + Int(length) <= maxMessage else { return .failure(.tooLarge) }
         let maskAt = offset
         if masked { offset += 4 }
         guard available >= offset + Int(length) else { return nil }
@@ -151,9 +152,11 @@ public struct WebSocketFrames: Sendable {
         return out
     }
 
-    /// A close frame's payload: the code, then at most `maxReason` bytes of reason.
+    /// A close frame's payload: the code, then at most `maxReason` bytes of reason, cut between code points: it has to be UTF-8.
     public static func closePayload(_ code: UInt16, _ reason: String, maxReason: Int) -> Data {
-        Data([UInt8(code >> 8), UInt8(code & 0xFF)]) + Data(reason.utf8.prefix(maxReason))
+        var end = reason.utf8.index(reason.startIndex, offsetBy: maxReason, limitedBy: reason.endIndex) ?? reason.endIndex
+        while end.samePosition(in: reason.unicodeScalars) == nil { end = reason.utf8.index(before: end) }
+        return Data([UInt8(code >> 8), UInt8(code & 0xFF)]) + Data(reason.utf8[..<end])
     }
 
     /// `Sec-WebSocket-Accept` for a `Sec-WebSocket-Key`.

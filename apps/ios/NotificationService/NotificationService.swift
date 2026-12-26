@@ -73,7 +73,7 @@ final class NotificationService: UNNotificationServiceExtension {
     private static func word(_ content: UNMutableNotificationContent, demo clear: [String: Any]) {
         do {
             let payload = try JSONDecoder().decode(PushPayload.self, from: JSONSerialization.data(withJSONObject: clear))
-            let shown = PushOpener.words(payload)
+            let shown = PushOpener.words(payload, computer: PushOpener.computer(on: content))
             content.title = shown.title
             content.subtitle = shown.subtitle
             content.body = shown.body

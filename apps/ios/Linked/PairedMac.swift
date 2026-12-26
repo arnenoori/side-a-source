@@ -66,13 +66,17 @@ struct PairedMac: Codable, Hashable {
         let macs = all(keychain)
         if let same = macs.first(where: { $0.endpoint.macID == invitation.macID }) {
             guard same.endpoint.serverKeyHash != invitation.fp else { return nil }
-            return "This code's security key isn't the one \(RequestText.visible(same.endpoint.name)) paired with. Pair only if you reset Side A on that \(same.endpoint.kind.noun)."
+            return "This code's security key isn't the one \(RequestText.visible(same.displayName)) paired with. Pair only if you reset Side A on that \(same.endpoint.kind.noun)."
         }
         func folded(_ name: String) -> String {
             name.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil).trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        guard let name = invitation.macName, let twin = macs.first(where: { folded($0.endpoint.name) == folded(name) }) else { return nil }
-        return "\(RequestText.visible(twin.endpoint.name)) is already paired, and this code is from a different \(twin.endpoint.kind.noun) with the same name. Pair only if you meant to add another \(twin.endpoint.kind.noun)."
+        // The person knows it by either name.
+        guard let name = invitation.macName,
+              let twin = macs.first(where: { [folded($0.displayName), folded($0.endpoint.name)].contains(folded(name)) }) else { return nil }
+        let shown = twin.displayName
+        let called = folded(shown) == folded(name) ? "" : " and calls itself \(RequestText.visible(twin.endpoint.name))"
+        return "\(RequestText.visible(shown)) is already paired\(called), and this code is from a different \(twin.endpoint.kind.noun) with the same name. Pair only if you meant to add another \(twin.endpoint.kind.noun)."
     }
 
     static func otherTailnet(_ invitation: PairingClient.Invitation, keychain: SharedKeychain = .shared) -> PairedMac? {
@@ -125,11 +129,14 @@ struct PairedMac: Codable, Hashable {
         return mac
     }
 
-    func updating(_ endpoints: Endpoints, capabilities: Set<Capability>, os: HostOS? = nil,
-                  keychain: SharedKeychain = .shared) -> PairedMac {
+    /// What this computer's hello says about it now: where it is, what it can do and what it's called. Only one that knows
+    /// this phone counts, and it came over the pinned key. A record that answers as another computer keeps its name.
+    func updating(_ hello: Hello, keychain: SharedKeychain = .shared) -> PairedMac {
+        guard hello.paired == true else { return self }
         var mac = self
-        mac.endpoint = endpoint.updated(with: endpoints).updated(os: os)
-        mac.capabilities = capabilities
+        mac.endpoint = endpoint.updated(with: hello.endpoints).updated(os: hello.mac.os)
+        if hello.mac.id == endpoint.macID { mac.endpoint = mac.endpoint.updated(name: hello.mac.name) }
+        mac.capabilities = hello.capabilities
         if mac != self, PairedMac.load(endpoint.macID, keychain: keychain) != nil { PairedMac.upsert(mac, keychain) }
         return mac
     }

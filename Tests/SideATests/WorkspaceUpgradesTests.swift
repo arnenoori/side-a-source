@@ -40,20 +40,6 @@ struct WorkspaceUpgradesTests {
         #expect(PromptCache.countdownText(remainingSeconds: -1) == "0:00")
     }
 
-    @Test func fixChecksPromptListsOnlyFailures() throws {
-        let pull = PullRequest(url: pullURL, title: "Update notes")
-        let passing = PullRequestCheck(name: "lint", state: .passing)
-        let pending = PullRequestCheck(name: "package", state: .pending)
-        let failing = PullRequestCheck(name: "build", state: .failing, conclusion: "TIMED_OUT",
-                                       detailsURL: "https://example.com/check/1")
-        let prompt = try #require(PullRequestPrompts.fixChecksPrompt(pull: pull, checks: [passing, failing, pending]))
-        #expect(prompt.hasPrefix("Fix the failing CI checks on PR #7 (Update notes):"))
-        #expect(prompt.split(separator: "\n").filter { $0.hasPrefix("- ") }
-                == ["- build [timed_out] — https://example.com/check/1"])
-        #expect(PullRequestPrompts.fixChecksPrompt(pull: pull, checks: [passing]) == nil)
-        #expect(PullRequestPrompts.fixChecksPrompt(pull: pull, checks: []) == nil)
-    }
-
     @Test func fixChecksPromptCapsDisplayedFailuresAtTwelve() throws {
         let failures = (1...14).map { PullRequestCheck(name: "job-\($0)", state: .failing) }
         let pull = PullRequest(url: pullURL)

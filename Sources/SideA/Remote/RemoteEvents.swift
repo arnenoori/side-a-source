@@ -42,11 +42,14 @@ final class RemoteEvents: Island.Watcher {
         store.sessions.retainLive("remote")
         autopilot = Autopilot.state(store, log: Autopilot.tail(store.root.appendingPathComponent("runtime/autopilot.log")))
         mac = MacStats.state(store)
+        hub.forgetState()
+        hub.keepState()
         macTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(30))
                 guard let self, let store = self.store else { return }
                 self.macChanged(MacStats.state(store))
+                self.hub.keepState()
             }
         }
     }
@@ -54,6 +57,7 @@ final class RemoteEvents: Island.Watcher {
     func stop() {
         guard recording else { return }
         recording = false
+        hub.forgetState()
         if store?.island.watcher === self { store?.island.watcher = nil }
         store?.sessions.releaseLive("remote")
         usageTask?.cancel(); usageTask = nil

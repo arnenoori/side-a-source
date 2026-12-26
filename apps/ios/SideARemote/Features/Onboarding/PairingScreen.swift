@@ -3,9 +3,9 @@ import SideARemoteKit
 import SideARemoteShared
 import SwiftUI
 
-/// Pairing opened from a link: the confirmation on its own over a quiet background, then the same lens the scanner
-/// uses. A link can come from anywhere, an agent's output included, so nothing starts until the user says which Mac
-/// and confirms.
+/// Pairing from a link, tapped or pasted into the scanner: the confirmation on its own over a quiet background, then the
+/// same lens the scanner uses. A link can come from anywhere, an agent's output included, so nothing starts until the
+/// user says which Mac and confirms.
 struct PairingScreen: View {
     @Environment(AppRoot.self) private var root
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -16,9 +16,12 @@ struct PairingScreen: View {
     private let current: PairedMac?
     private let otherTailnet: PairedMac?
     private let identityWarning: String?
+    /// Told once a computer is paired, by whoever has more than this screen to close.
+    private let paired: () -> Void
 
-    init(invitation: PairingClient.Invitation) {
+    init(invitation: PairingClient.Invitation, paired: @escaping () -> Void = {}) {
         self.invitation = invitation
+        self.paired = paired
         current = PairedMac.matching(invitation)
         otherTailnet = PairedMac.otherTailnet(invitation)
         identityWarning = PairedMac.identityWarning(invitation)
@@ -64,6 +67,7 @@ struct PairingScreen: View {
     }
 
     private func commit(_ mac: PairedMac) {
+        paired()
         #if DEBUG
         if model.run?.scripted == true { return }
         #endif

@@ -32,7 +32,7 @@ archive="build/archive/$name.xcarchive"
 export_dir="build/export/$name"
 rm -rf "$archive" "$export_dir"
 xcodebuild -project SideARemote.xcodeproj -scheme SideARemote -configuration Release \
-    -destination 'generic/platform=iOS' -archivePath "$archive" -allowProvisioningUpdates \
+    -destination 'generic/platform=iOS' -archivePath "$archive" -allowProvisioningUpdates -skipPackagePluginValidation \
     ${auth[@]+"${auth[@]}"} DEVELOPMENT_TEAM="$team" CURRENT_PROJECT_VERSION="$build" -quiet archive
 
 options_dir="$(mktemp -d "${TMPDIR:-/tmp}/export-options.XXXXXX")"

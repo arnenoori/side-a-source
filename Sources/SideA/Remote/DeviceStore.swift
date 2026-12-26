@@ -31,6 +31,36 @@ struct RemoteDevice: Codable, Identifiable, Equatable, Sendable {
     var lastSeen: Double?
     /// Set for another computer running Side A, which may send sessions here: its host id, or empty until it has said.
     var computer: String?
+    /// What it was renamed to on this Mac. Nothing here changes what the phone calls itself.
+    var givenName: String?
+    /// Asked about once, when a newer one was paired, and kept.
+    var keptWhenReplaced: Bool?
+
+    var kind: DeviceModel.Kind { computer != nil ? .computer : DeviceModel(model).kind }
+    var shownName: String { givenName ?? defaultName }
+    /// Its name until it is renamed here.
+    var defaultName: String { DeviceName.shown(own: name, model: model) }
+    /// Its model where its name says something else. A computer has none to speak of.
+    var modelIfNotItsName: String? {
+        let model = DeviceModel(model).name
+        return kind == .computer || model == shownName ? nil : model
+    }
+    /// Nil for one that has never connected.
+    var lastSeenAgo: String? { lastSeen.map { Date(timeIntervalSince1970: $0).formatted(.relative(presentation: .named)) } }
+}
+
+extension DeviceInfo {
+    var kind: DeviceModel.Kind { capabilities.contains(.computer) ? .computer : DeviceModel(model).kind }
+}
+
+extension DeviceModel.Kind {
+    var symbol: String {
+        switch self {
+        case .phone: "iphone.gen3"
+        case .tablet: "ipad.gen2"
+        case .computer: "desktopcomputer"
+        }
+    }
 }
 
 /// The paired devices, kept in one Keychain item. If that item exists but can't be read, nothing is accepted and the
@@ -42,19 +72,23 @@ final class DeviceStore {
     @ObservationIgnored private let keychain: RemoteKeychain
     @ObservationIgnored private var lastWrite = Date.distantPast
     @ObservationIgnored private var seenDirty = false
+    @ObservationIgnored private let prefs: RemotePrefs
 
-    init(keychain: RemoteKeychain) {
+    init(keychain: RemoteKeychain, prefs: RemotePrefs) {
         self.keychain = keychain
+        self.prefs = prefs
         load()
     }
 
     func load() {
         do {
-            devices = try keychain.readDevices().map { try JSONDecoder().decode([RemoteDevice].self, from: $0) } ?? []
+            let saved = try keychain.readDevices().map { try JSONDecoder().decode([RemoteDevice].self, from: $0) } ?? []
+            let removed = prefs.removed
+            devices = saved.filter { !removed.contains($0.id) }
             unreadable = nil
         } catch {
             devices = []
-            unreadable = "Paired devices couldn't be read. Pair again."
+            unreadable = "Side A can't read its list of paired phones."
         }
     }
 
@@ -62,15 +96,54 @@ final class DeviceStore {
         Dictionary(devices.map { ($0.id, ConfirmGate.Keys(confirm: $0.confirmKey, unlock: $0.unlockKey)) }, uniquingKeysWith: { a, _ in a })
     }
 
+    /// What Settings › iPhone lists; Settings › Computers has the rest.
+    var phones: [RemoteDevice] { devices.filter { $0.computer == nil } }
+
+    /// The phone the newest one seems to stand in for: of the same kind, not seen for a week and never asked about. Of
+    /// several, the one used last.
+    func outlived(now: Date = Date()) -> RemoteDevice? {
+        guard let newest = phones.max(by: { $0.created < $1.created }) else { return nil }
+        let seen = { (device: RemoteDevice) in device.lastSeen ?? device.created }
+        return phones.filter { $0.id != newest.id && $0.kind == newest.kind && $0.keptWhenReplaced != true && now.timeIntervalSince1970 - seen($0) >= Self.unusedFor }
+            .max { seen($0) < seen($1) }
+    }
+
+    static let unusedFor: TimeInterval = 7 * 86_400
+
+    func name(_ id: String) -> String? { devices.first { $0.id == id }?.shownName }
+
+    /// Nothing visible in `name`, or the name it has anyway, and it goes by its own again.
+    /// True when that changed anything.
+    func rename(_ id: String, to name: String) throws -> Bool {
+        let name = DeviceName.cleaned(name)
+        guard let device = devices.first(where: { $0.id == id }) else { return false }
+        let given = name.isEmpty || name == device.defaultName ? nil : name
+        return try given != device.givenName && update(id) { $0.givenName = given }
+    }
+
     var hashes: [(id: String, hash: Data)]? { unreadable == nil ? devices.map { ($0.id, $0.hash) } : nil }
 
+    /// The same phone paired again keeps the name it was given here.
     func add(_ device: RemoteDevice, replacing old: String?) throws {
         var next = devices.filter { $0.id != device.id && $0.id != old }
         next.append(device)
+        next[next.count - 1].givenName = device.givenName ?? devices.first { $0.id == device.id || $0.id == old }?.givenName
         try save(next)
     }
 
-    func remove(_ id: String) throws { try save(devices.filter { $0.id != id }) }
+    /// Gone even when the Keychain won't save the list, or couldn't read it: noted outside the Keychain until it does, so
+    /// a removed device doesn't get in again after a restart either.
+    func remove(_ id: String) {
+        do { try save(devices.filter { $0.id != id }) } catch {
+            devices.removeAll { $0.id == id }
+            prefs.removed.insert(id)
+            RemoteLog.shared("couldn't save that device \(id.prefix(6)) was removed: \(error.localizedDescription)")
+        }
+    }
+
+    func saveRemovals() {
+        if !prefs.removed.isEmpty { flush() }
+    }
 
     @discardableResult
     func update(_ id: String, _ change: (inout RemoteDevice) -> Void) throws -> Bool {
@@ -81,10 +154,15 @@ final class DeviceStore {
         return true
     }
 
+    /// Refused, the list stays unreadable, so nobody gets in and starting over is still offered.
     func reset() throws {
+        let was = unreadable
         keychain.deleteDevices()
         unreadable = nil
-        try save([])
+        do { try save([]) } catch {
+            unreadable = was
+            throw error
+        }
     }
 
     /// Kept in memory; written at most every ten minutes, and by `flush` on quit. The first time is written at once: it is
@@ -104,7 +182,7 @@ final class DeviceStore {
     }
 
     func flush() {
-        guard seenDirty, unreadable == nil else { return }
+        guard seenDirty || !prefs.removed.isEmpty, unreadable == nil else { return }
         do { try save(devices) } catch { RemoteLog.shared("couldn't save the paired devices: \(error.localizedDescription)") }
     }
 
@@ -114,5 +192,24 @@ final class DeviceStore {
         devices = next
         lastWrite = Date()
         seenDirty = false
+        if !prefs.removed.isEmpty { prefs.removed = [] }
+    }
+}
+
+extension RemoteController {
+    /// False when the name couldn't be saved.
+    @discardableResult
+    func rename(_ id: String, to name: String) -> Bool {
+        do {
+            if try devices.rename(id, to: name) { resolve(.devices) }
+            return true
+        } catch {
+            report(error.localizedDescription, from: .devices)
+            return false
+        }
+    }
+
+    func keep(_ id: String) {
+        do { try devices.update(id) { $0.keptWhenReplaced = true }; resolve(.devices) } catch { report(error.localizedDescription, from: .devices) }
     }
 }

@@ -3,8 +3,9 @@ import Foundation
 import SideAProtocol
 
 /// Launch flags for the computer panel, beside `--mac-state`, so each state a card can show has a screenshot.
-/// `--mac-panel` opens the panel at launch and `--mac-panel-detail <n>` the n-th computer's page in it. The rest change
-/// the last computer: `--mac-route wifi|tailscale|relay`, `--mac-pressure warning|critical`, `--mac-battery <percent>`
+/// `--mac-panel` opens the panel at launch: on the cards, with `--mac-panel-rename <n>` the n-th computer's Rename sheet over
+/// them, or on that computer's page (`--mac-panel-detail <n>`) or its name's (`--mac-panel-name <n>`). The rest change the last
+/// computer: `--mac-route wifi|tailscale|relay`, `--mac-pressure warning|critical`, `--mac-battery <percent>`
 /// (a laptop off power), `--mac-state <state>` (`applyState`), and `--mac-unseen-days <n>` (last seen that long ago).
 /// `--mac-shown <n>` filters the list to the n-th computer. A Linux host (`--demo-linux`) reports no power, memory or
 /// Keep Awake, as `sidead` doesn't.
@@ -25,13 +26,12 @@ enum DemoMacPanel {
         return true
     }
 
-    static func detail(in root: AppRoot) -> String? {
-        guard let index = value(after: "--mac-panel-detail").flatMap(Int.init), root.macs.indices.contains(index) else { return nil }
-        return root.macs[index].macID
-    }
+    static func detail(in root: AppRoot) -> String? { mac(after: "--mac-panel-detail", in: root) }
+    static func nameEditor(in root: AppRoot) -> String? { mac(after: "--mac-panel-name", in: root) }
+    static func renaming(in root: AppRoot) -> String? { mac(after: "--mac-panel-rename", in: root) }
 
-    static func nameEditor(in root: AppRoot) -> String? {
-        guard let index = value(after: "--mac-panel-name").flatMap(Int.init), root.macs.indices.contains(index) else { return nil }
+    private static func mac(after flag: String, in root: AppRoot) -> String? {
+        guard let index = value(after: flag).flatMap(Int.init), root.macs.indices.contains(index) else { return nil }
         return root.macs[index].macID
     }
 
@@ -97,16 +97,24 @@ enum DemoMacPanel {
         guard let state = value(after: "--mac-state") else { return }
         mac.lastSeen = .now.addingTimeInterval(-4 * 60)
         switch state {
-        case "stale": mac.state = .reconnecting(since: mac.lastSeen)
-        // Trying, for a screenshot: it reads as on its way back for a minute rather than eight seconds.
-        case "reconnecting": mac.state = .reconnecting(since: .now.addingTimeInterval(60))
+        case "stale":
+            mac.state = .offline(.macUnreachable)
+            mac.state = .reconnecting(since: mac.lastSeen)
+        // Trying, for a screenshot: it reads as on its way back for a minute rather than eight seconds, and at once, as
+        // after a computer that couldn't be reached.
+        case "reconnecting":
+            mac.state = .offline(.macUnreachable)
+            mac.state = .reconnecting(since: .now.addingTimeInterval(60))
         case "connecting": mac.state = .connecting
         case "tailscale": mac.state = .offline(.tailscaleOff)
+        case "local-network": mac.state = .offline(.localNetworkOff)
         case "no-network": mac.state = .offline(.noNetwork)
         case "revoked": mac.state = .offline(.revoked)
         case "relay-refused": mac.state = .offline(.relayRefused)
         case "key": mac.state = .offline(.keyChanged)
         case "asleep": mac.state = .offline(.macAsleep)
+        case "quit": mac.state = .offline(.macQuit)
+        case "off": mac.state = .offline(.remoteOff)
         case "not-responding": mac.state = .offline(.notResponding)
         case "incompatible": mac.state = .offline(.incompatible(installed: "0.5.12"))
         case "outdated": mac.state = .offline(.appOutdated)

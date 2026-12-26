@@ -67,8 +67,9 @@ final class ClaudeInbox {
 
     /// Leaves the message for the session's hook. Within `pickup` the hook takes it; one still there then is taken
     /// back and flagged on the session, so the phone never believes a message that sat unread. False while the last one
-    /// waits to be taken: written over, it would be lost and still count as delivered.
-    func leave(_ text: String, to live: LiveSession) -> Bool {
+    /// waits to be taken: written over, it would be lost and still count as delivered. `device` is the phone that sent it,
+    /// nil for this Mac.
+    func leave(_ text: String, to live: LiveSession, from device: String? = nil) -> Bool {
         #if DEBUG
         if staged != nil { return true }
         #endif
@@ -103,7 +104,8 @@ final class ClaudeInbox {
                 RemoteLog.shared("inbox: a message for pid \(pid) was taken, and no hook said it woke the session with it")
                 self.store?.remote.events?.liveChanged()
             } else if Island.on {
-                self.store?.island.show(.track, "From iPhone", String(text.prefix(120)), pid: pid, cwd: live.cwd)
+                let title = device.map { "From \(self.store?.remote.devices.name($0) ?? "iPhone")" } ?? "Sent to \(live.title ?? "the session")"
+                self.store?.island.show(.track, title, String(text.prefix(120)), pid: pid, cwd: live.cwd)
             }
         }
         return true

@@ -207,8 +207,10 @@ extension AccountStore {
                 work.append(AccountPromptWork(key: key, hostedName: hostedName, live: live, options: options, triggerAt: triggerAt))
                 return
             }
-            guard !watch.settled.contains(key) else { return }
-            work.append(AccountPromptWork(key: key, hostedName: hostedName, live: live, options: .init(), triggerAt: nil))
+            // A moved session can open the dialog long after it looked fine, over a message queued meanwhile, and Claude
+            // Code can still call it busy then: it is looked at until the watch after the move ends.
+            guard !watch.settled.contains(key) || movedAt != nil else { return }
+            work.append(AccountPromptWork(key: key, hostedName: hostedName, live: live, options: .init(allowUnnamed: movedAt != nil), triggerAt: nil))
         }
         for session in hostedNow { consider(key: session.key, hostedName: session.name, live: session.live) }
         for session in ownNow { consider(key: session.key, hostedName: nil, live: session.live) }

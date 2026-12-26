@@ -28,7 +28,7 @@ extension AppDelegate {
     static func failureNotice(_ reason: String, for payload: PushPayload, original: UNNotificationRequest) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
         content.title = payload.title ?? "Side A needs you"
-        content.subtitle = payload.subtitle ?? ""
+        content.subtitle = PushOpener.words(payload, computer: PushOpener.computer(on: original.content)).subtitle
         content.body = reason
         content.threadIdentifier = original.content.threadIdentifier
         content.userInfo = ["p": (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(payload))) ?? [:]]

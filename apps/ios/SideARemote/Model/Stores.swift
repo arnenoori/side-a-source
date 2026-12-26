@@ -211,6 +211,14 @@ final class RequestsStore {
     @ObservationIgnored var onResolve: ((RemoteRequest, RequestOutcome) -> Void)?
     @ObservationIgnored var onAnswer: ((RemoteRequest, RemoteAnswer, PermissionMode?, String?) -> Void)?
 
+    enum Standing: Equatable {
+        case open
+        case closed(why: String?)
+    }
+
+    /// Asks the Mac itself whether a request is still open, rather than the list as this phone last heard it.
+    @ObservationIgnored var onCheck: ((RequestID) async throws -> Standing)?
+
     init(_ requests: [RemoteRequest]) {
         self.requests = Dictionary(uniqueKeysWithValues: requests.map { ($0.id, $0) })
     }
@@ -259,6 +267,8 @@ final class TranscriptStore {
     private(set) var messages: [SessionKey: [TranscriptMessage]]
     private(set) var earlier: [SessionKey: Int]
     private(set) var answered: [SessionKey: [AnsweredRequest]] = [:]
+    /// By session, the answered request a notification opened, for its page to scroll to once.
+    var sought: [SessionKey: AskedStep] = [:]
 
     struct AnsweredRequest: Hashable, Identifiable {
         let request: RemoteRequest

@@ -37,6 +37,7 @@ final class RemotePush {
         }
         delivery.failed = { [weak self] error in self?.failed(error, device: nil, doing: "send a notification") }
         delivery.relay = { [weak self] in self?.relay }
+        delivery.paired = { [weak controller] device in controller?.devices.devices.contains { $0.id == device } != false }
     }
 
     var relay: RelayClient? {
@@ -76,7 +77,7 @@ final class RemotePush {
         if Self.warns(from: record.push?.apnsToken, to: registration.apnsToken, warned: tokenWarned[device], now: now) {
             tokenWarned[device] = now
             RemoteLog.shared("device \(device) reported a new push token")
-            NotificationRouter.deviceMoved(device, name: record.name)
+            NotificationRouter.deviceMoved(device, name: record.shownName)
         }
         perform(activities.reported(device, activities: Array(registration.activityTokens.keys), now: Date().timeIntervalSince1970))
         defer { refreshActivities() }
@@ -90,6 +91,8 @@ final class RemotePush {
     private(set) var attempts = 0
     var retryAfter: Duration = .seconds(15)
     var putDevice: ((String, RelayClient.Device) async throws -> Bool)?
+    var deleteDevice: ((String) async throws -> Void)?
+    private var forgetting = false
 
     private func put(_ device: String, _ registration: PushRegistration, secretHash: String, app: String) async -> Bool {
         let input = RelayClient.Device(apnsToken: registration.apnsToken, bundleID: registration.bundleID,
@@ -100,11 +103,13 @@ final class RemotePush {
         if let putDevice { send = putDevice } else if let relay { send = { try await relay.put($0, $1) } } else { return false }
         do {
             let verified = try await send(device, input)
+            guard stays(device) else { return false }
             relayState = "ok"
             note(device, verified ? "ok" : "unverified")
             unacknowledged.remove(device)
             return true
         } catch {
+            guard stays(device) else { return false }
             if failed(error, device: device, doing: "register a phone") {
                 unacknowledged.insert(device)
                 scheduleRetry()
@@ -113,6 +118,13 @@ final class RemotePush {
             }
             return false
         }
+    }
+
+    /// Unpaired while its registration was on its way, answered or not: it is not to stay at the relay.
+    private func stays(_ device: String) -> Bool {
+        if controller?.devices.devices.contains(where: { $0.id == device }) != false { return true }
+        forget(device)
+        return false
     }
 
     private func scheduleRetry() {
@@ -145,16 +157,43 @@ final class RemotePush {
         Task { [weak self] in await self?.retryUnacknowledged() }
     }
 
-    /// Revoke and Remove: the relay forgets the device. Best effort; an unknown device is no error.
+    /// Unpaired: the relay forgets the device, now or once it answers. Until then it would go on telling that phone when
+    /// this Mac goes quiet.
     func forget(_ device: String) {
         activities.forget(device)
         unacknowledged.remove(device)
-        guard let relay else { return }
-        Task { try? await relay.delete(device) }
+        guard let controller, deleteDevice != nil || controller.relayURL != nil else { return }
+        controller.prefs.forgetting.insert(device)
+        Task { await forgetUnpaired() }
+    }
+
+    /// Asked again every minute by the controller's sweeper, for a relay that didn't answer the first time.
+    func forgetUnpaired() async {
+        guard !forgetting, let controller, !controller.prefs.forgetting.isEmpty else { return }
+        let send: (String) async throws -> Void
+        if let deleteDevice { send = deleteDevice } else if let relay { send = { try await relay.delete($0) } } else { return }
+        forgetting = true
+        defer { forgetting = false }
+        var unanswered: Set<String> = []
+        while let device = controller.prefs.forgetting.subtracting(unanswered).min() {
+            // Paired again meanwhile: the relay is to keep it.
+            if !controller.devices.devices.contains(where: { $0.id == device }) {
+                do { try await send(device) } catch {
+                    failed(error, device: nil, doing: "unpair a device at the relay")
+                    // Busy (429) or a clock it doesn't trust (401) is no answer either; only a refusal of the request itself is.
+                    guard [400, 409].contains((error as? RelayClient.Failure)?.status) else { unanswered.insert(device); continue }
+                }
+            }
+            controller.prefs.forgetting.remove(device)
+        }
     }
 
     func deleteInstall() async {
-        do { try await relay?.deleteInstall() } catch {
+        do {
+            guard let relay else { throw RelayClient.Failure.unreachable }
+            try await relay.deleteInstall()
+            controller?.prefs.forgetting = []
+        } catch {
             RemoteLog.shared("the relay didn't delete this install: \(error.localizedDescription)")
         }
         client = nil

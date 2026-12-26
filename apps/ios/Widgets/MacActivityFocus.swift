@@ -1,3 +1,4 @@
+import SideAProtocol
 import SideARemoteShared
 import SwiftUI
 
@@ -127,7 +128,7 @@ struct FocusTimer: View {
     }
 }
 
-let activityGreen = Color(UIColor { $0.userInterfaceStyle == .dark ? .systemGreen : UIColor(red: 0.13, green: 0.55, blue: 0.24, alpha: 1) })
+let activityGreen = StatusColor.ready.color
 
 /// The limit's colour here: the accent, red only once it's out, so amber on the card only ever means something needs you.
 func activityLimitColor(left: Int) -> Color {

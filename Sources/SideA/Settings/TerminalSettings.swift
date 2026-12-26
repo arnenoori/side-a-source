@@ -30,6 +30,7 @@ struct SwitchInTerminalToggle: View {
     var body: some View {
         Toggle(isOn: Binding(get: { store.shellSwitching }, set: { value in Task { await store.setShellSwitching(value) } })) {
             Text("Switch in Terminal")
+            if !store.shellSwitching { Text("Adds a line to ~/.zshrc.") }
         }
     }
 }
@@ -41,7 +42,7 @@ struct TerminalMessagesToggle: View {
     var body: some View {
         Toggle(isOn: Binding(get: { store.remote.inbox.installed }, set: { value in Task { await store.remote.inbox.set(value) } })) {
             Text("Messages to Claude in a terminal")
-            if store.island.installed[.claude] != true { Text("Turn on Claude Code requests in Notch first.") }
+            if store.island.installed[.claude] != true { Text("Turn on “Answer Claude Code in Side A” in Providers > Claude Code first.") }
         }
             .disabled(store.island.installed[.claude] != true)
             .task { await store.remote.inbox.refresh() }

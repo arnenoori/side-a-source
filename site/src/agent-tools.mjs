@@ -1,5 +1,5 @@
 import product from '../public/product.json' with { type: 'json' };
-import { latestDownloadableRelease, releaseAPI, releasesURL } from './release.mjs';
+import { fetchReleases, latestDownloadableRelease, releasesURL } from './release.mjs';
 
 export function createAgentTools() {
   return [{
@@ -16,9 +16,9 @@ export function createAgentTools() {
     execute: async () => {
       let result;
       try {
-        const response = await fetch(releaseAPI, { credentials: 'omit', signal: AbortSignal.timeout(7000), headers: { Accept: 'application/vnd.github+json' } });
-        if (!response.ok) throw new Error('Release lookup unavailable');
-        const release = latestDownloadableRelease(await response.json());
+        const releases = await fetchReleases();
+        if (!releases) throw new Error('Release lookup unavailable');
+        const release = latestDownloadableRelease(releases);
         result = release ? { status: 'available', ...release } : { status: 'coming-soon', releasesURL };
       } catch { result = { status: 'unknown', releasesURL }; }
       return { content: [{ type: 'text', text: JSON.stringify(result) }] };

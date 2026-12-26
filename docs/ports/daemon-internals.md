@@ -13,7 +13,7 @@ Permission requests (`Approvals`, `HookSocket`, `Hooks`, `RelayLink+Requests`) r
 
 ## Accounts
 
-Accounts (`Accounts.swift`) are folders run with `CLAUDE_CONFIG_DIR`; the usage read-out never refreshes a login, and nothing in the daemon signs in. A `.credentials.json` or Codex `auth.json` is moved only with a moved session (`Moves+Logins.swift`), never from or into `~/.claude` or over an existing one. `bridge/hostos.py` `claude_dirs()` is how the bridge sees every account's sessions.
+Accounts (`Accounts.swift`) are folders run with `CLAUDE_CONFIG_DIR`; the usage read-out never refreshes a login, and nothing in the daemon signs in. How long the endpoint is left alone after a refusal follows the Mac's `AccountStore`: it answers 429 to a login read every minute or two. An expired access token is an idle account, not an ended login. A snapshot never waits for the network; readings follow as `usage.update`. A `.credentials.json` or Codex `auth.json` is moved only with a moved session (`Moves+Logins.swift`), never from or into `~/.claude` or over an existing one. `bridge/hostos.py` `claude_dirs()` is how the bridge sees every account's sessions.
 
 ## Moving sessions
 

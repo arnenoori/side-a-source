@@ -1,3 +1,4 @@
+import argparse
 import contextlib
 import importlib.util
 import io
@@ -13,6 +14,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 import uuid
 
+sys.path.insert(0, str(Path(__file__).parents[1]))
 SPEC = importlib.util.spec_from_file_location('bridge', Path(__file__).parents[1] / 'sidea_bridge.py')
 bridge = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(bridge)
@@ -86,6 +88,118 @@ class Base(unittest.TestCase):
 
     def token(self, service=None):
         return self.keychain[service or self.slot]['claudeAiOauth']['refreshToken']
+
+
+
+class TradeTests(Base):
+    """What a session renews while Side A isn't looking has a token no journal or cache knows, so only a lookup tells whose it is."""
+
+    class Killed(BaseException):
+        pass
+
+    def killed_trade(self, at):
+        """Alpha's login in the Mac's slot trades with Beta's, killed as `at` is about to be written."""
+        self.keychain.update({bridge.GLOBAL_SERVICE: login('alpha', 1, 3600), self.spare: login('beta', 1, 3600)})
+
+        def write(service, blob):
+            if service.startswith(at):
+                raise self.Killed
+            self.keychain[service] = blob
+        with patch.object(bridge, 'write_secret', side_effect=write), patch.object(bridge, 'mac_email', return_value='alpha@example.com'), \
+                self.assertRaises(self.Killed):
+            bridge.swap(self.root, self.config, 'mac', self.beta)
+        self.assertIn(bridge.SWAP_JOURNAL, self.keychain)
+
+    def finish(self):
+        with bridge.selection_lock(self.root), bridge.selection_lock(self.root, 'renew.lock'):
+            bridge.finish_swap(self.root)
+
+    def looked_up(self, *known):
+        owner = lambda root, blob: next((f'{who}@example.com' for who in known if (blob or {}).get('claudeAiOauth', {}).get('accessToken', '').startswith(who)), '')
+        return patch.object(bridge, 'token_email', side_effect=owner)
+
+    def test_the_other_slot_does_not_tell_whose_a_renewed_login_is(self):
+        """After both writes either login can come back renewed: Beta's, or Alpha's from a session that kept it. Taken for
+        Beta's, Alpha's went into both slots and the journal with Beta's last copy was deleted."""
+        for who, slots in (('beta', ('beta-rt2', 'alpha-rt1')), ('alpha', ('beta-rt1', 'alpha-rt2'))):
+            with self.subTest(who):
+                bridge.homes_path(self.root).unlink(missing_ok=True)
+                self.killed_trade(bridge.TRADE_WATCH)
+                self.keychain[bridge.GLOBAL_SERVICE] = login(who, 2, 7200)
+                with self.looked_up(), self.assertRaises(bridge.Unconfirmed):
+                    self.finish()
+                with self.looked_up('alpha', 'beta'):
+                    self.finish()
+                self.assertNotIn(bridge.SWAP_JOURNAL, self.keychain)
+                self.assertEqual((self.token(bridge.GLOBAL_SERVICE), self.token(self.spare)), slots)
+
+    def test_a_waiting_trade_holds_up_only_its_own_accounts(self):
+        self.killed_trade(self.spare)
+        self.config['accounts'].append(gamma := account('Gamma'))
+        needs = lambda command, account=None: bridge.in_trade(self.root, self.config, argparse.Namespace(command=command, account=account))
+        self.assertFalse(needs('active') or needs('usage', gamma['id']))
+        self.assertTrue(needs('usage', self.alpha['id']) and needs('usage', self.beta['id']) and needs('swap', gamma['id']))
+
+    def test_a_dead_login_nobody_can_name_does_not_stop_a_repair(self):
+        self.keychain.update({bridge.GLOBAL_SERVICE: login('zeta', 1, -9000), self.slot: login('alpha', 1, 3600), self.spare: login('beta', 1, 3600)})
+        with self.looked_up('alpha', 'beta'):
+            bridge.rehome(self.root, self.config)
+            self.keychain[self.spare] = login('alpha', 2, 7200)
+            bridge.rehome(self.root, self.config)
+        self.assertIn('beta-rt1', [self.token(service) for service in self.keychain if service.startswith('Claude Code-credentials')])
+
+    def test_a_killed_trade_waits_while_nothing_tells_whose_the_renewed_login_is(self):
+        self.killed_trade(self.spare)
+        self.keychain[bridge.GLOBAL_SERVICE] = login('beta', 2, 7200)
+        with self.looked_up(), self.assertRaises(bridge.Unconfirmed):
+            self.finish()
+        self.assertIn(bridge.SWAP_JOURNAL, self.keychain)
+        self.assertEqual(self.token(bridge.GLOBAL_SERVICE), 'beta-rt2')
+        with self.looked_up('alpha', 'beta'):
+            self.finish()
+        self.assertEqual((self.token(bridge.GLOBAL_SERVICE), self.token(self.spare)), ('beta-rt2', 'alpha-rt1'))
+
+    def test_a_repair_that_is_stopped_too_keeps_the_login_renewed_before_it(self):
+        """The first write replaced the renewed login with the other account's, and the journal still held the spent one."""
+        self.killed_trade(bridge.GLOBAL_SERVICE)
+        self.keychain[bridge.GLOBAL_SERVICE] = login('alpha', 2, 7200)
+
+        def write(service, blob):
+            if service == self.spare:
+                raise self.Killed
+            self.keychain[service] = blob
+        with patch.object(bridge, 'write_secret', side_effect=write), self.assertRaises(self.Killed):
+            self.finish()
+        self.finish()
+        self.assertEqual((self.token(bridge.GLOBAL_SERVICE), self.token(self.spare)), ('beta-rt1', 'alpha-rt2'))
+
+    def test_a_backup_is_not_put_back_while_a_login_cannot_be_named(self):
+        """A session renewed Alpha's login in the Mac's slot and it expired before Side A looked: its spent backup was
+        written into Alpha's own slot, and Alpha's login called overwritten."""
+        self.keychain.update({bridge.GLOBAL_SERVICE: login('alpha', 1, 3600), self.spare: login('beta', 1, 3600)})
+        bridge.rehome(self.root, self.config)
+        self.assertEqual(self.token(bridge.backup_service(self.alpha)), 'alpha-rt1')
+        self.keychain[bridge.backup_service(self.alpha)] = login('alpha', 1, -9000)
+        self.keychain[bridge.GLOBAL_SERVICE] = login('alpha', 2)
+        with self.looked_up('beta'):
+            self.assertEqual(bridge.rehome(self.root, self.config), [])
+        self.assertNotIn(self.slot, self.keychain)
+
+    def test_a_login_that_left_with_a_session_is_not_renewed_from_a_copy(self):
+        """Its live token is the other computer's: spending a trade's copy here signs that computer out."""
+        self.keychain[self.slot] = login('alpha', 1)
+        entry = {'id': 'w1', 'at': time.time(), 'slots': [self.alpha['id'], 'mac'], 'homes': {}}
+        bridge.atomic_json(bridge.watch_path(self.root), {'trades': [entry]})
+        self.keychain[bridge.watch_service(entry)] = {'logins': [login('alpha', 2)]}
+        real = bridge.selection_lock
+
+        def leaves(root, name='selection.lock'):
+            self.keychain.pop(self.slot, None)
+            return real(root, name)
+        self.answers = [GRANTED]
+        with patch.object(bridge, 'selection_lock', side_effect=leaves), self.assertRaises(bridge.SignInAgain):
+            self.renew()
+        self.assertEqual(self.posts, [])
 
 
 class RefusalTests(Base):

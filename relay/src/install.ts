@@ -4,9 +4,12 @@
 import { DurableObject } from 'cloudflare:workers';
 import { NONCE_WINDOW, installIdFor, verifyEd25519 } from './auth';
 import { b64url, equalBytes, sha256 } from './bytes';
+import { type DeviceRow, freshChallenge, routeOf } from './device';
 import { errorBody } from './errors';
-import { deliver, type Delivery, type Environment, type Outcome } from './apns';
-import { MAX_DEVICES, activityRequest, alertRequest, challengeRequest, macIDFor, quietRequest, type Quiet, type Send } from './send';
+import { deliver, type Environment, type Outcome } from './apns';
+import type { Answer, DeviceInput, Fresh, MacOp, PhoneOp, Plan, ReadyMacOp, ReadyPhoneOp, Reply, Report, Signed, Target } from './ops';
+import { QuietDevices } from './quiet';
+import { MAX_DEVICES, activityRequest, alertRequest, challengeRequest, macIDFor, quietRequest, type Send } from './send';
 import { Tunnel, type Refusal } from './tunnel';
 
 const MINUTE = 60_000;
@@ -30,105 +33,6 @@ export const LIMITS = {
   nonces: 2000,
 };
 
-export interface Reply {
-  status: number;
-  code?: string;
-  message?: string;
-  retryAfter?: number;
-  body?: unknown;
-}
-
-export interface Signed {
-  message: Uint8Array;
-  sig: Uint8Array;
-  nonce: string;
-  ts: number;
-}
-
-export interface ApnsRoute {
-  bundle: string;
-  environment: Environment;
-}
-
-export interface DeviceInput extends ApnsRoute {
-  apnsToken: string;
-  secretHash: Uint8Array;
-  pushToStartToken?: string;
-  appVersion: string;
-  // The phone asked to hear when its Mac goes quiet; undefined from a Mac that doesn't say, which leaves it as it was.
-  quiet?: boolean;
-}
-
-export type MacOp =
-  | { op: 'register'; publicKey: Uint8Array; fullFor: number }
-  | { op: 'rotate'; newPublicKey: Uint8Array }
-  | { op: 'delete' }
-  | { op: 'self'; paused: boolean }
-  | { op: 'putDevice'; deviceId: string; device: DeviceInput }
-  | { op: 'deleteDevice'; deviceId: string }
-  | { op: 'send'; send: Send };
-
-export type PhoneOp =
-  | { op: 'tokens'; apnsToken?: string; pushToStartToken?: string; quiet?: boolean; route: Partial<ApnsRoute> }
-  | { op: 'verify'; challenge: Uint8Array }
-  | { op: 'putActivity'; activityId: string; updateToken: string; route: Partial<ApnsRoute> }
-  | { op: 'deleteActivity'; activityId: string }
-  | { op: 'unpair' };
-
-export type TokenKind = 'device' | 'start' | 'activity' | 'challenge';
-
-export type Target = {
-  deviceId: string;
-  // A Live Activity token can't be challenged, so it's tied to the proven APNs token that first uses it (src/ledger.ts).
-  owner?: string;
-  delivery: Delivery;
-} & ({ kind: Exclude<TokenKind, 'activity'> } | { kind: 'activity'; activityId: string; ending: boolean });
-
-// The awaited parts of an op, made before the state is read so the read, change and save never yield.
-type ReadyMacOp = Exclude<MacOp, { op: 'putDevice' }> | (Extract<MacOp, { op: 'putDevice' }> & { fresh: Fresh });
-type ReadyPhoneOp =
-  | Exclude<PhoneOp, { op: 'tokens' | 'verify' }>
-  | (Extract<PhoneOp, { op: 'tokens' }> & { fresh: Fresh })
-  | (Extract<PhoneOp, { op: 'verify' }> & { proof: Uint8Array });
-
-export type DeviceResult =
-  | { device: string; result: 'ok'; apnsId?: string }
-  | { device: string; result: 'gone'; reason?: string }
-  | { device: string; result: 'unverified' }
-  | { device: string; result: 'retry'; after: number }
-  | { device: string; result: 'rejected'; reason: string };
-
-export interface Plan {
-  targets: Array<Target>;
-  results: Array<DeviceResult>;
-}
-
-export interface Answer {
-  reply: Reply;
-  challenge?: Target;
-}
-
-export interface Report {
-  target: Target;
-  outcome: Outcome;
-}
-
-interface DeviceRow {
-  id: string;
-  apns_token: string | null;
-  bundle: string;
-  environment: Environment;
-  gone_reason: string | null;
-  secret_hash: ArrayBuffer;
-  push_to_start: string | null;
-  token_updated: number;
-  verified: number;
-  challenge_hash: ArrayBuffer | null;
-  challenge_route: string | null;
-  challenge_sent: number | null;
-  [key: string]: SqlStorageValue;
-}
-
 interface Window {
   start: number;
   count: number;
@@ -142,30 +46,20 @@ interface State {
 
 const buffer = (bytes: Uint8Array) => bytes.slice().buffer;
 
-// The token, app and host a challenge went to. A proof only counts for the route it was sent on, which `settle` moves with a flip.
-const routeOf = (device: { apns_token: string | null; bundle: string; environment: string }, environment = device.environment) =>
-  `${device.apns_token} ${device.bundle} ${environment}`;
-
-// Made before the object reads its state: see `mac`.
-interface Fresh {
-  challenge: Uint8Array;
-  hash: Uint8Array;
-}
-
-async function freshChallenge(): Promise<Fresh> {
-  const challenge = crypto.getRandomValues(new Uint8Array(16));
-  return { challenge, hash: await sha256(challenge) };
-}
 const error = (status: number, code: string, message: string, retryAfter?: number): Reply => ({ status, code, message, retryAfter });
 const answer = (reply: Reply, challenge?: Target): Answer => ({ reply, challenge });
 
 export class Install extends DurableObject<Env> {
   private readonly tunnel: Tunnel;
+  private readonly quiet: QuietDevices;
+  // The word on the Mac under way, so an all-clear never overtakes the alert it clears.
+  private telling: Promise<unknown> = Promise.resolve();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    this.quiet = new QuietDevices(ctx.storage.sql);
     this.tunnel = new Tunnel(ctx, () => this.exists() ? new Uint8Array(this.install().public_key) : null,
-      (alerted, now) => { if (alerted) ctx.waitUntil(this.tell('back', now).catch(() => null)); });
+      (alerted, now) => { ctx.waitUntil(this.telling.then(() => this.allClear(alerted, now)).catch(() => null)); }, when => this.arm(when));
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
   }
 
@@ -187,12 +81,12 @@ export class Install extends DurableObject<Env> {
   }
 
   override async webSocketClose(ws: WebSocket, code: number) {
-    await this.tunnel.closed(ws);
+    await this.tunnel.closed(ws, code !== 1006);
     try { ws.close(code === 1005 || code === 1006 ? 1000 : code, ''); } catch { /* already closed */ }
   }
 
   override async webSocketError(ws: WebSocket) {
-    await this.tunnel.closed(ws);
+    await this.tunnel.closed(ws, false);
   }
 
   private exists(): boolean {
@@ -211,11 +105,6 @@ export class Install extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS activities(id TEXT PRIMARY KEY, device_id TEXT, update_token TEXT, bundle TEXT,
                                             environment TEXT, created INTEGER);
       CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY, data TEXT);`);
-  }
-
-  private quietDevices(): Array<string> {
-    this.sql.exec('CREATE TABLE IF NOT EXISTS quiet_devices(id TEXT PRIMARY KEY)');
-    return this.sql.exec<{ id: string }>('SELECT id FROM quiet_devices').toArray().map(row => row.id);
   }
 
   private install() {
@@ -311,7 +200,7 @@ export class Install extends DurableObject<Env> {
       case 'deleteDevice':
         this.sql.exec('DELETE FROM activities WHERE device_id = ?', op.deviceId);
         this.sql.exec('DELETE FROM devices WHERE id = ?', op.deviceId);
-        this.setQuiet(op.deviceId, false);
+        this.quiet.forget(op.deviceId);
         return answer({ status: 204 });
       case 'send':
         return this.plan(state, op.send, now, macID);
@@ -320,18 +209,13 @@ export class Install extends DurableObject<Env> {
     }
   }
 
-  private setQuiet(id: string, quiet: boolean) {
-    this.quietDevices();
-    this.sql.exec(quiet ? 'INSERT OR IGNORE INTO quiet_devices VALUES (?)' : 'DELETE FROM quiet_devices WHERE id = ?', id);
-  }
-
   private putDevice(state: State, installId: string, id: string, input: DeviceInput, now: number, fresh: Fresh): Answer {
     const existing = this.device(id);
     if (!existing && this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM devices').one().n >= MAX_DEVICES) {
       return answer(error(409, 'too_many_devices', `An install has at most ${MAX_DEVICES} devices`));
     }
     const sameToken = existing?.apns_token === input.apnsToken && existing.bundle === input.bundle && existing.environment === input.environment;
-    if (input.quiet !== undefined) this.setQuiet(id, input.quiet);
+    if (input.quiet !== undefined) this.askQuiet(id, input.quiet, now);
     this.sql.exec(
       `INSERT OR REPLACE INTO devices(id, apns_token, bundle, environment, secret_hash, push_to_start, app_version, token_updated,
                                       gone_at, gone_reason, verified, challenge_hash, challenge_sent, challenge_route)
@@ -503,7 +387,7 @@ export class Install extends DurableObject<Env> {
       case 'unpair':
         this.sql.exec('DELETE FROM activities WHERE device_id = ?', deviceId);
         this.sql.exec('DELETE FROM devices WHERE id = ?', deviceId);
-        this.setQuiet(deviceId, false);
+        this.quiet.forget(deviceId);
         this.tunnel.forget(deviceId);
         return answer({ status: 204 });
     }
@@ -512,7 +396,7 @@ export class Install extends DurableObject<Env> {
   private putTokens(state: State, device: DeviceRow, op: Extract<ReadyPhoneOp, { op: 'tokens' }>, now: number): Answer {
     const bundle = op.route.bundle ?? device.bundle, environment = op.route.environment ?? device.environment;
     const newToken = (op.apnsToken !== undefined && op.apnsToken !== device.apns_token) || bundle !== device.bundle || environment !== device.environment;
-    if (op.quiet !== undefined) this.setQuiet(device.id, op.quiet);
+    if (op.quiet !== undefined) this.askQuiet(device.id, op.quiet, now);
     if (op.apnsToken !== undefined || op.pushToStartToken !== undefined || newToken) {
       this.sql.exec(
         `UPDATE devices SET apns_token = COALESCE(?1, apns_token), push_to_start = CASE WHEN ?6 THEN ?2 ELSE COALESCE(?2, push_to_start) END,
@@ -527,28 +411,69 @@ export class Install extends DurableObject<Env> {
       newToken ? this.challenge(state, this.install().install_id, device.id, now, op.fresh) : undefined);
   }
 
+  // Wakes the object by `when` to look at the Mac, and only for a phone that asked, as every wake is billed. Without one
+  // the daily round is enough.
+  private async arm(when: number) {
+    const by = this.quiet.wanted() ? when : Date.now() + DAY;
+    const alarm = await this.ctx.storage.getAlarm();
+    if (alarm === null || alarm > by) await this.ctx.storage.setAlarm(by);
+  }
+
+  // The first phone to ask starts the watch. An outage already old enough to tell of began before anyone asked.
+  private askQuiet(id: string, quiet: boolean, now: number) {
+    const first = quiet && !this.quiet.wanted();
+    this.quiet.ask(id, quiet);
+    if (!first) return;
+    const { alert, next } = this.tunnel.quiet(now);
+    if (alert !== undefined) this.tunnel.alerted(alert);
+    if (next !== null) this.ctx.waitUntil(this.arm(next));
+  }
+
   // A Mac that has gone quiet, found by the alarm, and a word to the phones that asked: once per outage, one push each, through
   // the same per-minute and per-day limits as a send. Returns when to look again.
   async watch(now: number): Promise<number | null> {
     const quiet = this.tunnel.quiet(now);
-    if (!quiet.alert) return quiet.next;
-    const done = await this.tell(quiet.alert, now);
-    if (done) return this.tunnel.quiet(now).next;
-    this.tunnel.unalert();
-    return now + (done === null ? 5 * MINUTE : MINUTE);
+    if (!this.quiet.wanted()) {
+      // Nobody to tell, so a phone that asks later hears of the next outage, not of this one.
+      if (quiet.alert !== undefined) this.tunnel.alerted(quiet.alert);
+      return null;
+    }
+    if (quiet.alert === undefined) return quiet.next;
+    const telling = this.alert(quiet.alert, now);
+    this.telling = telling.catch(() => null);
+    const done = await telling;
+    if (!this.exists()) return null;
+    if (!done) return now + (done === null ? 5 * MINUTE : MINUTE);
+    this.tunnel.alerted(quiet.alert);
+    return this.tunnel.quiet(now).next;
   }
 
-  // true: told (or nobody to tell); false: APNs said retry; null: not now.
-  private async tell(kind: Quiet, now: number): Promise<boolean | null> {
-    if (!this.exists()) return true;
+  // true: told (or nobody to tell); false: APNs said retry, to one phone at least; null: not now. The Mac may be back, or the
+  // install gone, by the time its id is hashed.
+  private async alert(outage: number, now: number): Promise<boolean | null> {
+    const macID = await macIDFor(this.install().install_id);
+    if (!this.exists() || this.tunnel.isUp) return true;
+    const asked = this.quiet.asked(), told = this.quiet.told();
+    const outcomes = await this.tell(macID, id => asked.has(id) && told?.get(id) !== outage, now, outage);
+    return outcomes && !outcomes.some(({ result }) => result === 'retry');
+  }
+
+  // The Mac is back: the phones that were told take their notice down.
+  private async allClear(alerted: boolean, now: number) {
+    if (!this.exists()) return;
+    const clearing = this.quiet.take(alerted);
+    if (!clearing.size) return;
+    await this.tell(await macIDFor(this.install().install_id), id => clearing.has(id), now);
+  }
+
+  // One push to each phone `include` names, an alert of `outage` or without one an all-clear; null when the relay may not send now.
+  private async tell(macID: string, include: (id: string) => boolean, now: number, outage?: number): Promise<Array<Outcome> | null> {
+    if (!this.exists()) return [];
     const on = (value: string | undefined) => /^(1|true|yes)$/i.test(value ?? '');
     if (on(this.env.RELAY_PAUSED) || on(this.env.RELAY_TUNNEL_PAUSED) || !this.env.APNS_KEY_P8 || !this.env.APNS_KEY_ID || !this.env.APNS_TEAM_ID) return null;
-    const { install_id: installId } = this.install();
-    const macID = await macIDFor(installId);
-    const asked = new Set(this.quietDevices());
     const rows = this.sql.exec<DeviceRow>('SELECT * FROM devices WHERE apns_token IS NOT NULL AND verified = 1').toArray()
-      .filter(device => asked.has(device.id));
-    if (!rows.length) return true;
+      .filter(device => include(device.id));
+    if (!rows.length) return [];
     const state = this.load(now);
     const wait = this.take(state, 'send.minute', MINUTE, LIMITS.sendsPerMinute, now) || this.take(state, 'send.day', DAY, LIMITS.sendsPerDay, now);
     this.save(state, now);
@@ -556,17 +481,25 @@ export class Install extends DurableObject<Env> {
     const seconds = Math.floor(now / 1000);
     const targets: Array<Target> = rows.flatMap(device => device.apns_token === null ? [] : [{
       deviceId: device.id, kind: 'device' as const,
-      delivery: { token: device.apns_token, environment: device.environment, request: quietRequest(kind, macID, seconds, device.bundle), canFlip: true },
+      delivery: { token: device.apns_token, environment: device.environment, request: quietRequest(outage === undefined ? 'back' : 'quiet', macID, seconds, device.bundle), canFlip: true },
     }]);
-    const reports = await Promise.all(targets.map(async target => ({ target, outcome: await deliver(this.env, target.delivery, { now: seconds }) })));
-    await this.settle(reports.filter(({ outcome }) => outcome.result === 'ok' || outcome.result === 'gone'));
-    return !reports.some(({ outcome }) => outcome.result === 'retry');
+    // Outage 0: may have had it. A restart before Apple's answer still clears it, and a retry still tells it.
+    if (outage !== undefined) for (const { deviceId } of targets) this.quiet.tell(deviceId, 0);
+    return Promise.all(targets.map(async target => {
+      const outcome = await deliver(this.env, target.delivery, { now: seconds });
+      // One by one: a restart before the last phone's answer must not tell the first again, or forget to clear it.
+      if (outcome.result === 'ok' && outage !== undefined && this.exists()) this.quiet.tell(target.deviceId, outage);
+      if (outcome.result === 'ok' || outcome.result === 'gone') await this.settle([{ target, outcome }]);
+      return outcome;
+    }));
   }
 
   override async alarm() {
     const now = Date.now();
     if (!this.exists()) return;
     const next = await this.watch(now);
+    // Deleted while Apple answered.
+    if (!this.exists()) return;
     const nextPairingEnd = this.tunnel.sweepPairing(now);
     this.sql.exec('DELETE FROM activities WHERE created < ?', now - LIMITS.activityLifetime);
     const { created, last_send: lastSend, empty_since: emptySince } = this.sql.exec<{ created: number; last_send: number | null; empty_since: number | null }>(

@@ -18,7 +18,7 @@ Antigravity uses the bridge for account usage and Notch hooks, and Side A can la
 ## Native application
 
 `SideA` is SwiftUI on macOS 14+. One observable `AccountStore` backs the `MenuBarExtra`, the
-Settings window (Accounts, Autopilot, Usage, Notifications, iPhone, Setup, General), the Sessions window, the Dynamic Island and the
+[Settings window](design.md#settings), the Sessions window, the Dynamic Island and the
 optional 3D player. It runs the Autopilot loop: read usage, trade logins, start idle windows,
 check status.claude.com every five minutes, and send weekly-limit notifications.
 
@@ -66,7 +66,9 @@ Reduce Motion disables the lid and button animations.
 
 ## Bridge
 
-`bridge/sidea_bridge.py` is a stdlib-only command runner the app calls per action:
+`bridge/sidea_bridge.py` is a stdlib-only command runner the app calls per action. The app starts it through
+`bridge/cached_bridge.py`, which keeps its compiled form in `runtime/compiled`, since nothing may be written beside it in
+the signed app:
 
 | Command | Does |
 | --- | --- |
@@ -97,7 +99,7 @@ Claude Code's session registry (`~/.claude/sessions`) for live sessions. For
 each one it reads the tail of its transcript to name the current step and raise at most one flag:
 `stuck` (busy, no transcript change for 10 minutes), `loop` (the same tool call 3 times among the
 last 6), `failing` (4 failed tool results in a row) or `bloated` (context of 150k tokens or more).
-Running Codex sessions are found from `ps`, mapped to their open rollout with one `lsof`, and given
+Running Codex sessions are found in the kernel's process list (`ps` on Linux), mapped to their open rollout with one `lsof`, and given
 a status from the rollout's tail (`unknown` when no turn event is in reach). A session under Side
 A's own tmux server (`tmux -L sidea`) is marked `hosted`.
 
@@ -124,14 +126,30 @@ output, to the last `exec` in the newest row. An `McpToolCall` item that repeats
 
 Indexing a file for the first time costs more when it holds images, because each one is decoded
 and hashed once: about 1.1 s for a 385 MB transcript with 600 images, against 0.6 s without the
-image index. Later passes read only new lines.
+image index. Later passes read only new lines. Transcripts
+that just changed go to a helper that keeps running (`sessions serve`, stopped after ten quiet minutes); the whole-history
+pass is a process of its own at background priority, and a pass the helper couldn't do gets its own process too.
+
+## A project's account
+
+`config.json` maps a repository's common git folder to a Claude account's id (`projectAccounts`), so
+worktrees and symlinks are the same project and a rename changes nothing. `ProjectAccounts`
+(SideACore) decides what a folder's choice is and which slots it keeps: `bridge active` lists the
+folders of each slot's sessions, and a slot with a session in a project that chose the account it is
+on is left out of trades, Fable shares and the model new commands are planned by. Everything on that
+slot stays with it, since a trade moves the whole slot. The app passes `swap` the folders it judged
+by, and the bridge refuses if a session has started in another since. `HostedSessions.start` pins a
+Claude session to its project's account unless one was picked; the shell line does the same for a
+typed `claude` from `runtime/project-accounts` (`_side_a_project`, builtins only). An account that is
+signed out keeps its projects: starts are refused, never sent to another account. Removing an
+account puts its projects back on Automatic.
 
 ## Pool mode
 
 Off by default (Autopilot > Pool mode). `PoolProxy` listens on `127.0.0.1:47317` (any free port if
 that one is taken) and writes `runtime/pool`: its URL, the key in `runtime/pool-key` and the app's
-pid. The shell line reads that file before each command: while the pid is alive and the terminal
-isn't pinned with `sidea use`, a command that runs `claude` (as typed or alias-expanded) gets
+pid. The shell line reads that file before each command: while the pid is alive, the port answers
+(another process can have the pid after a restart) and the terminal isn't pinned with `sidea use`, a command that runs `claude` (as typed or alias-expanded) gets
 `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` and `SIDE_A_POOL=1` without the login selector; any
 other command gets none of them, and a base URL or token the user exported is left alone.
 
@@ -179,13 +197,14 @@ its own isn't running and the host answers within a second (`nc -z -G 1`), else 
 
 ## Dynamic Island
 
-Turning on the Notch switch in Settings > Notch runs `island on`, which:
+**Answer Claude Code in Side A** (**Connect** on a waiting session, or **Configure…** in
+Settings > Providers), the Notch switch and the first paired iPhone run `island on --agent claude`, which:
 
 1. copies `island_hook.py` to `runtime/island_hook.py` and writes two launchers,
    `runtime/island-hook.sh` and `runtime/island-mail.sh`, that run it with the Python Side A
    found, in isolated mode (`-I -S`). If that Python is gone, they exit and the CLI behaves as if
    no hook were there. Claude Code's mail hooks run around every tool call, so their command looks
-   for mail itself and starts the launcher only when some waits;
+   for mail itself and starts the launcher only when some waits, or before a tool while Mad Max is on;
 2. adds hooks marked `side-a-island` beside the user's own:
 
 | CLI | File | Hooks |
@@ -196,8 +215,14 @@ Turning on the Notch switch in Settings > Notch runs `island on`, which:
 The Codex hooks are a separate toggle, and Codex runs them only after the user trusts them once
 with `/hooks`. The hook commands never name a Python version, so Codex keeps trusting them across
 updates; on each launch Side A rewrites the launchers so they follow Python and app updates.
-Turning the island off, or Remove Side A, removes every `side-a-island` hook and leaves the
-user's hooks as they were.
+An agent's own switch, or Remove Side A, removes its `side-a-island` hooks and leaves the
+user's hooks as they were. Turning the notch off or removing the last iPhone does not: whether Side A
+may answer and where a request shows are separate, and the Sessions window answers without either.
+
+**Nowhere to show.** Codex, a headless run and a Claude subagent ask nowhere else until the hook
+returns. When the notch is off, the Sessions window is closed, no iPhone is paired and banners don't
+show, their request goes back at once (`Island.handBackUnseen`), and so do the ones already waiting
+when the last of those goes. A hosted session with no tab open keeps its request until the window opens.
 
 **The socket.** The app listens on `runtime/island.sock` (mode 0600) and accepts only connections
 whose peer uid is the current user's. Each hook sends one JSON line: agent, session pid, the
@@ -241,6 +266,22 @@ subagent has no prompt, so for Claude the hook watches the transcript (a subagen
 `subagents/`) and closes its request once the call has its `tool_result`; a subagent's request is
 also handed back after two minutes.
 
+**Mad Max.** While it is on (`MadMaxMode`; off at every start, its guards kept in `mad-max.json`), `Island` answers a request with a plain allow before it
+becomes a card, unless `MadMax.verdict` (SideACore) says otherwise: questions and plans are shown as ever, and a guarded call is
+denied, or shown with Ask me. So are a Codex request that names no command (the network) and a patch that came without its files.
+The guards read a command through `GuardedCommand`, which walks what `ShellWords` parses (wrappers,
+`sh -c`, substitutions, heredocs, `find -exec`, `xargs`) and sorts the reasons `IslandRisk` already gives the cards; a new rule there
+has to be placed under a guard or listed as unguarded in `MadMaxTests`.
+A session that skips permissions may raise no request, so the app also keeps `runtime/mad-max` (its pid) while Mad Max is on and it
+listens. Claude Code's `PreToolUse` command tests for that file beside its mail, a second shell builtin and no process; Codex's
+launcher does the test, because a changed command would lose its trust. With the file there, the hook sends the call with
+`"check": true` and gets `pass`, `deny` or `ask`. It never allows. No answer within two seconds, or nobody listening, is a pass, and a
+file whose Side A is gone is removed. `ask` becomes `permissionDecision: ask`, whose prompt comes back as a `PermissionRequest` and a
+card. Only Claude Code can be made to ask: Codex may run a call without ever raising a request, and Antigravity runs one its hook gave up
+on after 30 seconds, so for both a guarded call is denied whatever is chosen. If the file can't be written, nothing is accepted either.
+The Codex cases above where the hook steps aside stay so under Mad Max: nobody was going to be asked, and an allow there would
+overrule Codex's own refusals.
+
 **Finished sessions and Reply.** Claude Code's `Stop` hook runs in the background with
 `asyncRewake`. It tells the app the session is done and waits. Reply answers it with the user's
 text; the hook prints it to stderr and exits with code 2, which wakes the idle session with that
@@ -250,7 +291,7 @@ follow-up woke does, so the session can be answered again. Codex's `Stop` hook o
 
 **Notes and stops (mail).** Sessions > Running writes `runtime/mail/<pid>.json` with
 `{"kind": "note", "text": …}` or `{"kind": "stop"}`. The mail launcher tests for that file and
-exits at once when there is none, so the hooks cost one file test per tool call. `PostToolUse`
+exits at once when there is none (and Mad Max is off), so the hooks cost one file test per tool call. `PostToolUse`
 (or `PostToolUseFailure`, when the tool failed) claims a note by renaming it, reads what it
 claimed, and returns it as `additionalContext`. `PreToolUse` answers a
 stop with `continue: false` and a deny, and keeps denying for 10 seconds so parallel tool calls
@@ -292,6 +333,8 @@ conversations/                 Transcripts of Claude runs under account profiles
 codex-conversations/           Shared Codex history for Codex profiles
 runtime/claude-selector        Profile path new claude commands use (empty: Mac login)
 runtime/accounts/              One file per account for `sidea use <name>`
+runtime/project-accounts       Login selector per git folder of a project that chose an account
+runtime/signed-out/            Empty login folders for projects whose account is signed out
 runtime/homes.json             Which Keychain slot holds which account after trades
 runtime/live/                  Limits saved by the statusline wrapper; s/ holds each session's input
 runtime/state/                 Mode, effort, model switch and background tasks from each session's hooks
@@ -307,7 +350,8 @@ runtime/tmux.conf              Config of Side A's tmux server (tmux -L sidea), r
 runtime/tmux-path              The tmux binary every hosted client runs
 runtime/sidea-tmux             Launcher for every hosted start and attach
 runtime/hosted/<name>/         A hosted session's launch file, first prompt, and last screen
-runtime/host-terminal          Present while Host terminal sessions is on
+runtime/host-terminal          Present while Keep Terminal sessions running is on
+runtime/continue-accounts      The app's pid while `claude` starts with its account question off (SECURITY.md)
 ```
 
 Directories are private (0700) and files 0600. App and bridge write separate files atomically.
@@ -332,7 +376,7 @@ keeps the keys in `PreferencesMirror.shared` in `preferences.json`, each as `{va
   by a build older than this file is overwritten at the next launch of a newer one.
 - **Side effects.** Keys whose effective value changed wait in `sharedPreferencesPendingEffects` until the first tick with
   Python, when the bridge has reported the hooks and Remote its phones, then run `AccountStore.applyPreferences` once: the
-  island toggle's hook rule (`islandChange`), keep-awake's `setEnabled`, the notification permission and `startNotifications`.
+  island toggle's hook rule (on adds Claude Code's, off removes nothing), keep-awake's `setEnabled` and `startNotifications`.
   Other settings, sounds included, are read when used.
 
 The demo has no mirror. Remove Side A deletes `preferences.json` and this Mac's iCloud file.

@@ -34,9 +34,11 @@ enum PushOpener {
         return .opened(payload, data)
     }
 
+    /// `keychain` and `nicknames` say which computers are paired and what they're called here.
     static func fill(_ content: UNMutableNotificationContent, with payload: PushPayload, data: Data, category: PushCategory,
-                     identifier: String) {
-        let shown = words(payload)
+                     identifier: String, keychain: SharedKeychain = .shared, nicknames: UserDefaults = SharedStorage.defaults) {
+        let computer = computer(payload.mac, keychain: keychain, nicknames: nicknames)
+        let shown = words(payload, computer: computer)
         content.title = shown.title
         content.subtitle = shown.subtitle
         content.body = shown.body
@@ -55,8 +57,9 @@ enum PushOpener {
         if let rid = payload.rid { info["rid"] = rid }
         if let sid = payload.sid { info["sid"] = sid }
         if let turnID = payload.turnID { info["turnID"] = turnID }
-        let digest = digest(data)
+        let digest = digest(data, computer: computer)
         info["h"] = digest
+        info[computerKey] = computer
         content.userInfo = info
         if payload.quiet == true { content.sound = nil }
         // Only what was opened here is acted on: the app and the card look it up by the notification's id, and this
@@ -72,8 +75,27 @@ enum PushOpener {
         payload.subtitle?.components(separatedBy: " · ").first ?? payload.t
     }
 
-    /// Names one opened payload: Ready reuses one notification id per Mac, so the id alone can name a later turn's.
-    static func digest(_ data: Data) -> String { Data(SHA256.hash(data: data).prefix(16)).base64URL }
+    /// Which computer a notification is from, in the words it leads with; none while one is paired, since every
+    /// notification is from it. The name as it is now: one already up keeps the name it went up with (`computer(on:)`).
+    static func computer(_ macID: String, keychain: SharedKeychain = .shared, nicknames: UserDefaults = SharedStorage.defaults) -> String? {
+        let macs = PairedMac.all(keychain)
+        guard macs.count > 1, let mac = macs.first(where: { $0.endpoint.macID == macID }) else { return nil }
+        let name = RequestText.visible(mac.displayName(in: nicknames))
+        return name.isEmpty ? nil : name
+    }
+
+    private static let computerKey = "computer"
+
+    /// The name `fill` put on this notification. Only a notification `verified` took is sure to be one `fill` wrote.
+    static func computer(on content: UNNotificationContent) -> String? { content.userInfo[computerKey] as? String }
+
+    /// Names one opened payload and the computer's name shown with it: Ready reuses one notification id per Mac, so the id
+    /// alone can name a later turn's, and a name put on, changed or taken off since doesn't match.
+    static func digest(_ data: Data, computer: String? = nil) -> String {
+        var shown = data
+        if let computer { shown.append(contentsOf: [0] + Array(computer.utf8)) }
+        return Data(SHA256.hash(data: shown).prefix(16)).base64URL
+    }
 
     private static func own(_ identifier: String, _ digest: String) -> String { identifier + "_" + digest }
 
@@ -81,10 +103,16 @@ enum PushOpener {
     /// id doesn't stand in for it; and naming the request, session and turn the notification says it's about.
     private static func opened(_ request: UNNotificationRequest) -> PushPayload? {
         let info = request.content.userInfo
-        let payload = if let digest = info["h"] as? String { cached(own(request.identifier, digest)) } else { cached(request.identifier) }
-        guard let payload, info["rid"] as? String == payload.rid, info["turnID"] as? String == payload.turnID,
+        guard let payload = filled(request), info["rid"] as? String == payload.rid, info["turnID"] as? String == payload.turnID,
               (info["sid"] as? String).flatMap({ $0.isEmpty ? nil : $0 }) == payload.sid else { return nil }
         return payload
+    }
+
+    private static func filled(_ request: UNNotificationRequest) -> PushPayload? {
+        // `fill` puts a digest on every notification; only the review demo's own goes without.
+        guard let named = request.content.userInfo["h"] as? String else { return cached(request.identifier).flatMap { $0.mac == demoMac ? $0 : nil } }
+        guard let data = PushCache.load(own(request.identifier, named)), digest(data, computer: computer(on: request.content)) == named else { return nil }
+        return try? JSONDecoder.reader().decode(PushPayload.self, from: data)
     }
 
     static func cached(_ id: String) -> PushPayload? {
@@ -107,8 +135,10 @@ enum PushOpener {
         return shows(payload, on: request.content) ? payload : nil
     }
 
+    /// Against the name the notification went up with, not the computer's name now, so a rename leaves it answerable.
+    /// The answer goes to the payload's own ids; no name is ever looked up to find a computer.
     static func shows(_ payload: PushPayload, on content: UNNotificationContent) -> Bool {
-        words(payload) == Words(title: content.title, subtitle: content.subtitle, body: content.body)
+        words(payload, computer: computer(on: content)) == Words(title: content.title, subtitle: content.subtitle, body: content.body)
             && content.categoryIdentifier == category(of: payload)
     }
 
@@ -118,15 +148,16 @@ enum PushOpener {
         let body: String
     }
 
-    /// The only words a notification for this payload may show, on the notification and on its card.
-    static func words(_ payload: PushPayload) -> Words {
+    /// The only words a notification for this payload may show, on the notification and on its card. The computer goes
+    /// first in the subtitle, where a long project can't push it out of sight: "Work · side-a · Personal".
+    static func words(_ payload: PushPayload, computer: String? = nil) -> Words {
         var text = body(payload)
         if payload.kind == .request, cutOff(payload) { text += "\nOpen to see the full command." }
         var title = payload.title ?? defaultTitle(payload)
         // Asked as the request's card and sheet ask it: "Allow Bash?".
         if payload.kind == .request, !title.isEmpty, !title.hasSuffix("?") { title += "?" }
-        return Words(title: RequestText.visible(title),
-                     subtitle: RequestText.visible(payload.subtitle ?? ""), body: RequestText.visible(text))
+        let subtitle = [computer, payload.subtitle.map(RequestText.visible)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        return Words(title: RequestText.visible(title), subtitle: subtitle, body: RequestText.visible(text))
     }
 
     /// The card can't show all of it. Judged here too, so a Mac that says `full` for what a card would lose isn't believed.
@@ -216,5 +247,15 @@ extension PushPayload {
               let data = try? JSONSerialization.data(withJSONObject: object),
               let payload = try? JSONDecoder.reader().decode(PushPayload.self, from: data) else { return nil }
         self = payload
+    }
+}
+
+extension PushPayload {
+    /// `sidea-remote://request/<mac>/<rid>?session=<sid>&sent=<time>`: the session, for a request that is settled by the
+    /// time it's opened, and when the Mac asked, which finds the step it was about.
+    var requestLink: URL? {
+        guard let rid, var link = URLComponents(string: "sidea-remote://request/\(mac)/\(rid)") else { return nil }
+        if let sid { link.queryItems = [URLQueryItem(name: "session", value: sid), URLQueryItem(name: "sent", value: String(sent))] }
+        return link.url
     }
 }

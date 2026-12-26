@@ -196,8 +196,9 @@ public final class SideADaemon: Sendable {
 
     public func stop() async throws {
         await services.stop()
+        // Before the relay's tunnel goes, which carries it to a phone away from home.
+        await hub.closeAll(code: 1001, reason: ServerEvent.byeQuit)
         await relay?.stop()
-        await hub.closeAll(code: 1001, reason: "quit")
         await devices.flush()
         try await state.server_?.stop()
         state.set(server: nil, hosts: [], addresses: RemoteAddresses(), tailnetName: nil)
@@ -403,7 +404,7 @@ public final class SideADaemon: Sendable {
         await gate.forget(id)
         state.unvouch(id)
         relay?.devicesChanged(await devices.devices)
-        relay?.forget(id)
+        relay?.forget(id, daemon: self)
         return saved
     }
 

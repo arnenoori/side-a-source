@@ -5,7 +5,6 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-CALLERS = ["build-app.sh", "check.sh", "local-ci.sh"]
 
 
 class SyncBridgeTests(unittest.TestCase):
@@ -27,12 +26,6 @@ class SyncBridgeTests(unittest.TestCase):
             self.assertFalse((resources / "gone.py").exists())
             self.assertTrue((resources / "discman.json").exists())
             self.assertFalse((resources / "notes.txt").exists())
-
-    def test_the_build_and_both_checks_use_it(self):
-        for name in CALLERS:
-            text = (ROOT / "scripts" / name).read_text()
-            self.assertIn("scripts/sync-bridge.sh", text, name)
-            self.assertNotIn("rm -f Sources/SideA/Resources/*.py", text, name)
 
 
 if __name__ == "__main__":

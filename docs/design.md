@@ -14,6 +14,9 @@ the design principles and the decisions that follow from them. For how it works 
 - **Never surprise the user's sessions.** Running sessions keep working through a trade. Nothing
   is typed into a terminal. Side A's hooks sit beside the user's own and come out cleanly.
 - **Destructive actions need a click.** No shortcut, default button or "Always" approves them.
+- **One meaning per colour.** Orange is a session that waits for the user, green one that is ready,
+  gray one a limit stopped. The Mac and the phone take them from `StatusColor`, and a test measures
+  each on what it is drawn on.
 - **Accessible.** Every control has a VoiceOver label. Motion respects Reduce Motion, and
   the island follows Increase Contrast.
 - **Keyboard first where it saves time.** Shortcuts exist for repeated decisions, and only while
@@ -22,29 +25,38 @@ the design principles and the decisions that follow from them. For how it works 
 ## Menu bar
 
 The menu bar is the main surface. Its icon is a gauge with the tightest limit (5-hour or weekly)
-of the account in use. The menu lists every account's 5-hour and weekly limits, plus a weekly
+of the account in use. While sessions wait for the user, an orange dot on it says how many.
+The menu lists every account's 5-hour and weekly limits, plus a weekly
 Fable, Opus or Sonnet cap when the account reports one, each with its reset time. Claude incidents
 that affect Claude Code or the API show at the top, so a failing session isn't blamed on an
-account.
+account. Above the accounts are the sessions that wait for the user: up to three by name with what
+each one wants, the rest as a count. Allow and Deny show there only for a plain command that the
+row shows in full.
 
 ## Settings
 
-Seven tabs, each with one job. ⌘1 to ⌘7 pick one in this order, ⌘F searches every setting, and Sessions is a
-window of its own (⌘⇧S), not a tab.
+Twelve panes in a sidebar, each with one job. `SettingsTab` in `Sources/SideA/Settings/SettingsPanes.swift` is the list and
+this is its one description; other docs link here. ⌘1 to ⌘9 pick the first nine in this order, ⌘F searches every
+setting, and ⌘⇧S opens the Sessions window, which is not part of Settings.
 
 - **Accounts:** add, use, rename, sign in again or remove accounts, grouped by provider, with an
-  In use label. Each account can be left out of Autopilot.
-- **Autopilot:** the live ranking and its rule, Move at, Follow Fable, pool mode, sharing with your
-  other Macs, answering with the recommended choice, and your day.
+  In use label. Each account can be left out of Autopilot. Also accounts on your other Macs.
+- **Providers:** the agents Side A can run, and adding one of your own.
+- **Autopilot:** on or off, Move at, Follow Fable, answering with the recommended choice, continuing
+  sessions once a limit lifts, Up Next, and your day.
+- **Pool:** pool mode, its test, and sharing it with your other Macs.
 - **Usage:** tokens by day, project and model, Claude and Codex separately; weekly pace; paid
   usage; what the Claude tokens would cost at API list prices; when you work.
-- **Notifications:** the Dynamic Island (requests, finished sessions, display, shortcuts), banners
-  for a session that needs you and an account's week passing, and sounds.
-- **iPhone:** pair an iPhone and reach this Mac from anywhere.
-- **Setup:** Switch in Terminal, hosted terminal sessions, live limits from Claude Code, the limit
-  hook, old conversations and worktrees, and Claude Code's own setup.
-- **General:** open at login, menu bar only, the 3D player, keep awake, sync, updates, the search
-  index and privacy. Remove Side A is a right-click on Quit in the menu.
+- **Sessions:** keeping Terminal sessions running, the search index, old conversations and worktrees.
+- **Terminal:** the CLIs and their versions, Switch in Terminal, live limits from Claude Code, the
+  limit hook, messages to Claude in a terminal, and Claude Code's own setup.
+- **Notch:** the Dynamic Island: which requests it takes, finished sessions, which display, shortcuts
+  and a sample request.
+- **Notifications:** banners for a session that needs you and an account's week passing, and sounds.
+- **iPhone:** Side A Remote: pair an iPhone, screen, dictation and calls, and how it connects.
+- **Computers:** link another computer and move sessions between them.
+- **General:** open at login, menu bar only, the 3D player, the app icon, keep awake, sync, updates
+  and privacy. Remove Side A is a right-click on Quit in the menu.
 
 ## Dynamic Island
 
@@ -85,17 +97,20 @@ The island lets the user answer a session without finding its terminal.
 
 Autopilot plans so that quota is spent before it expires, without hurting running work.
 
-- **Spend what expires first.** Rank by weekly percent left ÷ hours until the weekly reset ×
-  plan size. Among near-ties, use the account whose 5-hour window resets soonest.
-- **Don't flip back and forth.** Keep a usable account unless another is clearly more urgent.
-- **Move only to real room.** Trade to an account with room on every limit, unless none has.
-- **Move at** (default 95%) is the user's choice, not a hidden constant.
+- **Don't flip back and forth.** Stay on one account until it reaches Move at, unless one the user
+  put in a higher tier (First, Normal, Last) has room.
+- **Spend what expires first.** Then take the account whose week resets soonest, among those in the
+  highest tier with room that have at least a quarter of the most room in that tier. On a tie, the
+  5-hour window that resets soonest wins.
+- **Move only to real room.** Trade to an account no session is using, with room on every limit,
+  unless none has.
+- **Move at** (default 97%) is the user's choice, not a hidden constant.
 - **Plan each login by its own sessions.** Each running login is planned by the models its own
   sessions use.
-- **Fable share.** With Follow Fable on, Fable sessions go to the account with the most Fable
-  left. When a login's Fable sessions have spent their account's Fable share and no free account
-  has any, trade with a login whose sessions run only other models, if the spent account still
-  has room for those.
+- **Fable share.** Sessions known to run Fable are planned by the Fable share each account
+  has left; Follow Fable does the same for new commands. When a login's Fable sessions have spent
+  their account's Fable share and no free account has any, trade with a login whose sessions run
+  only other models, if the spent account still has room for those.
 - **Cache-aware timing.** A moved session loses its prompt cache and resends its whole context.
   So a trade the account doesn't need yet waits until that login's sessions have been quiet for
   five minutes. An account that is out of room moves at once.

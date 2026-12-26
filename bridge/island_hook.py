@@ -1,6 +1,6 @@
 """side-a-island: hands a permission request to Side A's island and prints the answer, and tells it
 when a session has finished its work. A note or a stop the user sends a working session from Side A
-is handed over at its next tool call.
+is handed over at its next tool call. While Mad Max is on, every tool call is checked against its guards first.
 
 Claude Code and Codex run this as a PermissionRequest hook. It sends the request to Side A over a
 private Unix socket and waits. Whatever goes wrong (Side A closed, socket missing, no answer), it
@@ -173,6 +173,55 @@ def mail(folder, pid, event, agent="claude", notes=True):
             return {"hookSpecificOutput": {"hookEventName": event, "additionalContext":
                     "While you work, the user sent this note from Side A. Take it into account from here on:\n\n" + text.strip()}}
     return None
+
+
+MAD_MAX = "mad-max"
+# With the connect's own 2 seconds this stays under the PreToolUse hook's 5.
+CHECK_TIMEOUT = 2
+
+
+def guard(path, message, agent):
+    """While Mad Max is on (its file is there), asks Side A before a tool runs whether one of its guards covers the
+    call: a session that skips permissions may never raise a request for it. Nothing here ever allows a call, and
+    with Side A closed or slow the call goes on as if there were no hook."""
+    gate = os.path.join(os.path.dirname(path), MAD_MAX)
+    if not os.path.exists(gate):
+        return None
+    try:
+        answer = ask(path, {**message, "check": True}, timeout=CHECK_TIMEOUT)
+    except (ConnectionRefusedError, FileNotFoundError):
+        drop_stale(gate)
+        return None
+    except (OSError, ValueError):
+        return None
+    behavior = answer.get("behavior") if isinstance(answer, dict) else None
+    if behavior not in ("deny", "ask"):
+        return None
+    reason = str(answer.get("message") or "Side A's Mad Max guards stop this.")
+    if behavior == "ask" and agent == "codex":
+        # A Codex hook can't make Codex ask, and whether Codex will by itself isn't known here: not for a call its sandbox
+        # lets through, nor one its own reviewer decides, nor a file allowed for the session. So the call is refused.
+        behavior = "deny"
+        reason += " Nobody can be asked from Codex. Do the work without it, or tell the user what you need and why."
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": behavior, "permissionDecisionReason": reason}}
+
+
+def drop_stale(gate):
+    """A crash leaves Mad Max's file behind, and every tool call would start this hook for nothing. It names the Side A
+    that wrote it. It is claimed before it is read, so one a new Side A writes meanwhile goes back."""
+    claimed = f"{gate}.{os.getpid()}"
+    with contextlib.suppress(OSError):
+        os.rename(gate, claimed)
+        try:
+            with open(claimed) as stream:
+                owner = int(stream.read().strip() or 0)
+            if owner > 1:
+                os.kill(owner, 0)
+                os.link(claimed, gate)
+        except (ValueError, ProcessLookupError):
+            pass
+        finally:
+            os.unlink(claimed)
 
 
 INBOX_POLL = 0.25
@@ -884,11 +933,12 @@ def main(argv):
         if agent == "codex":
             # By thread id: the hook runs in the TUI, or in the app server every TUI on it shares.
             thread = request.get("session_id")
-            if not isinstance(thread, str) or not thread or not all(c.isalnum() or c == "-" for c in thread):
-                return
-            result = mail(os.path.join(folder, "codex"), thread, event, agent)
+            named = isinstance(thread, str) and thread and all(c.isalnum() or c == "-" for c in thread)
+            result = mail(os.path.join(folder, "codex"), thread, event, agent) if named else None
         else:
             result = mail(folder, message["pid"], event, agent, notes=not request.get("agent_id"))
+        if not result and event == "PreToolUse":
+            result = guard(path, message, agent)
         if result:
             sys.stdout.write(json.dumps(result))
             sys.stdout.flush()

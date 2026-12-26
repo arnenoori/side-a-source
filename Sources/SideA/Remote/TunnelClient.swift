@@ -67,7 +67,10 @@ final class TunnelClient: @unchecked Sendable {
         self.base = base; self.key = key; self.session = session; self.register = register; self.target = target
         self.mux = TunnelMux(queue: queue)
         mux.output = { [weak self] frame in self?.send(.data(frame.encoded)) }
-        mux.ended = { [weak self] id in self?.opening[id] = nil }
+        mux.ended = { [weak self] id in
+            self?.opening[id] = nil
+            self?.streamEnded()
+        }
     }
 
     var url: URL {
@@ -88,6 +91,9 @@ final class TunnelClient: @unchecked Sendable {
     /// Non-blocking by default so sleep and toggle paths never stall `@MainActor`; `flush: true` waits briefly during app exit.
     func goodbye(_ reason: String, flush: Bool = false) {
         if flush {
+            let drained = DispatchSemaphore(value: 0)
+            queue.sync { afterLastWords { drained.signal() } }
+            _ = drained.wait(timeout: .now() + lastWords)
             queue.sync {
                 guard let task = socket else { return }
                 let sent = DispatchSemaphore(value: 0)
@@ -102,6 +108,27 @@ final class TunnelClient: @unchecked Sendable {
     }
 
     static let goodbyeWait: TimeInterval = 1
+    /// How long the server's own goodbyes to the phones have to cross loopback before the streams they're on are dropped.
+    var lastWords: TimeInterval = 0.25
+
+    /// What waits for the last stream to end.
+    private var onDrained: (() -> Void)?
+
+    /// Runs `done` on the queue once every stream has ended, as each does when the server has closed it and its last bytes
+    /// went to the relay; or after `lastWords`, for a stream the server left open.
+    private func afterLastWords(_ done: @escaping @Sendable () -> Void) {
+        guard mux.count > 0 else { return done() }
+        let settled = Flag()
+        let once: @Sendable () -> Void = { if settled.claim() { done() } }
+        onDrained = once
+        queue.asyncAfter(deadline: .now() + lastWords, execute: once)
+    }
+
+    private func streamEnded() {
+        guard mux.count == 0, let onDrained else { return }
+        self.onDrained = nil
+        onDrained()
+    }
 
     func stop(goodbye reason: String? = nil) {
         queue.async { [self] in
@@ -123,6 +150,7 @@ final class TunnelClient: @unchecked Sendable {
         queue.async { [self] in
             guard phase == .suspended else { return }
             attempt = 0
+            if leaving != nil { leaving = nil; drop() }
             connect()
         }
     }
@@ -130,26 +158,41 @@ final class TunnelClient: @unchecked Sendable {
     private func teardown(to targetPhase: Phase, goodbye reason: String?) {
         phase = targetPhase
         retry?.cancel(); retry = nil
-        let outgoing = socket
-        if let reason, let outgoing {
-            generation += 1
+        if let reason, let socket {
             pinger?.cancel(); pinger = nil
-            socket = nil
-            connectedAt = nil
-            opening = [:]
-            mux.drop()
             set(.off)
-            let settled = Flag()
-            let finish: @Sendable () -> Void = {
-                guard settled.claim() else { return }
-                outgoing.cancel(with: .goingAway, reason: nil)
-            }
-            outgoing.send(.string(TunnelControl.goodbye(reason).text)) { _ in finish() }
-            queue.asyncAfter(deadline: .now() + Self.goodbyeWait, execute: finish)
+            // At once, since a Mac going to sleep may not get to say it later; then again behind the server's last words,
+            // so that its going out says they have too.
+            leaving = reason
+            if mux.count > 0 { socket.send(.string(TunnelControl.goodbye(reason).text)) { _ in } }
+            // Held until then: turning Remote off lets go of the client at once.
+            afterLastWords { self.leave() }
             return
         }
         drop()
         set(.off)
+    }
+
+    /// The reason for a goodbye whose socket still carries the server's last words.
+    private var leaving: String?
+
+    private func leave() {
+        onDrained = nil
+        guard let reason = leaving else { return }
+        leaving = nil
+        guard let outgoing = socket else { return }
+        generation += 1
+        socket = nil
+        connectedAt = nil
+        opening = [:]
+        mux.drop()
+        let settled = Flag()
+        let finish: @Sendable () -> Void = {
+            guard settled.claim() else { return }
+            outgoing.cancel(with: .goingAway, reason: nil)
+        }
+        outgoing.send(.string(TunnelControl.goodbye(reason).text)) { _ in finish() }
+        queue.asyncAfter(deadline: .now() + Self.goodbyeWait, execute: finish)
     }
 
     private final class Flag: @unchecked Sendable {
@@ -275,7 +318,8 @@ final class TunnelClient: @unchecked Sendable {
                 switch result {
                 case .failure(let error): self.failed(task, error)
                 case .success(let message):
-                    if self.status != .connected {
+                    // On its way out, what still comes in doesn't make it connected again.
+                    if self.status != .connected, self.leaving == nil {
                         self.phase = .connected
                         self.connectedAt = .now
                         self.reclocked = false
@@ -413,6 +457,9 @@ final class TunnelClient: @unchecked Sendable {
             opening[frame.stream] = waiting
             return
         }
+        // An id still in use names two streams at once: neither can go on.
+        if opening.removeValue(forKey: frame.stream) != nil { return send(.data(TunnelFrame.reset(frame.stream, "reopened").encoded)) }
+        if mux.ids.contains(frame.stream) { return mux.reset(frame.stream, "reopened") }
         let slot = frame.stream >> 16
         let fromSlot = mux.ids.filter { $0 >> 16 == slot }.count + opening.keys.filter { $0 >> 16 == slot }.count
         guard mux.count + opening.count < Self.total, fromSlot < Self.perSlot else {

@@ -4,7 +4,7 @@ The headless Linux daemon: it pairs with the phone, hosts sessions under tmux, l
 
 - How each part works inside (sessions, permission requests, accounts, moves, relay): `docs/ports/daemon-internals.md`. Read the part you are changing.
 - It reaches the repository root through the symlink `Daemon/Dependencies/side-a`. Do not replace it with a path of another name: a path dependency's identity is its directory name, which differs in every worktree.
-- Check on Linux with `scripts/linux-check.sh` (Docker; `--here` on a Linux host). It builds the protocol package, `SideACore` and this package, runs their tests and starts `sidead`. `swift test --package-path Daemon` also works on a Mac.
+- Check on Linux with `scripts/linux-check.sh` (Docker; `--here` on a Linux host). It builds the protocol package, `SideACore` and this package, runs their tests and starts `sidead`. `swift test --package-path Daemon` also works on a Mac. With `.build` kept, add `--disable-build-manifest-caching`: without it the build misses a file added to or removed from `SideACore` or `SideAProtocol`.
 - Reuse, do not rewrite: HTTP parsing and responses are `SideACore`'s `HTTPParser` and `HTTPResponse` (lint refuses NIOHTTP1), wire types are `SideAProtocol`, and the key pin is `SPKI.hash` from the protocol package. Routes live in `Sources/SideADaemonKit/Routes.swift`; a route answers only what its capability says.
 - Tests start the server on port 0 and pin the key like the phone does. Never use a fixed port in a test, and do not read or write the real `~/.claude` or `~/.codex`.
 - Anything platform-specific (secrets, power, processes, autostart) goes behind a small protocol so the Mac app can share the code later; see the plan in `docs/structure.md`.

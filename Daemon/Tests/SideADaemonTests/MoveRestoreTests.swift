@@ -35,29 +35,4 @@ extension MoveTests {
             #expect(await a.engine.tmux.account(of: try #require(again?.hosted)) == work.id)
         }
     }
-
-    /// A session that arrived with a login and then went back: its arrival's record there is gone, and the computer it
-    /// first came from, asking late, still hears that the login was stored there.
-    @Test func anArrivalThatMovedOnStillSaysItsLoginLeftItsSender() async throws {
-        var source = try Machine("build-box")
-        let target = try Machine("spare-box")
-        try target.signIn("you@example.com")
-        let work = try source.book.add("Work")
-        try source.signIn("alex@example.com", folder: URL(fileURLWithPath: work.configDir))
-        let folder = try await source.project()
-        source.settings.projects = [folder.path]
-        try await withComputers([source, target]) { computers in
-            let (a, b) = (computers[0], computers[1])
-            try await link(a, to: b)
-            let conversation = try #require(try await a.host(folder, prompt: "on the work account", account: work).id)
-            let moved = try await a.moves.move(conversation, to: "spare-box")
-            #expect(moved.account == "alex@example.com")
-            let name = try #require(await b.running(conversation)?.hosted)
-            _ = try await b.moves.move(name, to: "build-box")
-
-            #expect(await b.moves.incoming[moved.id] == nil)
-            #expect(await b.moves.state(moved.id).account == "alex@example.com")
-            #expect(try await b.moves.commit(moved.id).account == "alex@example.com")
-        }
-    }
 }

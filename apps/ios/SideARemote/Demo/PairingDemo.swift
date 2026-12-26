@@ -27,6 +27,16 @@ enum PairingDemo {
     /// `--pairing-after <seconds>`: the flow opens that long after launch, so a screen recording starts on a settled app.
     static var delay: Duration? { value(after: "--pairing-after").flatMap(Double.init).map { .seconds($0) } }
 
+    /// `--pairing-camera refused|failed|unavailable`: the scanner as it is without a camera.
+    static var scanner: ScannerMode? {
+        switch value(after: "--pairing-camera") {
+        case "refused": .refused
+        case "failed": .failed
+        case "unavailable": .unavailable
+        default: nil
+        }
+    }
+
     /// The simulator has no camera, so its scanner always uses the stand-in.
     static var camera: Bool {
         #if targetEnvironment(simulator)

@@ -17,6 +17,17 @@ Measured 2026-10-18/19 on Claude Code 2.1.302 and Codex 0.163; re-measure before
 
 `claude --bg` sessions claim pre-spawned spares that carry the supervisor's environment, not the caller's, so Side A's account pinning by environment fails. The supervisor runs its own binary version. Stay on tmux.
 
+## Claude Code: prompts left in `bypassPermissions`
+
+From its documentation (permission modes, permissions, hooks; December 2026), not measured here.
+
+- Still asked: explicit ask rules, a connector tool the organisation set to ask, `AskUserQuestion` and MCP tools that need the
+  user, the first file transfer to a connector, `rm`/`rmdir` on a critical path (`/`, `~`, the working folder, `"$DIR"/*`) or one it
+  can't rule out, some PowerShell commands, and reads outside the working folders where those are blocked.
+- A `PreToolUse` allow doesn't approve a critical-path removal. A `PermissionRequest` hook can answer that prompt.
+- No hook answers a sandboxed command's network request, a deny rule, or the trust and bypass dialogs at the start.
+- A `PreToolUse` `ask` prompts, and that prompt runs the `PermissionRequest` hooks. A `PreToolUse` hook that times out blocks nothing.
+
 ## Codex daemon
 
 - Network.framework's WebSocket aborts on a unix endpoint (ECONNABORTED), so do the upgrade and the frames by hand.

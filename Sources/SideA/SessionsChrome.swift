@@ -1,5 +1,6 @@
 import AppKit
 import SideACore
+import SideAProtocol
 import SwiftUI
 
 /// Design tokens from beautifului.dev (the inkfold package).
@@ -11,14 +12,13 @@ enum Ink {
     static let surface = Color(nsColor: .controlBackgroundColor)
     static let selected = Color.accentColor.opacity(0.13)
     static let branch = Color.purple
-    static let amber = Color(nsColor: NSColor(name: "SideA.amber") { appearance in
-        switch appearance.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]) {
-        case .darkAqua: NSColor(srgbRed: 1, green: 0.698, blue: 0.243, alpha: 1)
-        case .accessibilityHighContrastAqua: NSColor(srgbRed: 0.761, green: 0.478, blue: 0, alpha: 1)
-        case .accessibilityHighContrastDarkAqua: NSColor(srgbRed: 1, green: 0.761, blue: 0.4, alpha: 1)
-        default: NSColor(srgbRed: 0.949, green: 0.616, blue: 0.043, alpha: 1)
-        }
-    })
+    /// A session that waits for the user: its mark, and its words.
+    static let amber = StatusColor.waiting.color
+    static let amberText = StatusColor.waitingText.color
+    /// Behind a black label.
+    static let amberFill = StatusColor.waitingFill.color
+    static let ready = StatusColor.ready.color
+    static let limited = StatusColor.limited.color
     /// Read at each use, for animations started outside a view; views read the environment's.
     static var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     static var ease: Animation { reduceMotion ? .easeOut(duration: 0.15) : .timingCurve(0.23, 1, 0.32, 1, duration: 0.3) }

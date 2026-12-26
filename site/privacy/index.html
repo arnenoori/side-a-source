@@ -18,18 +18,24 @@
     </header>
     <main class="doc">
       <h1>Privacy</h1>
-      <p class="updated">Updated October 2026</p>
+      <p class="updated">Updated December 2026</p>
 
       <h2>Side A for Mac</h2>
-      <p>Your accounts and usage stay on your Mac. Claude and Codex handle sign-in and requests under their own policies. If you turn on Remote, your Mac also uses our relay, as described below.</p>
+      <p>Your accounts and usage stay on your Mac, unless you turn on sync, move a session to another computer you linked or choose one as your Standby. A moved session takes its transcript and code with it, and its account’s login when that computer isn’t signed in to it. A Standby computer gets a copy of the transcript and code of each session Side A runs. Claude and Codex handle sign-in and requests under their own policies. If you turn on Remote, your Mac also uses our relay, as described below.</p>
+      <p>Sync with your other Macs is off until you turn it on. It puts your Mac’s name, token totals by project and model, working hours, project paths, account names and emails, and some of Side A’s settings in your own iCloud Drive. Logins never go there.</p>
+      <p>Anonymous app statistics are off unless you opt in. They go to PostHog and never include account data.</p>
 
       <h2>Side A Remote for iPhone</h2>
-      <p>Side A Remote talks to Side A on your Mac. Your sessions, transcripts, images, prompts, answers and account details go between your phone and your Mac, and we can’t read them.</p>
+      <p>Side A Remote talks to Side A on your Mac. Your sessions, transcripts, images, prompts, answers and account details go between your phone and your Mac, and we can’t read them. Calls use OpenAI, and so does dictation if you add an OpenAI key, as described below.</p>
       <h3>How it connects</h3>
-      <p>Your phone connects to your Mac directly, over your Wi-Fi or your own Tailscale network. If you turn on Reach this Mac from anywhere on your Mac, it connects through our relay when it can’t reach your Mac directly. The connection is encrypted between your phone and your Mac with a key from pairing, so the relay passes along bytes it can’t read.</p>
+      <p>Your phone connects to your Mac directly, over your Wi-Fi or your own Tailscale network. When it can’t reach your Mac directly, it connects through our relay, unless you turn off Reach this Mac from anywhere on your Mac. The connection is encrypted between your phone and your Mac with a key from pairing, so the relay passes along bytes it can’t read.</p>
       <h3>Notifications</h3>
       <p>When your Mac has something for you, it sends the notification through our relay to Apple’s Push Notification service. It’s encrypted on your Mac with a key only your Mac and your phone have; our relay and Apple can’t read it.</p>
       <p>Live Activity updates are the exception. They carry only counts (sessions working and waiting), a request number, a tag for one session that only your phone can match to it (the same tag each time for that session, so updates about it can be told apart from others, but not which session it is) with the time its turn started or finished, and the time and percentage of your next limit reset, unencrypted, because iOS shows them without running the app first. The relay passes them on and doesn’t keep them.</p>
+      <h3>Dictation</h3>
+      <p>The microphone records only after you tap it. The recording goes to your Mac, unless you choose to transcribe on your iPhone or your Mac is out of reach. If you added an OpenAI key there, your Mac sends the recording to OpenAI with that key, along with the session’s project name, its title and the names of the files Git lists in its project folder. Your Mac keeps neither the recording nor the words. When your Mac doesn’t transcribe it, your phone does, with Apple’s speech recognition. If neither can, the recording stays on your phone so you can retry or discard it. Each time the app starts fresh, it deletes any recording older than a day as soon as a message field appears.</p>
+      <h3>Calls</h3>
+      <p>Calls are off until you turn them on, and they need your own OpenAI key. During a call, your voice goes from your phone straight to OpenAI, never through our relay. OpenAI also gets the session’s title, folder, agent and status, what it is doing or asking permission for, and a digest of its recent transcript. To work out what you asked for, the call’s transcript and those same details go to Claude through the Claude login on your Mac, or to OpenAI when there is no Claude login there or Claude fails or takes too long. Side A asks OpenAI not to store any of it. What OpenAI and Anthropic keep is their own policy.</p>
       <h3>What the relay keeps</h3>
       <p>For each paired phone: a random identifier for your Mac and for your phone, your Mac’s public key, the push tokens Apple gives the app, whether it’s a development or App Store build, and the app’s version.</p>
       <p>It doesn’t keep your IP address, your notifications or their contents. To stop abuse, it keeps a keyed hash of the connecting IP address for up to 24 hours, never logged or linked to a phone. Its logs record the route, the result and the time taken for each request, never contents, tokens or IP addresses.</p>
@@ -46,12 +52,12 @@
       <h3>No accounts, no analytics</h3>
       <p>There’s nothing to sign in to. The app has no analytics, no advertising and no third-party SDKs that collect data, and it doesn’t track you. If you share crash reports with developers in iOS Settings, Apple gives them to us without identifying you.</p>
       <h3>Who processes data</h3>
-      <p>Cloudflare runs the relay. Apple delivers notifications. Tailscale, if you use it, carries traffic between your devices under your own Tailscale account and its policy.</p>
+      <p>Cloudflare runs the relay. Apple delivers notifications. OpenAI handles calls, and dictation if you added a key, under your own OpenAI account, and Anthropic handles the part of a call that goes to Claude under your Claude account. Tailscale, if you use it, carries traffic between your devices under your own Tailscale account and its policy.</p>
       <h3>Delete everything</h3>
-      <p>Tap Forget This Mac in the app’s Settings, or unpair the phone on your Mac in Side A › Settings › Remote. Then delete the app.</p>
+      <p>In the app’s Settings, tap your Mac, then Unpair This Mac, or remove the phone on your Mac in Side A › Settings › iPhone. Then delete the app.</p>
 
       <h2>This website</h2>
-      <p>Anonymous page, download-click and demo statistics via PostHog. No cookies or recordings. Your browser’s privacy signals are respected. You can turn statistics off under Privacy on the home page. The home page checks GitHub for downloads. This page loads nothing from anyone else.</p>
+      <p>Anonymous page, download-click and demo statistics via PostHog. No cookies or recordings. Your browser’s privacy signals are respected. You can turn statistics off under Privacy on the home page. The Linux, Windows and changelog pages check GitHub for downloads. This page loads nothing from anyone else.</p>
 
       <h2>Contact</h2>
       <p><a href="mailto:support@getsidea.com">support@getsidea.com</a></p>

@@ -29,22 +29,23 @@ struct SessionsView: View {
 
     private var canStart: Bool { root.canStartSession }
     @State private var clock = ListClock()
-    @State private var faded = false
 
     /// The capsule over a single Mac's list; with every Mac shown, each one's sits under its own header.
     private var showsCapsule: Bool {
         guard !everyMac, !model.coversAsleep else { return false }
-        if case .offline(let reason) = model.mac.shown, reason.needsPairing, model.sessions.sessions.isEmpty { return false }
-        return ConnectionNotice.shown(for: model, faded: faded) != nil
+        if needsPairing, model.sessions.sessions.isEmpty, !nothingFound { return false }
+        return ConnectionNotice(model) != nil
     }
+
+    private var needsPairing: Bool { if case .offline(let reason) = model.mac.said { reason.needsPairing } else { false } }
 
     var body: some View {
         List {
             // A row, not an inset over the list: an inset that grows once the list is laid out (a reconnect shows
-            // only after its blip) pushes the search field up out of sight.
-            if showsCapsule {
+            // only once it has lasted) pushes the search field up out of sight.
+            // A search that found nothing says what is offline itself, but only the capsule can pair again.
+            if showsCapsule, !nothingFound || needsPairing {
                 Section { ConnectionCapsule().capsuleRow() }
-                    .environment(\.rowsFaded, faded)
             }
             if root.reviewing {
                 // The demo's way out, above its sample sessions, so it never passes for a real Mac's list.
@@ -65,7 +66,8 @@ struct SessionsView: View {
             }
             IncidentBanner(macs: root.visible)
             if everyMac {
-                ForEach(root.macs, id: \.macID) { mac in
+                // A search lists only the computers it found something on; what it couldn't search is said under them.
+                ForEach(root.macs.filter { !searchingText || matches($0) }, id: \.macID) { mac in
                     MacSessions(query: query, header: true) { showsMac = MacPick(id: mac.macID) }
                         .environment(mac)
                 }
@@ -73,7 +75,7 @@ struct SessionsView: View {
                 MacSessions(query: query, header: false) {}
                     .environment(model)
             }
-            if !query.isEmpty { EarlierSection(query: query, search: earlier) }
+            if searchingText { EarlierSection(query: query, search: earlier, matched: !noMatches) }
         }
         .modifier(SystemTypeSize())
         .modifier(SessionListStyle())
@@ -82,6 +84,10 @@ struct SessionsView: View {
         // Always in view under the title: with no magnifier in the bar, search is found where it is, not by pulling down.
         .searchable(text: $query, isPresented: $searching, placement: .navigationBarDrawer(displayMode: .always))
         .task(id: [query] + root.visible.map { "\($0.macID):\(EarlierSearch.asks($0))" }) { await earlier.run(query, macs: root.visible) }
+        .modifier(ConnectionClocks(macs: root.visible, now: $earlier.now))
+        #if DEBUG
+        .task { if let search = LaunchLinks.search { query = search } }
+        #endif
         .onChange(of: keys?.search == true, initial: true) { _, asked in
             guard asked else { return }
             searching = true
@@ -99,17 +105,14 @@ struct SessionsView: View {
         }
         .environment(clock)
         .animation(Motion.smooth(reduceMotion), value: showsCapsule)
-        .modifier(FadeFollower(state: model.mac.shown, faded: $faded))
         .navigationTitle("Sessions")
         .overlay {
-            if noMatches {
-                if earlier.pending(query, macs: root.visible) {
-                    ProgressView()
-                } else if earlier.rows(query, macs: root.visible).isEmpty {
-                    ContentUnavailableView.search(text: query)
-                }
+            if nothingFound {
+                NothingFound(query: query, search: earlier)
+            } else if noMatches {
+                EmptyView()
             } else if everyMac {
-                if root.macs.allSatisfy({ $0.listsNothing && $0.mac.shown == .live }) {
+                if root.macs.allSatisfy({ $0.listsNothing && $0.mac.said == .live }) {
                     NoSessionsRunning(canStart: canStart, macs: root.macs) { keys?.newSession += 1 }
                 }
             } else if model.coversAsleep {
@@ -124,10 +127,10 @@ struct SessionsView: View {
                     }
                 }
                 .background(Color(.systemGroupedBackground))
-            } else if case .offline(let reason) = model.mac.shown, reason.needsPairing, model.sessions.sessions.isEmpty {
+            } else if case .offline(let reason) = model.mac.said, reason.needsPairing, model.sessions.sessions.isEmpty {
                 PairAgainView(reason: reason, mac: model.mac.name)
                     .background(Color(.systemGroupedBackground))
-            } else if model.listsNothing, model.mac.shown == .live {
+            } else if model.listsNothing, model.mac.said == .live {
                 NoSessionsRunning(canStart: model.tools.can(.hosted), macs: [model]) { keys?.newSession += 1 }
             }
         }
@@ -180,13 +183,17 @@ struct SessionsView: View {
         }
     }
 
-    private var noMatches: Bool {
-        guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return false }
-        return root.visible.allSatisfy { mac in
-            !mac.sessions.sessions.contains { mac.sessions.matches($0, query) }
-                && !mac.tools.unlisted(in: mac.sessions.sessions).contains { MacSessions.matches($0, query, prompt: mac.transcripts.firstPrompts[$0.name]?.text) }
-                && !mac.movedRows.contains { MovedSection.matches($0, query) } && !mac.standbyRows.contains { StandbySection.matches($0, query) }
-        }
+    private var searchingText: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    private var noMatches: Bool { searchingText && !root.visible.contains(where: matches) }
+
+    /// Nothing in the list and nothing earlier: `NothingFound` has the list's place.
+    private var nothingFound: Bool { noMatches && earlier.rows(query, macs: root.visible).isEmpty }
+
+    private func matches(_ mac: AppModel) -> Bool {
+        mac.sessions.sessions.contains { mac.sessions.matches($0, query) }
+            || mac.tools.unlisted(in: mac.sessions.sessions).contains { MacSessions.matches($0, query, prompt: mac.transcripts.firstPrompts[$0.name]?.text) }
+            || mac.movedRows.contains { MovedSection.matches($0, query) } || mac.standbyRows.contains { StandbySection.matches($0, query) }
     }
 }
 
@@ -199,7 +206,7 @@ extension AppModel {
     var listsNothing: Bool { sessions.sessions.isEmpty && tools.unlisted(in: []).isEmpty && movedRows.isEmpty && standbyRows.isEmpty }
 
     /// Only an empty list gives way to the asleep page: sessions already loaded stay readable under the asleep banner.
-    var coversAsleep: Bool { mac.shown == .offline(.macAsleep) && listsNothing }
+    var coversAsleep: Bool { mac.said == .offline(.macAsleep) && listsNothing }
 }
 
 private struct MacSessions: View {
@@ -209,7 +216,8 @@ private struct MacSessions: View {
     @Environment(AppModel.self) private var model
     @Environment(SessionActions.self) private var actions
     @State private var snoozedExpanded = false
-    @State private var faded = false
+
+    private var faded: Bool { model.mac.showsCached }
 
     private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
 
@@ -227,20 +235,19 @@ private struct MacSessions: View {
         content
             .environment(\.rowContext, RowContext(model.sessions.sessions))
             .environment(\.rowsFaded, faded)
-            .modifier(FadeFollower(state: model.mac.shown, faded: $faded))
     }
 
     @ViewBuilder private var content: some View {
         if header {
             Section {
                 ConnectionCapsule().capsuleRow()
-                if model.listsNothing, model.mac.shown == .live {
+                if model.listsNothing, model.mac.said == .live {
                     Text("No sessions running").foregroundStyle(.secondary)
                 }
             } header: {
                 Button(action: status) {
                     HStack(spacing: 6) {
-                        ConnectionDot(state: model.mac.shown, tried: model.mac.lastTriedAt)
+                        ConnectionDot(state: model.mac.said, tried: model.mac.lastTriedAt)
                         Text(model.mac.name).lineLimit(1).truncationMode(.middle).layoutPriority(1)
                         if let label = model.mac.tagLabel {
                             MacTagBadge(label: label, color: model.mac.tagColor)

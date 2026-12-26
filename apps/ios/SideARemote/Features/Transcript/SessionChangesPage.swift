@@ -179,7 +179,7 @@ struct SessionChangesPage: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(note.startLine == note.endLine ? "L\(note.startLine)" : "L\(note.startLine)–L\(note.endLine)")
                                     .font(.caption2.monospaced().weight(.semibold))
-                                    .foregroundStyle(Color.amber)
+                                    .foregroundStyle(Color.amberText)
                                 Text(note.body).font(.footnote)
                             }
                             Spacer()

@@ -14,10 +14,8 @@ struct ConnectionCapsule: View {
     @State private var testing = false
     @State private var now = Date.now
 
-    @Environment(\.rowsFaded) private var faded
-
     private var tried: Date? { model.mac.lastTriedAt }
-    private var notice: ConnectionNotice? { ConnectionNotice.shown(for: model, faded: faded, now: now, tried: tried) }
+    private var notice: ConnectionNotice? { ConnectionNotice(model, now: now, tried: tried) }
 
     var body: some View {
         if let notice {
@@ -41,14 +39,14 @@ struct ConnectionCapsule: View {
                 .glassEffect(.regular, in: .capsule)
                 .contentShape(.capsule)
                 .contextMenu {
-                    if case .offline(let reason) = model.mac.shown {
+                    if case .offline(let reason) = model.mac.said {
                         Section(reason.message(mac: model.mac.name)) { more }
                     }
                 }
                 .accessibilityActions { more }
                 .animation(Motion.smooth(reduceMotion), value: notice)
             }
-            .modifier(ConnectionClock(state: model.mac.shown, tried: tried, now: $now))
+            .modifier(ConnectionClock(state: model.mac.said, tried: tried, now: $now))
             .pairAgain($pairingAgain, mac: model.mac.name)
             .sheet(isPresented: $testing) {
                 if let link = model.link { NavigationStack { TestConnectionView(link: link) } }
@@ -107,10 +105,10 @@ struct ConnectionCapsule: View {
     }
 
     @ViewBuilder private var more: some View {
-        if model.link != nil, case .offline(let reason) = model.mac.shown, reason.comesBack {
+        if model.link != nil, case .offline(let reason) = model.mac.said, reason.comesBack {
             Button("Test Connection", systemImage: "stethoscope") { testing = true }
         }
-        if notice?.action != .pairAgain, case .offline(let reason) = model.mac.shown, reason.offersPairAgain {
+        if notice?.action != .pairAgain, case .offline(let reason) = model.mac.said, reason.offersPairAgain {
             Button("Pair Again", systemImage: "qrcode.viewfinder") { pairingAgain = true }
         }
     }

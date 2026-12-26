@@ -63,7 +63,7 @@ struct SubagentCard: View {
         case .denied:
             Image(systemName: "nosign").foregroundStyle(.secondary)
         default:
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.done)
         }
     }
 

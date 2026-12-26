@@ -44,30 +44,6 @@ public struct AntigravityVersion: Comparable, Sendable {
     public var supportsUsageCommand: Bool { self >= Self(1, 5, 22) }
 }
 
-public enum AntigravityMode: String, CaseIterable, Sendable {
-    case ask = "default"
-    case acceptEdits = "accept-edits"
-    case plan, auto, bypassPermissions
-
-    public var title: String {
-        switch self {
-        case .ask: "Ask"
-        case .acceptEdits: "Accept edits"
-        case .plan: "Plan"
-        case .auto: "Auto"
-        case .bypassPermissions: "Bypass permissions"
-        }
-    }
-
-    public var arguments: [String] {
-        switch self {
-        case .ask: []
-        case .bypassPermissions: ["--dangerously-skip-permissions"]
-        default: ["--mode", rawValue]
-        }
-    }
-}
-
 public struct AntigravityACPRuntime: Sendable {
     public let launchConfig: ACPProcessLaunchConfig
     public let version: AntigravityVersion

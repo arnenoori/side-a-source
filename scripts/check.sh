@@ -3,6 +3,8 @@
 # With a revision (default origin/main), runs what the files changed since then touch. --all runs everything.
 #   check.sh [rev|--all]   check HEAD
 #   check.sh --sha SHA     check that exact commit (in a clean temporary worktree unless it is HEAD)
+#   check.sh --lint SHA    what a push needs: linters, doc links and the scan for private data. Records nothing; the
+#                          tests run when scripts/merge-pr.sh merges
 #   check.sh --post [SHA]  post the `local-check` status for a commit that already passed here; add --wait to retry
 #                          until GitHub has the commit (the pre-push hook does this, since the push hasn't landed yet)
 # Proof: a run against origin/main (fetched first) or --all that executed every gate the change needs, on a clean tree,
@@ -56,6 +58,10 @@ if [[ "${1:-}" == --post ]]; then
   exit
 fi
 
+if [[ "${1:-}" == --lint ]]; then
+  export SIDEA_LINT_ONLY=1
+  set -- --sha "${2:?usage: check.sh --lint SHA}"
+fi
 if [[ "${1:-}" == --sha ]]; then
   sha="$(git rev-parse --verify "${2:?usage: check.sh --sha SHA [rev]}^{commit}")"
   if [[ "$sha" == "$(git rev-parse HEAD)" ]]; then set -- "${3:-origin/main}"
@@ -137,53 +143,36 @@ ios_tests() {
     exit 1
   fi
   (cd apps/ios && xcodegen --quiet && xcodebuild test -project SideARemote.xcodeproj -scheme SideARemote \
-    -destination "id=$simulator" -derivedDataPath build/check -parallel-testing-enabled NO -quiet)
+    -destination "id=$simulator" -derivedDataPath build/check -parallel-testing-enabled NO -skipPackagePluginValidation -quiet)
 }
 
 ran=0
 gates=()
 partial=0
+# True unless this run is for a push (--lint), which leaves the builds and tests to the merge.
+tests() { [[ "${SIDEA_LINT_ONLY:-}" != 1 ]] || { partial=1; return 1; }; }
 if touches '\.py$|^ruff\.toml$|^scripts/lint-python\.sh$'; then ./scripts/lint-python.sh; ran=1; gates+=(ruff); fi
 if touches '\.swift$|^\.swiftlint|^scripts/lint-swift\.sh$'; then ./scripts/lint-swift.sh; ran=1; gates+=(swiftlint); fi
-if touches '^(bridge|Sources|Tests|Packages|Package\.)'; then
-  ./scripts/test-bridge.sh
+# The bridge tests read bridge/ and the shared fixtures, nothing else in the repository.
+if touches '^(bridge/|Packages/SideAProtocol/Sources/SideAProtocolFixtures/|scripts/test-bridge\.sh$)' && tests; then ./scripts/test-bridge.sh; ran=1; gates+=(bridge-tests); fi
+if touches '^(bridge|Sources|Tests|Packages|Package\.)' && tests; then
   ./scripts/sync-bridge.sh
-  # A setting an earlier run's tests left in the test runner's own preferences decides this run's results otherwise.
-  defaults delete swiftpm-testing-helper >/dev/null 2>&1 || true
-  # Hundreds of tests share this Mac with whatever else is running, and one with a wall-clock bound can lose that race
-  # without being wrong. A test that fails in the full run gets one more go on its own and must pass there; an XCTest
-  # failure, or a failure whose name can't be read, fails the gate as before. The issues of the failures read must add
-  # up to the run's own count (less known issues), or one (a display name, a crash) would never be rerun.
-  swift_log="$(mktemp)"
-  if ! swift test 2>&1 | tee "$swift_log"; then
-    failed="$(python3 - "$swift_log" <<'PY'
-import re, sys
-log = open(sys.argv[1], encoding="utf-8", errors="replace").read()
-issues = r" failed after .*? with (\d+) issues?(?: \(including (\d+) known issues?\))?\.$"
-tests = re.findall(r"^✘ Test ([A-Za-z_][A-Za-z0-9_]*)\([^)]*\)(?: with \d+ test cases?)?" + issues, log, re.M)
-runs = re.findall(r"^✘ Test run with .*?" + issues, log, re.M)
-if tests and len(runs) == 1 and sum(int(n) - int(k or 0) for _, n, k in tests) == int(runs[0][0]) - int(runs[0][1] or 0):
-    print("|".join(sorted({name for name, _, _ in tests})))
-PY
-)"
-    if [[ -z "$failed" ]] || grep -Eq 'Executed [0-9]+ tests?, with [1-9]' "$swift_log"; then rm -f "$swift_log"; exit 1; fi
-    rm -f "$swift_log"
-    echo "check.sh: failed in the full run, now run on their own: ${failed//|/, }" >&2
-    swift test --skip-build --filter "($failed)"
-  fi
-  rm -f "$swift_log"
-  ran=1; gates+=(bridge-tests swift-test)
+  ./scripts/test-swift.sh
+  ran=1; gates+=(swift-test)
 fi
-if touches '^Packages/'; then swift test --package-path Packages/SideAProtocol; ran=1; gates+=(package-tests); fi
+if touches '^Packages/' && tests; then swift test --package-path Packages/SideAProtocol; ran=1; gates+=(package-tests); fi
 # sidead builds from the root package (SideACore, SideAProtocol) and ships and runs the bridge.
-if touches '^(Daemon/|Sources/SideACore/|Packages/|bridge/|Package\.)'; then swift test --package-path Daemon; ran=1; gates+=(daemon-tests); fi
-if touches '^apps/'; then ios_tests apps/; ran=1; gates+=(ios-tests)
-elif touches '^Packages/'; then ios_tests Packages/; ran=1; gates+=(ios-tests); fi
+# It reaches that package through a symlink, where a kept build does not notice an added or removed file without the flag.
+if touches '^(Daemon/|Sources/SideACore/|Packages/|bridge/|Package\.)' && tests; then swift test --package-path Daemon --disable-build-manifest-caching; ran=1; gates+=(daemon-tests); fi
+if touches '^(apps|Packages)/' && tests; then
+  if touches '^apps/'; then ios_tests apps/; else ios_tests Packages/; fi
+  ran=1; gates+=(ios-tests)
+fi
 if touches '^(scripts|\.github|\.githooks|\.gitattributes)'; then
   # A missing linter fails the gate like ruff and swiftlint do: skipping silently would let the pass be recorded.
   ./scripts/lint-scripts.sh
-  python3 -m unittest discover -s scripts/tests
-  ran=1; gates+=(actionlint shellcheck script-tests)
+  ran=1; gates+=(actionlint shellcheck)
+  if tests; then python3 -m unittest discover -s scripts/tests; gates+=(script-tests); fi
 fi
 # Guidance and docs name each other by path: a deleted or renamed doc must not leave a pointer behind. (A scripts change runs this
 # with every script test above.)
@@ -199,11 +188,12 @@ if [[ -n "$changed" ]]; then
   ran=1; gates+=(public-scan)
 fi
 # Each && chain runs in a subshell: set -e ignores a failure anywhere but the last command of a bare chain.
-if touches '^site/'; then (npm --prefix site ci && npm --prefix site run lint && npm --prefix site test && npm --prefix site run build); ran=1; gates+=(site-lint site-tests site-build); fi
-if touches '^relay/'; then (cd relay && npm run typecheck && npm run lint && npm test); ran=1; gates+=(relay-typecheck relay-lint relay-tests); fi
+if touches '^site/' && tests; then (npm --prefix site ci && npm --prefix site run lint && npm --prefix site test && npm --prefix site run build); ran=1; gates+=(site-lint site-tests site-build); fi
+if touches '^relay/' && tests; then (cd relay && npm run typecheck && npm run lint && npm test); ran=1; gates+=(relay-typecheck relay-lint relay-tests); fi
 if [[ "$ran" == 1 ]]; then echo "Checks passed.$skipped"; else echo "Nothing here needs checks."; fi
 
-if [[ "$partial" == 1 ]]; then echo "check.sh: not recording a pass for $head_sha: gates were skipped, so no local-check status is posted." >&2
+if [[ "${SIDEA_LINT_ONLY:-}" == 1 ]]; then echo "check.sh: linted and scanned for a push. The tests run when scripts/merge-pr.sh merges it."
+elif [[ "$partial" == 1 ]]; then echo "check.sh: not recording a pass for $head_sha: gates were skipped, so no local-check status is posted." >&2
 elif [[ -n "$unrecordable" ]]; then
   echo "check.sh: not recording a pass for $head_sha: $unrecordable, so no local-check status is posted. Run scripts/check.sh with no revision to record one." >&2
 elif [[ "$tree_clean" != 1 ]]; then echo "check.sh: not recording a pass: the tree has uncommitted changes, so this run isn't of a commit and no local-check status is posted." >&2

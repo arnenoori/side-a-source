@@ -2,14 +2,15 @@ import SideAProtocol
 import SwiftUI
 
 extension Color {
-    /// Fills that mean "needs you": the glyph, the Allow tint, ring fills at 75–96%. Never the accent the user picks.
-    static let amber = Color("Amber")
-    static let amberText = Color("AmberText")
-    static let done = Color.green
+    /// Marks that mean "needs you": the glyph and dots. Never the accent the user picks.
+    static let amber = StatusColor.waiting.color
+    static let amberText = StatusColor.waitingText.color
+    /// Behind a black label: Allow, the waiting count.
+    static let amberFill = StatusColor.waitingFill.color
+    static let done = StatusColor.ready.color
+    static let limited = StatusColor.limited.color
     static let destructive = Color.red
     static let lcdPlate = Color("LCDPlate")
-    static let terminalBackground = Color("TerminalBackground")
-    static let terminalForeground = Color("TerminalForeground")
 }
 
 extension ShapeStyle where Self == Color {

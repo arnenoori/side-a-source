@@ -12,7 +12,13 @@ extension ReplyFlights {
     }
 
     static let catchUpLimit: Double = 20
-    var catchingUpNotice: String { "Not sent yet: Side A Remote is still catching up with \(mac.endpoint.kind.the(mac.endpoint.name)). It sends once it has." }
+    private static let catchingUpStart = "Not sent yet: Side A Remote is still catching up with "
+    private var catchingUpNotice: String { "\(Self.catchingUpStart)\(macName). It sends once it has." }
+
+    /// Shown under whatever name the computer had then, so a rename meanwhile doesn't leave it standing.
+    private func saysCatchingUp(_ session: SessionKey) -> Bool {
+        model?.transcripts.notices[session]?.hasPrefix(Self.catchingUpStart) == true
+    }
 
     /// True only for a reply that has never left the phone (excludes `.unanswered` flights that were already posted).
     static func isLocallyHeld(_ flight: ReplyFlight) -> Bool {
@@ -30,7 +36,7 @@ extension ReplyFlights {
         model?.tools.attachments.giveBack(flight.body.attachments, of: flight.turn, to: flight.session)
         setFlight(nil, item: item)
         if !flights.values.contains(where: { $0.session == flight.session && $0.phase == .waiting }),
-           model?.transcripts.notices[flight.session] == catchingUpNotice {
+           saysCatchingUp(flight.session) {
             model?.transcripts.notice(nil, in: flight.session)
         }
         return true
@@ -73,7 +79,7 @@ extension ReplyFlights {
             var blocked: Set<SessionKey> = []
             for (item, flight) in waiting where state.connection.isLive && flights[item]?.phase == .waiting {
                 guard !blocked.contains(flight.session) else { continue }
-                if model?.transcripts.notices[flight.session] == catchingUpNotice { model?.transcripts.notice(nil, in: flight.session) }
+                if saysCatchingUp(flight.session) { model?.transcripts.notice(nil, in: flight.session) }
                 if received(flight) {
                     setFlight(nil, item: item)
                     continue
@@ -156,7 +162,7 @@ extension ReplyFlights {
 
     private func unsendable(_ flight: ReplyFlight) -> String? {
         if Date.now.timeIntervalSince1970 - flight.at > ReplyFlight.waitingLifetime {
-            return "It waited too long for \(mac.endpoint.kind.the(mac.endpoint.name)). Send it again if it still fits."
+            return "It waited too long for \(macName). Send it again if it still fits."
         }
         let session = state.sessions[flight.session], finished = state.finished[flight.session]
         if session == nil, finished == nil { return "The session ended before this could go." }
@@ -167,7 +173,7 @@ extension ReplyFlights {
             // replays that attempt if it landed, and otherwise refuses it by its `seen` as this would.
             if flight.key != nil, flight.body.seen != nil, state.macCan(.repliesSeen) { return nil }
             if flight.key != nil {
-                return "The session moved on while this waited, and \(mac.endpoint.kind.the(mac.endpoint.name)) may already have it. Read what it did before you retry."
+                return "The session moved on while this waited, and \(macName) may already have it. Read what it did before you retry."
             }
             return "The session moved on while this waited. Read what it did, then send it again."
         }

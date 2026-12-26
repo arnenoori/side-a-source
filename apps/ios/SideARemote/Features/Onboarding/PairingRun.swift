@@ -31,7 +31,7 @@ final class PairingRun {
     let invitation: PairingClient.Invitation
     private(set) var phase: Phase = .running(.reaching)
     private(set) var reportedName: String?
-    /// What the Mac said it is in its hello; a Mac until it answers.
+    /// What the computer said it is in its hello; until it answers, what the pairing being replaced says, else a Mac.
     private(set) var host: HostOS = .macos
     @ObservationIgnored private var task: Task<Void, Never>?
     /// The pairing this one replaces, kept so Try Again replaces it too.
@@ -56,7 +56,10 @@ final class PairingRun {
 
     func start(replacing old: PairedMac? = nil) {
         task?.cancel()
-        if let old { replacing = old }
+        if let old {
+            replacing = old
+            host = old.endpoint.kind
+        }
         if let unsaved {
             phase = .running(.saving)
             task = Task { keep(unsaved) }
@@ -147,7 +150,7 @@ final class PairingRun {
             let spent = pending != nil
             pending = nil
             RemoteLog.error(.pairing, "failed: \(KitLog.describe(error))")
-            let failure = await PairingFailure(error, macName: macName, codeSpent: spent)
+            let failure = await PairingFailure(error, macName: macName, host: host, codeSpent: spent)
             phase = .failed(failure.withProbe(client.probeLog.lines))
         }
     }
@@ -232,15 +235,16 @@ struct PairingFailure: Equatable {
         self.kind = kind; self.title = title; self.detail = detail; self.primary = primary; self.secondary = secondary; self.retryAfter = retryAfter
     }
 
-    init(_ error: any Error, macName mac: String, codeSpent: Bool = false) async {
+    /// `host`: what the computer said it is in its hello; a Mac until it answers.
+    init(_ error: any Error, macName mac: String, host: HostOS = .macos, codeSpent: Bool = false) async {
         if error is ServerKeyChanged || error is PairingClient.WrongMac {
-            self.init(.wrongMac, title: "This isn't the Mac that showed the code.", primary: .scanAgain)
+            self.init(.wrongMac, title: "This isn't the \(host.noun) that showed the code.", primary: .scanAgain)
         } else if error is LocalNetworkDenied {
             self.init(.localNetwork, title: "Allow Local Network for Side A Remote to reach \(mac).", primary: .openSettings, secondary: .tryAgain)
         } else if let failure = error as? RemoteFailure {
-            self = Self.remote(failure, mac: mac)
+            self = Self.remote(failure, mac: mac, host: host)
         } else if let error = error as? URLError {
-            self = await Self.network(error, mac: mac)
+            self = await Self.network(error, mac: mac, computer: host)
             if codeSpent, primary == .tryAgain { primary = .scanNewCode }
         } else if error is DecodingError {
             self.init(.notSideA, title: "Something other than Side A answers at this address.", primary: .scanAgain)
@@ -267,12 +271,13 @@ struct PairingFailure: Equatable {
         return failure
     }
 
-    private static func remote(_ failure: RemoteFailure, mac: String) -> Self {
+    private static func remote(_ failure: RemoteFailure, mac: String, host: HostOS) -> Self {
         switch failure.error.code {
         case .noPairing:
-            Self(.refused, title: "Click Pair iPhone on your Mac, then scan the new code.", primary: .scanNewCode)
+            Self(.refused, title: host.isMac ? "Click Pair iPhone on your Mac, then scan the new code."
+                 : "On \(mac), run “sidead pair”, then scan the new code.", primary: .scanNewCode)
         case .badCode:
-            Self(.refused, title: "Scan the current code on your Mac.", primary: .scanNewCode)
+            Self(.refused, title: "Scan the current code on \(host.your(mac)).", primary: .scanNewCode)
         case .codeExpired:
             Self(.expired, title: "This code has expired.", primary: .scanNewCode)
         case .codeBusy:
@@ -282,13 +287,13 @@ struct PairingFailure: Equatable {
         case .sasMismatch:
             Self(.mismatch, title: "The codes didn't match, so pairing stopped.", primary: .scanNewCode)
         case .confirmTimeout:
-            Self(.expired, title: "Nobody clicked Pair on \(mac).", primary: .scanNewCode)
+            Self(.expired, title: host.isMac ? "Nobody clicked Pair on \(mac)." : "Nobody confirmed the pairing on \(mac).", primary: .scanNewCode)
         case .rateLimited:
             Self(.wait, title: "Too many tries. Wait a minute.", primary: .tryAgain, retryAfter: failure.retryAfter ?? 60)
         case .upgradeClient:
-            Self(.update, title: "Update Side A Remote to pair with this Mac.", primary: .appStore)
+            Self(.update, title: "Update Side A Remote to pair with this \(host.noun).", primary: .appStore)
         case .upgradeMac:
-            Self(.update, title: "Update Side A on your Mac.", primary: .tryAgain)
+            Self(.update, title: "Update Side A on \(host.your(mac)).", primary: .tryAgain)
         case .remoteOff:
             Self(.remoteOff, title: "Turn on Remote in Side A on \(mac).", primary: .tryAgain)
         default:
@@ -296,18 +301,18 @@ struct PairingFailure: Equatable {
         }
     }
 
-    private static func network(_ error: URLError, mac: String) async -> Self {
+    private static func network(_ error: URLError, mac: String, computer: HostOS) async -> Self {
         let host = error.failingURL?.host() ?? ""
         switch error.code {
         case .cancelled:
-            return Self(.wrongMac, title: "This isn't the Mac that showed the code.", primary: .scanAgain)
+            return Self(.wrongMac, title: "This isn't the \(computer.noun) that showed the code.", primary: .scanAgain)
         case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
              .serverCertificateNotYetValid, .serverCertificateHasUnknownRoot, .clientCertificateRejected:
             let stream = error.userInfo["_kCFStreamErrorCodeKey"] as? Int
             return Self(.insecure, title: "Couldn't connect securely to \(mac).",
                         detail: "TLS error \(error.code.rawValue)\(stream.map { " (\($0))" } ?? "")", primary: .tryAgain)
         case .cannotConnectToHost:
-            return Self(.unreachable, title: "Open Side A on \(mac) and try again.", primary: .tryAgain)
+            return Self(.unreachable, title: "\(computer.isMac ? "Open Side A" : "Start sidead") on \(mac) and try again.", primary: .tryAgain)
         default:
             if LocalNetwork.denied(error) {
                 return Self(.localNetwork, title: "Allow Local Network for Side A Remote to reach \(mac).", primary: .openSettings, secondary: .tryAgain)
@@ -317,7 +322,9 @@ struct PairingFailure: Equatable {
             }
             // macOS's firewall drops LAN connections to an app it doesn't know, silently: a timeout, not a refusal.
             if error.code == .timedOut, !Tailscale.isTailnet(host) {
-                return Self(.unreachable, title: "Couldn't reach \(mac). Check that your Mac's firewall allows Side A, or open Settings › iPhone on your Mac.",
+                return Self(.unreachable, title: computer.isMac
+                                ? "Couldn't reach \(mac). Check that your Mac's firewall allows Side A, or open Settings › iPhone on your Mac."
+                                : "Couldn't reach \(mac). Check that its firewall allows Side A.",
                             primary: .tryAgain)
             }
             return Self(.unreachable, title: "Couldn't reach \(mac).", detail: error.localizedDescription, primary: .tryAgain)

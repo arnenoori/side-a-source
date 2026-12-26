@@ -65,7 +65,7 @@ struct OnboardingWelcomeArt: View {
 
 /// Interactive miniature macOS desktop preview showing Side A in the Dock vs Menu Bar only.
 struct OnboardingDockPreview: View {
-    let attachToDock: Bool
+    let showInDock: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
 
@@ -83,20 +83,20 @@ struct OnboardingDockPreview: View {
                 HStack(spacing: 4) {
                     Image(systemName: "gauge.with.dots.needle.33percent")
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(attachToDock ? AnyShapeStyle(.secondary) : AnyShapeStyle(Ink.amber))
+                        .foregroundStyle(showInDock ? AnyShapeStyle(.secondary) : AnyShapeStyle(Ink.amber))
                     Text("32%")
                         .font(.system(size: 9, weight: .semibold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(attachToDock ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+                        .foregroundStyle(showInDock ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
                 }
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
                 .background(
-                    Capsule().fill(attachToDock ? Color.clear : Ink.amber.opacity(scheme == .dark ? 0.22 : 0.16))
+                    Capsule().fill(showInDock ? Color.clear : Ink.amber.opacity(scheme == .dark ? 0.22 : 0.16))
                 )
                 .overlay(
-                    Capsule().strokeBorder(attachToDock ? Color.clear : Ink.amber.opacity(0.5), lineWidth: 1)
+                    Capsule().strokeBorder(showInDock ? Color.clear : Ink.amber.opacity(0.5), lineWidth: 1)
                 )
-                .scaleEffect(!attachToDock && !reduceMotion ? 1.05 : 1)
+                .scaleEffect(!showInDock && !reduceMotion ? 1.05 : 1)
                 RoundedRectangle(cornerRadius: 2).fill(Color.primary.opacity(0.16)).frame(width: 18, height: 4)
             }
             .padding(.horizontal, 10)
@@ -121,7 +121,7 @@ struct OnboardingDockPreview: View {
                     dockPlaceholder(Color.gray.opacity(0.55), symbol: "terminal.fill")
                     dockPlaceholder(Color.purple.opacity(0.6), symbol: "safari.fill")
 
-                    if attachToDock {
+                    if showInDock {
                         VStack(spacing: 3) {
                             OnboardingAppIcon(size: 28)
                                 .shadow(color: .black.opacity(0.2), radius: 3, y: 2)
@@ -149,7 +149,7 @@ struct OnboardingDockPreview: View {
         .frame(width: 268, height: 128)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Ink.line, lineWidth: 1))
-        .animation(motion, value: attachToDock)
+        .animation(motion, value: showInDock)
         .accessibilityHidden(true)
     }
 

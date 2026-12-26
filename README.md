@@ -11,8 +11,7 @@ bridge, plus an optional 3D Discman-inspired player made from an original Blende
 
 ## What it does
 
-Side A lives in the menu bar. Settings has six tabs: **Accounts**, **Sessions**, **Usage**,
-**Autopilot**, **Setup** and **General**.
+Side A lives in the menu bar. [docs/design.md](docs/design.md#settings) lists what is in each pane of Settings.
 
 ### Accounts and limits
 
@@ -36,11 +35,12 @@ Side A lives in the menu bar. Settings has six tabs: **Accounts**, **Sessions**,
 
 ### Autopilot
 
-Turn it on in Settings > Autopilot. It picks the Claude account with the most quota at risk:
-weekly percent left ÷ hours until the weekly reset × plan size. Among near-ties it uses the
-account whose 5-hour window resets soonest, and it does not flip back and forth.
+Turn it on in Settings > Autopilot. It stays on one Claude account for as long as it can. When it
+has to move, it takes an account that lasts, one without a 5-hour limit first, and among those the
+one whose week resets soonest. An account you set to **First** goes first; it takes over from one
+with room left only when it has plenty itself, and at most once a day.
 
-- **Running sessions move.** When an account your sessions use reaches **Move at** (default 95%
+- **Running sessions move.** When an account your sessions use reaches **Move at** (default 97%
   of its 5-hour or weekly limit), Autopilot trades its login with an account no session is
   using. The sessions continue as the new account within about 30 seconds; nothing restarts.
   It moves only to an account with room on every limit, unless none has.
@@ -60,12 +60,20 @@ account whose 5-hour window resets soonest, and it does not flip back and forth.
   accounts that are in Autopilot, so their windows start, and reset, earlier.
 - **Switch in Terminal** adds one line to `~/.zshrc` so new `claude` commands use the account
   Autopilot picks. `sidea use <name>` keeps one terminal on one account; `sidea auto` hands it
-  back. Open Terminal on an account does the same from the menu.
-- **Hosted sessions.** Using the tmux that ships inside the app, Resume and Branch start the
-  session in Side A's own tmux server and open a tab attached to it. It looks the same, but
-  closing the tab only detaches: the session keeps running, and `sidea attach` (or Show) brings
-  it back. `sidea ls` lists them. **Host terminal sessions** does the same for `claude` and
-  `codex` typed in a terminal (`SIDE_A_NO_HOST=1 claude` skips it once). Inside tmux the
+  back. Open Terminal on an account does the same from the menu. While **Continue sessions once a limit lifts**
+  is on too, a new `claude` starts with its "This session belongs to another account" question off, so a
+  move doesn't stop it.
+- **An account for a project.** In New Session's account menu, or a session's "…" menu,
+  **Account for** a project keeps all its Claude sessions, worktrees included, on one account.
+  Autopilot never moves them: at its limit they wait, and signed out it asks for a sign-in. So do
+  other sessions that share that login while they run. With Switch in Terminal on, `claude` typed
+  in the project follows it too, unless the terminal has `sidea use`. The choice stays on this
+  Mac; nothing is written into the repository.
+- **Hosted sessions.** Sessions you start in Side A run in Side A's own tmux server, which ships
+  inside the app. New Session opens a terminal tab on one only when you tick **Open in**; Resume and
+  Branch always do. Closing the tab only detaches: the session keeps running, and `sidea attach`
+  (or Show) brings it back. `sidea ls` lists them. **Keep Terminal sessions running when their
+  window closes** (Settings > Sessions) does the same for `claude` and `codex` typed in a terminal (`SIDE_A_NO_HOST=1 claude` skips it once). Inside tmux the
   terminal's own scrollback no longer holds the conversation; the mouse wheel scrolls tmux's.
 - Codex accounts are read and primed, never switched; switch Codex with `codex login`.
 - **Why it did or didn't move.** Every decision is written with its reason to
@@ -114,7 +122,7 @@ An idle session with a context of 150k tokens or more, which every step re-reads
 
 Right-click a working session (or use its VoiceOver actions) to **Send a Note…** (it reads the note after its current step and
 keeps it in mind) or **Stop Before Its Next Step**. **Take Back** cancels either before it is
-delivered. This needs the Dynamic Island's Claude Code hooks (below).
+delivered. This needs **Answer Claude Code in Side A** (below).
 
 Each running session shows the ports its processes listen on, and its memory once it holds 1 GB
 or more; hover for the exact memory, counting everything it started (dev servers, test runners,
@@ -146,9 +154,9 @@ notch; on a display without a notch the island is a pill under the menu bar (**S
 the display). Each request shows the command, or the file and a diff of the edit, plus the
 project and the account.
 
-- **Answer:** Allow, Deny, or Always (adds the rule Claude Code suggests). Several requests
-  queue with a counter. Show terminal opens the session's tab. The terminal prompt stays open
-  too; answer there and the island lets go.
+- **Answer:** Allow, Deny, or **Always allow npm test** (adds the rule Claude Code suggests; the button
+  names it). Several requests queue with a counter. **Show in Ghostty**, or whichever app it runs in,
+  opens the session's tab. The terminal prompt stays open too; answer there and the island lets go.
 - **Destructive commands** (such as `rm`, a force push, `git reset --hard`, a database drop, or a
   change to a credentials file or to Claude Code's or Codex's own settings) are marked and need a click. No shortcut or Always
   approves them.
@@ -160,13 +168,17 @@ project and the account.
   and a Ready list keeps it until you go to it. **Reply** sends its next task: the idle session
   wakes and starts on it, with nothing typed into your terminal. **Go** opens its terminal tab.
   A session paused on background work doesn't count as finished.
-- **Away from the notch.** The same requests and finished sessions can be answered elsewhere:
+- **Without the notch.** The same requests and finished sessions can be answered with the notch off, once
+  **Answer Claude Code in Side A** is on (**Connect** on a waiting session, or **Configure…** in
+  **Settings > Providers**):
   in **Sessions**, a waiting conversation shows its request with Allow, Deny and Always (or its
-  question's options, or a plan's Approve), and a finished one, listed under **Finished**, has a
+  question's options, or a plan's Approve). ⌘↩ allows, approves or sends the answers, ⌘⌫ denies when the
+  cursor isn't in a text field, and 1 to 4 pick an answer. A finished one, listed under **Finished**, has a
   box for its next task; the menu shows how many sessions wait for you or finished, and opens
   Sessions on them. Whichever you answer first wins.
-- **Codex:** turn on **Codex permission requests**, then approve the hook once with `/hooks` in
-  Codex. A Codex request left unanswered goes back to Codex's own prompt after two minutes.
+- **Codex:** turn on **Answer Codex in Side A** with **Configure…** in **Settings > Providers**, then type `/hooks` in
+  Codex and approve Side A once. A Codex request left unanswered goes back to Codex's own prompt
+  after two minutes, or at once when there is nowhere to show it.
   Codex sessions can't be woken, so Reply copies your text and opens the session's tab for you
   to paste it (the same happens for a Claude session that has waited more than an hour).
 - **Also shown:** account changes, limits and Claude incidents (toggle: **Account changes and
@@ -185,7 +197,7 @@ Shortcuts work only while something is waiting in the island:
 | ⌃⌥← / ⌃⌥→ | Previous or next request |
 | ⌃⌥I | Move keyboard and VoiceOver focus into the island |
 
-Go and Show terminal reach the exact tab in Ghostty, iTerm and Terminal (macOS asks once to let
+Go and Show in Ghostty reach the exact tab in Ghostty, iTerm and Terminal (macOS asks once to let
 Side A control them). Warp is reached through the link it gives each
 session; older Warp builds fall back to its local session database, which needs Accessibility
 permission (System Settings > Privacy & Security > Accessibility). Hosted sessions are reached
@@ -262,8 +274,10 @@ Preview mode does not authenticate or launch coding sessions.
 1. Open the menu bar item and press **Add** next to the login this Mac already uses.
 2. In Settings > Accounts > **Add account**, choose Claude or Codex, name the account, then
    **Add Account**. Finish in the browser; Side A verifies the identity when the CLI returns.
-3. Turn on **Switch in Terminal** (Settings > Autopilot), then leave **Autopilot** on or press
-   **Use** on an account. On the optional 3D player, PLAY uses the on-deck account.
+3. With a second account of one agent, Side A asks in the menu whether sessions should carry on with
+   it when the first is full. **Carry On** turns on Autopilot, Pool mode and **Switch in Terminal**
+   (all in Settings); until you answer, nothing moves. Or press **Use** on an account to switch by
+   hand. On the optional 3D player, PLAY uses the on-deck account.
 4. Optional: turn on **Dynamic Island** in Settings > General to answer sessions from the notch.
 
 ## How switching works
@@ -295,7 +309,7 @@ Codex accounts are tracked and primed; switch Codex itself with `codex login`.
 ## Development
 
 ```sh
-python3 -m unittest discover -s bridge/tests -v
+./scripts/test-bridge.sh
 swift test
 ./scripts/build-app.sh release
 ```

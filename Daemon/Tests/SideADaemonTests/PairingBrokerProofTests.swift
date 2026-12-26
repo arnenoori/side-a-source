@@ -206,7 +206,39 @@ private final class RefusingStore: SecretStore, @unchecked Sendable {
     func delete(_ name: String) throws { try files.delete(name) }
 }
 
-/// `sidead revoke` says so when the device list can't be saved, and the phone is out all the same: its token opens
+/// A phone that only says "iPhone" goes by its model, and `sidead rename` changes what this computer calls it, still so
+/// after it pairs again and after a restart.
+@Test func aPhoneIsListedByItsModelUntilItIsRenamed() async throws {
+    let directory = try temporaryDirectory()
+    defer { do { try FileManager.default.removeItem(at: directory) } catch { Issue.record(error) } }
+    var config = DaemonConfig(paths: DaemonPaths(state: directory))
+    config.port = 0; config.discover = false; config.os = .linux
+    let store = RefusingStore(directory: directory)
+    let daemon = try SideADaemon(config: config, store: store)
+    try await daemon.start()
+    var phone = FakePhone()
+    phone.name = "iPhone"
+    let paired = try await phone.pair(with: daemon, pin: daemon.identity.spkiHash)
+    let control = try await ControlServer.start(daemon: daemon, path: daemon.config.paths.socket.path)
+    let client = try ControlClient(path: control.path)
+    func ask(_ command: [String: Any]) throws -> [String: Any] { client.send(command); return try #require(client.receive()) }
+    func listed() throws -> String { DaemonCLI.row(try #require((try ask(["cmd": "devices"])["devices"] as? [[String: Any]])?.first)) }
+
+    #expect(try listed().hasPrefix("\(paired.deviceID.prefix(8))  iPhone 17 Pro  paired 20"))
+    let short = String(paired.deviceID.prefix(8))
+    #expect(try ask(["cmd": "rename", "id": short, "name": "Work\u{1B} phone\n"])["name"] as? String == "Work phone")
+    #expect(try listed().hasPrefix("\(short)  Work phone  iPhone 17 Pro  paired 20"))
+    _ = try await phone.pair(with: daemon, pin: daemon.identity.spkiHash)
+    #expect(await daemon.devices.devices.map(\.shownName) == ["Work phone"])
+    #expect(await DeviceRegistry(store: store).devices.map(\.shownName) == ["Work phone"])
+    #expect(try ask(["cmd": "rename", "id": short, "name": ""])["name"] as? String == "iPhone 17 Pro")
+    for unknown in ["", "nobody"] { #expect(try ask(["cmd": "revoke", "id": unknown])["ok"] as? Bool == false) }
+    #expect(await daemon.devices.devices.count == 1)
+    try await control.stop()
+    try await daemon.stop()
+}
+
+/// `sidead unpair` says so when the device list can't be saved, and the phone is out all the same: its token opens
 /// nothing while the daemon runs, and the list is saved without it once it can be.
 @Test func aRevokeWhoseListCantBeSavedSaysSoAndTheDeviceStaysOut() async throws {
     let directory = try temporaryDirectory()
@@ -232,4 +264,43 @@ private final class RefusingStore: SecretStore, @unchecked Sendable {
     store.refusing = false
     try await daemon.stop()
     #expect(await DeviceRegistry(store: store).devices.isEmpty)
+}
+
+/// The person said yes and the phone went away before it was told: `sidead pair` waited for it for ever.
+@Test func aPhoneThatNeverCollectsItsPairingEndsTheWait() async throws {
+    let broker = PairingBroker(), now = Date(timeIntervalSince1970: 10_000)
+    await broker.open(now: now)
+    let code = try #require(await broker.currentCode)
+    let accepted = await broker.submit(FakePhone().request(code: code, spki: "AAAA"), spki: Data([0, 0, 0]), source: "you", now: now)
+    let id = try accepted.get().attemptID
+    await broker.decide(.pair, now: now.addingTimeInterval(50))
+    await broker.tick(now: now.addingTimeInterval(50 + PairingBroker.collectTime - 1))
+    guard case .pairing = await broker.phase else { Issue.record("\(await broker.phase)"); return }
+    await broker.tick(now: now.addingTimeInterval(50 + PairingBroker.collectTime))
+    guard case .stopped(.uncollected) = await broker.phase else { Issue.record("\(await broker.phase)"); return }
+    #expect(await broker.wait(id) == .cancel)
+    #expect(await broker.takeApproved(id) == nil, "a phone that comes back late gets no token")
+}
+
+/// The wait route asks whether the attempt is known, then waits. A pairing closed in between used to leave the phone's
+/// request without an answer until the next one opened.
+@Test func aWaitForAnAttemptThePairingClosedOnIsAnsweredAtOnce() async throws {
+    let broker = PairingBroker()
+    await broker.open()
+    let code = try #require(await broker.currentCode)
+    let spki = Data(count: 32)
+    let pending = try await broker.submit(FakePhone().request(code: code, spki: spki.base64URL), spki: spki, source: "you").get()
+    #expect(await broker.knows(pending.attemptID))
+    await broker.close()
+    let answered = Answered()
+    let waiting = Task { answered.set(await broker.wait(pending.attemptID)) }
+    #expect(await eventually(5) { answered.value == .cancel })
+    waiting.cancel()
+}
+
+private final class Answered: @unchecked Sendable {
+    private let lock = NSLock()
+    private var decision: PairingBroker.Decision?
+    func set(_ value: PairingBroker.Decision) { lock.withLock { decision = value } }
+    var value: PairingBroker.Decision? { lock.withLock { decision } }
 }

@@ -42,6 +42,8 @@ import Testing
     var request = URLRequest(url: try #require(URL(string: "wss://127.0.0.1:\(port)/v1/ws/events")))
     request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
     for (epoch, cursor) in [("e1", 0), ("old", 1), ("e1", 99)] {
+        // Other tests can keep the main thread busy: nothing saved, so this waits for it. `FrozenMacTests` has the saved state.
+        hub.forgetState()
         let before = server.queue.sync {
             hub.record(.accountRemove(id: "alex"), at: 100)
             return hub.seq

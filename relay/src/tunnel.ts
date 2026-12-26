@@ -2,38 +2,15 @@
 // unread. Spec: docs/remote/tunnel.md. What crosses is the phone's TLS to the Mac, so the relay
 // forwards frames and keeps no state per stream: the phone socket's slot is in the stream id.
 import { CLOCK_SKEW, ID, NONCE_WINDOW, parseDeviceBearer, parseSignature, signedString, verifyEd25519 } from './auth';
+import { take, type Bucket } from './bucket';
 import { b64url, equalBytes, fromB64url, sha256, utf8 } from './bytes';
+import { FRAME, frame, parseFrame } from './frames';
 import { isObject } from './send';
+import { TUNNEL } from './tunnel-limits';
 
-export const FRAME = { open: 1, data: 2, fin: 3, reset: 4, credit: 5 } as const;
-export const HEADER = 5;
-
-export const TUNNEL = {
-  maxPayload: 32 << 10,
-  socketsPerDevice: 2,
-  devicesOnline: 8,
-  pairSockets: 2,
-  pairStreams: 4,
-  pairBytes: 2 << 20,
-  pairGrace: 60_000,
-  ticketLifetime: 10 * 60_000,
-  slotQuarantine: 60_000,
-  bytesPerSecond: 8 << 20,
-  burstBytes: 32 << 20,
-  framesPerSecond: 2000,
-  burstFrames: 4000,
-  macBytesPerSecond: 16 << 20,
-  macBurstBytes: 64 << 20,
-  macFramesPerSecond: 4000,
-  macBurstFrames: 8000,
-  dayBytes: 64 * 2 ** 30,
-  dayFrames: 30_000_000,
-  budgetFlushBytes: 16 << 20,
-  budgetFlushFrames: 20_000,
-  budgetFlushEvery: 60_000,
-  quietAfter: 10 * 60_000,
-  goodbyeWindow: 2 * 60_000,
-};
+export { take } from './bucket';
+export { TUNNEL } from './tunnel-limits';
+export { FRAME, HEADER, frame, parseFrame } from './frames';
 
 // What the Mac may say as it goes. All of these are the owner's doing and never alert.
 export const GOODBYES = ['quit', 'off', 'sleep'] as const;
@@ -60,35 +37,10 @@ type Attachment = MacAttachment | PhoneAttachment;
 // Mac doesn't, and is never alerted about). `goodbye`: what it said on the way out. `alerted`: the push for this outage is made.
 interface MacRow { up: number; since: number; watch: number; goodbye: string | null; goodbye_at: number | null; alerted: number; [key: string]: SqlStorageValue }
 
-export interface Quiet { alert?: 'quiet'; next: number | null }
+// `alert`: when the outage to tell of began, which is what names it to `alerted`.
+export interface Quiet { alert?: number; next: number | null }
 
 export interface Refusal { status: number; code: string; message: string; retryAfter?: number }
-
-interface Bucket { tokens: number; at: number }
-
-export function take(bucket: Bucket, cost: number, rate: number, burst: number, now: number): boolean {
-  bucket.tokens = Math.min(burst, bucket.tokens + (now - bucket.at) / 1000 * rate);
-  bucket.at = now;
-  if (bucket.tokens < cost) return false;
-  bucket.tokens -= cost;
-  return true;
-}
-
-export function frame(type: number, stream: number, payload: Uint8Array = new Uint8Array()): Uint8Array {
-  const bytes = new Uint8Array(HEADER + payload.length);
-  bytes[0] = type;
-  new DataView(bytes.buffer).setUint32(1, stream >>> 0);
-  bytes.set(payload, HEADER);
-  return bytes;
-}
-
-export function parseFrame(data: ArrayBuffer | Uint8Array): { type: number; stream: number; payload: Uint8Array } | null {
-  const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
-  if (bytes.length < HEADER || bytes.length > HEADER + TUNNEL.maxPayload) return null;
-  const [type = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0] = bytes;
-  if (type < FRAME.open || type > FRAME.credit) return null;
-  return { type, stream: (b1 << 24 | b2 << 16 | b3 << 8 | b4) >>> 0, payload: bytes.subarray(HEADER) };
-}
 
 const json = (value: unknown) => JSON.stringify(value);
 
@@ -100,8 +52,10 @@ export class Tunnel {
   private spent = { bytes: 0, frames: 0, flushed: Date.now() };
 
   constructor(private ctx: DurableObjectState, private publicKey: () => Uint8Array | null,
-              // The Mac connected: true when it had been alerted about.
-              private macConnected: (alerted: boolean, now: number) => void = () => {}) {}
+              // The Mac connected: true when the outage this ends was marked as alerted about.
+              private macConnected: (alerted: boolean, now: number) => void,
+              // Look at how the Mac stands by then.
+              private arm: (when: number) => Promise<void>) {}
 
   private get sql() {
     return this.ctx.storage.sql;
@@ -151,6 +105,20 @@ export class Tunnel {
 
   private mac(): WebSocket | undefined {
     return this.open('mac')[0];
+  }
+
+  // The Mac, for a phone about to rely on it. One that lost its network or its power leaves a socket that stays open here
+  // for minutes; it ends now, so the phone hears the truth instead of waiting for an answer.
+  private liveMac(now: number): WebSocket | undefined {
+    const mac = this.mac();
+    if (!mac) return undefined;
+    const heard = this.heard(mac);
+    if (now - heard <= TUNNEL.silentAfter) return mac;
+    this.endMac(CLOSE.silent, 'silent');
+    const due = this.macDown(now, heard, heard);
+    // One that was there after all is back within seconds, before anyone is told it went quiet.
+    if (due !== null) this.ctx.waitUntil(this.arm(Math.max(due, now + TUNNEL.returns)));
+    return undefined;
   }
 
   private touch(now: number) {
@@ -214,7 +182,7 @@ export class Tunnel {
     const own = phones.filter(phone => phone.attachment.device === credential.device).toSorted((a, b) => a.attachment.opened - b.attachment.opened);
     for (const phone of own.slice(0, Math.max(0, own.length - TUNNEL.socketsPerDevice + 1))) phone.ws.close(CLOSE.replaced, 'replaced');
     this.touch(now);
-    return this.acceptPhoneSocket(credential.device, phones.map(phone => phone.attachment.slot), now, b64url(credential.secretHash));
+    return this.acceptPhoneSocket(credential.device, now, b64url(credential.secretHash));
   }
 
   private async acceptPairing(authorization: string, now: number): Promise<Response | Refusal> {
@@ -230,7 +198,6 @@ export class Tunnel {
       return { status: 403, code: 'no_pairing', message: 'This Mac isn\'t pairing right now' };
     }
     if (this.overBudget(now)) return this.spentForToday(now);
-    const phones = this.open('phone').map(ws => this.phoneAttachment(ws));
     const ticketHash = b64url(hash);
     const pairing = this.open('pair').map(ws => ({ ws, ticket: (this.phoneAttachment(ws)).ticket }));
     if (pairing.filter(socket => socket.ticket === ticketHash).length >= TUNNEL.pairSockets) {
@@ -238,21 +205,23 @@ export class Tunnel {
     }
     const old = pairing.filter(socket => socket.ticket !== ticketHash);
     for (const socket of old.slice(0, Math.max(0, pairing.length - TUNNEL.pairSockets + 1))) socket.ws.close(CLOSE.noPairing, 'pairing ended');
-    return this.acceptPhoneSocket(null, phones.map(phone => phone.slot), now, undefined, ticketHash);
+    return this.acceptPhoneSocket(null, now, undefined, ticketHash);
   }
 
-  private acceptPhoneSocket(device: string | null, taken: Array<number>, now: number, secret?: string, ticket?: string): Response | Refusal {
+  private acceptPhoneSocket(device: string | null, now: number, secret?: string, ticket?: string): Response | Refusal {
     this.schema();
     this.sql.exec('DELETE FROM tunnel_slots WHERE until <= ?', now);
     const resting = this.sql.exec<{ slot: number }>('SELECT slot FROM tunnel_slots').toArray().map(row => row.slot);
-    const used = new Set([...taken, ...resting]);
+    // A socket this relay closed keeps its slot until its end answers, which one that lost its network may never do.
+    const used = new Set([...this.ctx.getWebSockets('phone').map(ws => this.phoneAttachment(ws).slot), ...resting]);
     let slot = 1;
     while (used.has(slot)) slot++;
     if (slot > 0xffff) return { status: 429, code: 'rate_limited', message: 'Too many connections', retryAfter: 10 };
+    const online = this.liveMac(now) !== undefined;
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server, device ? ['phone', `device:${device}`] : ['phone', 'pair']);
     server.serializeAttachment({ kind: 'phone', device, secret, ticket, slot, opened: now, streams: 0, live: device ? undefined : [] } satisfies PhoneAttachment);
-    server.send(json({ type: 'mac', online: this.mac() !== undefined }));
+    server.send(json({ type: 'mac', online }));
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -260,7 +229,11 @@ export class Tunnel {
     const attachment = this.attachment(ws);
     if (!attachment || ws.readyState !== WebSocket.OPEN) return;
     const size = typeof message === 'string' ? message.length : message.byteLength;
-    if (!this.within(ws, attachment, size, now)) return ws.close(CLOSE.limited, 'too fast');
+    if (!this.within(ws, attachment, size, now)) {
+      if (attachment.kind === 'mac') this.endMac(CLOSE.limited, 'too fast');
+      else ws.close(CLOSE.limited, 'too fast');
+      return;
+    }
     if (this.charge(size, now)) return;
     if (attachment.kind === 'mac') {
       if (typeof message === 'string') return this.control(message, now);
@@ -329,6 +302,8 @@ export class Tunnel {
       }
     } else if (value.type === 'watch') {
       this.sql.exec('UPDATE tunnel_mac SET watch = 1 WHERE id = 1');
+      // An alarm that ran since it connected saw a Mac with nothing to watch, and went back to its daily round.
+      await this.arm(now + TUNNEL.quietAfter);
     } else if (value.type === 'goodbye' && GOODBYES.some(reason => reason === value.reason)) {
       this.sql.exec('UPDATE tunnel_mac SET goodbye = ?, goodbye_at = ? WHERE id = 1', value.reason, now);
     } else if (value.type === 'pairing') {
@@ -383,7 +358,7 @@ export class Tunnel {
 
   private fromMac(mac: WebSocket, data: ArrayBuffer) {
     const parsed = parseFrame(data);
-    if (!parsed) return mac.close(CLOSE.tooBig, 'bad frame');
+    if (!parsed) return this.endMac(CLOSE.tooBig, 'bad frame');
     const slot = parsed.stream >>> 16;
     const stream = parsed.stream & 0xffff;
     const phone = this.open('phone').find(ws => (this.phoneAttachment(ws)).slot === slot);
@@ -438,7 +413,9 @@ export class Tunnel {
       if (limits.pairBytes > TUNNEL.pairBytes) return ws.close(CLOSE.limited, 'pairing is small');
     }
     const stream = (attachment.slot << 16 | parsed.stream) >>> 0;
-    const mac = this.mac();
+    const mac = parsed.type === FRAME.open ? this.liveMac(now) : this.mac();
+    // Ending a silent Mac also ended this phone's streams.
+    if (!mac) attachment = this.phoneAttachment(ws);
     if (parsed.type === FRAME.open) {
       if (pairing && attachment.streams >= TUNNEL.pairStreams) return ws.send(frame(FRAME.reset, parsed.stream, utf8('too_many_streams')));
       if (pairing) {
@@ -470,7 +447,20 @@ export class Tunnel {
   }
 
   dropMac() {
-    for (const mac of this.open('mac')) mac.close(CLOSE.revoked, 'key rotated');
+    this.endMac(CLOSE.revoked, 'key rotated');
+  }
+
+  // The phones hear now: the Mac's close may never be answered.
+  private endMac(code: number, reason: string) {
+    for (const mac of this.open('mac')) mac.close(code, reason);
+    this.macLeft();
+  }
+
+  private macLeft() {
+    for (const phone of this.open('phone')) {
+      this.restart(phone);
+      phone.send(json({ type: 'mac', online: false }));
+    }
   }
 
   dropAll() {
@@ -487,7 +477,8 @@ export class Tunnel {
     phone.serializeAttachment(attachment);
   }
 
-  async closed(ws: WebSocket, now = Date.now()) {
+  // `spoke`: the Mac or phone closed the socket itself, rather than the network giving up on it.
+  async closed(ws: WebSocket, spoke: boolean, now = Date.now()) {
     const attachment = this.attachment(ws);
     this.buckets.delete(ws);
     if (!attachment) return;
@@ -499,13 +490,10 @@ export class Tunnel {
       }
       this.mac()?.send(json({ type: 'gone', slot: attachment.slot }));
     } else if (!this.mac()) {
-      for (const phone of this.open('phone')) {
-        this.restart(phone);
-        phone.send(json({ type: 'mac', online: false }));
-      }
+      this.macLeft();
       // A deleted install's sockets close after its erase; its tables stay gone.
       if (this.publicKey()) {
-        const due = this.macDown(now, now);
+        const due = this.macDown(now, now, spoke ? now : this.heard(ws));
         if (due !== null) await this.arm(due);
       }
     }
@@ -524,17 +512,17 @@ export class Tunnel {
     return alerted;
   }
 
-  // No Mac socket is open. `heard` is the last word from it: a socket the relay never saw close ends where the pings did.
-  // A goodbye holds if it came near that last word. Past the day's budget the relay is what shut the Mac out, and that is
-  // no reason to tell anyone. Returns when the outage is worth a push, or null if it never will be.
-  private macDown(now: number, heard: number): number | null {
+  // No Mac socket is open. The outage runs from `since`. A goodbye holds if it came near `heard`, the Mac's last word, which
+  // can be long before a dead socket's close. Past the day's budget the relay is what shut the Mac out, and that is no
+  // reason to tell anyone. Returns when the outage is worth a push, or null if it never will be.
+  private macDown(now: number, since: number, heard: number): number | null {
     const row = this.macRow();
     if (!row?.up) return null;
     const said = row.goodbye_at !== null && row.goodbye_at >= heard - TUNNEL.goodbyeWindow ? row.goodbye : null;
     const goodbye = this.overBudget(now) ? 'quit' : said;
-    this.sql.exec('UPDATE tunnel_mac SET up = 0, since = ?, goodbye = ? WHERE id = 1', heard, goodbye);
+    this.sql.exec('UPDATE tunnel_mac SET up = 0, since = ?, goodbye = ? WHERE id = 1', since, goodbye);
     const wait = this.waitFor(goodbye);
-    return wait === null ? null : Math.max(now, heard + wait);
+    return wait === null ? null : Math.max(now, since + wait);
   }
 
   // How long a Mac that left like this may stay away before it is worth a push; null for never.
@@ -543,25 +531,23 @@ export class Tunnel {
     return TUNNEL.quietAfter;
   }
 
-  private async arm(when: number) {
-    const alarm = await this.ctx.storage.getAlarm();
-    if (alarm === null || alarm > when) await this.ctx.storage.setAlarm(when);
-  }
-
   // Where a Mac stands. Called from the alarm: a Mac whose socket never closed but stopped pinging is marked down here,
-  // so a crash, a power cut and a lid closed on an older Mac are all found the same way. Once it says an outage is
-  // due, the row is marked, so each outage is told once.
+  // so a crash, a power cut and a lid closed on an older Mac are all found the same way. An outage stays due until
+  // `alerted` marks it, so one a restart interrupts is told by the alarm's next run.
   quiet(now: number): Quiet {
     let row = this.macRow();
     if (!row?.watch) return { next: null };
     if (row.up) {
       const mac = this.mac();
-      const heard = mac ? this.heard(mac) : row.since;
-      if (heard + TUNNEL.quietAfter > now) return { next: heard + TUNNEL.quietAfter };
-      for (const ws of this.open('mac')) {
-        try { ws.close(CLOSE.silent, 'silent'); } catch { /* already closed */ }
+      // A relay restart takes the sockets without a word. When this one went isn't known, only that it is gone now, and its
+      // Mac is likely on its way back; a goodbye still on the row was its last word.
+      const heard = mac ? this.heard(mac) : now;
+      if (mac && heard + TUNNEL.quietAfter > now) {
+        if (row.goodbye_at !== null && row.goodbye_at < heard - TUNNEL.goodbyeWindow) this.sql.exec('UPDATE tunnel_mac SET goodbye = NULL, goodbye_at = NULL WHERE id = 1');
+        return { next: heard + TUNNEL.quietAfter };
       }
-      this.macDown(now, heard);
+      this.endMac(CLOSE.silent, 'silent');
+      this.macDown(now, heard, mac ? heard : row.goodbye_at ?? now);
       row = this.macRow();
       if (!row) return { next: null };
     }
@@ -569,17 +555,21 @@ export class Tunnel {
     if (row.alerted || wait === null) return { next: null };
     const due = row.since + wait;
     if (due > now) return { next: due };
-    this.sql.exec('UPDATE tunnel_mac SET alerted = 1 WHERE id = 1');
-    return { alert: 'quiet', next: null };
+    return { alert: row.since, next: null };
   }
 
-  unalert() {
-    this.sql.exec('UPDATE tunnel_mac SET alerted = 0 WHERE id = 1 AND up = 0');
+  get isUp(): boolean {
+    return this.macRow()?.up === 1;
+  }
+
+  alerted(since: number) {
+    this.sql.exec('UPDATE tunnel_mac SET alerted = 1 WHERE id = 1 AND up = 0 AND since = ?', since);
   }
 
   private heard(mac: WebSocket): number {
     const attachment = this.attachment(mac);
     const opened = (attachment?.kind === 'mac' ? attachment.opened : undefined) ?? 0;
-    return Math.max(opened, this.ctx.getWebSocketAutoResponseTimestamp(mac)?.getTime() ?? 0);
+    // A ping can wait behind a slow uplink's data, so any message counts.
+    return Math.max(opened, this.buckets.get(mac)?.frames.at ?? 0, this.ctx.getWebSocketAutoResponseTimestamp(mac)?.getTime() ?? 0);
   }
 }

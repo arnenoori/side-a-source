@@ -45,6 +45,8 @@ public actor Paths {
     public static let relayBase = URL(string: "https://\(relayHost)")!
 
     public private(set) var endpoint: Endpoint
+    /// What the person calls this host, in the errors they read; until the app says, the host's own name. Logs keep that one.
+    private var shownName: String
     public private(set) var current: Path?
     private(set) var generation = 0
     nonisolated let trust: PinnedTrust
@@ -68,8 +70,18 @@ public actor Paths {
     private var relayMisses = 0
     private var relayQuietUntil: Date?
     private(set) var networkChangedAt: Date?
-    private var directMissed = false
+    /// The relay carried the connection last and no direct address has answered since: the relay is taken as soon as it
+    /// answers, rather than waited on for `preferDirect`.
+    private var directMissed: Bool
+    /// Direct addresses still being asked when the relay was taken. They are asked again at once (`askAgain`).
+    private var unheard: [Path] = []
+    private(set) var late: Task<Void, Never>?
+    private let lastRoute: LastRoute?
+    private let ask: Ask?
     private let relayOnly: Bool
+
+    /// Stands in for the network in a test: why the Mac didn't answer on a path, nil when it did.
+    typealias Ask = @Sendable (Path) async -> Error?
 
     private struct Weak { weak var socket: RoutedSocket? }
 
@@ -80,7 +92,13 @@ public actor Paths {
 
     public init(endpoint: Endpoint, timing: Timing = Timing(), monitorNetwork: Bool = true,
                 authorization: (@Sendable () async -> String?)? = nil) {
-        self.endpoint = endpoint; self.timing = timing
+        self.init(endpoint: endpoint, timing: timing, monitorNetwork: monitorNetwork, lastRoute: nil, authorization: authorization)
+    }
+
+    init(endpoint: Endpoint, timing: Timing = Timing(), monitorNetwork: Bool = true, lastRoute: LastRoute?, ask: Ask? = nil,
+         authorization: (@Sendable () async -> String?)? = nil) {
+        self.endpoint = endpoint; self.timing = timing; shownName = endpoint.name; self.lastRoute = lastRoute; self.ask = ask
+        directMissed = lastRoute?.relay ?? false
         trust = PinnedTrust(.pinned(endpoint.serverKeyHash))
         direct = NWTransport(trust: trust)
         if let relay = endpoint.relay, let authorization {
@@ -111,9 +129,13 @@ public actor Paths {
     deinit {
         monitor?.cancel()
         race?.cancel()
+        late?.cancel()
         rechecking?.cancel()
         bridge?.close()
     }
+
+    /// Where the app and its extensions keep which kind of route each Mac had last; nil keeps nothing.
+    nonisolated(unsafe) public static var routes: UserDefaults?
 
     private static let lock = NSLock()
     nonisolated(unsafe) private static var shared: [String: Paths] = [:]
@@ -127,7 +149,7 @@ public actor Paths {
             if let relay = endpoint.relay {
                 authorization = { await Paths.bearer(relay, macID: endpoint.macID, credentials: credentials) }
             }
-            let paths = Paths(endpoint: endpoint, authorization: authorization)
+            let paths = Paths(endpoint: endpoint, lastRoute: routes.map { LastRoute(macID: endpoint.macID, in: $0) }, authorization: authorization)
             shared[key] = paths
             return paths
         }
@@ -137,6 +159,7 @@ public actor Paths {
     /// the next client for it starts fresh.
     public static func forget(macID: String) {
         ResponseCache.shared.forget(macID: macID)
+        if let routes { LastRoute(macID: macID, in: routes).relay = false }
         let gone = lock.withLock {
             let keys = shared.keys.filter { $0.hasPrefix(macID + "\n") }
             return keys.compactMap { shared.removeValue(forKey: $0) }
@@ -147,6 +170,7 @@ public actor Paths {
     private func stop() {
         stopped = true
         race?.cancel()
+        late?.cancel()
         current = nil
         for entry in sockets.values { entry.socket?.moved(to: generation + 1) }
         sockets = [:]
@@ -205,6 +229,7 @@ public actor Paths {
             misses = 0
             quietUntil = nil
             await switchTo(winner)
+            askAgain(epoch)
         } else {
             misses += 1
             let wait = min(timing.quietCap, pow(2, Double(misses - 1)))
@@ -288,6 +313,7 @@ public actor Paths {
         }
         guard epoch == raceEpoch, !stopped else { return }
         if winner != current { await switchTo(winner) }
+        askAgain(epoch)
     }
 
     private func drop(_ path: Path) {
@@ -301,6 +327,8 @@ public actor Paths {
         rechecking?.cancel()
         for listener in listeners.values { listener(nil) }
     }
+
+    public func setShownName(_ name: String) { shownName = name }
 
     public func update(_ endpoints: Endpoints) {
         endpoint = endpoint.updated(with: endpoints)
@@ -321,6 +349,7 @@ public actor Paths {
         }
         streak = [:]
         if case .direct = path { directMissed = false }
+        lastRoute?.relay = path.isRelay
         rechecking?.cancel()
         if path.isRelay { rechecking = Self.recheck(self, every: timing.recheck) } else { Task { await self.warmRelay() } }
         for listener in listeners.values { listener(path) }
@@ -349,10 +378,13 @@ public actor Paths {
 
     private func run(_ candidates: [Path], epoch: Int) async -> Path? {
         let start = ContinuousClock.now
+        let waited = !directMissed
         let (winner, failures) = await race(candidates)
         guard epoch == raceEpoch, !stopped else { return nil }
         self.failures = failures
         let direct = candidates.filter { !$0.isRelay }
+        // One that had its wait and still lost is slow: moving to it now would drop every socket twice, on each return to the app.
+        unheard = winner == .relay && !waited ? direct.filter { failures[$0] == nil } : []
         if case .direct? = winner { directMissed = false } else if !direct.isEmpty, winner == .relay || direct.allSatisfy({ failures[$0] != nil }) { directMissed = true }
         KitLog.log(.transport, "race \(candidates.map(\.description).joined(separator: ", ")): "
                    + (winner.map { "\($0) in \(KitLog.ms(since: start)) ms" } ?? "nothing answered after \(KitLog.ms(since: start)) ms"))
@@ -362,14 +394,16 @@ public actor Paths {
     private func race(_ candidates: [Path]) async -> (Path?, [Path: Error]) {
         let relay = candidates.contains(.relay) ? await relayTransportReady() : nil
         let timing = timing
-        let patience = directMissed && !settling ? 0 : timing.preferDirect
+        // No wait even just after a network change, when a direct address may be there again: `askAgain` moves to it.
+        let patience = directMissed ? 0 : timing.preferDirect
         return await withTaskGroup(of: Outcome.self) { group -> (Path?, [Path: Error]) in
             for candidate in candidates {
                 group.addTask {
                     if case .direct(let url) = candidate {
-                        let (reached, error) = await Self.reach(url, direct: self.direct, timing: timing)
+                        let (reached, error) = await self.reach(url)
                         return .answered(.direct(reached), error)
                     }
+                    if let ask = self.ask { return .answered(candidate, await ask(candidate)) }
                     var error = await Self.probe(candidate, direct: self.direct, relay: relay, timing: timing)
                     // The first try may have gone down a socket the network change killed; the bridge has dropped it since.
                     // Read when it fails, not when the race began: the request that died on the old network can start a race
@@ -393,7 +427,7 @@ public actor Paths {
                     self.relayAnswered(true)
                     if patience == 0 {
                         group.cancelAll()
-                        return (.relay, [:])
+                        return (.relay, failures)
                     }
                     group.addTask {
                         try? await Task.sleep(for: .seconds(patience))
@@ -401,7 +435,7 @@ public actor Paths {
                     }
                 case .patience:
                     group.cancelAll()
-                    return (.relay, [:])
+                    return (.relay, failures)
                 case .answered(let path, let error?):
                     failures[path] = error
                     let macAway = bridge?.current == .open(mac: false)
@@ -410,6 +444,47 @@ public actor Paths {
             }
             return (relayAnswered ? .relay : nil, failures)
         }
+    }
+
+    /// The relay was taken while direct addresses were still being asked, as when a phone last used on the street is opened
+    /// at the desk: they are asked once more, and the first to answer takes over at once. One answer is enough, as it is
+    /// in a race; `recheck` wants two, since it asks unprompted. Not a slow answer, which would lose the next race that waits
+    /// for it: the sockets would go back and forth with every return to the app.
+    private func askAgain(_ epoch: Int) {
+        guard epoch == raceEpoch, current == .relay, !unheard.isEmpty else { return }
+        let addresses = unheard
+        unheard = []
+        late?.cancel()
+        let within = timing.preferDirect
+        late = Task { [weak self] in
+            await withTaskGroup(of: URL?.self) { group in
+                for case .direct(let url) in addresses {
+                    group.addTask {
+                        guard let self else { return nil }
+                        let start = ContinuousClock.now
+                        let (reached, error) = await self.reach(url)
+                        return error == nil && ContinuousClock.now - start < .seconds(within) ? reached : nil
+                    }
+                }
+                for await case let reached? in group {
+                    group.cancelAll()
+                    await self?.answeredLate(reached, epoch)
+                    return
+                }
+            }
+        }
+    }
+
+    private func answeredLate(_ url: URL, _ epoch: Int) async {
+        // Not after another race, which asked every address itself.
+        guard epoch == raceEpoch, current == .relay, !Task.isCancelled else { return }
+        KitLog.log(.transport, "\(Path.direct(url)) answered after the relay")
+        await switchTo(.direct(url))
+    }
+
+    private nonisolated func reach(_ url: URL) async -> (URL, Error?) {
+        if let ask { return (url, await ask(.direct(url))) }
+        return await Self.reach(url, direct: direct, timing: timing)
     }
 
     private var settling: Bool { networkChangedAt.map { Date.now.timeIntervalSince($0) < timing.settle } ?? false }
@@ -489,7 +564,7 @@ public actor Paths {
     private func recheckWhileRelayed() async -> Bool {
         guard current == .relay else { return false }
         for case .direct(let url) in candidates {
-            let (reached, error) = await Self.reach(url, direct: direct, timing: timing)
+            let (reached, error) = await reach(url)
             if error == nil {
                 let successes = (streak[url] ?? 0) + 1
                 streak[url] = successes
@@ -580,12 +655,12 @@ public actor Paths {
         let resting = relayQuietUntil.map { $0 > .now } ?? false
         let why = Self.explain(failures, relay: bridge?.current, relayResting: resting)
         if failures.values.contains(where: { ($0 as? URLError)?.isUnanswered == true }) {
-            return URLError.unanswered([NSLocalizedDescriptionKey: "Side A on \(endpoint.name) isn't responding. Quit it and open it again.",
+            return URLError.unanswered([NSLocalizedDescriptionKey: "Side A on \(shownName) isn't responding. Quit it and open it again.",
                                         NSLocalizedFailureReasonErrorKey: why])
         }
         let plain = bridge?.current == .open(mac: false)
-            ? "Side A on \(endpoint.name) isn't reachable right now. It may be asleep or closed."
-            : "Can't reach \(endpoint.name) right now. It may be asleep, or Side A may be closed."
+            ? "Side A on \(shownName) isn't reachable right now. It may be asleep or closed."
+            : "Can't reach \(shownName) right now. It may be asleep, or Side A may be closed."
         return URLError(.cannotConnectToHost, userInfo: [NSLocalizedDescriptionKey: plain, NSLocalizedFailureReasonErrorKey: why])
     }
 
@@ -649,6 +724,26 @@ public actor Paths {
     }
 }
 
+/// Whether the relay carried a Mac's connection last, kept across launches and shared by the app and its extensions, so
+/// that a cold open on the street doesn't wait again for a direct address that wasn't there a minute ago.
+struct LastRoute: Sendable {
+    nonisolated(unsafe) let defaults: UserDefaults
+    let key: String
+
+    init(macID: String, in defaults: UserDefaults) {
+        self.defaults = defaults
+        key = "route.relay.\(macID)"
+    }
+
+    var relay: Bool {
+        get { defaults.bool(forKey: key) }
+        nonmutating set {
+            guard newValue != relay else { return }
+            if newValue { defaults.set(true, forKey: key) } else { defaults.removeObject(forKey: key) }
+        }
+    }
+}
+
 /// A `Transport` over whichever path `Paths` picked. A request that fails for want of a connection is sent once more
 /// on the path a fresh race picks, when that's safe: a GET, or anything with an `Idempotency-Key` (every Mac POST and
 /// DELETE), which the Mac's idempotency store answers rather than runs twice.
@@ -685,6 +780,11 @@ public struct RoutedTransport: Transport {
     public var routesInternally: Bool { true }
     public func resetBackoff() async { await paths.resetBackoff() }
     public func activeAddress() async -> URL? { await paths.currentAddress }
+    /// On the path in use only, and never through `Paths.failed`: a slow answer here is no reason to leave the path.
+    public func keepWarm(_ request: URLRequest, for seconds: TimeInterval) async {
+        guard let path = await paths.current, let transport = await paths.transport(path) else { return }
+        await transport.keepWarm(Paths.rewrite(request, onto: path), for: seconds)
+    }
 
     static let lost: Set<URLError.Code> = [.cannotConnectToHost, .cannotFindHost, .timedOut, .networkConnectionLost, .notConnectedToInternet,
                                            .secureConnectionFailed, .cannotLoadFromNetwork, .dnsLookupFailed, .internationalRoamingOff]

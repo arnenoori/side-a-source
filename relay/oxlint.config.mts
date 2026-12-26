@@ -59,13 +59,13 @@ export default defineConfig({
     {
       files: ['src/install.ts'],
       rules: {
-        'max-lines': ['error', { max: 590 }],
+        'max-lines': ['error', { max: 524 }],
         'max-params': ['error', { max: 7 }],
       },
     },
     {
       files: ['src/tunnel.ts'],
-      rules: { 'max-lines': ['error', { max: 587 }] },
+      rules: { 'max-lines': ['error', { max: 585 }] },
     },
     {
       files: ['src/send.ts'],

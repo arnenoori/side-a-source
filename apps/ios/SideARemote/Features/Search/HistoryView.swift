@@ -106,7 +106,7 @@ private struct MacHeader: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            ConnectionDot(state: model.mac.shown, tried: model.mac.lastTriedAt)
+            ConnectionDot(state: model.mac.said, tried: model.mac.lastTriedAt)
             Text(model.mac.name)
         }
         .foregroundStyle(.primary)
@@ -330,7 +330,7 @@ struct HistoryRow: View {
     var macName: String?
     @State private var renaming = false
     @State private var title = ""
-    @State private var failure: String?
+    @State private var failure: (title: String, reason: String)?
     @State private var renamed = 0
     @State private var failed = 0
 
@@ -369,10 +369,10 @@ struct HistoryRow: View {
             Button("Rename") { change(HistoryChange(title: title.trimmingCharacters(in: .whitespacesAndNewlines))) }
             Button("Cancel", role: .cancel) {}
         }
-        .alert("Couldn't Do That", isPresented: Binding { failure != nil } set: { if !$0 { failure = nil } }) {
+        .alert(failure?.title ?? "", isPresented: Binding { failure != nil } set: { if !$0 { failure = nil } }) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text(failure ?? "")
+            Text(failure?.reason ?? "")
         }
     }
 
@@ -436,7 +436,7 @@ struct HistoryRow: View {
                 change(HistoryChange(archived: !past.isArchived))
             }
         }
-        Button("Copy Conversation ID", systemImage: "doc.on.doc") { UIPasteboard.general.string = past.id }
+        Button("Copy Session ID", systemImage: "doc.on.doc") { UIPasteboard.general.string = past.id }
     }
 
     private func change(_ change: HistoryChange) {
@@ -450,24 +450,28 @@ struct HistoryRow: View {
                 search?.apply(updated)
                 if change.title != nil { renamed += 1 }
                 if let archived = change.archived {
-                    Pill.undoable(archived ? "Archived" : "Unarchived") { undo(updated, archived ? (wasPinned ? HistoryChange(pinned: true) : HistoryChange(archived: false)) : HistoryChange(archived: true)) }
+                    Pill.undoable(archived ? "Archived" : "Unarchived") {
+                        // Pinning takes it out of the archive too.
+                        undo(updated, archived && wasPinned ? HistoryChange(pinned: true) : HistoryChange(archived: !archived),
+                             failed: archived ? "Couldn't Unarchive It" : "Couldn't Archive It")
+                    }
                 }
-                if let pinned = change.pinned { Pill.undoable(pinned ? "Pinned" : "Unpinned") { undo(updated, HistoryChange(pinned: !pinned)) } }
+                if let pinned = change.pinned { Pill.undoable(pinned ? "Pinned" : "Unpinned") { undo(updated, HistoryChange(pinned: !pinned), failed: pinned ? "Couldn't Unpin It" : "Couldn't Pin It") } }
             } catch {
                 search?.apply(original)
-                failure = MacTools.message(error)
+                failure = (change.failed, MacTools.message(error))
                 failed += 1
             }
         }
     }
 
-    private func undo(_ session: PastSession, _ change: HistoryChange) {
+    private func undo(_ session: PastSession, _ change: HistoryChange, failed title: String) {
         guard let list else { return }
         Task {
             do {
                 _ = try await list.change(session, change)
             } catch {
-                failure = MacTools.message(error)
+                failure = (title, MacTools.message(error))
                 failed += 1
             }
         }
@@ -490,4 +494,13 @@ struct HistoryRow: View {
 extension PastSession {
     /// When it was last used, "Nov 30", the one way History and the empty list date a past session.
     var day: String? { lastAt.map { Date(timeIntervalSince1970: $0).formatted(.dateTime.month(.abbreviated).day()) } }
+}
+
+private extension HistoryChange {
+    /// The alert's title when the computer refuses it.
+    var failed: String {
+        if title != nil { return "Couldn't Rename It" }
+        if let pinned { return pinned ? "Couldn't Pin It" : "Couldn't Unpin It" }
+        return archived == false ? "Couldn't Unarchive It" : "Couldn't Archive It"
+    }
 }

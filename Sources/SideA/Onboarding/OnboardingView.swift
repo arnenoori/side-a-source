@@ -95,7 +95,7 @@ struct OnboardingView: View {
     private var dockStep: some View {
         VStack(spacing: 18) {
             Spacer(minLength: 8)
-            OnboardingDockPreview(attachToDock: model.attachToDock)
+            OnboardingDockPreview(showInDock: model.showInDock)
 
             VStack(spacing: 6) {
                 Text("Keep Side A in the Dock?")
@@ -108,21 +108,21 @@ struct OnboardingView: View {
 
             VStack(spacing: 10) {
                 OnboardingChoiceCard(
-                    title: "Attach to Dock",
-                    detail: "Pinned in your Dock, app switcher, and menu bar.",
+                    title: "Show in the Dock",
+                    detail: "In the Dock, in ⌘Tab and in the menu bar while it runs.",
                     icon: "dock.rectangle",
-                    selected: model.attachToDock
+                    selected: model.showInDock
                 ) {
-                    model.attachToDock = true
+                    model.showInDock = true
                 }
 
                 OnboardingChoiceCard(
                     title: "Menu bar only",
-                    detail: "Stays out of your Dock and lives in the top menu bar.",
+                    detail: "Only in the menu bar, at the top of the screen.",
                     icon: "menubar.rectangle",
-                    selected: !model.attachToDock
+                    selected: !model.showInDock
                 ) {
-                    model.attachToDock = false
+                    model.showInDock = false
                 }
             }
             .padding(.horizontal, 28)
@@ -205,6 +205,8 @@ struct OnboardingView: View {
             if model.step.previous != nil {
                 Button("Back") { model.goBack() }
                     .keyboardShortcut("[", modifiers: .command)
+            } else if model.firstRun {
+                Button("Skip Setup") { model.skip(); onDone() }
             }
 
             Spacer()
@@ -231,7 +233,7 @@ struct OnboardingView: View {
             }
             .animation(reduceMotion ? nil : Ink.glide, value: model.step)
             .accessibilityElement()
-            .accessibilityLabel("Step \(model.step.rawValue + 1) of \(OnboardingModel.Step.allCases.count)")
+            .accessibilityLabel("Step \(model.step.number + 1) of \(OnboardingModel.Step.allCases.count)")
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 14)

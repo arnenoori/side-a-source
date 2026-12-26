@@ -28,7 +28,7 @@ tree = api(f"git/trees/{commit['tree']['sha']}?recursive=1")
 if tree.get("truncated"):
     raise SystemExit("Cannot safely update a truncated repository tree")
 old_files = {entry["path"]: entry["sha"] for entry in tree["tree"] if entry["type"] == "blob" and entry["path"].startswith("docs/")}
-files = {"docs/" + path.relative_to(distribution).as_posix(): path.read_bytes() for path in distribution.rglob("*") if path.is_file() and path.name != "_headers"}
+files = {"docs/" + path.relative_to(distribution).as_posix(): path.read_bytes() for path in distribution.rglob("*") if path.is_file() and path.name not in {"_headers", "404.html"}}
 files["docs/.nojekyll"] = b""
 changes = []
 for path, data in files.items():

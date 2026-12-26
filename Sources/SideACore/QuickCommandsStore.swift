@@ -8,16 +8,10 @@ public final class QuickCommandsStore: @unchecked Sendable {
     public static let maxLabelChars = 80
     public static let maxTextChars = 4000
 
-    private struct DiskStamp: Equatable {
-        let modified: Date?
-        let size: UInt64?
-        let inode: UInt64?
-    }
-
     private let url: URL
     private let lock = NSLock()
     private var cached: [QuickCommand]?
-    private var loadedStamp: DiskStamp?
+    private var loadedStamp: FileStamp?
 
     public init(url: URL) {
         self.url = url
@@ -26,7 +20,7 @@ public final class QuickCommandsStore: @unchecked Sendable {
     public func list() -> [QuickCommand] {
         lock.lock()
         defer { lock.unlock() }
-        let stamp = Self.diskStamp(for: url)
+        let stamp = FileStamp(url)
         if let cached, stamp == loadedStamp { return cached }
         guard let data = try? Data(contentsOf: url),
               let decoded = try? JSONDecoder().decode([QuickCommand].self, from: data) else {
@@ -50,17 +44,8 @@ public final class QuickCommandsStore: @unchecked Sendable {
         defer { lock.unlock() }
         try PrivateFiles.writePrivate(data, to: url)
         cached = cleaned
-        loadedStamp = Self.diskStamp(for: url)
+        loadedStamp = FileStamp(url)
         return cleaned
-    }
-
-    private static func diskStamp(for url: URL) -> DiskStamp? {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
-        return DiskStamp(
-            modified: attrs[.modificationDate] as? Date,
-            size: (attrs[.size] as? NSNumber)?.uint64Value,
-            inode: (attrs[.systemFileNumber] as? NSNumber)?.uint64Value
-        )
     }
 
     public static func sanitize(_ commands: [QuickCommand]) -> [QuickCommand] {

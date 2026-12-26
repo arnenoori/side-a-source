@@ -5,7 +5,7 @@ import { loveAt, heartTip, heartUnit, pickFlight, MEASURED_FLIGHT, LEAD, LET_GO,
 import { PLAY, addSpin, createBoing, createSpin, createStory, isClick, kickBoing, rotateBy, stepBoing, stepSpin, stepStory, touchStory, createFling, throwFling, stepFling } from '../src/heart-play.mjs';
 import { heartMesh } from '../src/heart-shape.mjs';
 import { readFileSync } from 'node:fs';
-import { formatMemory, memoryWarning, islandShortcut, macSleeps } from '../src/demo-core.mjs';
+import { formatMemory, islandShortcut, macSleeps } from '../src/demo-core.mjs';
 
 function clock() {
   let now = 0, next = 1;
@@ -165,8 +165,6 @@ test('the heart is one smooth, symmetric, closed shape', () => {
 test('memory reads like the app', () => {
   assert.equal(formatMemory(860), '860 MB');
   assert.equal(formatMemory(3277), '3.2 GB');
-  assert.equal(memoryWarning(14_131), 'Sessions hold 14 GB · memory is tight');
-  assert.equal(memoryWarning(6861), null);
 });
 
 test('island shortcuts need control and option, and match the open card', () => {

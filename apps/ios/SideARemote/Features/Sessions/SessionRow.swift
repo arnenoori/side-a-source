@@ -11,7 +11,7 @@ struct SessionRow: View {
     @Environment(AppRoot.self) private var root
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.rowContext) private var context
-    /// The Mac stopped answering a while ago (`ListFade`): the row is what it said last, and looks it.
+    /// The Mac stopped answering a while ago: the row is what it said last, and looks it.
     @Environment(\.rowsFaded) private var faded
     let session: RemoteSession
     /// What the subheader over the row names already.

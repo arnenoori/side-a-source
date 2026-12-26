@@ -2,6 +2,7 @@ import Foundation
 import SideAProtocol
 import SideARemoteKit
 import SideARemoteShared
+import UIKit
 
 /// What a computer's card says about its connection, under its name: the state in a few words, what helps, and the one
 /// fix that fits. The words, the fix and the timing are the connection capsule's (`ConnectionWords.swift`), so a state
@@ -38,6 +39,9 @@ struct MacCardStatus: Equatable {
 
     /// Unseen this long, a pairing is likely a computer that's gone.
     static let unpairAfter: TimeInterval = 14 * 86_400
+
+    /// Under "Unpair Work?", on the card and on the computer's page.
+    static let unpairing = "Its sessions keep running. To see them here again, pair it again."
 
     /// The capsule's words (`ConnectionNotice`), with "this Mac" for the computer whose name is over them.
     init(_ state: MacConnection.State, route: MacConnection.Route?, host: HostOS = .macos, lastSeen: Date, needsKeys: Bool = false,
@@ -79,7 +83,7 @@ struct MacCardStatus: Equatable {
     }
 
     init(_ model: AppModel, now: Date = .now) {
-        self.init(model.mac.shown, route: model.mac.route, host: model.mac.kind, lastSeen: model.mac.lastSeen, needsKeys: model.tools.needsKeys,
+        self.init(model.mac.said, route: model.mac.route, host: model.mac.kind, lastSeen: model.mac.lastSeen, needsKeys: model.tools.needsKeys,
                   now: now, tried: model.mac.lastTriedAt)
     }
 
@@ -110,6 +114,7 @@ enum MacFixEffect: Equatable {
         case .tryAgain, .checkAgain: self = .reconnect
         case .pairAgain: self = .pairAgain
         case .openTailscale: self = .open(tailscaleInstalled ? Tailscale.app : Tailscale.appStore)
+        case .openSettings: self = URL(string: UIApplication.openSettingsURLString).map(Self.open) ?? .reconnect
         case .updateApp: self = .open(SideARemoteApp.appStore)
         }
     }

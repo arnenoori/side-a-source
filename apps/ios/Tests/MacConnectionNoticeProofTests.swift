@@ -1,6 +1,7 @@
 import Observation
 import SideAProtocol
 import SideARemoteKit
+import UIKit
 import XCTest
 @testable import SideARemote
 
@@ -25,15 +26,19 @@ final class MacConnectionNoticeProofTests: XCTestCase {
     private let booleans = [false, true]
     private let elapsed: [TimeInterval] = [0, 0.799, 0.8, 7.999, 8, 59.999, 60, 61]
     private let reasons: [MacConnection.Offline] = [
-        .tailscaleOff, .macUnreachable, .macAsleep, .relayRefused, .noNetwork, .revoked, .keyChanged,
+        .tailscaleOff, .localNetworkOff, .macUnreachable, .macAsleep, .macQuit, .remoteOff, .relayRefused, .noNetwork, .revoked, .keyChanged,
         .incompatible(installed: nil), .incompatible(installed: "1"), .appOutdated, .notResponding,
     ]
     private let connections: [Connection] = [
         .idle, .connecting, .live(since: 1), .unpaired, .keyChanged, .needsUpdate(mac: true), .needsUpdate(mac: false),
         .offline(retryAt: 2, reason: ""), .offline(retryAt: 2, reason: "", cause: .noNetwork),
         .offline(retryAt: 2, reason: "", cause: .macAsleep), .offline(retryAt: 2, reason: "", cause: .relayRefused),
-        .offline(retryAt: 2, reason: "", cause: .notResponding),
+        .offline(retryAt: 2, reason: "", cause: .notResponding), .offline(retryAt: 2, reason: "", cause: .macQuit),
+        .offline(retryAt: 2, reason: "", cause: .remoteOff), .offline(retryAt: 2, reason: "", cause: .localNetworkOff),
     ]
+    /// Known for certain, so said at once.
+    private let known: [Connection.Cause: MacConnection.Offline] = [.macAsleep: .macAsleep, .macQuit: .macQuit, .remoteOff: .remoteOff,
+                                                                    .localNetworkOff: .localNetworkOff]
     private var states: [MacConnection.State] { [.connecting, .live, .reconnecting(since: start)] + reasons.map { .offline($0) } }
 
     private struct Route {
@@ -57,11 +62,11 @@ final class MacConnectionNoticeProofTests: XCTestCase {
         default: break
         }
         let cause = remote.connection.cause
-        if cause == .macAsleep {
+        if let known = known[cause] {
             if case .reconnecting(let since) = previous, foreground == remote.connection, now.timeIntervalSince(since) < 60 {
                 return previous
             }
-            return .offline(.macAsleep)
+            return .offline(route.tailnetOnlyAndDown ? .tailscaleOff : known)
         }
         if cause == .relayRefused { return .offline(.relayRefused) }
         if previous == .live, cause != .notResponding { return .reconnecting(since: now) }
@@ -91,12 +96,13 @@ final class MacConnectionNoticeProofTests: XCTestCase {
             XCTAssertEqual(notice?.action, trying ? nil : .tryAgain, context)
         case .offline(let reason):
             let action: ConnectionNotice.Action? = switch reason {
-            case .macAsleep, .macUnreachable: tried.map { now.timeIntervalSince($0) < 8 } == true ? nil : .tryAgain
+            case .macAsleep, .macQuit, .remoteOff, .macUnreachable, .notResponding: tried.map { now.timeIntervalSince($0) < 8 } == true ? nil : .tryAgain
             case .tailscaleOff: .openTailscale
+            case .localNetworkOff: .openSettings
             case .relayRefused, .revoked, .keyChanged: .pairAgain
             case .incompatible: .checkAgain
             case .appOutdated: .updateApp
-            case .noNetwork, .notResponding: nil
+            case .noNetwork: nil
             }
             XCTAssertEqual(notice?.action, action, context)
         }
@@ -149,6 +155,13 @@ final class MacConnectionNoticeProofTests: XCTestCase {
         }
     }
 
+    private func waitIsOver(_ state: MacConnection.State, _ engine: Connection, now: Date) -> Bool {
+        guard case .reconnecting(let since) = state else { return false }
+        return now.timeIntervalSince(since) >= MacConnection.reconnectingFor(engine)
+    }
+
+    private func isReconnecting(_ state: MacConnection.State) -> Bool { if case .reconnecting = state { true } else { false } }
+
     func testSeededForegroundTransitions() {
         XCTAssertEqual(MacConnection.blip, .milliseconds(800))
         for seed in 0..<500 {
@@ -162,11 +175,11 @@ final class MacConnectionNoticeProofTests: XCTestCase {
                 now.addTimeInterval(elapsed[random.index(elapsed.count)])
                 if random.index(3) == 0 {
                     mac.vpnUp = route.vpn
-                    let canRetry = [MacConnection.State.offline(.macUnreachable), .offline(.macAsleep), .offline(.noNetwork), .offline(.notResponding)].contains(mac.state)
-                        || (mac.state == .offline(.tailscaleOff) && route.vpn)
+                    let canRetry = [MacConnection.Offline.macUnreachable, .localNetworkOff, .macAsleep, .macQuit, .remoteOff, .noNetwork, .notResponding].map(MacConnection.State.offline).contains(mac.state)
+                        || (mac.state == .offline(.tailscaleOff) && route.vpn) || waitIsOver(mac.state, remote.connection, now: now)
                     let previous = mac.state
                     mac.foregrounded(now: now, engine: remote.connection)
-                    XCTAssertEqual(mac.state, canRetry ? .reconnecting(since: now) : previous, context)
+                    XCTAssertEqual(mac.state, canRetry || isReconnecting(previous) ? .reconnecting(since: now) : previous, context)
                     if canRetry { XCTAssertEqual(mac.retryingFrom, remote.connection, context) }
                 }
                 if random.index(3) != 0 { remote.connection = connections[random.index(connections.count)] }
@@ -193,6 +206,14 @@ final class MacConnectionNoticeProofTests: XCTestCase {
         await fulfillment(of: [changed], timeout: 5)
         XCTAssertGreaterThanOrEqual(ContinuousClock.now - clock, .milliseconds(800))
         XCTAssertEqual(mac.shown, .reconnecting(since: start))
+    }
+
+    func testARefusedLocalNetworkOpensThisAppsSettings() throws {
+        XCTAssertEqual(MacFixEffect(.openSettings), .open(try XCTUnwrap(URL(string: UIApplication.openSettingsURLString))))
+        let card = MacCardStatus(.offline(.localNetworkOff), route: nil, lastSeen: start, now: start)
+        XCTAssertEqual(card.title, "Local Network is off")
+        XCTAssertEqual(card.button, .openSettings)
+        XCTAssertEqual(card.tone, .away)
     }
 
     func testReplyFlightsHoldsIdleConnectingAndOffline() {

@@ -101,6 +101,11 @@ test('universal links open the app for /pair only, served as JSON', () => {
 
 test('/pair without a slash, as phones open it, serves the pairing page and not the home page', () => {
   const vercel = JSON.parse(read('../../vercel.json'));
-  assert.deepEqual(vercel.routes[0], { src: '^/(pair|remote|privacy|linux|windows)$', dest: '/$1/index.html' });
+  const [route] = vercel.routes;
+  assert.equal(route.src, '^/(pair|remote|privacy|linux|windows)$');
+  assert.equal(route.dest, '/$1/index.html');
+  // Vercel leaves `headers` off a request a route answers, so the route has to carry the site-wide ones itself.
+  const everywhere = vercel.headers.find(r => r.source === '/(.*)').headers;
+  assert.deepEqual(route.headers, Object.fromEntries(everywhere.map(h => [h.key, h.value])));
   assert.match(read('../vite.config.ts'), /appType: 'mpa'/);
 });

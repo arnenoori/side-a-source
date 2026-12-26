@@ -52,7 +52,9 @@ public actor HostedTmux {
     private let root: URL
     private let environment: [String: String]
     private let agents: [Hosting.Agent: String]
-    private var tmux: String?
+    private(set) var tmux: String?
+    /// The user's own panes a reply is going into now (`OwnTmux.swift`).
+    var typing: Set<String> = []
     private var counter = 0
     private let socket: String?
     private let shell: String
@@ -81,16 +83,20 @@ public actor HostedTmux {
         ["-u"] + (socket.map { ["-S", $0] } ?? ["-L", "sidea"]) + ["-f", runtime.appendingPathComponent("tmux.conf").path]
     }
 
-    private func env() -> [String: String] {
+    func env() -> [String: String] {
         var copy = environment
         for name in ["TMUX", "TMUX_PANE", "TMUX_TMPDIR"] { copy[name] = nil }
         return copy
     }
 
+    /// `folder` is where tmux is called from, which is where a new session starts. It isn't given with `-c`: tmux reads that
+    /// as a format, and a folder named `#(command)` would run the command before the agent asks whether to trust it.
     @discardableResult
-    func run(_ arguments: [String], input: Data? = nil, timeout: TimeInterval = 10) async -> ProcessResult {
+    func run(_ arguments: [String], in folder: String? = nil, input: Data? = nil, timeout: TimeInterval = 10) async -> ProcessResult {
         guard let tmux else { return ProcessResult(status: 127, output: "", errors: "tmux is missing", timedOut: false) }
-        return await Run.process(tmux, base() + arguments, environment: env(), input: input, timeout: timeout)
+        guard let folder else { return await Run.process(tmux, base() + arguments, environment: env(), input: input, timeout: timeout) }
+        return await Run.process("/bin/sh", ["-c", #"CDPATH= cd -- "$1" && shift && exec "$@""#, "sh", folder, tmux] + base() + arguments,
+                                 environment: env(), input: input, timeout: timeout)
     }
 
     static func target(_ name: String) -> String { "=\(name):" }
@@ -161,17 +167,19 @@ public actor HostedTmux {
         try Data(script.utf8).write(to: launch, options: .atomic)
         chmod(launch.path, 0o700)
         let target = Self.target(name)
-        func option(_ key: String, _ value: String) -> [String] { [";", "set", "-t", target, key, value] }
-        var arguments = ["new-session", "-d", "-s", name, "-c", request.cwd, "-x", "120", "-y", "40", "-e", "SIDE_A_HOSTED=\(name)"]
-        if let pin = request.pin { arguments += ["-e", "SIDE_A_PIN=\(pin)"] }
-        for (name, value) in request.environment.sorted(by: { $0.key < $1.key }) { arguments += ["-e", "\(name)=\(value)"] }
+        // tmux ends a command at any argument ending in ";"; "\\;" is a literal one.
+        func literal(_ value: String) -> String { value.hasSuffix(";") ? String(value.dropLast()) + "\\;" : value }
+        func option(_ key: String, _ value: String) -> [String] { [";", "set", "-t", target, key, literal(value)] }
+        var arguments = ["new-session", "-d", "-s", name, "-x", "120", "-y", "40", "-e", "SIDE_A_HOSTED=\(name)"]
+        if let pin = request.pin { arguments += ["-e", literal("SIDE_A_PIN=\(pin)")] }
+        for (name, value) in request.environment.sorted(by: { $0.key < $1.key }) { arguments += ["-e", literal("\(name)=\(value)")] }
         arguments += ["--", shell, "-lic", ". \"$1\"", "sh", launch.path]
         arguments += option("@sidea_v", "1") + option("@sidea_agent", request.agent.rawValue) + option("@sidea_cwd", request.cwd)
         arguments += option("@sidea_origin", request.origin) + option("@sidea_session", request.mode.resumes ?? "") + option("@sidea_account", request.account ?? request.pin ?? "")
         arguments += option("@sidea_key", request.key ?? "") + option("@sidea_repo", "") + option("@sidea_worktree", "") + option("@sidea_branch", "")
         arguments += option("@sidea_created", String(Int(Date().timeIntervalSince1970)))
         arguments += [";", "set", "-F", "-t", target, "@sidea_pane", "#{pane_id}"]
-        let result = await run(arguments, timeout: 20)
+        let result = await run(arguments, in: request.cwd, timeout: 20)
         guard result.status == 0 else {
             try? FileManager.default.removeItem(at: folder)
             throw Failure.failed(result.errors.isEmpty ? "tmux couldn't start the session (\(result.status))." : result.errors.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -250,10 +258,14 @@ public actor HostedTmux {
         guard await run(["send-keys", "-t", Self.target(name), "Escape"]).status == 0 else { throw Failure.failed("Esc couldn't be sent.") }
     }
 
+    /// Ends the session and returns whether it is gone. One tmux couldn't end, or couldn't be asked about, keeps its record.
     public func end(_ name: String) async -> Bool {
-        let removed = await run(["kill-session", "-t", Self.target(name)]).status == 0
+        if await run(["kill-session", "-t", Self.target(name)]).status != 0 {
+            let still = await run(["has-session", "-t", Self.target(name)], timeout: 5)
+            guard tmux != nil, still.status != 0, !still.timedOut else { return false }
+        }
         try? FileManager.default.removeItem(at: runtime.appendingPathComponent("hosted/\(name)"))
-        return removed
+        return true
     }
 
     /// Stops the server this daemon started, for tests that own their socket.

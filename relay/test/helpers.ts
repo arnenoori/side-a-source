@@ -104,7 +104,8 @@ export interface Pushed {
   body: any;
 }
 
-type Answer = { status: number; reason?: string; timestamp?: number } | ((push: Pushed) => { status: number; reason?: string; timestamp?: number });
+interface Verdict { status: number; reason?: string; timestamp?: number }
+type Answer = Verdict | ((push: Pushed) => Verdict | Promise<Verdict>);
 
 export class FakeApns {
   pushes: Array<Pushed> = [];
@@ -123,7 +124,7 @@ export class FakeApns {
       this.pushes.push(push);
       const queued = this.answers.get(push.token);
       const answer = queued?.length ? queued.shift()! : this.fallback;
-      const { status, reason, timestamp } = typeof answer === 'function' ? answer(push) : answer;
+      const { status, reason, timestamp } = typeof answer === 'function' ? await answer(push) : answer;
       if (status === 200) return new Response(null, { status, headers: { 'apns-id': crypto.randomUUID() } });
       return Response.json({ reason, ...(timestamp !== undefined ? { timestamp } : {}) }, { status });
     });

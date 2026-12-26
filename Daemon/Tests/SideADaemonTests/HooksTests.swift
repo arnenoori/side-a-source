@@ -42,6 +42,18 @@ private struct HooksRig {
 
 private var usersOwn: [String: Any] { ["model": "opus", "hooks": ["PermissionRequest": [["matcher": "Bash", "hooks": [["type": "command", "command": "my-guard"]]]]]] }
 
+@Test(.enabled(if: HooksRig.available)) func pairingNamesTheHooksAsTheNextStepOnlyWhileTheyAreOff() async throws {
+    let rig = try HooksRig()
+    defer { rig.clean() }
+    #expect(rig.hooks.areOff)
+    #expect(await rig.hooks.command("on", location: rig.location).code == 0)
+    #expect(!rig.hooks.areOff)
+    #expect(await rig.hooks.command("off", location: rig.location).code == 0)
+    #expect(rig.hooks.areOff)
+    try FileManager.default.removeItem(at: rig.home.appendingPathComponent(".claude"))
+    #expect(!rig.hooks.areOff, "no Claude Code here, so nothing to turn on")
+}
+
 @Test(.enabled(if: HooksRig.available)) func hooksOnAddsOnlyThePermissionRequestHookBesideTheUsersOwnInEveryFolderAndOffTakesItAway() async throws {
     let rig = try HooksRig()
     defer { rig.clean() }
@@ -219,3 +231,18 @@ private func launch(_ rig: HooksRig, _ input: Data) async -> (output: String, st
         #expect(no["outcome"] as? String == "deny" && no["message"] as? String == "Not from here.")
     }
 }
+
+#if os(Linux)
+/// As a person types it: `sidead` from the PATH, in a folder that has nothing to do with it.
+@Test(.enabled(if: HooksRig.available)) func theCommandTypedByNameFindsItsBridge() async throws {
+    let rig = try HooksRig()
+    defer { rig.clean() }
+    let products = Bundle.main.bundleURL
+    var environment = rig.environment
+    environment["SIDEAD_BRIDGE"] = nil
+    environment["PATH"] = products.path + ":" + (environment["PATH"] ?? "/usr/bin:/bin")
+    let result = await Run.process("/bin/sh", ["-c", "cd / && sidead hooks status --state-dir \"$1\"", "sh", rig.state.path], environment: environment, timeout: 60)
+    #expect(result.status == 0, "\(result.errors)")
+    #expect(result.output == "off \(rig.home.path)/.claude\n")
+}
+#endif

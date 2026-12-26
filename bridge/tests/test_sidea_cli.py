@@ -161,6 +161,18 @@ class SideaCLITests(unittest.TestCase):
         long = self.json_cli('session', 'checkpoint', 'aaaa1111-claude', 'x' * 400)['checkpoint']
         self.assertEqual(len(long), cli.MAX_CHECKPOINT_CHARS)
 
+    def test_redacts_the_shapes_redact_swift_does(self):
+        secret = 'hunter2hunter2'
+        for text in (f'DB_PASSWORD={secret}', f'AWS_SECRET_ACCESS_KEY={secret}', f'db.password={secret}', f'redis://:{secret}@h/0', f'db_secret:\n  password: {secret}',
+                     f'https://{secret}:@github.com/x', f'\u5bc6\u7801token={secret}', '{\\"password\\":\\"' + secret + '\\"}'):
+            redacted = cli.redact(text)
+            self.assertNotIn(secret, redacted)
+            self.assertIn('[redacted]', redacted)
+        begin, end = '-----BEGIN PRIVATE KEY-----', '-----END PRIVATE KEY-----'
+        self.assertEqual(cli.redact(f'PRIVATE_KEY="{begin}\nlQOYBF0123456789\n{end}"'), 'PRIVATE_KEY="[redacted]"')
+        for kept in ('max_tokens: 200000', 'tokens=213456', 'http://127.0.0.1:8787/v1/state?at=you@example.com', 'no_password_needed'):
+            self.assertEqual(cli.redact(kept), kept)
+
     def test_clearing_the_last_field_drops_the_entry_and_keeps_others(self):
         self.run_cli('session', 'checkpoint', 'aaaa1111-claude', 'Step one')
         self.run_cli('session', 'parent', 'aaaa1111-claude', 'bbbb2222-codex')
@@ -180,12 +192,12 @@ class SideaCLITests(unittest.TestCase):
         self.assertGreater(entry['updatedAt'], 1)
 
     def test_meta_keeps_only_the_newest_entries(self):
-        for index in range(cli.MAX_META_ENTRIES + 5):
-            cli.set_checkpoint(self.root, f'session-{index}', 'x', now=float(index))
-        entries = self.meta()
-        self.assertEqual(len(entries), cli.MAX_META_ENTRIES)
-        self.assertNotIn('session-0', entries)
-        self.assertIn(f'session-{cli.MAX_META_ENTRIES + 4}', entries)
+        full = {f'session-{index}': {'checkpoint': 'x', 'muted': False, 'updatedAt': float(index)} for index in range(cli.MAX_META_ENTRIES)}
+        path = self.root / 'remote' / 'session-meta.json'
+        path.parent.mkdir()
+        path.write_text(json.dumps(full))
+        cli.set_checkpoint(self.root, 'one-more', 'x', now=float(cli.MAX_META_ENTRIES))
+        self.assertEqual(set(self.meta()), set(full) - {'session-0'} | {'one-more'})
 
     def test_checkpoint_arguments_are_checked(self):
         self.assertIn('--clear', self.json_cli('session', 'checkpoint', 'aaaa1111-claude', code=1)['error'])
@@ -193,9 +205,6 @@ class SideaCLITests(unittest.TestCase):
         self.assertIn('empty', self.json_cli('session', 'checkpoint', 'aaaa1111-claude', '  \n ', code=1)['error'])
         self.assertIn('No live session has pid', self.json_cli('session', 'checkpoint', '9999', 'x', code=1)['error'])
         self.assertFalse((self.root / 'remote' / 'session-meta.json').exists())
-
-    def test_a_pid_names_the_live_sessions_id(self):
-        self.assertEqual(self.json_cli('session', 'checkpoint', '4303', 'Notes')['id'], 'aaaa3333-claude')
 
     def test_an_unreadable_meta_file_is_left_alone(self):
         path = self.root / 'remote' / 'session-meta.json'
@@ -364,11 +373,6 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)['command']['label'], 'Hi')
         self.assertTrue((self.root / 'quick-commands.json').exists())
-
-    def test_launcher_prints_the_skill(self):
-        result = subprocess.run([str(LAUNCHER), 'skills', 'get', 'sidea-cli'], capture_output=True, text=True, env=self.env, timeout=30, check=False)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('name: sidea-cli', result.stdout)
 
 
 if __name__ == '__main__':

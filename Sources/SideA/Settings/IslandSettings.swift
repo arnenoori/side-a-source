@@ -20,15 +20,15 @@ struct IslandSettings: View {
     @AppStorage(Island.screenKey) private var screen: String = PreferencesMirror.fallback(Island.screenKey)
     @State private var showingKeys = false
 
-    /// The pane's sections. Claude Code and Codex requests are the hooks both the notch and Remote answer through, so
-    /// they show while either is on; the notch's own rows only while it is on.
+    /// The pane's sections. The agents' switches are at home in Providers and work without the notch; they are here while
+    /// the notch or Remote is on, and the notch's own rows only while it is on.
     var body: some View {
         Group {
             Section {
                 Toggle(isOn: Binding(get: { on }, set: { value in
                     on = value
-                    // Remote keeps the hooks; only the notch goes.
-                    if value || !store.remote.active { Task { await store.setIsland(value ? .claude : nil, value ? "on" : "off") } }
+                    // Off takes only the notch: the Sessions window and Remote go on answering.
+                    if value { Task { await store.setIsland(.claude, "on") } }
                     store.island.settingChanged(); store.startNotifications()
                 })) {
                     Text("Notch")
@@ -44,6 +44,11 @@ struct IslandSettings: View {
             }
             if on || store.remote.on {
                 Section("Requests") { RequestToggles(store: store) }
+            }
+            // Without a hook no request reaches Side A; one left on stays in reach, to be turned off.
+            if store.island.installed.values.contains(true) || store.island.madMax.settings.on { MadMaxSettings(store: store) }
+            if !on, store.island.installed[.claude] == true {
+                Section("Sessions") { Toggle("Sessions that finish", isOn: $finished).settingsRow(.sessionsFinish) }
             }
             if on {
                 Section("Sessions") {
@@ -84,24 +89,15 @@ struct IslandSettings: View {
     }
 }
 
-/// The hooks the notch and Remote answer through, at home in Notch; iPhone shows them too (`mirror`).
+/// The agents' switches where a pane needs them at hand; their home is each agent's Configure… sheet in Providers.
 struct RequestToggles: View {
-    @Bindable var store: AccountStore
-    var mirror = false
+    let store: AccountStore
+    var agents: [IslandAgent] = [.claude, .codex, .antigravity]
 
     var body: some View {
-        Toggle("Claude Code requests", isOn: hook(.claude)).settingsRow(.claudeRequests, mirror: mirror)
-        Toggle(isOn: hook(.codex)) {
-            Text("Codex requests")
-            Text("Approve the hook once with /hooks in Codex.")
+        ForEach(agents.filter(store.offersAnswers), id: \.self) { agent in
+            AnswerToggle(store: store, agent: agent).settingsMirror(.answers(agent))
         }
-        .settingsRow(.codexRequests, mirror: mirror)
-        if !mirror { Toggle("Antigravity CLI requests", isOn: hook(.antigravity)).settingsRow(.antigravityRequests) }
-    }
-
-    private func hook(_ agent: IslandAgent) -> Binding<Bool> {
-        Binding(get: { store.island.installed[agent] == true },
-                set: { value in Task { await store.setIsland(agent, value ? "on" : "off") } })
     }
 }
 

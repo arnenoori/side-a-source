@@ -274,7 +274,7 @@ struct ReviewButton: View {
 
     var body: some View {
         if let session, session.abilities.contains(.review) {
-            Button("Review Changes", systemImage: "text.magnifyingglass") { actions.on(model).review(session) }
+            Button("Ask for a Review", systemImage: "text.magnifyingglass") { actions.on(model).review(session) }
                 .disabled(actions.isBusy(.review(session.id)))
         }
     }

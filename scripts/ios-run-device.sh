@@ -15,7 +15,7 @@ xcodegen --quiet
 
 derived=build/device
 xcodebuild -project SideARemote.xcodeproj -scheme SideARemote -configuration Debug \
-    -destination 'generic/platform=iOS' -derivedDataPath "$derived" -allowProvisioningUpdates \
+    -destination 'generic/platform=iOS' -derivedDataPath "$derived" -allowProvisioningUpdates -skipPackagePluginValidation \
     ${team:+DEVELOPMENT_TEAM="$team"} -quiet build || {
     echo "If the profiles don't match the application-groups entitlement, build once in Xcode so it registers the App Group (apps/ios/README.md, step 2)." >&2
     exit 1

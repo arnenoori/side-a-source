@@ -1,5 +1,7 @@
 #!/bin/bash
 # All gates run on this Mac. Intel is cross-compiled; native tests use this host.
+# It tests what this release ships. The iPhone app, sidead and the relay ship by themselves, so their tests stay in
+# check.sh; ship.sh runs the public-source scan before it starts the release.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ./scripts/lint-scripts.sh
@@ -8,7 +10,8 @@ python3 -m unittest discover -s scripts/tests -v
 ./scripts/test-bridge.sh -v
 ./scripts/lint-swift.sh
 ./scripts/sync-bridge.sh
-swift test
+./scripts/test-swift.sh
+swift test --package-path Packages/SideAProtocol
 npm --prefix site ci
 npm --prefix site run lint
 npm --prefix site test

@@ -37,7 +37,7 @@ struct SessionViewer: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     if model.desk.changesInspectorOpen, canInspect, let live {
                         Divider()
-                        ChangesSheet(model: model, live: live, turnID: turnID, embedded: true) {
+                        ChangesInspector(model: model, live: live, turnID: turnID) {
                             withAnimation(Ink.glide) { model.desk.changesInspectorOpen = false }
                         }
                         .frame(minWidth: 340, idealWidth: 420, maxWidth: 520, maxHeight: .infinity)
@@ -149,6 +149,7 @@ struct SessionViewer: View {
                         Button { NSWorkspace.shared.open(url) } label: { Label("Open Pull Request", systemImage: "arrow.up.forward.square") }
                     }
                     Divider()
+                    if session.provider == .claude { ProjectAccountMenu(store: model.store, folder: session.cwd) }
                     Toggle("Show Steps in Detail", isOn: Binding(get: { !classic }, set: { classic = !$0 }))
                     Picker("Resume In", selection: $terminal) {
                         Text("Automatic (\(model.usualTerminal.title))").tag("")

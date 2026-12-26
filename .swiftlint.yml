@@ -134,6 +134,17 @@ custom_rules:
     message: "Use SharedStorage.defaults, or disable on the line with the reason this store stays apart."
     severity: error
 
+  # The person gives a computer a name of their own, and a widget, a notice or an error that says the computer's own name
+  # names one they don't recognise. `endpoint.name` is for logs, and for `name:` where the computer's own name is meant.
+  computer_own_name_shown:
+    name: "A computer's own name shown"
+    regex: '^(?![^\n]*RemoteLog)[^\n]*(?<!name: mac\.)endpoint\.name\b'
+    included: ["apps/ios/(?!Tests/).*\\.swift"]
+    excluded: ["apps/ios/Linked/(?:PairedMac|MacNicknames)\\.swift"]
+    excluded_match_kinds: [comment, comment.mark, comment.url, doccomment, doccomment.field]
+    message: "Say PairedMac.displayName, the name the person gave it. In a log, disable this rule on the line."
+    severity: error
+
   # A sheet presented from two screens with the same body is one sheet: present it through a shared modifier
   # (`liveModelSheet`), so a change to what it needs is made once.
   live_model_sheet_inline:

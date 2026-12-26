@@ -105,7 +105,7 @@ sequence number.
   same key.
 - **Device tokens are the real auth.** Anything on the tailnet or the LAN can reach the port.
   Every call carries `Authorization: Bearer sa1_…`; the Mac keeps only token hashes, in its
-  Keychain (never under `runtime/`), and lists paired devices with Revoke.
+  Keychain (never under `runtime/`), and lists paired devices with Unpair.
 - **What Remote defends and what it can't.** It can't defend against a same-user agent with full
   filesystem access: that agent could already replace Side A's hook and approve itself. It
   defends against other tailnet and LAN devices, browsers and DNS rebinding, a replacement
@@ -280,7 +280,7 @@ apps/ios/SideARemote/          the app
 apps/ios/NotificationService/
 apps/ios/NotificationContent/  question options in the notification
 apps/ios/Widgets/              Live Activity and widgets
-scripts/ios-testflight.sh      archive and upload with an App Store Connect key
+scripts/ios-archive.sh         archive, export and check an .ipa; the upload is by hand
 ```
 
 The root `Package.swift` depends on `Packages/SideAProtocol`. The iOS app adds SwiftTerm. Bundle

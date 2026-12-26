@@ -175,15 +175,18 @@ SideARemoteKit (package)                       SideARemote (app)
 |---|---|---|
 | `connecting` | first attempt after launch | nothing for 600 ms, then a quiet "Connecting…" in the Mac chip |
 | `live` | socket open, seq current, and proven: a pong or frame in the last 25 s (protocol, Keepalive) | green dot on the Mac chip |
-| `reconnecting(since:)` | socket dropped or unproven; the first try after a live socket drops comes after 125 to 250 ms, then the backoff (protocol); immediate retry on foreground and on network change | nothing for 800 ms (`MacConnection.blip`, so replacing a dead socket on the way back from the background doesn't flash), then chip: "Reconnecting…"; content stays, with `Updated 2 min ago` once older than 60 s |
-| `offline(.noNetwork)` | the path monitor says this iPhone has no network, after 5 s of reconnecting | "This iPhone has no internet connection"; the engine waits for a path instead of a timer |
+| `reconnecting(since:)` | socket dropped or unproven; the first try after a live socket drops comes after 125 to 250 ms, then the backoff (protocol); immediate retry on foreground and on network change | nothing for 5 s in the chip, the lists and the cards (`MacConnection.said`, so a drop that mends itself never flashes), then "Reconnecting…" for at least 2 s; content stays, with `Updated 2 min ago` once older than 60 s. The composer and what can be answered go by `shown`, which knows after 800 ms (`blip`): a reply sent meanwhile says "Sends when connected". Time in the background doesn't count |
+| `offline(.noNetwork)` | the path monitor says this iPhone has no network, after 8 s of reconnecting; said after 5 s (`phoneOffline`), as any drop is, while a reply still waits as in a reconnect | "This iPhone is offline"; the engine waits for a path instead of a timer |
 | `offline(.tailscaleOff)` | no VPN interface up and no relay route, or no route to the Mac's 100.x address | banner: "Tailscale is off on this iPhone", button **Open Tailscale** (`tailscale://`, App Store fallback) |
+| `offline(.localNetworkOff)` | iOS keeps the app off the local network, and the Mac has no Tailscale address and no relay | "Local Network is off", "Turn it on for this app", button **Open Settings** |
 | `offline(.macUnreachable)` | Tailscale up, Mac doesn't answer | banner: "Can't reach MacBook Pro. It may be asleep or Side A is closed." |
 | `offline(.revoked)` | 401 | full-screen state on that Mac: "This iPhone was removed from MacBook Pro", **Pair again** |
 | `offline(.keyChanged)` | the TLS key doesn't match the pin | "MacBook Pro has a new security key, so this iPhone has to pair again." **Pair Again**; no token is sent |
 | `offline(.macAsleep)` | the Mac's `bye` said `sleep`, until it next answers | "MacBook Pro is asleep" |
+| `offline(.macQuit)` | its `bye` said `quit`, until it next answers; with Tailscale off and no relay, `tailscaleOff` comes first | "Side A was quit on MacBook Pro", "Open it there to connect", **Try Now** |
+| `offline(.remoteOff)` | its `bye` said `off`: Remote was turned off there. Turning off only the relay says nothing | "Remote is off on MacBook Pro", "Turn it on there in Settings › iPhone", **Try Now** |
 | `offline(.relayRefused)` | no address answered and the relay refused this phone, three rounds running | the relay's refusal, **Pair Again** |
-| `offline(.notResponding)` | Side A on the Mac is up but stuck. A Mac with `ping` says so itself: a 503 `busy`, or a ping carrying `stall`, even while the events socket stays up. Without `ping`, it took a fresh connection and answered nothing while a second one still completed at once | "Side A on MacBook Pro isn't responding. Quit it and open it again."; no **Pair Again**, no other path. The outbox waits, pinging every `Retry-After`, and goes, each item under its own key, once a ping comes back without a stall |
+| `offline(.notResponding)` | Side A on the Mac is up but stuck. A Mac with `ping` says so itself: a 503 `busy`, or a ping carrying `stall`, even while the events socket stays up. Without `ping`, it took a fresh connection and answered nothing while a second one still completed at once | "Side A on MacBook Pro isn't responding. Quit it and open it again.", **Try Now** (a ping at once); no **Pair Again**, no other path. The outbox waits, pinging every `Retry-After`, and goes, each item under its own key, once a ping comes back without a stall |
 | `offline(.incompatible(installed:))` | `/hello` says the Mac's protocol is too old; no field names a minimum version, so the copy gives only what's installed | "Update Side A on MacBook Pro from 0.5.43 to use it with this iPhone" |
 
 Rules: banners sit under the navigation bar as an inset grouped row, never as a toast, and never
@@ -215,7 +218,8 @@ the Mac is out of reach ("Waiting for MacBook Pro. It starts once it's back.").
   chip. Notifications put the Mac name in the subtitle. One Live Activity per Mac with something
   running (ActivityKit allows several).
 - The leading toolbar Mac chip on Sessions, Accounts and Search shows "All Macs" or the one shown, and opens the
-  Mac panel (section 4.2).
+  Mac panel (section 4.2). For "All Macs" it marks the first computer that isn't live, except that while one is live a
+  computer unseen for over a day doesn't count, unless only a person can mend it (pair again, update, not responding).
 
 ### Navigation and deep links
 
@@ -224,8 +228,10 @@ the Mac is out of reach ("Waiting for MacBook Pro. It starts once it's back.").
   `account(…)`, `terminal(…)`, `settings`, …). In regular width the Sessions tab becomes a
   `NavigationSplitView`.
 - URL scheme `sidea-remote://` and `onOpenURL` / `NSUserActivity` for: `session/<mac>/<id>`,
-  `request/<mac>/<rid>` (opens the session with the approval sheet), `new`, `pair?…` (the QR
-  payload is also a universal-link-shaped URL so the system Camera can open it).
+  `request/<mac>/<rid>?session=<id>&sent=<time>` (opens the session, where the request waits over the
+  composer; one answered meanwhile opens the session at the step it was about, with "Already answered",
+  and one whose computer is away waits for it), `new`, `pair?…` (the QR payload is also a
+  universal-link-shaped URL so the system Camera can open it).
 - Notification taps, widget taps, Live Activity taps, Spotlight and App Intents all resolve to a
   `Route` through one `Router.open(_:)`.
 
@@ -268,11 +274,12 @@ illustrations.
 **Scanner.** Full-screen camera (`DataScannerViewController`, no highlight overlay drawn by
 VisionKit). A 260 pt rounded square (radius 36, continuous, white 2 pt stroke at 80% opacity)
 with the surroundings dimmed 45%. Title above in white `.title3.semibold` "Scan the code on your
-Mac". Glass close button top left, glass torch toggle top right. Pairing is QR-only: there is no
-typed-code path. On detection the square snaps to the code's bounds with a spring (damping 1.0,
+Mac". Glass close button top left, glass torch toggle top right, and the system's **Paste** at the bottom for
+the link the Mac's Copy Link copies. There is no typed-code path. On detection the square snaps to the code's bounds with a spring (damping 1.0,
 response 0.3), a `.success` haptic plays, and the camera freezes on that frame while pairing.
-(Reference: Meetup's rounded scan frame.) Camera denied: "Camera access is needed to pair." with
-an **Open Settings** button and no other path.
+(Reference: Meetup's rounded scan frame.) Camera denied or
+failing: Paste is the main button, with **Open Settings** or **Try Again** under it
+([setup](setup.md#scan)).
 
 **Pairing.** Over the frozen frame: a glass card with the Mac name from the QR and setup's four
 steps in mono `.footnote` ("Reaching MacBook Pro · Checking its security key · Check the code ·
@@ -467,7 +474,7 @@ shows Call), Screen, then an `ellipsis` menu with what acts on the running turn,
 
 - Steer: Send a Message…, Stop Before Next Step, Interrupt Now (hosted), Take Back (only while a
   message or stop waits).
-- Changes, Review Changes, Compact.
+- Changes, Ask for a Review, Compact.
 - Ports (only while the session listens): Preview :3000, Stop Server on :3000….
 
 With nothing to act on, the ⋯ is dimmed in its place. The model, effort, mode and fast mode are on
@@ -563,7 +570,7 @@ overflow. Section 4.14 says what each action does.
   request again, read-only.
 - **Health card:** when the session is flagged (stuck, looping, failing, or idle on a bloated
   context), a quiet card as the last item: triangle glyph, the flag's own words ("No progress for
-  12 minutes"), and two buttons: Send a Message… and Restart Fresh…. It goes away when the flag
+  12 minutes"), and two buttons: Open Terminal (hosted) and Restart Fresh…. It goes away when the flag
   clears. Section 4.14.
 - **Turn end** (Grok): under the turn's last reply, a 32 pt row of icon buttons in tertiary: Copy
   (the reply as Markdown), Share, Fork From Here (hosted, section 4.14); trailing
@@ -1034,24 +1041,37 @@ finger holds the photo strip.
 
 For hosted sessions (M3). Reference: Blink and Prompt.
 
-- Full bleed, always dark (`#0F1312` background regardless of system appearance), status bar
+- Full bleed, in the chosen theme regardless of system appearance (Side A's dark one first), status bar
   hidden (`toolbarVisibility(.hidden, for: .statusBar)` on 27, `statusBarHidden` on 26),
   navigation bar hidden. SwiftTerm `TerminalView` in a `UIViewRepresentable`, SF Mono 13 by
-  default (Settings: 10–18), pinch to change size live, with a centered glass HUD "13 pt · 54×38"
-  for a second.
+  default (or Menlo or JetBrains Mono, 8–24), pinch to change size live, with a centered glass HUD
+  "13 pt · 54×38" for a second.
 - **Back to chat** glass capsule top-left (`chevron.left` + "Chat"), session name in a small mono
   glass capsule top-center, fades out after 3 s of typing and back on tap near the top edge.
 - **Key bar** riding the keyboard (`inputAccessoryView` on the terminal view, hosted SwiftUI):
-  glass capsules in a `GlassEffectContainer`: `esc`, `ctrl` (sticky toggle; lit state
-  is label-colored fill), `tab`, `↑ ↓ ← →` (with a trackpad mode: long-press the arrow cluster and
-  drag to move the cursor), `⌃C`, `/`, `|`, `~`, and a keyboard-hide button. Horizontal scroll if
-  narrow. Keys repeat on hold. `.selection` haptic per key tap (respects system "Keyboard
+  glass capsules in a `GlassEffectContainer`, the ones Claude Code needs first and all of them
+  visible from 375 pt: `esc`, `⇧tab` (its mode), `⌃C`, `↑ ↓`, newline and `ctrl` (lit for one key;
+  a double tap locks it, underlined). `tab ⌃O ⌃R ← →` follow in the scrolling part, which fades out
+  beside a pinned keyboard-hide button. `ctrl` applies to the bar's arrows too. Arrows repeat on hold.
+  There is no paste key: a long press in the terminal, or the keyboard's own paste, does it.
+  ⇧Return on a hardware keyboard adds a line. `.selection` haptic per key tap (respects system "Keyboard
   Feedback" setting by using `UIDevice.current.playInputClick()` instead where it applies).
 - Predictive echo (Codeman port): guessed glyphs on the prompt row render at 60% opacity until
   confirmed.
 - Copy: long press enters selection (SwiftTerm), with a Copy / Paste / Select all edit menu.
   Paste goes in as a bracketed paste.
-- Scrollback: two-finger swipe or the scroll indicator scrubs tmux history.
+- Scrollback: one finger scrolls tmux's history (hosting.md, copy mode), with a normal fling. While
+  it shows, whoever scrolled there, **Back to Live** sits above the key bar. Typing doesn't jump
+  back: the keys wait and the button counts them. Leaving the terminal ends scrolling this phone
+  started. A computer without `terminal.scroll` isn't scrolled; one that scrolls by itself shows
+  "MacBook Pro is scrolling back". While the Mac holds the size, a swipe does nothing.
+- Face ID when it opens ("Type into “Fix the relay notices” on MacBook Pro"). A line that drops and
+  comes back asks nothing more. Leaving the app or locking the phone closes the connection, and coming back asks again.
+- Look: **Aa** opens the themes, font and size in a half sheet, with the live terminal above it as the
+  preview; a pinch changes the size too. `TerminalTheme` in `SideAProtocol` holds the colors. The bars, the key
+  bar and the colors the phone tells the computer when it attaches are the theme's. When Claude's own colors
+  can't be read on it, a line says which background Claude is drawing for and offers **Change Claude's Theme**,
+  which types `/theme` at an empty prompt.
 - Window size: when the Mac has typed in the last minute, a top banner "Sized for MacBook Pro"
   explains a letterboxed grid.
 - States: connecting (the last screen frame from cache dimmed, plus "Attaching…"), disconnected
@@ -1181,10 +1201,11 @@ References: v0's image in a user turn ([Mobbin](https://mobbin.com/screens/9ec98
 The Settings tab, between Accounts and Search. Inset grouped `Form`.
 
 - **Macs:** each paired Mac: name, status dot, "Side A 0.6.1 · Connected via Relay" (Wi‑Fi, Tailscale or
-  Relay: the path `Paths` chose, a LAN address being Wi‑Fi), or how long ago it was seen. Detail: **Name** (pushes a field,
-  as Settings › General › About › Name does; a nickname kept per Mac in the App Group's defaults,
-  `MacNicknames`, that wins over the Mac's own name everywhere the phone shows it and survives its
-  hellos; cleared, it's the Mac's name again; Forget clears it), Connection, Tailscale address (copyable mono), **Remove this iPhone** (destructive, confirmation;
+  Relay: the path `Paths` chose, a LAN address being Wi‑Fi), or how long ago it was seen. Detail: **Name** (pushes a field
+  and a colour, as Settings › General › About › Name does; the card's **Rename…** opens the same editor as a sheet; a
+  nickname kept per Mac in the App Group's defaults, `MacNicknames`, that wins over the Mac's own name everywhere the
+  phone shows it and survives its hellos and Pair Again; cleared, or with **Use “MacBook Pro”**, it's the Mac's name
+  again; Unpair clears it), Connection, the Side A version, **Remove this iPhone** (destructive, confirmation;
   revokes the token on the Mac when reachable). **Pair Another Mac** opens the scanner.
 - **Macs** detail also has **Test Connection** (setup, Diagnostics), and that Mac's own
   notification switches, in the groups below.
@@ -1205,7 +1226,7 @@ The Settings tab, between Accounts and Search. Inset grouped `Form`.
   searching, and edits inside the project. Commands, MCP tools and anything that widens
   permissions need the iPhone unlocked. Destructive requests need Face ID in the app." The Mac
   decides each request's gate; the phone can't loosen it.
-- **Terminal:** font size stepper with live preview.
+- **Terminal:** theme, font, size (8 to 24 pt) and cursor, over a still terminal that shows them.
 - **About:** version, "What's new", Privacy (the app collects nothing; session traffic stays
   between the iPhone and the Mac; the push relay sees only device tokens and ciphertext),
   **Acknowledgements** (SwiftTerm MIT, Codeman MIT, Paseo Apache-2.0 with changed-file notice,
@@ -1253,7 +1274,7 @@ menu), and the state it reports shows on the row itself.
   section 4.11 describes.
 - **Swipe** leading: Pin / Unpin. Trailing: Archive (Unarchive under Show archived).
 - **Context menu** (preview: the conversation's last reply): Resume, Fork, Pin, Rename…, Archive,
-  Copy Conversation ID.
+  Copy Session ID.
 - Tapping a past session opens its transcript read-only, the same view as section 4.3. In place
   of the composer, a glass bar with **Resume** (`.glassProminent`) and **Fork** (`.glass`). Each
   is a `Menu(primaryAction:)`: tap starts it hosted right away on the account Autopilot would
@@ -1269,7 +1290,7 @@ tokens of context).
 
 - On the Sessions row: line 3 shows the flag's words with a triangle glyph, replacing the step;
   only failing is red. Bloated reads "Idle · 162k context".
-- In the session: the health card as the last transcript item (section 4.3) with Send a Message…
+- In the session: the health card as the last transcript item (section 4.3) with Open Terminal
   and Restart Fresh…, and the flag at the top of Session Info.
 - Push: one notification when a flag starts (category `HEALTH`, passive interruption level,
   actions Restart Fresh… and Open), at most once per session per hour.
@@ -1558,7 +1579,10 @@ easier.
    deviceId` (relay-and-release, Envelope). Failure: show "Side A needs you" with Open only, so
    nothing actionable comes from a payload we couldn't read.
 2. Set title, subtitle, body, `threadIdentifier`, `interruptionLevel`, `relevanceScore`,
-   `targetContentIdentifier` (= route), `userInfo` (request id, session id, `turnID`). Set
+   `targetContentIdentifier` (= route), `userInfo` (request id, session id, `turnID`). With more
+   than one computer paired the subtitle starts with the name this phone shows for the one asking
+   ("Work · side-a · Personal"); `userInfo` keeps that name and a digest over it and the payload,
+   and an action runs only while both still match. Set
    `categoryIdentifier` to `REQUEST_SAFE` only when the category is `REQUEST` and the payload's
    `gate` is `lockScreen`; otherwise keep the category as sent. Decryption can only loosen
    `REQUEST` to `REQUEST_SAFE`.
@@ -1868,23 +1892,20 @@ has no Undo yet.
 
 | Token | Light | Dark | Use |
 |---|---|---|---|
-| `amber` (AccentColor) | `#F29D0B` | `#FFB23E` | fills: needs-you glyph, Allow button tint, badges, rings 75–96% |
-| `amberText` | `#9A5B00` | `#FFC266` | amber text on plain backgrounds (4.5:1); high contrast `#7A4700` / `#FFD596` |
-| `done` | system `green` | system `green` | ready glyph, diff additions |
+| `amber`, `amberText`, `amberFill`, `done`, `limited` | | | how a session is doing: marks, words, behind a black label, ready, stopped by a limit. The values are `StatusColor` in `Packages/SideAProtocol`, shared with the Mac |
+| `Amber` (asset) | `#F29D0B` | `#FFB23E` | limit rings 75–96% |
 | `destructive` | system `red` | system `red` | risk labels, destructive buttons, rings ≥97%, diff removals, failing flag |
 | `diffAdd` | green @ 14% | green @ 18% | added line background (bar at 100%) |
 | `diffRemove` | red @ 12% | red @ 16% | removed line background |
 | `lcdPlate` | `#C9CEBF` | `#1D2420` | LCD readout background |
 | `lcdInk` | `#283029` | `#B9CBA4` | LCD text (dark mode reads as backlit) |
-| `terminalBackground` | `#0F1312` | `#0F1312` | terminal, always dark (from Side A's deck ink) |
-| `terminalForeground` | `#E4E7E3` | `#E4E7E3` | terminal default text |
 | Surfaces | `systemBackground`, `systemGroupedBackground`, `secondarySystemGroupedBackground`, `secondarySystemBackground` (code, diffs), fills `secondary/tertiary/quaternarySystemFill` | | no custom greys |
 | Text | `label`, `secondaryLabel`, `tertiaryLabel` | | |
 
 Amber rules: amber marks what needs the user and the action that answers it. It isn't used for
 links (label color, underlined), switches (the accent), the send button (label color), navigation
-or selection. Claude and Codex never get colours; they differ by glyph. The Mac island's
-terracotta for "waiting" stays on the Mac (open question 2).
+or selection. Claude and Codex never get colours; they differ by glyph. The Mac uses
+the same amber for "waiting".
 
 ### 7.2 Type (Dynamic Type styles only; no fixed sizes outside the terminal)
 
@@ -1900,7 +1921,7 @@ terracotta for "waiting" stays on the Mac (open question 2).
 | Code, diffs | `.callout.monospaced()` in code sheets, `.caption.monospaced()` in diff cards |
 | Numbers everywhere | `.monospacedDigit()` on proportional text, or `.monospaced()` |
 | LCD | `.title3.monospaced().weight(.semibold)`, uppercase, tracking +0.5 |
-| Terminal | SF Mono 13 pt default, user 10–18, not Dynamic Type |
+| Terminal | SF Mono 13 pt default, user 8–24, not Dynamic Type |
 
 ### 7.3 Spacing
 
@@ -2010,7 +2031,7 @@ light and dark, at default and AX3 text sizes, compared against the references, 
 ### M0 · Look (internal TestFlight)
 
 1. `project.yml` with all five targets (extensions as stubs), App Group, keychain group,
-   entitlements, `scripts/ios-testflight.sh` dry run.
+   entitlements, and one archive without an upload (`NO_BUMP=1 scripts/ios-archive.sh` keeps the build number).
 2. Design system: tokens, asset catalog colours, glyphs (status, disc symbol), LCD plate, rings,
    haptic helpers, previews with fixture data for every component.
 3. `SideARemoteKit`: `RemoteClient` (REST), `SyncEngine` with polling (no socket yet), snapshot
@@ -2087,9 +2108,7 @@ light and dark, at default and AX3 text sizes, compared against the references, 
 ## 9. Open questions
 
 1. ~~Search endpoint.~~ Settled: `GET /v1/search` (protocol, M3).
-2. **Amber vs the Mac's terracotta.** The Mac island marks "waiting" with Claude's terracotta
-   (`0.85, 0.47, 0.34`). The plan asks for one amber accent on the phone. Keep amber on the
-   phone only, or move the Mac to the same amber so "needs you" means one colour across both?
+2. ~~Amber vs the Mac's terracotta.~~ Settled: one amber on both, from `StatusColor`.
 3. **iOS 26 minimum.** Confirm 26.0, or raise to 27 at launch (M4) if that's when the App Store
    release actually happens and 27 adoption is high by then.
 4. ~~Allow from the Lock Screen without unlocking.~~ Settled by `AllowGate`: only the safe

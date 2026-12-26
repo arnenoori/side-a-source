@@ -8,13 +8,18 @@ struct SessionsWindow: View {
     var body: some View {
         SessionsShell(model: store.sessions)
             .frame(minWidth: 860, minHeight: 560)
+            .background(DockWindow(dock: store.dock) { store.sessionsRequested })
             .onAppear {
                 store.sessions.appear()
                 store.sessionsOpen = true
                 if !store.sessionsRequested { dismissWindow(id: "sessions") }
             }
-            .onDisappear { store.sessions.disappear(); store.sessionsOpen = false; store.sessionsRequested = false }
+            .onDisappear { store.sessions.disappear(); store.sessionsOpen = false; store.sessionsRequested = false; store.island.handBackUnseen() }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didMiniaturizeNotification)) { _ in store.island.handBackUnseen() }
     }
+
+    /// In the Dock: open, but nobody sees what it shows.
+    static var minimized: Bool { NSApplication.shared.windows.contains { $0.isMiniaturized && $0.identifier?.rawValue.contains("sessions") == true } }
 }
 
 struct ProjectGroup {
@@ -28,7 +33,6 @@ struct SessionsBrowser: View {
     @Bindable var model: SessionStore
     @State private var draft = ""
     @State private var note = ""
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         VStack(spacing: 0) {
             QuietDualTopBar(model: model)
@@ -54,15 +58,6 @@ struct SessionsBrowser: View {
                         if model.filtered {
                             ActiveFilters(model: model).padding(.horizontal, 12).padding(.top, 8)
                                 .transition(Ink.rise(-4))
-                        }
-                        if !model.desk.isTipDismissed(.boardView), !model.live.isEmpty {
-                            MacInlineTip(symbol: "rectangle.split.3x1", title: "See all sessions in Board view", actionTitle: "Board (⌘B)") {
-                                withAnimation(reduceMotion ? nil : Ink.glide) { model.desk.viewMode = .board }
-                            } onDismiss: {
-                                withAnimation(reduceMotion ? nil : Ink.ease) { model.desk.dismissTip(.boardView) }
-                            }
-                            .padding(.horizontal, 12).padding(.top, 8)
-                            .transition(reduceMotion ? .opacity : Ink.rise(-4))
                         }
                         SessionList(model: model)
                             .overlay(alignment: .bottom) {
@@ -472,7 +467,7 @@ struct WaitingRow: View {
                         TitleMark(session.provider)
                     }
                     Text(session.waitingFor.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? "Waiting for you")
-                        .font(.subheadline).foregroundStyle(Ink.amber).lineLimit(1)
+                        .font(.subheadline).foregroundStyle(Ink.amberText).lineLimit(1)
                 }
                 Spacer(minLength: 8)
             }
@@ -481,7 +476,7 @@ struct WaitingRow: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
-            Button("Show in Terminal") { model.show(session) }
+            Button(model.showTerminalTitle(session)) { model.show(session) }
             if !id.isEmpty { Button(model.isPinned(id) ? "Unpin" : "Pin") { model.pin(id) } }
         }
     }
@@ -574,7 +569,7 @@ struct FinishedRow: View {
         let checkpoint = id.isEmpty ? nil : model.store.remote.upgrades.sessionMeta.entry(for: id)?.checkpoint
         Button { model.click(id) } label: {
             HStack(spacing: 7) {
-                Image(systemName: "checkmark.circle.fill").font(.system(size: 10)).foregroundStyle(.green).frame(width: 12)
+                Image(systemName: "checkmark.circle.fill").font(.system(size: 10)).foregroundStyle(Ink.ready).frame(width: 12)
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
                         Text(model.names[id] ?? item.title).font(.body).lineLimit(1)
@@ -594,7 +589,7 @@ struct FinishedRow: View {
             .modifier(RowPlate(selected: model.shows(id), hovering: $hovering) { model.prefetch(id) })
         }
         .buttonStyle(.plain)
-        .contextMenu { Button("Show in Terminal") { model.store.island.go(item) } }
+        .contextMenu { Button("Show in \(model.store.island.hostName(pid: item.finish.pid) ?? "Terminal")") { model.store.island.go(item) } }
         .accessibilityLabel("\(model.names[id] ?? item.title) is ready. \(item.finish.summary)")
     }
 }
@@ -614,7 +609,7 @@ struct RunningRow: View {
         let escape = (session.hosted != nil || abilities.contains(.replyTerminal)) && abilities.contains(.interrupt)
         let interactive = session.kind.map { $0 == "interactive" } ?? true
         let forks = interactive && session.provider == .claude && session.cwd != nil
-        let restarts = interactive && session.cwd != nil && model.store.hostingWanted && model.store.hosted.available
+        let restarts = interactive && session.cwd != nil && model.store.hosted.available
         Button { model.click(id) } label: {
             HStack(spacing: 7) {
                 Group {
@@ -704,7 +699,7 @@ struct RunningRow: View {
                 }
                 Divider()
             }
-            Button("Show in Terminal") { model.show(session) }
+            Button(model.showTerminalTitle(session)) { model.show(session) }
             if !id.isEmpty {
                 Button(model.isPinned(id) ? "Unpin" : "Pin") { model.pin(id) }
                 SnoozeItems(model: model, session: session); LimitItems(model: model, session: session)
@@ -730,7 +725,7 @@ struct RunningRow: View {
             if noting { Button("Send a Note…") { model.noting = session } }
             if escape { Button("Stop Now") { model.stop(session, now: true) } }
             if stopping { Button("Stop Before Its Next Step") { model.stop(session, now: false) } }
-            Button("Show in Terminal") { model.show(session) }; if let move = model.store.remote.moves.waitingMove(for: session.sessionID), !model.store.remote.moves.firing.contains(move.id) { Button("Cancel Move to \(move.computerName)") { model.store.remote.moves.cancel(move.id) } }
+            Button(model.showTerminalTitle(session)) { model.show(session) }; if let move = model.store.remote.moves.waitingMove(for: session.sessionID), !model.store.remote.moves.firing.contains(move.id) { Button("Cancel Move to \(move.computerName)") { model.store.remote.moves.cancel(move.id) } }
             if let port = session.ports?.first {
                 Button("Open its server") { NSWorkspace.shared.open(URL(string: "http://localhost:\(port.port)")!) }
             }
@@ -787,7 +782,7 @@ struct RunningRow: View {
         [.stuck: "hourglass", .loop: "arrow.triangle.2.circlepath", .failing: "exclamationmark.triangle", .bloated: "square.stack.3d.up"][kind] ?? "info.circle"
     }
 
-    static func tint(_ kind: SessionFlag.Kind) -> Color { kind == .bloated ? .secondary : kind == .stuck ? .orange : .red }
+    static func tint(_ kind: SessionFlag.Kind) -> Color { kind == .stuck ? Ink.limited : kind == .bloated ? .secondary : .red }
 
     static func advice(_ kind: SessionFlag.Kind) -> String {
         switch kind {

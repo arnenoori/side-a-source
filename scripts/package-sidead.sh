@@ -36,7 +36,7 @@ build() {
     find . -mindepth 1 -maxdepth 1 ! -name .build -exec rm -rf {} +
     tar -C /src --exclude=.build --exclude=./.git --exclude=./site --exclude=./relay --exclude=./apps --exclude=./dist --exclude=./design --exclude=node_modules -cf - . | tar -C /work -xf -
     log=/work/build.log
-    swift build --package-path Daemon --scratch-path /work/.build/daemon -c release --product sidead --static-swift-stdlib > "$log" 2>&1 || {
+    swift build --package-path Daemon --scratch-path /work/.build/daemon -c release --disable-build-manifest-caching --product sidead --static-swift-stdlib > "$log" 2>&1 || {
       grep -v "^\[" "$log" | grep -i -B3 -A12 "error:\|stack dump\|While " | head -60; exit 1; }
     tail -2 "$log"
     bin=/work/.build/daemon/release/sidead

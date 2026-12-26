@@ -13,7 +13,7 @@ extension RemoteRoutes {
         Route("POST", "v1/sessions/{id}/continue", continueOnPhone),
     ]
 
-    static let tmuxMissing = RemoteServer.error(503, .tmuxMissing, "Hosted sessions need tmux, which comes with Side A. Reinstall Side A on the Mac.", retryAfter: 60)
+    static let tmuxMissing = RemoteServer.error(503, .tmuxMissing, "Side A is missing a part it needs to run sessions. Reinstall it on your Mac.", retryAfter: 60)
 
     @Sendable static func projects(_ context: Context) async -> HTTPResponse {
         json(200, ProjectList(projects: await RemoteProjects.list(context.controller)))

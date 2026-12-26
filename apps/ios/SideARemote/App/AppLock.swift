@@ -99,6 +99,7 @@ final class AppLock {
             if hides { away = true }
             leftAt = .now
             warmDue = true
+            OwnerAuth.left()
         case .active:
             if let leftAt, Date.now.timeIntervalSince(leftAt) >= Self.after {
                 OwnerAuth.expire()
@@ -109,13 +110,15 @@ final class AppLock {
             wasActive = true
             if locked {
                 warmDue = false
-                Task { await unlock() }
+                OwnerAuth.opening = Task { await unlock() }
             } else if warmDue {
                 warmDue = false
                 #if DEBUG
                 if ProcessInfo.processInfo.arguments.contains("--demo") { return }
                 #endif
-                Task { await DeviceKeys.prewarm(macIDs: PairedMac.all().map(\.endpoint.macID)) }
+                OwnerAuth.opening = Task {
+                    if await DeviceKeys.prewarm(macIDs: PairedMac.all().map(\.endpoint.macID)) { OwnerAuth.passed() }
+                }
             }
         default:
             if hides { away = true }
@@ -128,6 +131,7 @@ final class AppLock {
         defer { asking = false }
         let keyed = await DeviceKeys.unlock(macIDs: PairedMac.all().map(\.endpoint.macID), reason: "Unlock Side A Remote")
         if keyed == .passed {
+            OwnerAuth.passed()
             locked = false
             return
         }

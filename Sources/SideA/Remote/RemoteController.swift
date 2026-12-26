@@ -41,17 +41,19 @@ final class RemoteController {
         set { key.signs = newValue }
     }
     private(set) var connected: [String: Int] = [:]
+    var phoneConnected: Bool { connected.values.contains { $0 > 0 } }
     private(set) var tunnelStatus: TunnelClient.Status = .off
 
     @ObservationIgnored private(set) weak var store: AccountStore?
     @ObservationIgnored var cleanupBridge: (@MainActor @Sendable ([String], TimeInterval) async throws -> Data)?
-    @ObservationIgnored private(set) lazy var devices = DeviceStore(keychain: keychain)
+    @ObservationIgnored private(set) lazy var devices = DeviceStore(keychain: keychain, prefs: prefs)
     @ObservationIgnored private(set) lazy var transcription = RemoteTranscription(keychain: keychain)
     @ObservationIgnored lazy var calls = CallBroker.forApp(self)
     nonisolated let cache = RemoteCache()
     @ObservationIgnored let keychain: RemoteKeychain
     @ObservationIgnored let prefs: RemotePrefs
     @ObservationIgnored private let fixed: [String]?
+    @ObservationIgnored private let firstPort: UInt16
     @ObservationIgnored private var identity: RemoteKeychain.Identity?
     @ObservationIgnored var server: RemoteServer?
     @ObservationIgnored var hub: EventHub?
@@ -84,8 +86,9 @@ final class RemoteController {
         on = prefs.enabled
         let saved = prefs.savedPort
         let range = addresses != nil ? 1_024...65_535 : Int(Self.basePort)...Int(Self.basePort) + 9
+        firstPort = fixedPort ?? Self.basePort
         port = fixedPort ?? (range.contains(saved) ? UInt16(saved) : Self.basePort)
-        store.keepAwake.phoneConnected = { [weak self] in self?.connected.values.contains { $0 > 0 } == true }
+        store.keepAwake.phoneConnected = { [weak self] in self?.phoneConnected == true }
     }
 
     /// Demo mode and `swift run` never serve: the demo's data is fictional, and outside an app there is no Keychain identity.
@@ -132,12 +135,11 @@ final class RemoteController {
         observers.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.macWillSleep() }
         }, center: center)
+        observers.append(center.addObserver(forName: NSWorkspace.willPowerOffNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.macWillPowerOff() }
+        }, center: center)
         observers.append(NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                if self?.opened == true { self?.devices.flush() }
-                // Quitting is the owner's doing: the relay says nothing to the phones about a Mac that said so.
-                self?.tunnel?.goodbye(TunnelControl.Goodbye.quit, flush: true)
-            }
+            MainActor.assumeIsolated { self?.appWillQuit() }
         }, center: .default)
         if on {
             open()
@@ -171,8 +173,8 @@ final class RemoteController {
             bringUp()
             refresh()
         } else {
-            tearDown()
-            if !Island.on { Task { await store?.setIsland(nil, "off") } }
+            tearDown(goodbye: ServerEvent.byeOff)
+            store?.island.handBackUnseen()
         }
         store?.startNotifications()
     }
@@ -189,12 +191,41 @@ final class RemoteController {
     }
 
     func handOff() {
+        leaving = ServerEvent.byeUpdate
         calls.end(.lostMac)
         screen.end(.ended)
-        server?.goodbye("update")
+        server?.goodbye(leaving)
+    }
+
+    /// The update didn't happen, so quitting is quitting again.
+    func cancelHandOff() { leaving = ServerEvent.byeQuit }
+
+    /// What the phones are told when the app ends: that it was quit, unless an update or a shutdown is what ends it.
+    @ObservationIgnored private(set) var leaving = ServerEvent.byeQuit
+
+    /// The server's goodbyes leave first, since the tunnel carries them to a phone away from home.
+    func appWillQuit() {
+        if opened { devices.flush() }
+        server?.goodbye(leaving)
+        server?.stop(flush: true)
+        // Quitting is the owner's doing: the relay says nothing to the phones about a Mac that said so.
+        tunnel?.goodbye(TunnelControl.Goodbye.quit, flush: true)
     }
 
     func macWillSleep() { calls.end(.sleep); server?.goodbye(ServerEvent.byeSleep); tunnel?.suspend(goodbye: TunnelControl.Goodbye.sleep) }
+
+    /// Another app can call the shutdown off, and nothing says so: quitting long after it is quitting.
+    func macWillPowerOff() {
+        leaving = ServerEvent.byeShutdown
+        shutdownPassed?.cancel()
+        shutdownPassed = Task { [weak self, shutdownWithin] in
+            try? await Task.sleep(for: shutdownWithin)
+            if !Task.isCancelled, self?.leaving == ServerEvent.byeShutdown { self?.leaving = ServerEvent.byeQuit }
+        }
+    }
+
+    @ObservationIgnored private var shutdownPassed: Task<Void, Never>?
+    @ObservationIgnored var shutdownWithin: Duration = .seconds(300)
 
     func macDidWake() { tunnel?.resume(); refresh() }
 
@@ -240,6 +271,8 @@ final class RemoteController {
                 self?.hello(paired: true) ?? Hello(app: "", build: 0, mac: MacInfo(id: "", name: ""), capabilities: [], epoch: "", serverTime: 0,
                                                    remoteOn: false, endpoints: Endpoints(tailnet: ""), keyID: "")
             })
+            server.savedHello = { [weak hub] in hub?.savedHello() }
+            server.changed = { [weak hub] in hub?.keepGreeting() }
             hub.greeted = { [weak self] device, capabilities in
                 Task { @MainActor in self?.noteCapabilities(device, capabilities) }
             }
@@ -266,7 +299,7 @@ final class RemoteController {
                 guard let tab = await self?.store?.hosted.clients(name).first(where: { !$0.phone }) else { return nil }
                 return TerminalFocus.host(of: Int(tab.pid))?.pid
             }
-            screen.deviceName = { [weak self] id in self?.devices.devices.first { $0.id == id }?.name }
+            screen.deviceName = { [weak self] id in self?.devices.name(id) }
             server.opened = { [weak hub, weak terminals, weak screens] peer in
                 switch peer.path {
                 case ["v1", "ws", "events"]: hub?.attach(peer)
@@ -288,6 +321,7 @@ final class RemoteController {
             sweeper = Task { [weak self] in
                 while !Task.isCancelled {
                     self?.sweepOrphans()
+                    await self?.push.forgetUnpaired()
                     try? await Task.sleep(for: .seconds(60))
                 }
             }
@@ -296,8 +330,8 @@ final class RemoteController {
         server?.setDevices(devices.hashes, keys: devices.confirmKeys)
         if monitor == nil, fixed == nil {
             let monitor = NWPathMonitor()
-            monitor.pathUpdateHandler = { [weak self] _ in
-                Task { @MainActor in self?.refresh() }
+            monitor.pathUpdateHandler = { [weak self] path in
+                Task { @MainActor in self?.networkReported(SeenNetwork(path: path, addresses: .current())) }
             }
             monitor.start(queue: DispatchQueue(label: "com.arnenoori.sidea.remote.path"))
             self.monitor = monitor
@@ -336,7 +370,7 @@ final class RemoteController {
         devices.devices.map { TunnelControl.Device(id: $0.id, secretHash: $0.secretHash) }
     }
 
-    static func portBusy(_ port: UInt16) -> String { "Port \(port) is in use by another app." }
+    static let noPort = "Side A can't open a port for your iPhone. Quit other servers, then try again."
 
     @ObservationIgnored private var sweeper: Task<Void, Never>?
     @ObservationIgnored private var reprobe: Task<Void, Never>?
@@ -345,17 +379,24 @@ final class RemoteController {
     @ObservationIgnored private var busyPortTask: Task<Void, Never>?
     @ObservationIgnored private var serverGeneration = 0
     @ObservationIgnored var reprobeAfter: Duration = .seconds(60)
+    @ObservationIgnored var busyFor: Duration = .seconds(10)
     @ObservationIgnored private var reprobes = 0
 
     func sweepOrphans(now: Date = Date()) {
+        devices.saveRemovals()
         for device in devices.orphans(now: now) {
             RemoteLog.shared("pairing: \(device.name) (device \(device.id.prefix(6))) never connected within \(Int(DeviceStore.claimTime / 60)) minutes; removed")
             revoke(device.id)
         }
     }
 
-    func tearDown() {
+    /// `goodbye` tells the phones connected now why, while the hub that writes it and the tunnel that carries it are up.
+    func tearDown(goodbye reason: String? = nil) {
         calls.end(.remoteOff)
+        if let reason {
+            screen.end(.ended)
+            server?.goodbye(reason)
+        }
         sweeper?.cancel(); sweeper = nil
         stopTunnel()
         codex.stop()
@@ -371,6 +412,7 @@ final class RemoteController {
         server?.stop()
         server = nil
         monitor?.cancel(); monitor = nil
+        network = nil
         reprobe?.cancel(); reprobe = nil
         refreshTask?.cancel(); refreshTask = nil
         refreshGeneration += 1
@@ -383,14 +425,38 @@ final class RemoteController {
         endPairing()
     }
 
-    /// Tailscale's state and the addresses to bind, re-read on launch, wake, network changes and while the tab is open.
-    /// Off, nothing is probed: finding the CLI can take a login shell.
-    func refresh() {
+    struct SeenNetwork: Equatable {
+        var path: NWPath?
+        var addresses: RemoteAddresses
+    }
+
+    @ObservationIgnored private var network: SeenNetwork?
+
+    /// macOS also reports a network that is as it was. What failed here is tried again then too, in this process; asking
+    /// Tailscale and the firewall starts five others.
+    func networkReported(_ now: SeenNetwork) {
         guard on else { return }
+        guard now != network else {
+            retryConnections()
+            return rebind()
+        }
+        network = now
+        refresh()
+    }
+
+    /// The paired devices, the tunnel and the relay, where the last try at them failed.
+    private func retryConnections() {
         reloadDevices()
         if tunnel == nil { startTunnel() }
         tunnel?.networkChanged()
         push.relayMayBeBack()
+    }
+
+    /// Tailscale's state and the addresses to bind, re-read on launch, wake, network changes and while the tab is open.
+    /// Off, nothing is probed: finding the CLI can take a login shell.
+    func refresh() {
+        guard on else { return }
+        retryConnections()
         guard fixed == nil else { return rebind() }
         refreshGeneration += 1
         let generation = refreshGeneration
@@ -462,21 +528,43 @@ final class RemoteController {
                 let generation = serverGeneration
                 busyPortTask?.cancel()
                 busyPortTask = Task { [weak self] in
-                    try? await Task.sleep(for: .seconds(10))
+                    guard let wait = self.map({ $0.hurried ? .zero : $0.busyFor }) else { return }
+                    try? await Task.sleep(for: wait)
                     guard let self, !Task.isCancelled, generation == serverGeneration,
                           busySince != nil, listening.values.contains(.portInUse) else { return }
                     busySince = nil
-                    guard let next = Self.nextPort(after: port, base: Self.basePort) else { portsRanOut = true; return }
-                    port = next
-                    prefs.savedPort = Int(next)
-                    server?.serve(addresses: [], port: next)
-                    rebind()
+                    guard let next = Self.nextPort(after: port, base: Self.basePort) else {
+                        portsRanOut = true
+                        hurried = false
+                        return
+                    }
+                    move(to: next)
                 }
             }
         } else {
+            if states.values.contains(.ready) { hurried = false }
             busyPortTask?.cancel(); busyPortTask = nil
             busySince = nil
         }
+    }
+
+    /// After a click no earlier copy is still leaving, so a taken port is passed at once: ten waits would be over a minute.
+    @ObservationIgnored private var hurried = false
+
+    private func move(to next: UInt16) {
+        port = next
+        prefs.savedPort = Int(next)
+        server?.serve(addresses: [], port: next)
+        rebind()
+    }
+
+    /// On the user's click, after Side A couldn't listen: from the first port again when it ran out of them.
+    func tryListening() {
+        guard on else { return }
+        let next = portsRanOut ? firstPort : port
+        portsRanOut = false
+        hurried = true
+        move(to: next)
     }
 
     nonisolated static func nextPort(after port: UInt16, base: UInt16) -> UInt16? {
@@ -488,7 +576,10 @@ final class RemoteController {
     }
 
     func socketsChanged(_ counts: [String: Int]) {
+        let wasConnected = phoneConnected
         connected = counts
+        // Its rows can have been built before it counted as connected, with a pull request nobody had asked about lately.
+        if phoneConnected, !wasConnected { events?.liveChanged() }
         for id in counts.keys { devices.seen(id) }
         push.watchingChanged()
     }
@@ -525,7 +616,7 @@ final class RemoteController {
         case .refused, .unreadable: return .keyBroken
         case .unchecked, .checking, .signed: break
         }
-        if portsRanOut { return .cantListen(Self.portBusy(port)) }
+        if portsRanOut { return .cantListen(Self.noPort) }
         if let failure = listening.values.compactMap({ if case .failed(let why) = $0 { why } else { nil } }).first {
             return .cantListen("Side A couldn't listen: \(failure)")
         }
@@ -597,7 +688,7 @@ final class RemoteController {
     }
 
     func revoke(_ id: String) {
-        do { try devices.remove(id) } catch { report(error.localizedDescription, from: .devices); return }
+        devices.remove(id)
         resolve(.devices)
         invalidate(id)
         devicesChanged()
@@ -628,9 +719,13 @@ final class RemoteController {
     @ObservationIgnored private var lastDeviceReload = Date.distantPast
 
     func resetDevices() {
-        let gone = devices.devices.map(\.id)
+        // A list that can't be read doesn't say which phones it held: what they left queued does, and the relay drops
+        // everything it has for this Mac.
+        let unknown = devices.unreadable != nil
+        let gone = Set(devices.devices.map(\.id)).union(store?.island.devicesQueueing ?? [])
         do { try devices.reset() } catch { self.error = error.localizedDescription; return }
         for id in gone { invalidate(id) }
+        if unknown { Task { await push.deleteInstall() } }
         error = nil
         devicesChanged()
     }
@@ -650,19 +745,20 @@ final class RemoteController {
         identity = nil
         key.reset()
         for device in devices.devices {
-            do { try devices.remove(device.id) } catch { RemoteLog.shared("couldn't remove device \(device.id.prefix(6)): \(error.localizedDescription)") }
+            devices.remove(device.id)
             invalidate(device.id)
         }
+        // One that can't be read now would let everyone back in once it can.
+        if devices.unreadable != nil { resetDevices() }
         devicesChanged()
         if on { bringUp(); refresh() }
     }
 
     func devicesChanged() {
-        let had = hasDevices
         hasDevices = !devices.devices.isEmpty
         server?.setDevices(devices.hashes, keys: devices.confirmKeys)
         tunnel?.setDevices(tunnelDevices)
-        if had && !hasDevices, !Island.on { Task { await store?.setIsland(nil, "off") } }
+        store?.island.handBackUnseen()
         recordIfActive()
         store?.startNotifications()
     }
@@ -701,7 +797,7 @@ final class RemoteController {
     }
 
     var capabilities: Set<Capability> {
-        var capabilities = store?.hosted.available == true ? Self.capabilities.union(RemoteUpgrades.capabilities).union([.hosted, .replySteer, .terminal, .continueOnPhone, .restart, .restartAgent, .restartAgentImages, .sessionSettings, .hostedTrust, .hostedShow, .moves, .movesWhen, .standby])
+        var capabilities = store?.hosted.available == true ? Self.capabilities.union(RemoteUpgrades.capabilities).union([.hosted, .replySteer, .terminal, .terminalScroll, .continueOnPhone, .restart, .restartAgent, .restartAgentImages, .sessionSettings, .hostedTrust, .hostedShow, .moves, .movesWhen, .standby])
             : Self.capabilities.union(RemoteUpgrades.capabilities)
         if checkForUpdates != nil { capabilities.insert(.updateCheck) }
         if codex.offered { capabilities.formUnion([.replyTerminal, .sessionSettings]) }

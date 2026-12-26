@@ -14,8 +14,10 @@ public struct EventSubscriptions: Sendable, Equatable {
     public var keys: Dictionary<SessionKey, Cursor?>.Keys { cursors.keys }
 
     public mutating func subscribe(_ sessions: [SessionKey: Cursor?], limit: Int = Self.defaultLimit) {
-        for (session, cursor) in sessions {
-            if !cursors.keys.contains(session) { order.append(session) }
+        // Asked for again is asked for last, and a dictionary's own order would let chance pick what falls off.
+        order.removeAll { sessions.keys.contains($0) }
+        for (session, cursor) in sessions.sorted(by: { $0.key < $1.key }) {
+            order.append(session)
             cursors[session] = .some(cursor)
         }
         while order.count > limit {

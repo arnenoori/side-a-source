@@ -11,7 +11,7 @@ import SwiftUI
 /// What the list says about a Mac that isn't live, in a few words, and the one thing worth doing about it.
 struct ConnectionNotice: Equatable {
     enum Action: Equatable {
-        case tryAgain, pairAgain, openTailscale, updateApp, checkAgain
+        case tryAgain, pairAgain, openTailscale, openSettings, updateApp, checkAgain
 
         var title: String {
             switch self {
@@ -19,6 +19,7 @@ struct ConnectionNotice: Equatable {
             case .tryAgain: "Try Now"
             case .pairAgain: "Pair Again"
             case .openTailscale: "Open Tailscale"
+            case .openSettings: "Open Settings"
             case .updateApp: "Update"
             case .checkAgain: "Check Again"
             }
@@ -77,12 +78,9 @@ struct ConnectionNotice: Equatable {
     /// "Last seen 4m ago": when a computer out of reach was last heard from, the one way every view says it.
     static func lastSeen(_ date: Date, now: Date = .now) -> String? { Formatting.age(of: date, now: now, lead: "Last seen") }
 
-    /// What the capsule over `model`'s list says. Shown with the faded rows (`ListFade`), not before: a reconnect on every
-    /// return to the app would flash it.
-    static func shown(for model: AppModel, faded: Bool, now: Date = .now, tried: Date? = nil) -> ConnectionNotice? {
-        guard model.mac.shown == .live || faded else { return nil }
-        return ConnectionNotice(model.mac.shown, mac: model.mac.name, host: model.mac.kind, needsKeys: model.tools.needsKeys, now: now,
-                                tried: tried)
+    /// What the capsule over `model`'s list says.
+    init?(_ model: AppModel, now: Date = .now, tried: Date? = nil) {
+        self.init(model.mac.said, mac: model.mac.name, host: model.mac.kind, needsKeys: model.tools.needsKeys, now: now, tried: tried)
     }
 
     /// Nil when there is nothing to say: the Mac is live (and paired fully), or this phone is still making its first try.
@@ -214,9 +212,11 @@ extension MacConnection.Offline {
     /// its own rather than falling through to a lost connection.
     var symbol: String {
         switch self {
-        case .tailscaleOff: "network.slash"
+        case .tailscaleOff, .localNetworkOff: "network.slash"
         case .macUnreachable: "wifi.exclamationmark"
         case .macAsleep: "moon.zzz"
+        case .macQuit: "power"
+        case .remoteOff: "antenna.radiowaves.left.and.right.slash"
         case .relayRefused, .revoked: "iphone.slash"
         case .noNetwork: "wifi.slash"
         case .keyChanged: "key.slash"
@@ -228,8 +228,11 @@ extension MacConnection.Offline {
     func message(mac: String) -> String {
         switch self {
         case .tailscaleOff: "Tailscale is off on this \(ThisDevice.kind)"
+        case .localNetworkOff: "Local Network is off for Side A Remote. Turn it on in Settings to reach \(mac)."
         case .macUnreachable: "Can't reach \(mac). It may be asleep or Side A is closed."
         case .macAsleep: "\(mac) is asleep"
+        case .macQuit: "Side A was quit on \(mac). Open it there to connect."
+        case .remoteOff: "Remote is off on \(mac). Turn it on there in Settings \u{203A} iPhone."
         case .relayRefused: RelayRefused().localizedDescription
         case .noNetwork: "This \(ThisDevice.kind) has no internet connection"
         case .revoked: "This \(ThisDevice.kind) was removed from \(mac)"
@@ -242,17 +245,20 @@ extension MacConnection.Offline {
     }
 
     /// A Mac that sleeps or can't be reached may answer now; the engine's own retries slow down the longer it's gone.
-    var offersTryAgain: Bool { self == .macUnreachable || self == .macAsleep }
+    var offersTryAgain: Bool { action == .tryAgain }
 
     /// The one title for a reason, wherever it shows. `mac` is the computer's name, or "this Mac" under its name on its
     /// own card and page.
     func title(mac: String) -> String {
         let title = switch self {
         case .macAsleep: "\(mac) is asleep"
+        case .macQuit: "Side A was quit on \(mac)"
+        case .remoteOff: "Remote is off on \(mac)"
         case .macUnreachable: "Can't reach \(mac)"
         case .notResponding: "Side A isn't responding"
-        // Both are this phone's to fix, so they say so rather than reading as the Mac's trouble.
+        // These are this phone's to fix, so they say so rather than reading as the Mac's trouble.
         case .tailscaleOff: ConnectionNotice.tailscaleOff
+        case .localNetworkOff: "Local Network is off"
         case .noNetwork: ConnectionNotice.phoneOffline
         // The relay only turns away a phone the Mac no longer knows: the same fix as a removed one.
         case .relayRefused: "\(mac) doesn't know this \(ThisDevice.kind)"
@@ -269,12 +275,14 @@ extension MacConnection.Offline {
     var brief: String? {
         switch self {
         case .macAsleep: "Asleep"
+        case .macQuit: "Side A was quit"
+        case .remoteOff: "Remote is off"
         case .macUnreachable: "Can't reach"
         case .revoked: "Removed"
         case .relayRefused: "Not recognized"
         case .keyChanged: "New security key"
         case .incompatible: "Update Side A"
-        case .tailscaleOff, .noNetwork, .notResponding, .appOutdated: nil
+        case .tailscaleOff, .localNetworkOff, .noNetwork, .notResponding, .appOutdated: nil
         }
     }
 
@@ -282,9 +290,12 @@ extension MacConnection.Offline {
     func hint(mac: String) -> String? {
         switch self {
         case .macUnreachable: "It may be asleep or Side A is closed"
+        case .macQuit: "Open it there to connect"
+        case .remoteOff: "Turn it on there in Settings \u{203A} iPhone"
         // The phone keeps trying by itself; what helps is on the Mac.
         case .notResponding: "Quit and reopen it on \(mac)"
         case .tailscaleOff: ConnectionNotice.onThisPhone
+        case .localNetworkOff: "Turn it on for this app"
         default: nil
         }
     }
@@ -292,9 +303,11 @@ extension MacConnection.Offline {
     /// The one fix for a reason, wherever it's offered.
     var action: ConnectionNotice.Action? {
         switch self {
-        case .macAsleep, .macUnreachable: .tryAgain
-        case .notResponding, .noNetwork: nil
+        // Tried again by hand once it's open, on or running there, sooner than the phone's own slowing retries.
+        case .macAsleep, .macUnreachable, .macQuit, .remoteOff, .notResponding: .tryAgain
+        case .noNetwork: nil
         case .tailscaleOff: .openTailscale
+        case .localNetworkOff: .openSettings
         case .relayRefused, .revoked, .keyChanged: .pairAgain
         case .incompatible: .checkAgain
         case .appOutdated: .updateApp
@@ -309,9 +322,9 @@ extension MacConnection.Offline {
         return (title(mac: noun), hint(mac: noun))
     }
 
-    /// Out of reach for a reason that passes by itself or on this phone, rather than one only pairing, updating or
-    /// reopening Side A mends.
-    var passes: Bool { [.macAsleep, .macUnreachable, .tailscaleOff, .noNetwork].contains(self) }
+    /// Out of reach for a reason that passes by itself or on this phone, or that someone chose there, rather than a fault
+    /// only pairing, updating or reopening Side A mends.
+    var passes: Bool { [.macAsleep, .macQuit, .remoteOff, .macUnreachable, .tailscaleOff, .localNetworkOff, .noNetwork].contains(self) }
 
     /// Mended by an update on one side or the other: worth doing, not an alarm.
     var wantsUpdate: Bool { if case .incompatible = self { true } else { self == .appOutdated } }

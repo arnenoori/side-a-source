@@ -129,17 +129,19 @@ struct ProviderEditorFields: View {
 }
 
 struct ProviderEditorSheet: View {
-    let model: ProvidersController
-    let saving: @MainActor () async -> Void
+    let store: AccountStore
     @Environment(\.dismiss) private var dismiss
     @State private var draft: ProviderEditorDraft
     @State private var status: ProvidersController.ProbeState?
     @State private var tested: ProviderEditorDraft?
     @State private var error: String?
+    /// Nil until someone presses the switch.
+    @State private var answers: Bool?
+    @State private var problem: ConnectionProblem?
+    @State private var saving = false
 
-    init(model: ProvidersController, provider: ProviderInstance, saving: @escaping @MainActor () async -> Void) {
-        self.model = model
-        self.saving = saving
+    init(store: AccountStore, provider: ProviderInstance) {
+        self.store = store
         _draft = State(initialValue: ProviderEditorDraft(provider))
     }
 
@@ -147,7 +149,15 @@ struct ProviderEditorSheet: View {
         let builtIn = ProvidersController.agent(for: draft.instance.id) != nil
         VStack(spacing: 0) {
             Form {
-                Section { Text(draft.instance.displayName).font(.headline) }
+                Section {
+                    Text(draft.instance.displayName).font(.headline)
+                    if let agent = IslandAgent(rawValue: draft.instance.id), store.offersAnswers(agent) {
+                        AnswerSwitch(store: store, agent: agent, on: Binding(
+                            get: { answers ?? (store.island.installed[agent] == true) }, set: { answers = $0; problem = nil }
+                        ), problem: problem)
+                        .settingsRow(.answers(agent))
+                    }
+                }
                 ProviderEditorFields(draft: $draft, builtIn: builtIn)
                 if let error { Text(error).foregroundStyle(.red) }
             }
@@ -161,7 +171,7 @@ struct ProviderEditorSheet: View {
                 }
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Save") { save() }.keyboardShortcut(.defaultAction)
+                Button("Save") { save() }.keyboardShortcut(.defaultAction).disabled(saving)
             }
             .padding(16)
         }
@@ -171,18 +181,20 @@ struct ProviderEditorSheet: View {
             guard let tested else { return }
             do {
                 let fields = try tested.configured()
-                let result = await model.probe(fields.provider, draftSecrets: fields.secrets)
+                let result = await store.providers.probe(fields.provider, draftSecrets: fields.secrets)
                 if !Task.isCancelled { status = result.state }
             } catch { status = .failure(ProviderEditorDraft.message(error)) }
         }
     }
 
     private func save() {
-        do {
-            let fields = try draft.configured()
-            let edit = try model.save(fields.provider, secretValues: fields.secrets)
-            if edit == .runtime { Task { await saving() } }
-            dismiss()
-        } catch { self.error = ProviderEditorDraft.message(error) }
+        saving = true
+        Task {
+            do {
+                problem = try await store.save(draft, answers: answers)
+                if problem == nil { dismiss() }
+            } catch { self.error = ProviderEditorDraft.message(error) }
+            saving = false
+        }
     }
 }

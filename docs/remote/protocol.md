@@ -65,7 +65,7 @@ without touching Remote. Within that boundary, the protocol defends against:
 - **A replacement listener.** A process that binds the port after Side A quits can't present the
   pinned key (it lives in Side A's Keychain), so the phone never sends it a token.
 - **A lost phone that was never paired, or was revoked.** It has no token, or a token the Mac no
-  longer accepts. A paired phone that is lost is handled by Revoke, and its Lock Screen can only
+  longer accepts. A paired phone that is lost is handled by Unpair, and its Lock Screen can only
   approve the safe allowlist (see `AllowGate`).
 - **An agent that reads the screen during pairing.** It can see the code and submit it, but it
   can't make its attempt show the same six-digit comparison code as the user's phone (see Pairing).
@@ -443,7 +443,7 @@ public struct MailState: Codable, Hashable, Sendable {
   the conversation, only an `https://github.com/<owner>/<repo>/pull/<n>` link (no user, password or
   port); any other host is neither run through `gh` nor sent. The link goes at once; `state`, `checks`, `number` and `title` come from
   `gh pr view <url> --json number,title,state,isDraft,statusCheckRollup`, run detached at most once a
-  minute per pull request and only when `gh` is in /opt/homebrew/bin, /usr/local/bin or /usr/bin. A `gh`
+  minute per pull request (every ten minutes for a closed one, and never again for a merged one whose checks have ended) and only when `gh` is in /opt/homebrew/bin, /usr/local/bin or /usr/bin. A `gh`
   that exits 4 or asks for `gh auth login` is left alone for ten minutes; nothing waits on it and
   nothing fails for it. Checks read failing when any check run or status failed, pending while any runs.
   A read that changes what the row shows sends a `session.upsert`.
@@ -598,7 +598,7 @@ JSON: `{"kind": "allow", "confirmDestructive": false}`, `{"kind": "always", "sug
 The Mac maps it to `IslandAnswer`: `.always` looks the suggestion up by id; `.answers` builds
 `[question: answerText(picked:other:)]` with the request's stored input; `.approvePlan` passes the
 stored input. The phone never sends tool input back. This is the only answer schema: the Mac's
-`RemoteAnswer.resolve` (mac-server) implements exactly this table and these refusals.
+`RemoteAnswers.resolve` (mac-server) implements exactly this table and these refusals.
 
 | Answer | Becomes | Refused (422 `invalid_answer`, `details.reason`) when |
 |---|---|---|
@@ -1017,7 +1017,7 @@ public struct StartHosted: Codable, Hashable, Sendable {
     public let model: String?
     public let effort: String?
     public let worktree: Bool                // new worktree on sidea/<name>
-    public let accountID: String?            // nil: whatever the shell line picks
+    public let accountID: String?            // nil: its project's account, else whatever the shell line picks
     public let prompt: String?
     public let attachments: [String]         // Upload ids
     public let resume: String?               // conversation id to resume
@@ -1061,7 +1061,7 @@ and `PairingTranscript.*.json` (known keys with the expected comparison code) fr
 public struct Capability: OpenEnum { public let rawValue: String }
 // Mac: "events", "transcript.stream", "images", "diffs", "answers.questions", "answers.plans",
 //      "reply.note", "reply.followUp", "interrupt", "interrupt.nextStep", "uploads", "hosted",
-//      "terminal", "continueOnPhone", "push", "liveActivity", "search", "options",
+//      "terminal", "terminal.scroll", "continueOnPhone", "push", "liveActivity", "search", "options",
 //      "history", "restart", "restart.agent", "restart.agent.images", "ports", "quit", "mac", "cleanup", "autopilot", "worth", "incidents",
 //      "autopilot.toggle", "autopilot.answers", "accounts.use", "rotation", "update.check", "lan", "setup", "reply.terminal",
 //      "reply.inbox", "screen", "screen.on", "transcribe", "moves", "call", "call.handsFree", "call.report", "call.setup", "transcript.context", "providers"
@@ -1201,7 +1201,7 @@ public struct NotificationPrefs: Codable, Hashable, Sendable {
    timed out, connection lost, offline). Any HTTP answer, a hello, or a TLS key other than `fp`
    ends the search, and that address is used for the rest of pairing. The phone checks
    `minProtocol`, `maxProtocol` and `minClientBuild` from that hello before spending the code.
-   Pairing is QR-only: the phone never offers a typed address or code, so it always has `fp` and
+   Pairing is by the QR code or its link: the phone never offers a typed address or code, so it always has `fp` and
    pins it from the first byte. (Typed pairing, which accepted the key seen on the first hello, was
    removed after the security audit: its comparison code could be ground offline.) While the sheet
    stays open, an expired code is replaced automatically up to six times; each code still lasts
@@ -1224,8 +1224,8 @@ public struct NotificationPrefs: Codable, Hashable, Sendable {
    stripped on the way changes the Mac's code but not the phone's. Push-key salts (installID,
    deviceID) and envelope AAD strings are UTF-8 text too. It does not depend on a TLS exporter. The
    phone shows it ("On MacBook Pro, check that the code matches, then click Pair."); the Mac's
-   sheet names that exact attempt: **Pair “Arne’s iPhone”**, "Check that your iPhone shows
-   **482 913**", with Codes Don't Match and Pair. An agent that read the code off the screen and
+   sheet names that exact attempt: **Pair “Arne’s iPhone”?**, "Does it show the same code?"
+   over **482 913**, with Codes Don't Match and Pair. An agent that read the code off the screen and
    raced the phone gets a different comparison code from the one on the user's phone, and a
    substituted TLS key changes it too.
 4. The phone long-polls `POST /v1/pair/{attemptID}/wait` (held up to 60 s). On Pair: 201
@@ -1239,7 +1239,7 @@ public struct NotificationPrefs: Codable, Hashable, Sendable {
    relay credential is `d1.<installID>.<deviceID>.<base64url(deviceSecret)>`; the Mac registers
    `deviceSecretHash` with the relay and never sees the secret.
 
-The device then shows in Settings > Remote with Revoke. The Live Activity attribute `macID` is
+The device then shows in Settings > iPhone with Unpair. The Live Activity attribute `macID` is
 `base64url(SHA-256("SideA macID v1\n" + installID)[0..<12])`, which the relay computes from the
 install id when it starts the activity (`PushVector.request` pins the value).
 
@@ -1397,6 +1397,10 @@ failures) and nothing else.
   200 `Ping` `{t, stall?}`, where `stall` is `{what, seconds}` while something is stuck and absent otherwise. A phone
   whose request timed out asks `ping` to tell a Mac that is out of reach from one that is up but stuck. A Mac without
   the capability has no `ping` route (404) and never answers `busy`.
+  Opening the phone's app is the exception. While the main thread is stuck, or 0.3 s after it was asked, a paired phone's
+  `GET /v1/hello` and the welcome on `/v1/ws/events` come from the last greeting and snapshot the Mac built, followed by
+  the events since: what a phone that was already connected holds. A `snapshot` sent once the main thread answers replaces
+  it, so a client takes a `snapshot` at any time.
 - **Rate limit.** Per device 20 requests a second, burst 60, and 30 answers and replies a minute;
   unauthenticated traffic (hello, pair, failed auth) 10 a minute, burst 5, for the whole Mac;
   pairing 5 attempts per code. Mac-server lists the buckets.
@@ -1845,7 +1849,7 @@ public enum ServerEvent: Codable, Sendable {
     // control
     case welcome(Welcome)                        // "welcome"
     case snapshot(StateSnapshot)                 // "snapshot"
-    case bye(reason: String)                     // "bye": quit, update, sleep
+    case bye(reason: String)                     // "bye": quit, off, sleep, update, shutdown
     // state (sequenced)
     case sessionUpsert(RemoteSession)            // "session.upsert"
     case sessionRemove(id: SessionKey, replacedBy: SessionKey?)            // "session.remove"
@@ -1959,6 +1963,9 @@ Like every tagged union here, a client message is `{"type": "subscribe", "data":
   doesn't come within 8 seconds for dead (close 4008, reconnect at once); the server closes a
   socket silent for 45 seconds. The server pings every 15 seconds too, with the same timeout.
   Nothing new is needed from the Mac: RFC 6455 pings are all the phone uses.
+- A kept HTTP connection is used within 25 seconds of its last answer or not at all (the Mac closes it after 30; `sidead` 30 after the request, so one that took long to answer may be gone, and the next request opens another).
+  While the app is in front, the phone keeps one: when none would last until the next WebSocket ping, a `GET /v1/ping`
+  (`GET /v1/hello` without the capability) goes with this one. Whether it is answered changes nothing.
 - Every frame and pong is proof the Mac is there. Back in the foreground, a socket with none for
   45 s (the server has closed it) is replaced at once; one with none for 25 s reads as not live
   until its ping answers. The ping gets 1.5 s after more than 10 s in the background, else 4 s.
@@ -2014,13 +2021,14 @@ public enum TermControl: Codable, Sendable {
     // client → server
     case hello(viewer: String, cols: Int, rows: Int)         // "hello": viewer is a UUID per (device, terminal view), kept across reconnects
     case resize(cols: Int, rows: Int)                        // "resize"
+    case live                                                // "live", no data: leave tmux's scroll mode; needs terminal.scroll
     // server → client
     case ready(epoch: String, applied: UInt32?, cols: Int, rows: Int, owner: String)
                                                              // "ready": applied = last input seq written for this viewer in
                                                              //  this epoch; nil when the server has no record of the viewer
     case ack(seq: UInt32, error: String?)                    // "ack": every input up to seq is in the PTY; error "too_large"
     case size(cols: Int, rows: Int, owner: String)           // "size": the size to render at; owner "mac" or "phone"
-    case mode(copy: Bool)                                    // "mode": the Mac is in tmux copy mode (hosting, caveats)
+    case mode(copy: Bool)                                    // "mode": the session is in tmux copy mode (hosting, caveats)
     case exit(status: Int?, reason: String)                  // "exit": ended, killed; then close 4410
 }
 ```
@@ -2053,6 +2061,17 @@ public enum TermControl: Codable, Sendable {
 it typed in the last minute, otherwise the most recent phone size applies. Every change of the
 effective size is a `size` message; the client lays out to it and letterboxes or scales if its
 view is larger.
+
+### Scrolling
+
+Capability `terminal.scroll`. Wheel steps are ordinary input: SGR mouse reports (`ESC [ < 64 ; col ; row M`
+up, 65 down; plus 8 for a one-line step in tmux's history). tmux hands them to a program that asked for
+the mouse and otherwise shows its history, a mode every screen on the session shares. The server sends
+`mode` once after `ready`, and within about a third of a second of a swipe starting and of it settling.
+`live` leaves the mode. A phone that scrolled and went away without `live` is given 30 seconds before the
+server leaves it. Without the capability the phone sends no wheel steps and no `live`; a server that
+doesn't know `live` ignores it. `sidead` has no terminal socket yet, so it offers neither `terminal` nor
+`terminal.scroll`.
 
 ### Backpressure and keepalive
 
@@ -2607,7 +2626,7 @@ public protocol CredentialStore: Sendable {   // keychain group shared with the 
 
 public enum Connection: Sendable, Equatable {
     case idle, connecting, live(since: Timestamp)
-    case offline(retryAt: Timestamp, reason: String, cause: Cause)   // cause: .unknown, .macAsleep, .relayRefused
+    case offline(retryAt: Timestamp, reason: String, cause: Cause)   // cause: .unknown, .macAsleep, .relayRefused, .localNetworkOff, …
     case unpaired, needsUpdate(mac: Bool), keyChanged
 }
 
@@ -2683,7 +2702,8 @@ public protocol Transport: Sendable {
 Every transition the engine and the outbox make today, and the test that pins it, is in
 [sync-state-machine.md](sync-state-machine.md).
 
-- `start()` calls `GET /v1/hello`, then opens `/v1/ws/events` with the stored `epoch` and `seq`.
+- `start()` calls `GET /v1/hello` and beside it opens `/v1/ws/events` with the stored `epoch` and `seq`; nothing is read from
+  the socket until the hello has said to go on.
   A `snapshot` (or `GET /v1/state`) replaces `sessions`, `finished`, `requests`, `hosted` and
   `accounts` wholesale and sets `epoch` and `seq`.
 - **The global `seq` advances only two ways:** applying the next contiguous event (`seq + 1`, same

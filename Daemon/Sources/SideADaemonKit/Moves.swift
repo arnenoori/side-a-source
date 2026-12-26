@@ -595,10 +595,19 @@ extension SessionEngine {
         return rows
     }
 
+    /// The same for what ends a session: nil when they couldn't be read, since a session that was idle may be working now.
+    func freshLive() async -> [LiveRow]? {
+        await lookAgain()
+        return rowsAreFresh ? rows : nil
+    }
+
     /// A running session by its id, its conversation or its hosted name.
     func row(_ id: String) async -> LiveRow? {
-        let rows = await live()
-        return rows.first { $0.key == id } ?? rows.first { $0.id == id } ?? rows.first { $0.hosted == id }
+        Self.row(id, in: await live())
+    }
+
+    static func row(_ id: String, in rows: [LiveRow]) -> LiveRow? {
+        rows.first { $0.key == id } ?? rows.first { $0.id == id } ?? rows.first { $0.hosted == id }
     }
 }
 

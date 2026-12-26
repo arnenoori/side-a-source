@@ -135,7 +135,8 @@ struct ComposerField: NSViewRepresentable {
         override func performKeyEquivalent(with event: NSEvent) -> Bool {
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.numericPad, .function])
             if event.type == .keyDown, [36, 76].contains(event.keyCode), flags == .command, window?.firstResponder === self, let coordinator {
-                return coordinator.parent.onKey(.other)
+                // Held down on a request, it must not go on to send the message that comes back after it.
+                return event.isARepeat || coordinator.parent.onKey(.other)
             }
             if event.type == .keyDown, event.charactersIgnoringModifiers == "s", flags == .command, window?.firstResponder === self, let coordinator {
                 return coordinator.parent.onKey(.stash)

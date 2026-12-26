@@ -162,8 +162,8 @@ func remoteHarness() async throws {
             shown = attempt.id
             say("comparison \(attempt.comparison) from \(attempt.request.device.name), key matches: \(attempt.keyMatches); answering \(decision)")
             pairing.decide(decision)
-        case .paired(let name):
-            say("paired \(name)")
+        case .paired(let device):
+            say("paired \(device.name)")
             invite()
         case .stopped(let reason):
             say("stopped: \(reason)")

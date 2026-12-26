@@ -15,6 +15,7 @@
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.4.11",
     "@nkzw/oxlint-config": "4.1.2",
+    "@types/node": "24.19.5",
     "oxlint": "1.97.0",
     "oxlint-tsgolint": "7.0.2009",
     "typescript": "7.0.2",

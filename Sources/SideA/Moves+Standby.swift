@@ -165,6 +165,7 @@ extension Moves {
                 await self.expire()
                 // An arrival the first pass after a relaunch couldn't decide, its sessions not yet listable.
                 await self.resolveStarting()
+                await self.returnLogins()
                 if self.journal.all.contains(where: { $0.role == .source && !self.inFlight.contains($0.id) && self.journal.recovery($0.id) != .nothing }) { await self.settle() }
             }
         }

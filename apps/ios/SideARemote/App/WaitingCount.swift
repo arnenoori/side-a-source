@@ -126,7 +126,7 @@ struct BackBadge: UIViewControllerRepresentable {
             label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
             label.textAlignment = .center
             label.textColor = .black
-            label.backgroundColor = UIColor(Color.amber)
+            label.backgroundColor = UIColor(Color.amberFill)
             label.layer.cornerRadius = Self.side / 2
             label.layer.masksToBounds = true
             label.isAccessibilityElement = false

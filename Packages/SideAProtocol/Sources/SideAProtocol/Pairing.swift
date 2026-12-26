@@ -31,6 +31,9 @@ public struct Capability: OpenEnum {
     public static let uploads = Self(rawValue: "uploads")
     public static let hosted = Self(rawValue: "hosted")
     public static let terminal = Self(rawValue: "terminal")
+    /// Wheel reports are welcome in the terminal: `mode` follows one within about a third of a second, `TermControl.live` ends the
+    /// scrolling, and so does a terminal that goes away without saying it.
+    public static let terminalScroll = Self(rawValue: "terminal.scroll")
     public static let continueOnPhone = Self(rawValue: "continueOnPhone")
     public static let push = Self(rawValue: "push")
     public static let liveActivity = Self(rawValue: "liveActivity")

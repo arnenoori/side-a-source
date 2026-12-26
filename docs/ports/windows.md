@@ -30,7 +30,9 @@ Windows programs. Projects under `/mnt/c` work but are slow (file access crosses
 3. Install the daemon inside Ubuntu, as in [linux.md](linux.md): `curl -fsSL https://getsidea.com/install.sh | sh` (it picks
    `amd64` or, on a Windows-on-Arm PC, `arm64`; the tarballs and `.deb` are on the same page). Install Claude Code or Codex
    in WSL the usual way and sign in there. `sudo apt install tmux python3` first if `install.sh` warns.
-4. `sidead pair` and scan the code with Side A Remote.
+4. `sidead accounts adopt main` lists the login already in WSL's `~/.claude`, so the phone shows its limits; nothing is listed
+   until you do ([linux.md](linux.md#accounts)).
+5. `sidead pair` and scan the code with Side A Remote.
 
 ## Reaching it from the phone
 
@@ -57,10 +59,13 @@ both unproven here:
 Hosted sessions run in tmux inside the distribution, so they survive `sidead` restarting but not `wsl --shutdown` or a
 Windows restart.
 
+If the phone says this computer's clock is behind after the PC slept, `sudo hwclock -s` inside Ubuntu sets it right: what you
+confirm on the phone is signed with the time, and is good for two minutes. *(Unproven here.)*
+
 ## What does not work
 
 Everything [linux.md](linux.md) lists as not working, and: Windows-native agents, Windows notifications and tray, keeping the
-PC awake (Windows may sleep and WSL with it), and any use of the Windows Credential Manager. Claude Code's logins in WSL
+PC awake (Windows may sleep and WSL with it), auto-update (run the installer again; `sidead --version` says which you have), and any use of the Windows Credential Manager. Claude Code's logins in WSL
 are files under the WSL home (`.credentials.json`), the same as on Linux, so accounts work as described there.
 
 ## What needs a Windows machine

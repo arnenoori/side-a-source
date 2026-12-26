@@ -13,7 +13,8 @@ public struct LocalNetworkDenied: Error, Sendable, Equatable {
 /// its pinned SPKI alone and App Transport Security needs no exception. Idle connections are kept per address and
 /// reused, under the Mac's 30 s idle timeout.
 public final class NWTransport: Transport, @unchecked Sendable {
-    public static let idleFor: TimeInterval = 20
+    /// Long enough that every second heartbeat (`SyncTiming.ping`) is enough to keep one (`keepWarm`).
+    public static let idleFor: TimeInterval = 25
 
     /// Idle connections kept per address. The relay path keeps fewer: each is a stream of the Mac's 8 per phone.
     let poolSize: Int
@@ -138,10 +139,20 @@ public final class NWTransport: Transport, @unchecked Sendable {
         return kept
     }
 
-    func put(_ stream: HTTPStream, _ key: String) {
+    public func keepWarm(_ request: URLRequest, for seconds: TimeInterval) async {
+        guard let url = request.url, !holds(Self.key(url), for: seconds) else { return }
+        _ = try? await send(request)
+    }
+
+    /// Whether a connection kept for `key` can still be used `seconds` from now.
+    func holds(_ key: String, for seconds: TimeInterval, now: Date = Date()) -> Bool {
+        lock.withLock { idle[key]?.contains { $0.connection.usable && now.timeIntervalSince($0.since) + seconds < Self.idleFor } ?? false }
+    }
+
+    func put(_ stream: HTTPStream, _ key: String, now: Date = Date()) {
         let extra: HTTPStream? = lock.withLock {
             var list = idle[key] ?? []
-            list.append((stream, Date()))
+            list.append((stream, now))
             let extra = list.count > poolSize ? list.removeFirst().connection : nil
             idle[key] = list
             return extra

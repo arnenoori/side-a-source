@@ -28,8 +28,30 @@ public struct Endpoint: Sendable, Hashable, Codable {
         Endpoint(macID: macID, baseURL: baseURL, alternates: alternates, serverKeyHash: serverKeyHash, name: name, relay: relay, os: os ?? self.os)
     }
 
+    /// The same host under the name its latest hello gave, on one line with nothing invisible in it: the name stands in the
+    /// phone's own sentences. The joiners stay, which emoji and some scripts need. An empty name changes nothing.
+    public func updated(name: String) -> Endpoint {
+        let joiners: Set<Unicode.Scalar> = ["\u{200C}", "\u{200D}"]
+        let scalars = name.split(whereSeparator: \.isWhitespace).joined(separator: " ").unicodeScalars
+            .filter { joiners.contains($0) || ![.control, .format].contains($0.properties.generalCategory) }
+        let clean = String(String(String.UnicodeScalarView(scalars)).prefix(Self.longestName)).trimmingCharacters(in: .whitespaces)
+        guard clean != self.name, clean.unicodeScalars.contains(where: { !joiners.contains($0) }) else { return self }
+        return Endpoint(macID: macID, baseURL: baseURL, alternates: alternates, serverKeyHash: serverKeyHash, name: clean, relay: relay, os: os)
+    }
+
+    static let longestName = 100
+
     /// Every address, the primary first.
     public var addresses: [URL] { [baseURL] + alternates.filter { $0 != baseURL } }
+
+    /// Reached over the local network alone, so nothing gets through while iOS keeps the app off it. An IPv6 address may be
+    /// Tailscale's, so it doesn't count as local.
+    var localNetworkOnly: Bool {
+        relay == nil && addresses.allSatisfy { url in
+            guard let host = url.host() else { return false }
+            return KitLog.route(host) == "lan" && !host.contains(":")
+        }
+    }
 
     /// The same Mac with the addresses its latest `Hello` reported, the current one kept first.
     public func updated(with endpoints: Endpoints) -> Endpoint {

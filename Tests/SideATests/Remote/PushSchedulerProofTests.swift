@@ -98,6 +98,26 @@ private enum PushEvent: CaseIterable { case ask, destructive, advance, resolve, 
     }
 }
 
+/// The relay was away, and the phone was unpaired before the next try: it still has its key and would show the request.
+@MainActor @Test func aRetryLeavesOutAPhoneUnpairedMeanwhile() async {
+    let delivery = PushDelivery()
+    delivery.delays = [.zero]
+    var paired: Set<String> = ["alex", "you"], sent: [[String]] = []
+    delivery.paired = { paired.contains($0) }
+    delivery.transmit = { body in
+        sent.append(body.devices)
+        if paired.count == 1 { return body.devices.map { .init(device: $0, result: "ok") } }
+        paired = ["you"]
+        throw RelayClient.Failure.unreachable
+    }
+    let body = RelayClient.Send(devices: ["alex", "you"], kind: "alert", category: "request", collapseId: "r1")
+    let result = await withCheckedContinuation { continuation in
+        delivery.alert(body, kind: "request", reason: "away", alive: { true }) { continuation.resume(returning: $0) }
+    }
+    #expect(sent == [["alex", "you"], ["you"]])
+    #expect(result == ["alex": "settled", "you": "ok"])
+}
+
 @Test func lockAndGraceAreIndependentAtTheirExactBoundaries() {
     let start = Date(timeIntervalSince1970: 100)
     for locked in [false, true] {

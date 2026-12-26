@@ -58,7 +58,8 @@ final class TunnelSplice: @unchecked Sendable {
         case .data:
             stream.owed += frame.payload.count
             guard stream.owed <= Self.window else { return reset(stream.id, "over credit") }
-            write(stream, frame.payload)
+            // A local side that is gone, and stays only until what it said has gone out, can't be written to.
+            if !stream.localEnded { write(stream, frame.payload) }
         case .credit:
             stream.credit = min(Self.window, stream.credit + (frame.granted ?? 0))
             drain(stream)
@@ -120,7 +121,11 @@ final class TunnelSplice: @unchecked Sendable {
                 return
             }
             guard streams[stream.id] === stream else { return }
-            if case .failure = result { return reset(stream.id, "local error") }
+            if case .failure = result {
+                // The local side is gone. What it said before that still goes out, then the FIN, as when it ends by itself.
+                stream.localEnded = true
+                return drain(stream)
+            }
             stream.unreturned += payload.count
             if stream.unreturned >= Self.creditBatch {
                 send(.credit(stream.id, stream.unreturned))

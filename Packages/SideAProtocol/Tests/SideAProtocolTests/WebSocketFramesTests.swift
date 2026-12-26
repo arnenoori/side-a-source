@@ -148,3 +148,14 @@ func refusesOrphanAndInterleavedFragments(role: Frames.Role, strict: Bool) {
     let masks = Set((0..<8).map { _ in Frames.frame(.ping, Data(), from: .client).suffix(4) })
     #expect(masks.count > 1)
 }
+
+@Test func aPingInsideAFullMessageDoesntCountTowardIt() throws {
+    var frames = Frames(role: .client, maxMessage: 200, strict: true)
+    let out = try #require(decodeAll(&frames, raw(2, Data(count: 200), fin: false) + raw(9, Data(count: 125)) + raw(0, Data())))
+    #expect(out.map(\.0) == [.ping, .binary] && out.last?.1.count == 200)
+}
+
+@Test func aCloseReasonIsNeverCutInsideACharacter() {
+    #expect(Frames.closePayload(1000, "日本", maxReason: 5) == Data([0x03, 0xE8]) + Data("日".utf8))
+    #expect(Frames.closePayload(1000, "日", maxReason: 2) == Data([0x03, 0xE8]))
+}

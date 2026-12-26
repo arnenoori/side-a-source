@@ -29,6 +29,16 @@ final class EventHub: @unchecked Sendable {
     var greeted: (@Sendable (_ device: String, _ capabilities: Set<Capability>) -> Void)?
     /// How long a socket may stay without a `hello` (`helloTime`; a test's shorter).
     var helloWait = EventHub.helloTime
+    /// How long a phone waits for the main thread before it gets what was saved.
+    static let savedWait: TimeInterval = 0.3
+    /// The way to the main thread; a test's can hold work back, as a frozen app does.
+    var onMain: @Sendable (@escaping @MainActor @Sendable () -> Void) -> Void = { work in Task { @MainActor in work() } }
+
+    /// The last greeting and state the main thread built, the state stamped with its place in the ring. With the events
+    /// since, that is what a phone already connected holds, so one that opens while the app is frozen is given the same.
+    private var savedGreeting: Hello?
+    private var savedState: (state: StateSnapshot, at: TimeInterval)?
+    private var recordedAt: TimeInterval = 0
 
     private final class Client {
         let peer: WebSocketPeer
@@ -72,9 +82,11 @@ final class EventHub: @unchecked Sendable {
     func recorded(after seq: Int) -> [ServerEvent] {
         queue.sync {
             (ring.replay(epoch: ring.epoch, after: seq, now: Date().timeIntervalSince1970) ?? [])
-                .compactMap { try? JSONDecoder().decode(EventEnvelope.self, from: $0).event }
+                .compactMap(Self.decode)
         }
     }
+
+    private static func decode(_ data: Data) -> ServerEvent? { try? JSONDecoder().decode(EventEnvelope.self, from: data).event }
 
     init(queue: DispatchQueue, epoch: String, snapshot: @escaping @MainActor @Sendable () -> @Sendable (Int, String) -> StateSnapshot,
          hello: @escaping @MainActor @Sendable () -> Hello) {
@@ -140,11 +152,18 @@ final class EventHub: @unchecked Sendable {
         let snapshot = snapshot, hello = hello
         let id = client.peer.id
         let needsSnapshot = ring.replay(epoch: epoch, after: lastSeq, now: Date().timeIntervalSince1970) == nil
-        Task { @MainActor in
+        queue.asyncAfter(deadline: .now() + Self.savedWait) { [weak self] in self?.welcomeFromSaved(id, epoch: epoch, lastSeq: lastSeq) }
+        onMain {
             let greeting = hello()
             let build = needsSnapshot ? snapshot() : nil
             self.queue.async { [self] in
+                keep(greeting, build)
                 guard let client = clients[id] else { return }
+                if client.ready {
+                    // Welcomed from what was saved: the fresh state follows now that it's here.
+                    if let state = savedState?.state, build != nil { sendState(state, to: client) }
+                    return
+                }
                 if let events = ring.replay(epoch: epoch, after: lastSeq, now: Date().timeIntervalSince1970) {
                     ready(client)
                     send(client, .welcome(SideAProtocol.Welcome(epoch: ring.epoch, seq: ring.seq, replay: true, hello: greeting)))
@@ -162,6 +181,73 @@ final class EventHub: @unchecked Sendable {
                 }
                 send(client, .welcome(SideAProtocol.Welcome(epoch: ring.epoch, seq: ring.seq, replay: false, hello: greeting)))
                 deliver(snapshot, to: client)
+            }
+        }
+    }
+
+    private func welcomeFromSaved(_ id: UInt64, epoch: String?, lastSeq: Int?) {
+        guard let client = clients[id], !client.ready, let greeting = savedHello() else { return }
+        if let events = ring.replay(epoch: epoch, after: lastSeq, now: Date().timeIntervalSince1970) {
+            ready(client)
+            send(client, .welcome(SideAProtocol.Welcome(epoch: ring.epoch, seq: ring.seq, replay: true, hello: greeting)))
+            for event in events { deliver(event, to: client) }
+            return
+        }
+        // Counted from the last event: nothing is recorded while the app is frozen, however long that lasts.
+        ready(client)
+        guard let state = savedState?.state, let events = ring.replay(epoch: state.epoch, after: state.seq, now: recordedAt),
+              let snapshot = Self.encode(EventEnvelope(seq: nil, at: Date().timeIntervalSince1970,
+                                                       event: .snapshot(state.opening(events.compactMap(Self.decode)).scoped(to: client.peer.device)))),
+              snapshot.count <= Self.snapshotLimit else {
+            // Asked for over REST, the state is answered `busy` while the app is stuck, which the phone can say; silence it can't.
+            return send(client, .welcome(SideAProtocol.Welcome(epoch: ring.epoch, seq: ring.seq, replay: false, snapshotOverREST: true, hello: greeting)))
+        }
+        send(client, .welcome(SideAProtocol.Welcome(epoch: state.epoch, seq: state.seq, replay: false, hello: greeting)))
+        deliver(snapshot, to: client)
+        for event in events { deliver(event, to: client) }
+    }
+
+    private func sendState(_ state: StateSnapshot, to client: Client) {
+        let event = ServerEvent.snapshot(state.scoped(to: client.peer.device))
+        guard let snapshot = Self.encode(EventEnvelope(seq: nil, at: Date().timeIntervalSince1970, event: event)), snapshot.count <= Self.snapshotLimit else { return }
+        deliver(snapshot, to: client)
+    }
+
+    /// On the queue: the last greeting, with the time now.
+    func savedHello() -> Hello? { savedGreeting?.at(Date().timeIntervalSince1970) }
+
+    private func keep(_ greeting: Hello, _ build: (@Sendable (Int, String) -> StateSnapshot)?) {
+        savedGreeting = greeting
+        if let build { savedState = (build(ring.seq, ring.epoch), Date().timeIntervalSince1970) }
+    }
+
+    /// A phone may have just changed what the greeting says, as by turning calls on, and reads it again right after.
+    func keepGreeting() {
+        onMain {
+            let greeting = self.hello()
+            self.queue.async { [self] in if savedGreeting != nil { savedGreeting = greeting } }
+        }
+    }
+
+    /// From the main actor, when events start being recorded: what was saved before then has a gap after it.
+    func forgetState() {
+        queue.async { [self] in savedGreeting = nil; savedState = nil }
+    }
+
+    /// Every so often: the greeting afresh, since it holds the Mac's addresses, and the state again before the ring lets go
+    /// of the events after it.
+    @MainActor func keepState() {
+        let greeting = hello()
+        queue.async { [self] in
+            savedGreeting = greeting
+            if let saved = savedState {
+                let missed = ring.seq - saved.state.seq, age = Date().timeIntervalSince1970 - saved.at
+                guard missed > ring.capacity / 2 || (missed > 0 && age > ring.maxAge / 2) else { return }
+            }
+            let snapshot = snapshot
+            onMain {
+                let build = snapshot()
+                self.queue.async { self.keep(greeting, build) }
             }
         }
     }
@@ -194,6 +280,7 @@ final class EventHub: @unchecked Sendable {
 
     func record(_ event: ServerEvent, at: Timestamp) {
         let now = Date().timeIntervalSince1970
+        recordedAt = now
         var encoded: Data?
         ring.append(at: now) { seq in
             let data = Self.encode(EventEnvelope(seq: seq, at: at, event: event)) ?? Data()
@@ -266,5 +353,13 @@ final class EventHub: @unchecked Sendable {
     func farewell(_ peer: WebSocketPeer, reason: String) {
         guard let client = clients[peer.id] else { return }
         send(client, .bye(reason: reason))
+    }
+}
+
+private extension Hello {
+    func at(_ time: Timestamp) -> Hello {
+        Hello(protocolVersion: protocolVersion, minProtocol: minProtocol, maxProtocol: maxProtocol, app: app, build: build, mac: mac,
+              capabilities: capabilities, minClientBuild: minClientBuild, epoch: epoch, serverTime: time, paired: paired, remoteOn: remoteOn,
+              endpoints: endpoints, keyID: keyID)
     }
 }

@@ -63,6 +63,9 @@ final class SocketFront: @unchecked Sendable {
 
     func cancel() { source.cancel() }
 
+    /// Connections whose bytes still pass through here, accepted before a `cancel` or not.
+    var open: Int { pairs.count }
+
     private static func bind(_ fd: Int32, v4 address: String, port: UInt16) -> Bool {
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)

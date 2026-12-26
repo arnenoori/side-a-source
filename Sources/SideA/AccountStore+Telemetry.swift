@@ -37,7 +37,7 @@ extension AccountStore {
         telemetry.outageNotified = found.id
         UserDefaults.standard.set(found.id, forKey: "outageNotified")
         notify("Claude is having trouble", "\(found.name). Errors in your sessions may be Anthropic's, not your accounts'.")
-        island.show(.limit, "Claude is having trouble", found.name)
+        island.show(.warning, "Claude is having trouble", found.name)
     }
 
     private var pricesURL: URL { root.appendingPathComponent("runtime/prices.json") }

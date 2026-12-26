@@ -341,7 +341,7 @@ describe('the tunnel and the install', () => {
     const mac = await newMac();
     const next = await newMac();
     let reads = 0;
-    const object = new Tunnel({} as DurableObjectState, () => (reads++ === 0 ? mac.publicKey : next.publicKey));
+    const object = new Tunnel({} as DurableObjectState, () => (reads++ === 0 ? mac.publicKey : next.publicKey), () => {}, async () => {});
     const request = await signed(mac, 'GET', '/v1/tunnel/mac', undefined, { headers: upgrade });
     expect(await object.accept(request, 'mac')).toMatchObject({ status: 401, code: 'unauthorized' });
   });

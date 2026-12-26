@@ -113,7 +113,10 @@ Each binary WebSocket message is one frame: `type u8 | stream u32 big-endian | p
 
 Stream ids: the phone numbers its streams 1…65535 (wrapping, skipping live ones). The relay gives
 each phone socket a slot 1…65535 (kept in its hibernation attachment) and shows the Mac
-`slot << 16 | stream`. The relay keeps no per-stream state: it rewrites ids and forwards.
+`slot << 16 | stream`. The relay keeps no per-stream state: it rewrites ids and forwards. A slot stays taken
+until its socket has really ended, which for one the relay closed is when the other end answers the close, and
+rests a minute after that. The Mac
+and `sidead` answer an OPEN for an id that is still in use with a RESET (`reopened`) and end the stream that had it.
 
 Text messages are control messages, JSON `{"type": …}`:
 
@@ -122,9 +125,9 @@ Text messages are control messages, JSON `{"type": …}`:
 | Mac → relay | `{"type":"devices","devices":[{"id","secretHash"}]}` on connect and on every pair or revoke: the full list. Sockets of devices not listed close 4401 |
 | Mac → relay | `{"type":"pairing","ticketHash":"<b64url SHA-256>","expiresAt":<s>}`, or `{"type":"pairing"}` to close the window |
 | Mac → relay | `{"type":"watch"}` first on every connection: this Mac can be watched, so the relay may tell its phones if it goes quiet (relay-and-release, A Mac that goes quiet). An older Mac never says it, and is never told on |
-| Mac → relay | `{"type":"goodbye","reason":"quit"\|"off"\|"sleep"}` before it leaves on purpose: quitting, Remote or Anywhere turned off, or going to sleep. Counts only if the Mac's last word came within two minutes after it |
+| Mac → relay | `{"type":"goodbye","reason":"quit"\|"off"\|"sleep"}` before it leaves on purpose: quitting, Remote or Anywhere turned off, or going to sleep. Counts only if the Mac's last word came within two minutes after it. The Mac's socket stays up to a quarter of a second longer while streams are open, so what its server said last (`bye`) reaches the phones; the goodbye is said again after that |
 | relay → Mac | `{"type":"gone","slot":n}`: that phone socket closed, so drop its streams |
-| relay → phone | `{"type":"mac","online":bool}` on connect and on every change |
+| relay → phone | `{"type":"mac","online":bool}` on connect and on every change. When the relay ends the Mac's socket itself, at once: a dead Mac never answers the close |
 | either → relay | `ping` (plain text). The DO's `setWebSocketAutoResponse` answers `pong` without waking |
 
 ### Flow control
@@ -170,8 +173,12 @@ aren't counted.
 ### Close codes (relay sockets)
 
 4401 not paired or revoked (the phone stops using the relay until the next hello says otherwise),
-4403 no pairing window, 4409 replaced, 4429 over a limit (retry after 10 s), 1001 relay
+4403 no pairing window, 4408 silent, 4409 replaced, 4429 over a limit (retry after 10 s), 1001 relay
 restarting, 1009 frame too big.
+
+4408 is a Mac's alone: nothing was heard from it for 2 minutes, not even a ping, when a phone connected or opened a
+stream. The phone hears `online: false` at once. A Mac that was there after all connects again within seconds; if a
+phone asked to hear of a quiet Mac, it is told after 30 seconds at the earliest.
 
 ## The Mac
 
@@ -207,10 +214,9 @@ restarting, 1009 frame too big.
 - It sends the device list (id, `secretHash` from `DeviceStore`) on connect and after every pair or
   revoke, so revoking closes the device's relay sockets at the relay and its TLS sockets on the
   Mac.
-- Settings > iPhone: **Reach this Mac from anywhere**, with "Your iPhone can reach this Mac through
-  Side A's relay when it isn't on the same network. Everything stays end-to-end encrypted: the
-  relay only passes on bytes it can't read." Its status reads "Connected to the relay" / "Can't
-  reach the relay" in Copy Diagnostics only.
+- Settings > iPhone: **Reach this Mac from anywhere**. While the relay is connected, Connection starts with
+  "Reachable from anywhere" and asks for nothing else (`Reach`); until then the switch says "Connecting…" or what it
+  waits for.
 
 ## The phone
 
@@ -244,7 +250,10 @@ Choosing a path, with `Paths` as one actor per Mac per process:
 
 1. **Race** `GET /v1/hello` on every direct address and on the relay at once. The first direct
    answer wins outright. If the relay answers first, keep waiting up to 1 s for a direct one (a cold direct handshake over Tailscale often takes more than 300 ms, which let the already-open relay win),
-   then take the relay. A direct probe times out at 2.5 s, the relay at 8 s. A connection that
+   then take the relay. When the relay carried this Mac last time (`LastRoute`, kept on the phone across launches), it is
+   taken as soon as it answers. Either way a direct address still being asked then is asked once more at once, and its
+   first answer moves everything over, so a phone last used on the street is on the direct path moments after it is
+   opened at the desk. A direct probe times out at 2.5 s, the relay at 8 s. A connection that
    goes to `waiting` fails at once (refused, no route), except for a Local Network prompt, which
    is waited out up to the timeout and then throws `LocalNetworkDenied` (TN3179). An address that
    refuses is tried on the Mac's other ports (47800 to 47809, or 47900 to 47909 for Side A Dev),
@@ -252,7 +261,8 @@ Choosing a path, with `Paths` as one actor per Mac per process:
 2. **Keep the relay warm** (bridge socket open, no TLS stream) while on a direct path.
 3. **Re-race** on an `NWPathMonitor` change (interface added or lost, Wi-Fi ↔ cellular), on a
    connection-level failure of the current path, and every 15 s while on the relay. Promotion has
-   hysteresis: a direct path must answer two probes in a row before it replaces the relay. That is
+   hysteresis: a direct path must answer two probes in a row before it replaces the relay (one is enough right after
+   the relay was taken without waiting for it, step 1). That is
    DERP's rule in miniature. A relay that doesn't answer sits out races for 5 s, doubling to 1 min,
    except within 10 s of a network change or of the app coming to the foreground: then its probe is
    tried once more and a miss doesn't count, since the bridge socket may still have been on the
@@ -315,7 +325,7 @@ Mac pushes its device list, so the phone's `d1` credential works on the relay at
   (Cloudflare sees these anyway). That is the same class as push metadata, listed in
   relay-and-release "What the relay can see".
 - A stolen relay credential (`d1…`) gets a TLS stream to the Mac and nothing more, with no token.
-  Revoke on the Mac removes it from the device list.
+  Unpair on the Mac removes it from the device list.
 - A compromised relay can drop or delay traffic (as can any network) but can't read, alter or
   replay it. It can't pair a device either: QR pin plus SAS.
 - Install cleanup: the DO's 90-day "silent install" rule also counts tunnel use (`last_tunnel`), so
@@ -326,7 +336,7 @@ Mac pushes its device list, so the phone's `d1` credential works on the relay at
 Expected: one extra hop through the nearest Cloudflare PoP to the DO, which lives near where the
 Mac first created it. Same metro: +5–20 ms RTT. Cross-region: +30–80 ms. A new stream costs a
 TLS 1.3 handshake (1 RTT) before its first request. `NWTransport` keeps up to four connections per
-path alive for 20 s (the Mac's idle timeout is 30 s), so steady state is 1 RTT per request.
+path alive for 25 s (the Mac's idle timeout is 30 s), so steady state is 1 RTT per request.
 
 Measured 18 October 2026 with a one-off latency run (since removed from the test suite): the real `RemoteServer`, the
 real `TunnelClient`, the relay Worker and DO under local `wrangler dev`, and `Paths` with

@@ -1,3 +1,4 @@
+<!-- date: 2026-11-25 -->
 # sidead 0.1.0
 
 The Side A daemon for Linux, and for Windows through WSL 2 (a preview). Answer your Linux computer's Claude Code and Codex sessions from Side A Remote on your iPhone.

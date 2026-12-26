@@ -113,11 +113,23 @@ class AntigravityBridgeTests(unittest.TestCase):
         self.addCleanup(environment.stop)
         (self.root / "config.json").write_text(json.dumps({"accounts": [{"id": ACCOUNT_ID, "provider": "antigravity"}]}))
 
-    def cli(self, *args):
+    def started(self, *args):
+        """What a command of the bridge prints, started as the app starts it."""
         result = subprocess.run([sys.executable, bridge.__file__, "--root", str(self.root), *args],
-                                capture_output=True, text=True, timeout=10, env=self.env, check=False)
+                                capture_output=True, text=True, timeout=30, env=self.env, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout) if result.stdout else None
+
+    def cli(self, *args):
+        """The same command in this process, which keeps its own signals, process group and umask."""
+        output = io.StringIO()
+        with patch.object(sys, "argv", [bridge.__file__, "--root", str(self.root), *args]), patch.object(bridge.signal, "signal"), \
+                patch.object(bridge.os, "setpgid"), patch.object(bridge.os, "umask"), contextlib.redirect_stdout(output):
+            try:
+                bridge.main()
+            except SystemExit as ended:
+                self.assertFalse(ended.code)
+        return json.loads(output.getvalue()) if output.getvalue() else None
 
     def test_usage_contract(self):
         parsed = agy.parse_usage(USAGE)
@@ -155,10 +167,10 @@ class AntigravityBridgeTests(unittest.TestCase):
 
     def test_cli_routes_profiles_adoption_usage_models_and_hosting(self):
         self.assertEqual(bridge.provider_of({"provider": "antigravity"}), "antigravity")
-        self.assertEqual(self.cli("models", "--agent", "antigravity"), MODEL_OPTIONS)
+        self.assertEqual(self.started("models", "--agent", "antigravity"), MODEL_OPTIONS)
         self.assertEqual(self.cli("models", ACCOUNT_ID), MODEL_OPTIONS)
         self.assertEqual(self.cli("usage", ACCOUNT_ID), agy.parse_usage(USAGE))
-        self.assertIsNone(self.cli("login", ACCOUNT_ID))
+        self.assertIsNone(self.started("login", ACCOUNT_ID))
         self.assertEqual(self.cli("status", ACCOUNT_ID),
                          {"loggedIn": True, "email": "alex@example.com", "authMethod": "oauth-personal"})
         launch = self.cli("hosting", "antigravity-env", ACCOUNT_ID)

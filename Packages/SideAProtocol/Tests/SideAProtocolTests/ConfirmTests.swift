@@ -63,6 +63,19 @@ private func vector() throws -> ConfirmVector {
     }
 }
 
+/// A carriage return or a combining mark joins the newline or colon beside it into one Character; the bytes signed still hold it.
+@Test(arguments: ["\r\n", "\n\u{301}", "\n\u{FE0F}"], [":\u{301}", ":\u{FE0F}"])
+func aSeparatorJoinedToAnotherCharacterIsRefusedToo(newline: String, colon: String) throws {
+    #expect(throws: ConfirmMessage.Invalid.newline("subject")) {
+        try ConfirmMessage.text(macID: "m", deviceID: "d", purpose: .terminal, subject: "a\(newline)b", at: 1)
+    }
+    #expect(throws: ConfirmMessage.Invalid.newline("mode")) { try ConfirmMessage.subject(requestID: "a", allowMode: PermissionMode(rawValue: "a\(newline)b")) }
+    #expect(throws: ConfirmMessage.Invalid.separator("requestID")) { try ConfirmMessage.subject(requestID: "a\(colon)b", answer: .allow(confirmDestructive: false)) }
+    #expect(throws: ConfirmMessage.Invalid.separator("sessionID")) { try ConfirmMessage.subject(sessionID: "a\(colon)b", keys: [.enter]) }
+    #expect(throws: ConfirmMessage.Invalid.separator("accountID")) { try ConfirmMessage.subject(useAccount: "a\(colon)b") }
+    #expect(throws: ConfirmMessage.Invalid.separator("name")) { try ConfirmMessage.subject(trust: "a\(colon)b", cwd: "/x") }
+}
+
 @Test func denyAndTerminalNeedNoSignature() throws {
     #expect(try ConfirmMessage.subject(requestID: "r1", answer: .deny(message: nil)) == nil)
     #expect(try ConfirmMessage.subject(requestID: "r1", answer: .terminal) == nil)

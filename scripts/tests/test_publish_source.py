@@ -1,7 +1,9 @@
 import importlib.util
+import io
 import os
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import unittest
 import unittest.mock
@@ -66,13 +68,11 @@ class ScanTests(unittest.TestCase):
         with unittest.mock.patch.object(Path, "home", return_value=Path("/Users/demo")):
             self.assertEqual(scanner.scan(root), ["a.txt:1: real home path"])
 
-    def test_this_repository_is_clean(self):
-        with tempfile.TemporaryDirectory() as folder:
-            archive = subprocess.run(["git", "archive", "HEAD"], cwd=ROOT, env=clean_env(), capture_output=True, check=True).stdout
-            subprocess.run(["tar", "-x", "-C", folder], input=archive, check=True)
-            self.assertEqual(scanner.scan(folder), [])
-            for private in ("relay/DEPLOY.md", "docs/remote/staging-runbook.md", "docs/remote/tunnel-field-test.md", ".github/workflows/local-release.yml"):
-                self.assertFalse((Path(folder) / private).exists(), private)
+    def test_the_private_documents_stay_out_of_the_published_archive(self):
+        private = ["relay/DEPLOY.md", "docs/remote/staging-runbook.md", "docs/remote/tunnel-field-test.md", ".github/workflows/local-release.yml"]
+        archive = subprocess.run(["git", "archive", "HEAD", "--", *private, "README.md"], cwd=ROOT, env=clean_env(), capture_output=True, check=True).stdout
+        with tarfile.open(fileobj=io.BytesIO(archive)) as published:
+            self.assertEqual([member.name for member in published if not member.isdir()], ["README.md"])
 
 
 class PublishTests(unittest.TestCase):

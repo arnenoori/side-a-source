@@ -17,14 +17,11 @@ import datetime
 import fcntl
 import functools
 import hashlib
-import hostos
-from hostos import atomic_write_text as atomic_text, read_json
 import json
 import math
 import os
 from pathlib import Path
 import re
-import setup
 import shlex
 import signal
 import subprocess
@@ -35,8 +32,13 @@ import unicodedata
 import urllib.error
 import uuid
 
-# The bridge and its siblings live inside the signed app; a __pycache__ beside them breaks its seal.
+# The bridge and its siblings live inside the signed app; a __pycache__ beside them breaks its seal. Set before any sibling
+# is imported: importing one is what writes it.
 sys.dont_write_bytecode = True
+
+import hostos  # noqa: E402
+from hostos import atomic_write_text as atomic_text, read_json  # noqa: E402
+import setup  # noqa: E402
 
 GLOBAL_SERVICE = "Claude Code-credentials"
 # Endpoints Claude Code itself calls with the same login (CLI 2.1.292).
@@ -241,6 +243,13 @@ def token_email(root, blob):
 
 def mac_email(root):
     return token_email(root, read_secret(GLOBAL_SERVICE))
+
+
+def mac_unread(root):
+    """The Mac has a live Claude login whose owner couldn't be looked up just now, so an empty mac_email isn't "no login".
+    A session that renewed it while offline leaves it so for ten minutes. An expired one nobody uses isn't waited for."""
+    blob = read_secret(GLOBAL_SERVICE)
+    return bool(((blob or {}).get("claudeAiOauth") or {}).get("accessToken")) and not expired(blob) and not token_email(root, blob)
 
 
 def account_for_email(config, email, provider="claude"):
@@ -530,15 +539,15 @@ def pin_name(name):
 def write_pins(root, config):
     """One file per Claude account holding its selector, so a terminal can stay on one account
     with `sidea use <name>` while Autopilot moves the rest. A slot holding another account's
-    login gets no pin."""
+    login gets no pin. The projects that chose an account follow the same logins."""
     folder = pins_path(root)
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-    wanted = {}
+    wanted, selectors = {}, {}
     for account in config.get("accounts", []):
         if provider_of(account) != "claude" or not account.get("ready"):
             continue
         if token_email(root, read_secret(home_service(root, account))) in ("", account.get("email", "").casefold()):
-            wanted[pin_name(account["name"])] = selector_for(root, account)
+            wanted[pin_name(account["name"])] = selectors[account["id"]] = selector_for(root, account)
     for path in folder.iterdir():
         if path.name not in wanted and not path.name.startswith("."):
             path.unlink(missing_ok=True)
@@ -547,6 +556,43 @@ def write_pins(root, config):
         if not path.exists() or path.read_text().strip() != value:
             # A terminal reads its pin on every command, and one read empty would select the Mac's own login.
             atomic_text(path, value + "\n")
+    write_projects(root, config, selectors)
+
+
+def projects_path(root):
+    """Which login `claude` uses in the projects that chose an account: a line each, the repository's git folder, a tab and
+    the login's selector. The shell line reads it."""
+    return root / "runtime" / "project-accounts"
+
+
+def signed_out_selector(root, identifier):
+    """Where a project's `claude` looks for the login of an account that has none just now: a folder with no login, so it
+    asks for one rather than run on another account. Not named by the id, which would read as the account's own slot."""
+    folder = root / "runtime" / "signed-out" / identifier / "claude"
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return str(folder)
+
+
+def write_projects(root, config, selectors):
+    """`selectors` has the login of each account a terminal can use, by id. A project whose account was removed has none
+    any more; ProjectAccounts.swift says what the choices mean."""
+    path, lines = projects_path(root), []
+    if config.get("projectAccounts") and shell_line_on():
+        known = {a["id"] for a in config.get("accounts", []) if provider_of(a) == "claude"}
+        for repository, identifier in sorted((config.get("projectAccounts") or {}).items()):
+            if identifier in known and "\n" not in repository and "\t" not in repository:
+                selector = selectors[identifier] if identifier in selectors else signed_out_selector(root, identifier)
+                lines.append(f"{repository}\t{selector}\n")
+    if not lines:
+        path.unlink(missing_ok=True)
+    elif not path.exists() or path.read_text() != "".join(lines):
+        atomic_text(path, "".join(lines))
+
+
+def continue_path(root):
+    """Holds the app's pid while sessions Side A moves are to carry on without Claude Code asking which account to use
+    (`syncAccountDialog` in AccountStore+Continue.swift)."""
+    return root / "runtime" / "continue-accounts"
 
 
 # Subcommands that read or change Codex's own login or config, so they need the real ~/.codex: `codex login` in
@@ -555,6 +601,8 @@ CODEX_OWN_LOGIN = "login|logout|mcp|mcp-server|plugin|app-server|app|remote-cont
 
 
 def shell_snippet(root):
+    import hosting
+
     selector = shlex.quote(str(root / "runtime" / "claude-selector"))
     pins = shlex.quote(str(pins_path(root)))
     host = shlex.quote(str(root / "runtime" / "sidea-tmux"))
@@ -562,30 +610,56 @@ def shell_snippet(root):
     remote = shlex.quote(str(remote_pool_path(root)))
     codex_pool = shlex.quote(str(root / "runtime" / "codex-pool"))
     codex_remote = shlex.quote(str(root / "runtime" / "codex-pool-remote"))
+    carry_on = shlex.quote(str(continue_path(root)))
+    projects = shlex.quote(str(projects_path(root)))
+    signed_out = shlex.quote(str(root / "runtime" / "signed-out"))
     # A preexec hook, not a `claude` function: an alias to a path (claude=~/.claude/local/claude)
     # would skip a function, but every command runs after preexec. One line, so removal stays simple.
     # SIDE_A_PIN, set by `sidea use`, keeps one terminal on one account. Files are read with $(<f),
     # not cat, which may be aliased; ${x:-} keeps it working under `set -u`. It also runs once when
     # sourced: for `source ~/.zshrc && claude`, preexec fired before the hook existed.
-    # Pool mode, while the app that wrote the pool file runs, sends an unpinned terminal's `claude`
-    # through it; only claude gets the key (the SDKs read the same variables), and a base URL or token
+    # Pool mode sends an unpinned terminal's `claude` through the app that wrote the pool file, while that app runs and its
+    # port answers: after a restart another process can have its number, and the CLI has no way out of a dead address.
+    # Otherwise the command starts as if Side A weren't there. Only claude gets the key (the SDKs read the same variables), and a base URL or token
     # the user set is theirs. preexec passes the line as typed and expanded; sourcing passes none.
     # `codex` the same way, by a pool-only CODEX_HOME: it takes no base URL from the environment under a ChatGPT login.
+    # Claude Code (2.1.339 and later) asks before a session goes on under another account. While the running app says the
+    # user wants sessions carried on, `claude` starts with that question off, but not in a pinned terminal, on an endpoint
+    # of the user's own or on another Mac's pool, and never over a value the user set. Nor for `claude --continue`: that
+    # conversation may be another account's, such as an employer's, and the person who typed it is there to answer. The
+    # mark that Side A set it is exported with it, so a shell inside a program that inherited both takes both back, and
+    # sourcing the line sets neither: editors keep what a login shell exports.
+    # A project that chose an account (projects_path) is a pinned terminal while the shell is in it, unless `sidea use`
+    # pinned this one. _side_a_project finds the repository as ProjectAccounts.swift does, from files alone and only while
+    # some project has chosen (in a folder that is gone, zsh's path for it ends at `.`); the chpwd hook looks again for `cd app && claude`, which moves after preexec ran.
     return (f"{SHELL_MARK}\n"
-            f"_side_a_select() {{ local f={selector} u= k i w h c= x= y= p= mine= cmine= cc= xc= src=; [ $# -eq 0 ] && c=1; "
-            f"for w in ${{(z)${{1:-}}}} ${{(z)${{3:-}}}}; do [[ $w == (*/|)claude ]] && c=1; [[ $w == (*/|)codex ]] && x=1; [[ $p == (*/|)codex && $w == ({CODEX_OWN_LOGIN}) ]] && y=1; p=$w; done; "
+            f"_side_a_project() {{ emulate -L zsh; local d=${{PWD:A}} g= l= r= s=; while :; do "
+            f"if [[ -e $d/.git/HEAD ]]; then g=$d/.git; break; elif [[ -f $d/.git ]]; then read -r l < $d/.git; g=${{l#gitdir: }}; [[ $g == /* ]] || g=$d/$g; "
+            f"if [[ -f $g/commondir ]]; then read -r l < $g/commondir; [[ $l == /* ]] && g=$l || g=$g/$l; elif [[ ${{g:h:t}} == worktrees ]]; then g=${{g:h:h}}; fi; break; fi; "
+            f"[[ $d == (/|.) ]] && return 1; d=${{d:h}}; done; "
+            f"while IFS=$'\\t' read -r r s; do [[ $g -ef $r ]] && {{ REPLY=$s; return 0; }}; done < {projects}; return 1; }}; "
+            f"_side_a_select() {{ local f={selector} u= k i w h c= x= y= p= mine= cmine= cc= xc= src= d= r= q= a= REPLY=; typeset -ga _side_a_line=(\"$@\"); [ $# -eq 0 ] && c=1; "
+            f"for w in ${{(z)${{1:-}}}} ';' ${{(z)${{3:-}}}}; do [[ $w == (';'|'&&'|'||'|'|'|'&') ]] && a=; [[ $w == (*/|)claude ]] && c=1 a=1; [[ $w == (*/|)codex ]] && x=1; [[ $p == (*/|)codex && $w == ({CODEX_OWN_LOGIN}) ]] && y=1; "
+            f"[[ -n $a && ( ${{(Q)w}} == ({hosting.EARLIER}) || $w == \\$* ) ]] && r=1; p=$w; done; "
             f"[ -n \"${{SIDE_A_POOL:-}}\" ] && [ \"${{ANTHROPIC_BASE_URL:-}}\" = \"${{_side_a_url:-}}\" ] && mine=1; "
             f"[ -n \"${{_side_a_codex:-}}\" ] && [ \"${{CODEX_HOME:-}}\" = \"$_side_a_codex\" ] && cmine=1; "
-            f"[ -n \"$c\" ] && [ -z \"${{SIDE_A_PIN:-}}\" ] && {{ [ -n \"$mine\" ] || [ -z \"${{ANTHROPIC_BASE_URL:-}}${{ANTHROPIC_AUTH_TOKEN:-}}\" ]; }} && cc=1; "
+            f"[ -f {projects} ] && {{ [ -z \"${{SIDE_A_PIN:-}}\" ] || [ ! -f {pins}/\"$SIDE_A_PIN\" ]; }} && _side_a_project && q=1; "
+            f"[ -n \"$c\" ] && [ -z \"${{SIDE_A_PIN:-}}$q\" ] && {{ [ -n \"$mine\" ] || [ -z \"${{ANTHROPIC_BASE_URL:-}}${{ANTHROPIC_AUTH_TOKEN:-}}\" ]; }} && cc=1; "
             f"[ -n \"$x\" ] && [ -z \"$y\" ] && {{ [ -n \"$cmine\" ] || [ -z \"${{CODEX_HOME:-}}\" ]; }} && xc=1; "
-            f"if [ -n \"$cc$xc\" ]; then if [ -f {pool} ] && read -r u k i < {pool} && kill -0 \"$i\" 2>/dev/null; then src={codex_pool}; "
+            f"if [ -n \"$cc$xc\" ]; then if [ -f {pool} ] && read -r u k i < {pool} && kill -0 \"$i\" 2>/dev/null && /usr/bin/nc -z -G 1 127.0.0.1 \"${{u##*:}}\" 2>/dev/null; then src={codex_pool}; "
             f"elif [ -f {remote} ] && read -r u k < {remote} && h=${{${{u#*://}}%%[:/]*}} && /usr/bin/nc -z -G 1 \"${{h//[\\[\\]]/}}\" \"${{${{${{u##*:}}%%/*}}:-80}}\" 2>/dev/null; then src={codex_remote}; else u=; fi; fi; "
+            f"[ $# -gt 0 ] && [ -n \"$cc\" ] && [ -z \"$r\" ] && [ \"$src\" != {codex_remote} ] && [ -f {carry_on} ] && read -r d < {carry_on} && kill -0 \"$d\" 2>/dev/null || d=; "
+            f"[ \"${{CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG:-}}\" = 1 ] || unset SIDE_A_DIALOG; "
+            f"if [ -n \"$d\" ]; then [ -z \"${{CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG+x}}\" ] && export CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1 SIDE_A_DIALOG=1; "
+            f"elif [ -n \"${{SIDE_A_DIALOG:-}}\" ]; then unset CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG SIDE_A_DIALOG; fi; "
             f"if [ -n \"$xc\" ] && [ -n \"$u\" ] && [ -f \"$src\"/config.toml ]; then export CODEX_HOME=\"$src\" SIDE_A_POOL_KEY=\"$k\"; _side_a_codex=\"$src\"; "
             f"elif [ -n \"$cmine\" ]; then unset CODEX_HOME SIDE_A_POOL_KEY; fi; "
             f"if [ -n \"$cc\" ] && [ -n \"$u\" ]; then "
             f"export ANTHROPIC_BASE_URL=\"$u\" ANTHROPIC_AUTH_TOKEN=\"$k\" SIDE_A_POOL=1; _side_a_url=\"$u\" _side_a_key=\"$k\"; unset CLAUDE_SECURESTORAGE_CONFIG_DIR; return; fi; "
             f"[ -n \"$mine\" ] && unset ANTHROPIC_BASE_URL; [ -n \"${{_side_a_key:-}}\" ] && [ \"${{ANTHROPIC_AUTH_TOKEN:-}}\" = \"$_side_a_key\" ] && unset ANTHROPIC_AUTH_TOKEN; unset SIDE_A_POOL; "
             f"[ -n \"${{SIDE_A_PIN:-}}\" ] && [ -f {pins}/\"$SIDE_A_PIN\" ] && f={pins}/\"$SIDE_A_PIN\"; "
+            f"if [ -n \"$q\" ]; then export CLAUDE_SECURESTORAGE_CONFIG_DIR=\"$REPLY\"; [ -n \"$c\" ] && [ $# -gt 0 ] && [[ \"$REPLY\" == {signed_out}/* ]] && "
+            f"echo \"This project's Claude account is signed out. Sign in to it in Side A, or run sidea use <account> to use another here.\" >&2; return 0; fi; "
             f"[ -f \"$f\" ] && export CLAUDE_SECURESTORAGE_CONFIG_DIR=\"$(<\"$f\")\" || unset CLAUDE_SECURESTORAGE_CONFIG_DIR; }}; "
             f"sidea() {{ local p=\"${{${{${{2:-}}:l}}// /-}}\"; if [ \"${{1:-}}\" = use ] && [ -f {pins}/\"$p\" ]; then export SIDE_A_PIN=\"$p\"; echo \"This terminal now uses $p.\"; "
             f"elif [ \"${{1:-}}\" = auto ]; then unset SIDE_A_PIN; echo \"This terminal follows Side A again.\"; "
@@ -594,7 +668,8 @@ def shell_snippet(root):
             f"(umask 077; print -r -- \"$3 $4\" > {remote}) && echo \"claude and codex here now use that Mac's pool while it's reachable.\"; "
             f"elif [ \"${{1:-}}\" = pool ] && [ \"${{2:-}}\" = leave ]; then rm -f {remote}; echo \"claude and codex here use this Mac's own logins again.\"; "
             f"else echo \"sidea use <account> keeps this terminal on one account; sidea auto follows Side A; sidea attach [name] opens a hosted session; sidea ls lists them. Accounts: $(ls {pins} 2>/dev/null | tr '\\n' ' ')\"; fi; }}; "
-            f"autoload -Uz add-zsh-hook && add-zsh-hook preexec _side_a_select && _side_a_select\n")
+            f"_side_a_moved() {{ [ ! -f {projects} ] || _side_a_select \"${{_side_a_line[@]}}\"; }}; "
+            f"autoload -Uz add-zsh-hook && add-zsh-hook preexec _side_a_select && add-zsh-hook chpwd _side_a_moved && _side_a_select\n")
 
 
 HOST_MARK = "# side-a host terminal sessions"
@@ -616,32 +691,34 @@ def host_snippet(root):
 
 
 def rewrite_zshrc(root, shell=None, host=None):
-    path = Path.home() / ".zshrc"
-    text = path.read_text() if path.exists() else ""
-    shell = SHELL_MARK in text if shell is None else shell
-    host = HOST_MARK in text if host is None else host
-    lines = text.splitlines(keepends=True)
-    kept, skip = [], False
-    for line in lines:
-        if line.startswith((SHELL_MARK, HOST_MARK)):
-            skip = True
-            continue
-        if skip:
-            skip = False
-            continue
-        kept.append(line)
-    text = "".join(kept)
-    if len(kept) < len(lines):
-        text = text.rstrip("\n") + "\n" if text.strip() else ""
-    added = (shell_snippet(root) if shell else "") + (host_snippet(root) if host else "")
-    if added:
-        text = text.rstrip("\n") + ("\n\n" if text.strip() else "") + added
-    path = path.resolve()
-    temp = path.with_name(".zshrc.side-a")
-    temp.write_text(text)
-    if path.exists():
-        os.chmod(temp, path.stat().st_mode & 0o777)
-    os.replace(temp, path)
+    # Two switches flipped at once each read the file and write all of it: one at a time, or the later drops the other's line.
+    with selection_lock(root, "zshrc.lock"):
+        path = Path.home() / ".zshrc"
+        text = path.read_text() if path.exists() else ""
+        shell = SHELL_MARK in text if shell is None else shell
+        host = HOST_MARK in text if host is None else host
+        lines = text.splitlines(keepends=True)
+        kept, skip = [], False
+        for line in lines:
+            if line.startswith((SHELL_MARK, HOST_MARK)):
+                skip = True
+                continue
+            if skip:
+                skip = False
+                continue
+            kept.append(line)
+        text = "".join(kept)
+        if len(kept) < len(lines):
+            text = text.rstrip("\n") + "\n" if text.strip() else ""
+        added = (shell_snippet(root) if shell else "") + (host_snippet(root) if host else "")
+        if added:
+            text = text.rstrip("\n") + ("\n\n" if text.strip() else "") + added
+        path = path.resolve()
+        temp = path.with_name(".zshrc.side-a")
+        temp.write_text(text)
+        if path.exists():
+            os.chmod(temp, path.stat().st_mode & 0o777)
+        os.replace(temp, path)
 
 
 def set_shell(root, enabled):
@@ -649,6 +726,7 @@ def set_shell(root, enabled):
         # Shells already open keep the hook; with no selector it leaves their commands alone.
         with selection_lock(root):
             selection_path(root).unlink(missing_ok=True)
+            projects_path(root).unlink(missing_ok=True)
     rewrite_zshrc(root, shell=enabled)
 
 
@@ -660,6 +738,13 @@ def set_host_terminal(root, enabled):
     else:
         flag.unlink(missing_ok=True)
     rewrite_zshrc(root, host=enabled)
+
+
+def shell_line_on():
+    # As bytes: a comment in another encoding is no reason to fail `active`, which asks this every time.
+    with contextlib.suppress(OSError):
+        return SHELL_MARK.encode() in (Path.home() / ".zshrc").read_bytes()
+    return False
 
 
 def host_terminal_installed(root):
@@ -794,12 +879,13 @@ def slot_owner(root, config, slot):
     return account_for_email(config, token_email(root, read_secret(slot_service(root, slot))))
 
 
-def swap(root, config, slot, other, share=False):
+def swap(root, config, slot, other, share=False, folders=None):
     """Moves every session reading `slot` to `other`'s login: the login in `slot` and `other`'s
     trade Keychain items. Running sessions re-read their item within about 30 s. Nothing is
     copied: a journal is saved first, and finish_swap() completes the trade from it, now or
     after a crash. `share` lets `other`'s own sessions continue on the login from `slot`; the app
-    asks for it only when that login still has room for every one of them."""
+    asks for it only when that login still has room for every one of them. `folders`: where the app last saw the moved
+    sessions run. One that started elsewhere since may be in a project that keeps this account, so the app looks again."""
     if provider_of(other) != "claude":
         raise ValueError("Only Claude accounts trade logins.")
     if slot != "mac":
@@ -828,6 +914,11 @@ def swap(root, config, slot, other, share=False):
                 models = slot_models({pid: s for pid, s in processes.items() if s == target}).get(target) or [None]
                 if any(model is None or "fable" in model.lower() for model in models):
                     raise ValueError("A session on that account may use Fable now; trading later.")
+            running = slot_folders({pid: s for pid, s in processes.items() if s in slots}) if folders else {}
+            # A Mac hands an accented path over in either of its two Unicode forms.
+            seen = {unicodedata.normalize("NFC", folder) for folder in folders or ()}
+            if any(unicodedata.normalize("NFC", folder) not in seen for found in running.values() for folder in found):
+                raise ValueError("A session just started on this account; trading later.")
             read_secret.cache_clear()
             logins = [read_secret(slot_service(root, slot)), owned_login(root, other)]
             if token_email(root, logins[0]) != account.get("email", "").casefold():
@@ -851,6 +942,9 @@ def swap(root, config, slot, other, share=False):
             for attempt in range(attempts):
                 try:
                     finish_swap(root, locked=True)
+                    # A `claude` typed before the app's next look finds its pin's or its project's login where it is now.
+                    with contextlib.suppress(ValueError, OSError, subprocess.TimeoutExpired):
+                        write_pins(root, config)
                     break
                 except (ValueError, OSError, subprocess.TimeoutExpired):
                     if attempt == attempts - 1:
@@ -897,19 +991,26 @@ def finish_swap(root, locked=False):
         services = [slot_service(root, slot) for slot in slots]
         read_secret.cache_clear()
         items = [read_secret(service) for service in services]
-        # Only the two journaled logins are in these slots. What the trade wrote carries the journal's
-        # tokens, so an item matching neither was never written: it is that slot's original login,
-        # renewed by a session (its owner may not be looked up yet).
+        # Only the two journaled logins are in these slots, and slots[0] is written first. One a session renewed
+        # matches neither by its token, and its owner may not be looked up yet. The other slot doesn't tell: a session
+        # that kept the login the trade moved out can have saved it back. So the trade waits for that lookup, since
+        # taking it for the wrong one loses a login. An expired one can't be looked up at all: it is taken for the
+        # login the other slot doesn't hold, or else for its slot's original.
+        matched = [next((n for n in (0, 1) if same_login(root, item, logins[n])), None) for item in items]
         def which(index, item):
-            if same_login(root, item, logins[0]):
-                return 0
-            if same_login(root, item, logins[1]):
-                return 1
-            return index if item and item.get("claudeAiOauth") else None
+            if matched[index] is not None or not (item or {}).get("claudeAiOauth"):
+                return matched[index]
+            if not expired(item) and not token_email(root, item):
+                raise Unconfirmed("Can't confirm whose login this is yet; retrying later.")
+            return 1 if matched[1 - index] == 0 else index
         firsts = [item for i, item in enumerate(items) if which(i, item) == 0]
         seconds = [item for i, item in enumerate(items) if which(i, item) == 1]
         newest = lambda copies: max(copies, key=lambda blob: blob["claudeAiOauth"].get("expiresAt") or 0)
-        wanted = [trade(newest([logins[1]] + seconds), items[0]), trade(newest([logins[0]] + firsts), items[1])]
+        latest = [trade(newest([logins[0]] + firsts), None), trade(newest([logins[1]] + seconds), None)]
+        if latest != logins:
+            # One renewed since is in its slot alone, which the first write below replaces: stopped after it, it would be gone.
+            write_secret(SWAP_JOURNAL, {**journal, "logins": latest})
+        wanted = [trade(latest[1], items[0]), trade(latest[0], items[1])]
         for service, item, blob in zip(services, items, wanted):
             if item != blob:
                 write_secret(service, blob)
@@ -930,6 +1031,22 @@ def finish_swap(root, locked=False):
         read_secret.cache_clear()
         if deleted.returncode != 0 and read_secret(SWAP_JOURNAL):
             raise ValueError("The trade finished but its journal could not be removed; retrying.")
+
+
+def in_trade(root, config, args):
+    """Whether a command needs a login that an unfinished trade holds. `active` only looks."""
+    if args.command == "active":
+        return False
+    if not getattr(args, "account", None) or args.command == "swap":
+        return True
+    return trade_holds(root, account_by_id(config, args.account))
+
+
+def trade_holds(root, account):
+    if provider_of(account) != "claude":
+        return False
+    journal = read_secret(SWAP_JOURNAL) or {}
+    return account["id"] in journal.get("moves", {}) or home_slot(root, account) in journal.get("slots", [])
 
 
 def watch_path(root):
@@ -1085,7 +1202,11 @@ def rehome(root, config):
             slot = current.get(account["id"])
             if account["id"] not in final and slot and slot not in taken and owners.get(slot) is None:
                 claim(account, slot)
-        restored = []
+        # A login no lookup can name yet (renewed while Side A was closed, then expired) may be the one an account
+        # seems to have lost: its backup is spent then, so one no newer than that login is not put back until it says whose
+        # it is. The account gets its free slot all the same, so it can be signed in to.
+        unnamed = max((oauth(items[slot]).get("expiresAt") or 0 for slot in slots if owners[slot] is None and slot not in final.values()), default=0)
+        restored, waiting = [], []
         # A trade's saved copies may still go back into a slot (heal_trades), so they count as held too.
         watched = [read_secret(watch_service(entry)) for entry in (read_json(watch_path(root), {}) or {}).get("trades", [])]
         live = {oauth(blob).get("refreshToken") for blob in [*items.values(), *(login for entry in watched for login in (entry or {}).get("logins", []))]} - {None}
@@ -1098,7 +1219,9 @@ def rehome(root, config):
             claim(account, slot)
             prepare_profile(root, slot)
             backup = read_secret(backup_service(account))
-            if oauth(backup).get("refreshToken") and oauth(backup)["refreshToken"] not in live:
+            if unnamed > (oauth(backup).get("expiresAt") or 0):
+                waiting.append(account)
+            elif oauth(backup).get("refreshToken") and oauth(backup)["refreshToken"] not in live:
                 with contextlib.suppress(ValueError, OSError, subprocess.TimeoutExpired):
                     write_secret(slot_service(root, slot), backup)
                     restored.append(account)
@@ -1134,7 +1257,7 @@ def rehome(root, config):
         read_secret.cache_clear()
     found = lambda a: owners.get(final[a["id"]]) == email(a)
     return ([f"{a['name']} found its login in another slot." for a in moved if a not in restored and found(a)]
-            + [f"{a['name']}'s login was overwritten; sign in to it again." for a in moved if a not in restored and not found(a)]
+            + [f"{a['name']}'s login was overwritten; sign in to it again." for a in moved if a not in restored and a not in waiting and not found(a)]
             + [f"{a['name']}'s login was overwritten; Side A put back its last one." for a in restored])
 
 
@@ -1147,55 +1270,29 @@ def forget_backup(account):
 environment_failures = {}
 
 
-@functools.lru_cache(maxsize=1)
-def process_libc():
-    import ctypes
-    return ctypes.CDLL(None, use_errno=True)
-
-
 def process_environment(pid):
     """A process's argv[0] and environment, exactly as the kernel holds them (what ps -E prints,
     without the ambiguity of argv text that looks like an environment variable). None when the kernel
     refuses: EINVAL for a zombie or a process that's exiting, and for another user's process."""
     if not hostos.DARWIN:
         return None
-    import ctypes
-    libc = process_libc()
-    mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
-    size = ctypes.c_size_t(0)
-    if libc.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0:
-        environment_failures[pid] = os.strerror(ctypes.get_errno())
+    try:
+        found = procargs(hostos.process_arguments(pid))
+    except OSError as error:
+        environment_failures[pid] = error.strerror
         return None
-    buffer = ctypes.create_string_buffer(size.value)
-    if libc.sysctl(mib, 3, buffer, ctypes.byref(size), None, 0) != 0:
-        environment_failures[pid] = os.strerror(ctypes.get_errno())
-        return None
-    found = procargs(buffer.raw[:size.value])
     if found is None:
         environment_failures[pid] = "cut short"
     return found
 
 
 def procargs(raw):
-    """KERN_PROCARGS2: argc, the executable path and the NULs that pad it, argc NUL-ended arguments, then the
-    environment. An argument may be empty, so argv is read one NUL at a time: splitting on runs of NULs would take an
-    environment entry for the missing argument (the Swift twin is ProcessEnvironment in SideACore)."""
-    argc = int.from_bytes(raw[:4], "little")
-    path_end = raw.find(b"\0", 4)
-    if len(raw) <= 4 or path_end < 0:
+    found = hostos.split_arguments(raw)
+    if found is None:
         return None
-    path, cursor, argv = raw[4:path_end], path_end, []
-    while cursor < len(raw) and raw[cursor] == 0:
-        cursor += 1
-    while len(argv) < argc and cursor < len(raw):
-        end = raw.find(b"\0", cursor)
-        end = len(raw) if end < 0 else end
-        argv.append(raw[cursor:end])
-        cursor = end + 1
-    if len(argv) < argc:
-        return None
-    env = dict(entry.decode(errors="replace").split("=", 1) for entry in raw[cursor:].split(b"\0") if b"=" in entry)
-    return (argv[0] if argc else path).decode(errors="replace"), env
+    path, argv, rest = found
+    env = dict(entry.decode(errors="replace").split("=", 1) for entry in rest.split(b"\0") if b"=" in entry)
+    return (argv[0] if argv else path).decode(errors="replace"), env
 
 
 def busy_slots(root, config):
@@ -1208,6 +1305,8 @@ def busy_slots(root, config):
 
 listing_problem = ""
 pool_processes = {}
+# Each listed process's PWD, for one whose own record doesn't say where it runs yet.
+process_folders = {}
 PS_LIMITS = (10, 40)
 # Waits before reading an unreadable process again: most are exiting or between fork and exec.
 ENVIRONMENT_RETRIES = (0.2, 1.0)
@@ -1254,6 +1353,7 @@ def slot_processes(root, config):
     global listing_problem  # noqa: PLW0603 -- the listing problem is one process-wide note, set by whichever listing fails
     listing_problem = ""
     pool_processes.clear()
+    process_folders.clear()
     output = listed_processes()
     if output is None:
         return None
@@ -1282,6 +1382,7 @@ def slot_processes(root, config):
             listing_problem = f"process {pid} ({state}) unreadable: {environment_failures.get(pid, 'unknown')}"
             return None
         env = found[1]
+        process_folders[pid] = env.get("PWD") or ""
         # A pool session reaches Anthropic through Side A and reads no login.
         if env.get("SIDE_A_POOL") == "1":
             pool_processes[pid] = "pool"
@@ -1339,6 +1440,19 @@ def active_tail(path, stamp, reach=8 << 20):
             else:
                 stall = {"error": code, "at": at}
     return ClaudeTail(path, stamp.st_mtime, model, model_at, limit, stall)
+
+
+def slot_folders(processes):
+    """The folders each slot's sessions run in, for the projects that keep an account."""
+    import sessions
+
+    found = {}
+    for pid, slot in (processes or {}).items():
+        record = next((data for folder in hostos.claude_dirs() if (data := sessions.saved(folder / "sessions" / f"{pid}.json")[0])), {})
+        folder = record.get("cwd") or process_folders.get(pid)
+        if isinstance(folder, str) and folder:
+            found.setdefault(slot, set()).add(folder)
+    return {slot: sorted(folders) for slot, folders in found.items()}
 
 
 def active_sessions(processes):
@@ -1625,6 +1739,10 @@ def _renew(root, account, service, due=expired, config=None):
     note = lambda text: autopilot_note(root, f"{account['name']}: renewal {text} slot={slot_label(slot)}")
     # A save that failed last time left the only live copy in the backup: an older token is not sent.
     saved = read_secret(backup_service(account))
+    if not (blob or {}).get("claudeAiOauth") and not (saved or {}).get("rescued"):
+        # It was there before the locks: it left with a session that moved to another computer, and what copies of it
+        # are left here are spent or live there.
+        raise SignInAgain(f"Sign in to {account['name']} again.")
     spend = saved if (saved or {}).get("rescued") and expiry_of(saved) > expiry_of(blob) else blob
     with termination_held():
         refused = "status=none error=no_refresh_token"
@@ -1795,23 +1913,26 @@ def scan_transcript(path, previous=None):
             entry = parse(line)
             if entry is None:
                 continue
-            message = entry.get("message") or {}
-            usage = message.get("usage") if isinstance(message, dict) else None
-            if not isinstance(usage, dict) or not entry.get("timestamp"):
-                continue
-            # Streaming writes one line per content block; count each API response once.
-            key = (message.get("id"), entry.get("requestId"))
-            if key != (None, None):
-                if key in seen:
+            try:
+                message = entry.get("message") or {}
+                usage = message.get("usage") if isinstance(message, dict) else None
+                if not isinstance(usage, dict) or not entry.get("timestamp"):
                     continue
-                seen.add(key)
-                recent = (recent + [list(key)])[-20:]
-            moment = datetime.datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00")).astimezone()
-            day = moment.date().isoformat()
-            hours.setdefault(day, [0] * 24)[moment.hour] += 1
-            bucket = totals.setdefault(f"{day}\t{entry.get('cwd') or ''}\t{message.get('model') or ''}", [0, 0, 0, 0])
-            for index, field in enumerate(("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")):
-                bucket[index] += int(usage.get(field) or 0)
+                # Streaming writes one line per content block; count each API response once.
+                key = (message.get("id"), entry.get("requestId"))
+                if key != (None, None):
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    recent = (recent + [list(key)])[-20:]
+                moment = datetime.datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00")).astimezone()
+                day = moment.date().isoformat()
+                hours.setdefault(day, [0] * 24)[moment.hour] += 1
+                bucket = totals.setdefault(f"{day}\t{entry.get('cwd') or ''}\t{message.get('model') or ''}", [0, 0, 0, 0])
+                for index, field in enumerate(("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")):
+                    bucket[index] += int(usage.get(field) or 0)
+            except (ValueError, TypeError, AttributeError):
+                continue  # a line no version of Claude Code writes costs itself, not the transcript
     return {"totals": totals, "hours": hours, "offset": offset, "tail": recent}
 
 
@@ -1836,33 +1957,36 @@ def scan_codex(path, previous=None):
                 entry = json.loads(line)
             except ValueError:
                 continue
-            payload = entry.get("payload") or {}
-            if entry.get("type") in ("turn_context", "session_meta"):
-                state["model"] = payload.get("model") or state["model"]
-                state["cwd"] = payload.get("cwd") or state["cwd"]
+            try:
+                payload = entry.get("payload") or {}
+                if entry.get("type") in ("turn_context", "session_meta"):
+                    state["model"] = payload.get("model") or state["model"]
+                    state["cwd"] = payload.get("cwd") or state["cwd"]
+                    continue
+                info = (payload.get("info") or {}) if payload.get("type") == "token_count" else {}
+                total, last = info.get("total_token_usage") or {}, info.get("last_token_usage") or {}
+                if not (total or last) or not entry.get("timestamp"):
+                    continue
+                # Input includes cached input; split it so cached reads count as cache reads.
+                vector = lambda usage: [int(usage.get("input_tokens") or 0) - int(usage.get("cached_input_tokens") or 0),
+                                        int(usage.get("output_tokens") or 0), int(usage.get("cache_write_input_tokens") or 0),
+                                        int(usage.get("cached_input_tokens") or 0)]
+                now = vector(total) if total else None
+                # Like ccusage: the turn's own usage when the running total moved (it can restart after
+                # compaction), else the growth of the total. A repeated event moves nothing.
+                delta = vector(last) if last and (now is None or now != state["last"]) else [max(a - b, 0) for a, b in zip(now or state["last"], state["last"])]
+                if now is not None:
+                    state["last"] = now
+                if not any(delta):
+                    continue
+                moment = datetime.datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00")).astimezone()
+                day = moment.date().isoformat()
+                hours.setdefault(day, [0] * 24)[moment.hour] += 1
+                bucket = totals.setdefault(f"{day}\t{state['cwd']}\t{state['model']}", [0, 0, 0, 0])
+                for index, value in enumerate(delta):
+                    bucket[index] += value
+            except (ValueError, TypeError, AttributeError):
                 continue
-            info = (payload.get("info") or {}) if payload.get("type") == "token_count" else {}
-            total, last = info.get("total_token_usage") or {}, info.get("last_token_usage") or {}
-            if not (total or last) or not entry.get("timestamp"):
-                continue
-            # Input includes cached input; split it so cached reads count as cache reads.
-            vector = lambda usage: [int(usage.get("input_tokens") or 0) - int(usage.get("cached_input_tokens") or 0),
-                                    int(usage.get("output_tokens") or 0), int(usage.get("cache_write_input_tokens") or 0),
-                                    int(usage.get("cached_input_tokens") or 0)]
-            now = vector(total) if total else None
-            # Like ccusage: the turn's own usage when the running total moved (it can restart after
-            # compaction), else the growth of the total. A repeated event moves nothing.
-            delta = vector(last) if last and (now is None or now != state["last"]) else [max(a - b, 0) for a, b in zip(now or state["last"], state["last"])]
-            if now is not None:
-                state["last"] = now
-            if not any(delta):
-                continue
-            moment = datetime.datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00")).astimezone()
-            day = moment.date().isoformat()
-            hours.setdefault(day, [0] * 24)[moment.hour] += 1
-            bucket = totals.setdefault(f"{day}\t{state['cwd']}\t{state['model']}", [0, 0, 0, 0])
-            for index, value in enumerate(delta):
-                bucket[index] += value
     return {"totals": totals, "hours": hours, "offset": offset, "codex": state}
 
 
@@ -2002,7 +2126,10 @@ def report(root, days=30, sync=None):
             signature = f"{stat.st_size}:{int(stat.st_mtime)}"
             entry = cache.get(str(path))
             if not entry or entry["signature"] != signature or "offset" not in entry:
-                entry = {"signature": signature, **scan(path, entry if entry and "offset" in entry else None)}
+                try:
+                    entry = {"signature": signature, **scan(path, entry if entry and "offset" in entry else None)}
+                except (OSError, ValueError, TypeError, AttributeError):
+                    continue  # one transcript that has just gone, or holds a line no agent writes, doesn't cost the rest
                 dirty = True
             fresh[str(path)] = entry
             for day, counts in entry["hours"].items():
@@ -2023,7 +2150,8 @@ def report(root, days=30, sync=None):
         merged, hours, machines, elsewhere = sync_machines(root, sync, merged, hours, since, days)
     by_day, by_project, by_model, by_day_model = {}, {}, {}, {}
     for key, (inp, out, write, read) in merged.items():
-        day, project, model = key.split("\t")
+        day, rest = key.split("\t", 1)
+        project, model = rest.rsplit("\t", 1)
         if day < since or model.startswith("<"):
             continue
         for table, name in ((by_day, day), (by_project, project), (by_model, model), (by_day_model, (day, model))):
@@ -2279,7 +2407,10 @@ ISLAND_MARK = "side-a-island"
 ISLAND_AGENTS = ("claude", "codex", "antigravity")
 ISLAND_TIMEOUT = 86400
 ISLAND_FOLLOW_UP = 3600
-MAIL_CHECK = '/"${CLAUDE_PID:-$PPID}".json ] || exec '
+MAIL_FILE = '/"${CLAUDE_PID:-$PPID}".json ]'
+MAIL_CHECK = MAIL_FILE + " || exec "
+# Before a tool, the same look also finds Mad Max's file, there only while it is on.
+GUARD_CHECK = "/mad-max ] || exec "
 INBOX_MARK = "side-a-inbox"
 INBOX_TIMEOUT = 86400
 # Python exits 2 for a missing script, which asyncRewake would take as a follow-up, so both are tested first.
@@ -2292,7 +2423,7 @@ exec PYTHON -I -S SCRIPT SOCKET "$@"
 
 ISLAND_MAIL_LAUNCHER = """#!/bin/sh
 # side-a-island
-[ -e MAIL/"${CLAUDE_PID:-$PPID}".json ] || exit 0
+[ -e MAIL/"${CLAUDE_PID:-$PPID}".json ] || [ -e MAD_MAX ] || exit 0
 [ -x PYTHON ] || exit 0
 [ -f SCRIPT ] || exit 0
 exec PYTHON -I -S SCRIPT SOCKET "$@"
@@ -2304,7 +2435,7 @@ exec PYTHON -I -S SCRIPT SOCKET "$@"
 ISLAND_CODEX_MAIL_LAUNCHER = """#!/bin/sh
 # side-a-island
 for mail in MAIL/codex/*.json; do break; done
-[ -e "$mail" ] || exit 0
+[ -e "$mail" ] || [ -e MAD_MAX ] || exit 0
 [ -x PYTHON ] || exit 0
 [ -f SCRIPT ] || exit 0
 exec PYTHON -I -S SCRIPT SOCKET "$@"
@@ -2323,6 +2454,11 @@ def island_mail(root):
     return root / "runtime" / "mail"
 
 
+def mad_max_gate(root):
+    """Side A writes it while Mad Max is on; it holds that Side A's pid."""
+    return root / "runtime" / "mad-max"
+
+
 def island_mail_launcher(root, agent="claude"):
     return root / "runtime" / ("island-codex-mail.sh" if agent == "codex" else "island-mail.sh")
 
@@ -2333,13 +2469,16 @@ def island_command(root, agent, launcher=None):
     return f"/bin/sh {shlex.quote(str(launcher or island_launcher(root)))} {selector} # {ISLAND_MARK}"
 
 
-def island_mail_command(root, agent):
-    """Runs around every tool call, so Claude Code's own shell looks for mail before it starts the launcher. Codex's
-    command stays as it was: Codex runs a changed one only once the user trusts it again."""
+def island_mail_command(root, agent, event="PostToolUse"):
+    """Runs around every tool call, so Claude Code's own shell looks for mail before it starts the launcher, and for Mad
+    Max before a tool. Codex's command stays as it was: Codex runs a changed one only once the user trusts it again."""
     command = island_command(root, agent, island_mail_launcher(root, agent))
     if agent != "claude":
         return command
-    return f"[ ! -e {shlex.quote(str(island_mail(root)))}{MAIL_CHECK}{command}"
+    mail = f"[ ! -e {shlex.quote(str(island_mail(root)))}"
+    if event == "PreToolUse":
+        return f"{mail}{MAIL_FILE} && [ ! -e {shlex.quote(str(mad_max_gate(root).parent))}{GUARD_CHECK}{command}"
+    return f"{mail}{MAIL_CHECK}{command}"
 
 
 def codex_hooks_path():
@@ -2363,7 +2502,9 @@ def write_island_launcher(root):
     for template, path in ((ISLAND_LAUNCHER, island_launcher(root)), (ISLAND_MAIL_LAUNCHER, island_mail_launcher(root)),
                            (ISLAND_CODEX_MAIL_LAUNCHER, island_mail_launcher(root, "codex"))):
         launcher = template.replace("PYTHON", shlex.quote(sys.executable)).replace("SCRIPT", shlex.quote(str(script)))
-        path.write_text(launcher.replace("SOCKET", shlex.quote(str(island_socket(root)))).replace("MAIL", shlex.quote(str(island_mail(root)))))
+        for name, place in (("SOCKET", island_socket(root)), ("MAIL", island_mail(root)), ("MAD_MAX", mad_max_gate(root))):
+            launcher = launcher.replace(name, shlex.quote(str(place)))
+        path.write_text(launcher)
 
 
 # Claude Code added PostModelSwitch in 2.1.251; an older one might reject a settings file naming it.
@@ -2416,8 +2557,7 @@ def set_island(root, agent, enabled, permission_only=False, gemini_home=None):
         if not (enabled and permission_only):
             events.append(("Stop", command, stop))
             # Notes and stops sent to a working session from Side A. Codex runs a new handler only once the user trusts it.
-            mail = island_mail_command(root, agent)
-            events += [(event, mail, {"timeout": 5}) for event in mail_events(agent)]
+            events += [(event, island_mail_command(root, agent, event), {"timeout": 5}) for event in mail_events(agent)]
             if agent == "claude":
                 events.append(("PostModelSwitch", command, {"timeout": 30}) if model_switch else ("PostModelSwitch", None, {}))
         for event, command, handler in events:
@@ -2461,9 +2601,9 @@ def island_current(agent):
     if not all(marked(event) for event in events):
         return False
     # PostModelSwitch comes with a Claude Code that has it and goes if that Claude Code is replaced by an older one.
-    # The mail hooks of 0.5.75 and before started the launcher on every tool call.
+    # The mail hooks of 0.5.75 and before started the launcher on every tool call; 0.5.76's didn't look for Mad Max.
     return agent != "claude" or (marked("PostModelSwitch") == model_switch_hook()
-                                 and all(has_hook(settings, event, MAIL_CHECK) for event in mail_events(agent)))
+                                 and all(has_hook(settings, event, GUARD_CHECK if event == "PreToolUse" else MAIL_CHECK) for event in mail_events(agent)))
 
 
 def island_installed(agent, gemini_home=None):
@@ -2606,7 +2746,8 @@ def serve_sessions(root, parser):
             try:
                 # Intermixed parsing also accepts `show --limit 1 -- <id>` on Python 3.9.
                 args = parser.parse_intermixed_args(request["args"])
-                if args.action in ("index", "serve"):
+                # The catch-up on the whole history takes seconds and has a process of its own.
+                if args.action == "serve" or (args.action == "index" and not args.path):
                     raise ValueError("Not available here")
                 answer = {"id": ident, "result": run_sessions(root, args)}
             except SystemExit:
@@ -2646,6 +2787,7 @@ def build_parser():
     swap_command.add_argument("slot")
     swap_command.add_argument("account")
     swap_command.add_argument("--share", action="store_true")
+    swap_command.add_argument("--folder", action="append")
     commands.add_parser("active")
     commands.add_parser("call-delegate")
     commands.add_parser("report").add_argument("--sync", type=Path)
@@ -2832,12 +2974,17 @@ def main():
     # A trade interrupted by a crash is completed before any login is read or written.
     if read_secret(SWAP_JOURNAL):
         read_secret.cache_clear()
-        with selection_lock(root), selection_lock(root, "renew.lock"):
-            finish_swap(root)
+        try:
+            with selection_lock(root), selection_lock(root, "renew.lock"):
+                finish_swap(root)
+        except Unconfirmed:
+            # Only what reads or writes the logins being traded waits for the lookup that finishes it.
+            if in_trade(root, config, args):
+                raise
     if args.command == "active":
         import codex_bridge
         try:
-            healed = heal_trades(root, config)
+            healed = [] if read_secret(SWAP_JOURNAL) else heal_trades(root, config)
         except (ValueError, OSError, KeyError, subprocess.TimeoutExpired):
             healed = []
         with contextlib.suppress(ValueError, OSError, KeyError, subprocess.TimeoutExpired):
@@ -2849,16 +2996,16 @@ def main():
         all_processes = {**(processes or {}), **pool_processes}
         activity = active_sessions(all_processes)
         print(json.dumps({"healed": healed, "busyProblem": listing_problem if processes is None else None, "accountID": (repair_selection(root, config) or {}).get("id"),
-                          "email": "" if account_for_email(config, mac) else mac,
+                          "email": "" if account_for_email(config, mac) else mac, "unread": mac_unread(root),
                           "codexAccountID": (codex_bridge.global_account(config) or {}).get("id"),
                           "codexEmail": codex_bridge.global_email(), "claudeModel": recent_model(root=root, activity=activity),
                           "logins": login_stamps(root, config), "loginEnds": login_ends(root, config),
                           "live": live_limits(root, config), "busy": busy_logins(root, config, processes),
                           "limits": limit_errors(root, config, processes, activity), "stalled": stalled_sessions(all_processes, activity),
-                          "models": slot_models(processes, activity), "quiet": slot_quiet(processes, activity)}))
+                          "models": slot_models(processes, activity), "quiet": slot_quiet(processes, activity), "folders": slot_folders(processes)}))
         return
     if args.command == "swap":
-        swap(root, config, args.slot, account_by_id(config, args.account), share=args.share)
+        swap(root, config, args.slot, account_by_id(config, args.account), share=args.share, folders=args.folder)
         return
     if args.command == "call-delegate":
         print(json.dumps(call_delegate(root, config)))
@@ -2934,9 +3081,13 @@ def failure_line(error):
     return f"{line}\nSide A[replaced-by]: {json.dumps(owner)}" if isinstance(owner, str) and owner else line
 
 
-if __name__ == "__main__":
+def run():
     try:
         main()
     except (ValueError, KeyError, StopIteration, OSError, subprocess.TimeoutExpired) as error:
         print(failure_line(error), file=sys.stderr)
         sys.exit(1)
+
+
+if __name__ == "__main__":
+    run()

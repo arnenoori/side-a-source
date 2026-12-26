@@ -20,7 +20,7 @@ final class Island {
     }
 
     struct Event: Identifiable, Equatable {
-        enum Kind { case track, limit, waiting, finished }
+        enum Kind { case track, limit, warning, waiting, finished }
         let id = UUID()
         let kind: Kind
         let title: String
@@ -141,6 +141,9 @@ final class Island {
     @ObservationIgnored var queuedGoneSince: [String: Date] = [:]
     @ObservationIgnored lazy var queuedFile: URL? = store.flatMap { $0.isDemo ? nil : $0.root.appendingPathComponent("runtime/queued-followups.json") }
     @ObservationIgnored var keepsFinished: (() -> Bool)?
+    /// When Side A was connected to each agent since it opened. What was asked before that can't come here.
+    var connectedAt: [IslandAgent: Double] = [:]
+    @ObservationIgnored var bannersShow: @MainActor () async -> Bool = { await WaitingNotifier.bannersShow() }
     /// How long a session must stay off the live list before what's queued for it counts as lost.
     static let queuedGrace: TimeInterval = 60
     /// How long a phone has to come back and learn what became of a reply it was told is Queued.
@@ -159,13 +162,15 @@ final class Island {
     @ObservationIgnored private var autoAnswerTask: Task<Void, Never>?
 
     var current: Pending? { pending.indices.contains(index) ? pending[index] : pending.first }
-    /// With the notch off, requests and finished sessions are still held for Remote, just never shown here.
+    /// With the notch off, requests and finished sessions are still held for the Sessions window and Remote, just never shown here.
     var visible: Bool { isOn() && (!pending.isEmpty || event != nil || !ready.isEmpty) }
-    /// The notch. Remote keeps the hooks and the Stop waiters without it.
+    /// The notch. The hooks, and the Stop waiters, stay without it.
     static var on: Bool { UserDefaults.standard.bool(forKey: onKey) }
-    var keepsWaiters: Bool { Self.on && Self.setting(Self.finishedKey) || store?.remote.active == true }
+    var keepsWaiters: Bool { Self.setting(Self.finishedKey) || store?.remote.active == true }
 
     @ObservationIgnored weak var store: AccountStore?
+    /// Accepts requests by itself while on, all but what it guards.
+    let madMax: MadMaxMode
     @ObservationIgnored private var server: IslandServer?
     @ObservationIgnored var hotKeys: any HotKeyRegistrar = HotKeys()
     @ObservationIgnored private(set) var timers = IslandTimers()
@@ -176,7 +181,10 @@ final class Island {
     /// The Dynamic Island switch as the panel and the ⌃⌥ keys follow it (Island+Setting.swift); a test's own.
     @ObservationIgnored var isOn: @MainActor () -> Bool = { Island.on }
 
-    init(store: AccountStore) { self.store = store }
+    init(store: AccountStore) {
+        self.store = store
+        madMax = MadMaxMode(root: store.root) { [weak store] in store?.error = $0 }
+    }
 
     func start() {
         guard server == nil, let store else { return }
@@ -188,10 +196,23 @@ final class Island {
             closed: { [weak self] id in
                 Task { @MainActor in self?.handedBack(id) }
             })
-        do { try server.start(); self.server = server } catch { store.error = error.localizedDescription }
+        do {
+            try server.start()
+            self.server = server
+            madMax.start()
+        } catch { store.error = error.localizedDescription }
+    }
+
+    private func title(_ request: IslandRequest) -> String {
+        request.sessionID.flatMap { store?.sessions.title(of: $0) } ?? request.project ?? request.agent.title
     }
 
     private func receive(_ connection: UInt64, _ line: Data) {
+        if let check = MadMaxCheck(message: line) {
+            if check.request.agent == .codex { Self.heardFromCodex() }
+            server?.reply(connection, madMax.check(check.request, session: title(check.request)))
+            return
+        }
         if let finish = IslandFinish(message: line) {
             if finish.agent == .codex { Self.heardFromCodex() }
             finished(finish, connection: connection)
@@ -202,7 +223,11 @@ final class Island {
             return
         }
         if request.agent == .codex { Self.heardFromCodex() }
-        let title = request.sessionID.flatMap { store?.sessions.title(of: $0) } ?? request.project ?? request.agent.title
+        let title = title(request)
+        if let answer = madMax.answer(request, session: title) {
+            server?.reply(connection, answer.line)
+            return
+        }
         // The hook's parent is alive while the hook runs, so its environment answers what the message doesn't say.
         let env = request.hosted == nil || request.agent == .codex && request.home == nil ? request.pid.flatMap { ProcessEnvironment.read(pid: pid_t($0)) } : nil
         let hosted = request.hosted ?? env?["SIDE_A_HOSTED"]
@@ -244,7 +269,10 @@ final class Island {
             Sounds.play(.nudge)
             announce(item.request.announcement, high: true)
         }
-        if WaitingNotifier.enabled, Bundle.main.bundleURL.pathExtension == "app" { WaitingNotifier.deliver(item) }
+        if WaitingNotifier.enabled, Bundle.main.bundleURL.pathExtension == "app" {
+            WaitingNotifier.deliver(item, ifStill: { [weak self] in self?.pending.contains { $0.id == item.id } == true })
+        }
+        handBackUnseen()
         if let handBack = item.handBackAt {
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(handBack.timeIntervalSinceNow))
@@ -289,7 +317,12 @@ final class Island {
     /// handed back on a timer.
     @discardableResult
     func add(_ request: IslandRequest, account: String?, respond: @escaping (IslandAnswer) -> Void) -> Pending.ID {
-        let title = request.sessionID.flatMap { store?.sessions.title(of: $0) } ?? request.project ?? request.agent.title
+        let title = title(request)
+        if let answer = madMax.answer(request, session: title) {
+            // The caller files the request under the id this returns, and answers it from there.
+            Task { respond(answer) }
+            return Pending.ID()
+        }
         let item = Pending(connection: nil, request: request, title: title, account: account, handBackAt: nil)
         responders[item.id] = respond
         add(item)
@@ -634,6 +667,10 @@ final class Island {
         for case .waiting(let text, let origin) in lost { reportDropped(session, text, why, from: origin) }
     }
 
+    var devicesQueueing: Set<String> {
+        Set(queued.values.joined().compactMap { item -> String? in if case .waiting(_, let origin?) = item { origin.device } else { nil } })
+    }
+
     /// What a removed phone left queued: its authority went with it.
     func dropQueued(device: String) {
         if dropped.contains(where: { $0.device == device }) {
@@ -654,13 +691,14 @@ final class Island {
         if let origin, let reason = why.wire { keepDropped(session, text, device: origin.device, reason) }
         watcher?.queued(session: session, text: text, became: .dropped(why))
         guard Self.on else { return }
+        let title = store?.sessions.title(of: session) ?? "The session"
         let reason = switch why {
-        case .sessionEnded: "ended"
-        case .cannotWait: "can't take it"
-        case .revoked: "lost the iPhone that sent it"
-        case .outranked: "needs Face ID for it now"
+        case .sessionEnded: "\(title) ended"
+        case .cannotWait: "\(title) can't take it"
+        case .revoked: "The device that sent it was unpaired"
+        case .outranked: "\(title) needs Face ID for it now"
         }
-        notice("A queued reply wasn't sent", "\(store?.sessions.title(of: session) ?? "The session") \(reason): \(text)")
+        notice("A queued reply wasn't sent", "\(reason): \(text)")
     }
 
     /// Each read of the live list. A session gone from it for `queuedGrace` won't finish, so its Stop hook will never come.
@@ -809,7 +847,7 @@ final class Island {
 
     /// Shown whatever the event settings say: it answers something the user just did.
     private func notice(_ title: String, _ detail: String) {
-        event = Event(kind: .limit, title: title, detail: detail)
+        event = Event(kind: .warning, title: title, detail: detail)
         announce("\(title). \(detail)", high: true)
         timeEvent(8)
         changed()

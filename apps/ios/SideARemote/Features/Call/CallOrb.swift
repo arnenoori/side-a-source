@@ -142,7 +142,7 @@ struct CallOrbPalettes: Equatable {
 
     init(accent: UIColor) {
         self.accent = CallOrbPalette(accent)
-        amber = CallOrbPalette(UIColor(named: "Amber") ?? .systemOrange, spread: 0.35, depth: 0.5)
+        amber = CallOrbPalette(UIColor(Color.amberFill), spread: 0.35, depth: 0.5)
         grey = CallOrbPalette(UIColor(red: 0.5, green: 0.52, blue: 0.6, alpha: 1))
     }
 

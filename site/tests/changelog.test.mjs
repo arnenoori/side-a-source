@@ -29,7 +29,7 @@ test('parseChangelog skips Unreleased and merges curated and standalone release 
 
   const releaseNotes = {
     'sidead-v0.2.0': '# sidead 0.2.0\n\n- **Hooks:** Allow and Deny from iPhone.\n',
-    'v0.3.1': '# Side A 0.3.1\n\n- **Preview:** Initial signed build.\n',
+    'v0.3.1': '<!-- date: 2026-09-07 -->\n# Side A 0.3.1\n\n- **Preview:** Initial signed build.\n',
     'v0.5.75': '- **Binary-delta updater:** Downloads `.delta` patches with `⌘B` support.\n- **Queue default:** Choose Queue while working.\n',
   };
 
@@ -45,6 +45,7 @@ test('parseChangelog skips Unreleased and merges curated and standalone release 
   assert.match(releases[1]?.sourceURL ?? '', /#021-sidead--2026-12-19$/);
   assert.match(releases[2]?.sourceURL ?? '', /\/releases\/sidead-v0\.2\.0\.md$/);
   assert.match(releases[3]?.sourceURL ?? '', /\/releases\/v0\.3\.1\.md$/);
+  assert.deepEqual(releases.slice(2, 4).map((item) => item.date), ['', '2026-09-07'], 'the notes can carry their own date');
 });
 
 test('parseChangelog preserves wrapped Markdown paragraphs and group headings', () => {
@@ -94,6 +95,9 @@ test('prepare-changelog keeps curated highlights, standalone releases, and singl
 
   const linux = generated.releases.filter((item) => item.channel === 'sidead');
   assert.deepEqual(linux.map((item) => item.title), ['Linux 0.2.1', 'Linux 0.2.0', 'Linux 0.1.0']);
+
+  const days = generated.releases.map((item) => item.date);
+  assert.deepEqual(days, days.toSorted().toReversed(), 'the page reads newest to oldest');
 
   const html = renderChangelogHTML(generated.releases);
   assert.match(html, /<a class="cl-ver" href="#sidead-v0\.2\.1" data-permalink="sidead-v0\.2\.1">Linux 0\.2\.1<\/a>/);

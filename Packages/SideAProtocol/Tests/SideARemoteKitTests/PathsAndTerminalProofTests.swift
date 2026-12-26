@@ -21,6 +21,14 @@ import Testing
     }
 }
 
+@Test func anErrorSaysTheNameThePersonGaveTheMac() async throws {
+    let paths = Paths(endpoint: try proofEndpoint("alex-mac"), monitorNetwork: false)
+    #expect(await paths.unreachable.localizedDescription.hasPrefix("Can't reach alex-mac right now."))
+    await paths.setShownName("Work")
+    #expect(await paths.unreachable.localizedDescription.hasPrefix("Can't reach Work right now."))
+    #expect(await paths.endpoint.name == "alex-mac")
+}
+
 private func terminalInput(_ socket: ProofSocket) -> [UInt32] {
     socket.output.compactMap {
         if case .data(let bytes) = $0, case .input(let seq, _)? = TermFrame(bytes) { return seq }
@@ -206,6 +214,45 @@ func pairingInvitationRequiresBothIdentityAndPin(hasID: Bool, hasPin: Bool) thro
     let orphaned = try #require(await sockets.next())
     #expect(orphaned.closedCode == 1000)
     #expect(orphaned.output.isEmpty)
+}
+
+@Test func terminalEndsAPasteARestartCutShort() async throws {
+    let transport = ProofTransport()
+    let dir = try proofDirectory()
+    defer { do { try FileManager.default.removeItem(at: dir) } catch { Issue.record(error) } }
+    let client = RemoteClient(endpoint: try proofEndpoint(), credentials: ProofKeys(), transport: transport)
+    let term = TerminalSession(client: client, name: "sa-app", viewer: "you", outbox: try Outbox(file: dir.appendingPathComponent("paste.sqlite")))
+    var sockets = transport.sockets.stream.makeAsyncIterator()
+    var events = term.events.makeAsyncIterator()
+    try await term.open(cols: 80, rows: 24)
+    try (try #require(await sockets.next())).push(TermControl.ready(epoch: "e1", applied: nil, cols: 80, rows: 24, owner: "you"))
+    _ = await events.next()
+    #expect(await term.input(Data("\u{1B}[200~one\rtwo\u{1B}[201~".utf8)))
+    try await term.open(cols: 80, rows: 24)
+    let restarted = try #require(await sockets.next())
+    try restarted.push(TermControl.ready(epoch: "e2", applied: nil, cols: 80, rows: 24, owner: "you"))
+    #expect(await events.next() == .notice(TerminalSession.restartNotice))
+    _ = await events.next()
+    #expect(restarted.output.last == .data(TermFrame.input(seq: 1, bytes: Data("\u{1B}[201~".utf8)).data))
+    await term.close()
+}
+
+@Test func terminalEndsAPasteItIsClosedIn() async throws {
+    let transport = ProofTransport()
+    let dir = try proofDirectory()
+    defer { do { try FileManager.default.removeItem(at: dir) } catch { Issue.record(error) } }
+    let client = RemoteClient(endpoint: try proofEndpoint(), credentials: ProofKeys(), transport: transport)
+    let term = TerminalSession(client: client, name: "sa-app", viewer: "you", outbox: try Outbox(file: dir.appendingPathComponent("cut.sqlite")))
+    var sockets = transport.sockets.stream.makeAsyncIterator()
+    var events = term.events.makeAsyncIterator()
+    try await term.open(cols: 80, rows: 24)
+    let socket = try #require(await sockets.next())
+    try socket.push(TermControl.ready(epoch: "e1", applied: nil, cols: 80, rows: 24, owner: "you"))
+    _ = await events.next()
+    #expect(await term.input(Data("\u{1B}[200~one".utf8)))
+    await term.close()
+    #expect(await events.next() == .pasteEnded)
+    #expect(socket.output.last == .data(TermFrame.input(seq: 2, bytes: Data("\u{1B}[201~".utf8)).data))
 }
 
 @Test func terminalCapsConsecutive4008Reconnects() async throws {

@@ -305,7 +305,7 @@ private struct CompactStrip: View {
                 Group { if let item {
                     Beacon(tint: item.request.risk == .destructive ? .red : Ink.amber)
                 } else {
-                    Image(systemName: "checkmark").font(.system(size: 10, weight: .heavy)).foregroundStyle(.green)
+                    Image(systemName: "checkmark").font(.system(size: 10, weight: .heavy)).foregroundStyle(Ink.ready)
                 } }.frame(width: 12, height: 12).swaps(on: item == nil)
                 if count > 1 {
                     Text("\(count)").font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit()).foregroundStyle(.white)
@@ -446,8 +446,10 @@ private struct RequestCard: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(request.agent.title) \(request.tool == "AskUserQuestion" ? "question" : request.tool == "ExitPlanMode" ? "plan" : "permission request")")
         .accessibilityAction(named: "Deny") { island.answer(.deny(nil), item.id) }
-        .accessibilityAction(named: "Show Terminal") { island.showTerminal(item) }
+        .accessibilityAction(named: Text("Show in \(terminal)")) { island.showTerminal(item) }
     }
+
+    private var terminal: String { island.hostName(pid: request.pid) ?? "Terminal" }
 
     private var context: some View {
         let place = [request.project == item.title ? nil : request.project, item.account].compactMap { $0 }.joined(separator: " · ")
@@ -475,29 +477,40 @@ private struct RequestCard: View {
     }
 
     private var buttons: some View {
+        let rule = request.offersAlways && request.suggestions.count == 1 ? request.suggestions.first : nil
+        let label = rule.map(request.alwaysLabel) ?? ""
+        let above = label.count > 30
+        return VStack(spacing: 8) {
+            if above, let rule { always(rule, label).frame(maxWidth: .infinity) }
+            row(rule: above ? nil : rule, label)
+        }
+    }
+
+    private func always(_ rule: IslandSuggestion, _ label: String) -> some View {
+        Button { island.always(rule, item.id) } label: { Text(label).lineLimit(1) }
+            .buttonStyle(IslandButtonStyle(kind: .secondary))
+            .help("\(rule.title)  ⌃⌥A")
+            .accessibilityLabel(rule.title)
+            .accessibilityHint("Control Option A")
+    }
+
+    private func row(rule: IslandSuggestion?, _ label: String) -> some View {
         HStack(spacing: 8) {
             Button { island.answer(.deny(nil), item.id) } label: { Text("Deny").frame(maxWidth: .infinity) }
                 .buttonStyle(IslandButtonStyle(kind: destructive ? .primary : .secondary))
                 .focused($focused, equals: .deny)
                 .help("Deny  ⌃⌥N")
                 .accessibilityHint("Control Option N")
-            if request.offersAlways, let first = request.suggestions.first {
-                if request.suggestions.count == 1 {
-                    Button { island.always(first, item.id) } label: { Text(request.agent == .codex ? "This session" : "Always").frame(maxWidth: .infinity) }
-                        .buttonStyle(IslandButtonStyle(kind: .secondary))
-                        .help("\(first.title)  ⌃⌥A")
-                        .accessibilityLabel(first.title)
-                        .accessibilityHint("Control Option A")
-                } else {
-                    Menu {
-                        ForEach(request.suggestions, id: \.json) { suggestion in
-                            Button(suggestion.title) { island.always(suggestion, item.id) }
-                        }
-                    } label: { Text("Always…").frame(maxWidth: .infinity) }
-                        .menuStyle(.button).buttonStyle(IslandButtonStyle(kind: .secondary))
-                        .menuIndicator(.hidden)
-                        .accessibilityLabel("Always allow options")
-                }
+            if let rule { always(rule, label).fixedSize() }
+            if request.offersAlways, request.suggestions.count > 1 {
+                Menu {
+                    ForEach(request.suggestions, id: \.json) { suggestion in
+                        Button(suggestion.title) { island.always(suggestion, item.id) }
+                    }
+                } label: { Text("Always…").frame(maxWidth: .infinity) }
+                    .menuStyle(.button).buttonStyle(IslandButtonStyle(kind: .secondary))
+                    .menuIndicator(.hidden)
+                    .accessibilityLabel("Always allow options")
             }
             Button { island.answer(.allow, item.id, confirmed: true) } label: { Text(destructive ? "Allow Anyway" : "Allow").frame(maxWidth: .infinity) }
                 .buttonStyle(IslandButtonStyle(kind: destructive ? .danger : .primary))
@@ -515,11 +528,11 @@ private struct RequestCard: View {
                     .lineLimit(1).truncationMode(.middle)
                     .help("It runs without a terminal (claude -p), so only Side A can answer it.")
             } else {
-                Button("Show Terminal") { island.showTerminal(item) }
+                Button("Show in \(terminal)") { island.showTerminal(item) }
                     .fixedSize()
                     .help("⌃⌥T")
                     .accessibilityHint("Control Option T")
-                Button("Answer in Terminal") { island.answerInTerminal(item) }
+                Button("Answer in \(terminal)") { island.answerInTerminal(item) }
                     .fixedSize()
             }
             Spacer(minLength: 8)
@@ -534,22 +547,30 @@ private struct HandBack: View {
     let total: TimeInterval
     let label: String
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            let left = max(0, Int(at.timeIntervalSince(context.date)))
+        TimelineView(CountdownSchedule(end: at)) { context in
+            let left = max(0, at.timeIntervalSince(context.date))
             HStack(spacing: 6) {
+                // Steps, never animates: a step moves the ring's end 0.3 points, and an animation here laid out the
+                // whole notch window on every frame for as long as the request waited (24% of a core).
                 ZStack {
                     Circle().stroke(.white.opacity(0.15), lineWidth: 2)
-                    Circle().trim(from: 0, to: min(1, Double(left) / max(total, 1)))
+                    Circle().trim(from: 0, to: min(1, left / max(total, 1)))
                         .stroke(.white.opacity(0.6), style: StrokeStyle(lineWidth: 2, lineCap: .round))
                         .rotationEffect(.degrees(-90))
-                        .animation(.linear(duration: 1), value: left)
                 }
                 .frame(width: 11, height: 11)
                 .accessibilityHidden(true)
-                Text("\(label) \(left / 60):\(String(format: "%02d", left % 60))")
+                Text("\(label) \(IslandHold.countdown(left))")
             }
             .font(.system(size: 11).monospacedDigit()).foregroundStyle(.white.opacity(0.5))
         }
+    }
+}
+
+private struct CountdownSchedule: TimelineSchedule {
+    let end: Date
+    func entries(from start: Date, mode: TimelineScheduleMode) -> UnfoldFirstSequence<Date> {
+        sequence(first: start) { IslandHold.nextTick(after: $0, until: end) }
     }
 }
 
@@ -780,6 +801,7 @@ private struct EventStrip: View {
         switch event.kind {
         case .track: "Track change"
         case .limit: "Limit"
+        case .warning: "Warning"
         case .waiting: "Waiting"
         case .finished: "Ready"
         }
@@ -788,7 +810,8 @@ private struct EventStrip: View {
     private var symbol: String {
         switch event.kind {
         case .track: "opticaldisc.fill"
-        case .limit: "exclamationmark.triangle.fill"
+        case .limit: "hourglass"
+        case .warning: "exclamationmark.triangle.fill"
         case .waiting: "bubble.left.fill"
         case .finished: "checkmark.circle.fill"
         }
@@ -797,9 +820,10 @@ private struct EventStrip: View {
     private var tint: Color {
         switch event.kind {
         case .track: Color(white: 0.85)
-        case .limit: .orange
-        case .waiting: Color(red: 0.85, green: 0.47, blue: 0.34)
-        case .finished: .green
+        case .limit: Ink.limited
+        case .warning: .orange
+        case .waiting: Ink.amber
+        case .finished: Ink.ready
         }
     }
 }

@@ -633,10 +633,11 @@ def park(agent, session, away, projects=None, stores=()):
     moved = json.loads(record.read_text()) if record.exists() else []
     away.mkdir(parents=True, exist_ok=True, mode=0o700)
     for path, store in found:
+        # Recorded before it moves: unpark skips a file that never got here, but can't bring back one it doesn't know of.
         slot = away / str(len(moved))
-        shutil.move(str(path), str(slot))
         moved.append({"from": str(path), "slot": slot.name, "store": str(store), "at": int(time.time())})
         write_private(record, json.dumps(moved).encode())
+        shutil.move(str(path), str(slot))
     return {"parked": len(found)}
 
 
@@ -647,7 +648,8 @@ def unpark(session, away):
     if not record.exists():
         return {"restored": 0, "kept": 0}
     restored = kept = 0
-    for entry in json.loads(record.read_text()):
+    # The latest first: an earlier copy of the same file is one a move cut short left unfinished.
+    for entry in reversed(json.loads(record.read_text())):
         slot, target = away / entry["slot"], Path(entry["from"])
         if not os.path.lexists(slot):
             continue

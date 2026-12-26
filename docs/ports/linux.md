@@ -36,6 +36,7 @@ tar xzf side-a-daemon-<version>-linux-<arch>.tar.gz
 cd side-a-daemon-<version>-linux-<arch>
 ./install.sh                 # also sets up and starts a systemd user service
 ./install.sh --no-service    # files only; start it yourself with: sidead run
+./install.sh --no-linger     # the service, but it stops when you log out
 ```
 
 From the `.deb` (needs tmux >= 3.4 and python3 as dependencies):
@@ -43,10 +44,13 @@ From the `.deb` (needs tmux >= 3.4 and python3 as dependencies):
 ```
 sudo apt install ./side-a-daemon_<version>_<arch>.deb
 systemctl --user enable --now sidead
+loginctl enable-linger        # keeps it, and the sessions it starts, running after you log out
 ```
 
-Both come from `scripts/package-sidead.sh` (Docker; `--arch amd64|arm64|both`). To keep the service running when you are
-logged out: `sudo loginctl enable-linger $USER`. Remove it with `~/.local/share/side-a/uninstall.sh` (`--purge` also deletes
+Both come from `scripts/package-sidead.sh` (Docker; `--arch amd64|arm64|both`). systemd stops a user's services, `sidead` and the
+sessions it started among them, some seconds after their last login ends. So `install.sh` runs `loginctl enable-linger` for you,
+which needs no root where polkit runs, and prints the `sudo` line where it is refused. `loginctl disable-linger` undoes it; it covers
+all your services, so `uninstall.sh` leaves it on and says so. Remove it with `~/.local/share/side-a/uninstall.sh` (`--purge` also deletes
 the pairings and keys in `~/.local/state/side-a`), or `sudo apt remove side-a-daemon` for the `.deb`.
 `scripts/ship-sidead.sh` builds both architectures, installs each package in a clean container, and writes the sums the
 release carries.
@@ -56,7 +60,7 @@ Options for the service go in `~/.config/side-a/sidead.env` as one line, `SIDEAD
 | Option | Meaning |
 | --- | --- |
 | `--lan` | Also listen on this network's addresses. Without it only the tailnet and loopback are used. |
-| `--project DIR` | A folder the phone may start sessions in; repeat for more. The home folder is the default. |
+| `--project DIR` | A folder the phone may start sessions in; repeat for more. Without it: the home folder, and each folder you used Claude Code in during the last 60 days. With it: only these, and folders a session runs in now. |
 | `--relay URL` | Another relay than the default `https://push.getsidea.com` (below). `SIDEAD_RELAY_URL` does the same. |
 | `--no-relay` | No relay at all: only the addresses the phone can reach itself. `SIDEAD_RELAY_URL=off` does the same. |
 | `--no-tunnel` | With a relay, push notifications only. |
@@ -76,7 +80,7 @@ sidead pair
 
 shows a QR code, a code and a link. In Side A Remote choose Add a computer and scan it. The phone and `sidead pair`
 each show six digits; check they match and answer on the computer (`y`). The phone then has a device token, kept hashed
-in `~/.local/state/side-a`; `sidead devices` lists phones and `sidead revoke ID` removes one. `sidead status` prints
+in `~/.local/state/side-a`; `sidead devices` lists phones, `sidead rename ID NAME` names one and `sidead unpair ID` removes it. `sidead status` prints
 the address, the key fingerprint and the relay state; `sidead --version` prints the version. Run `sidead pair` and `sidead
 status` in a login shell (over ssh or at the console), where `XDG_RUNTIME_DIR` is set: the service finds its control socket there,
 and a shell without it (`su alex`, a bare `docker exec`) says `sidead isn't running`. Running the installer again upgrades and restarts the service.
@@ -94,10 +98,15 @@ a relay tunnel with no direct address is below.
   project and cost, as the Mac shows them. Rows come from `~/.claude/sessions` and each account's folder.
 - Reply and interrupt: a reply is typed into the session's tmux pane; confirming signatures (`confirm.signed`) are checked
   the way the Mac checks them, and Face ID is needed unless the session is known to be in a non-raising mode.
+- Reply to a session you started yourself inside your own tmux: while it is idle, the reply is typed into that pane as your own
+  message, as the Mac does. It is refused, with the reason, over a question on the screen, a draft in the prompt, copy mode, or when
+  another program is in front. One in a terminal without tmux is read and approved from the phone, not typed into.
 - Hosted sessions: start (with a prompt), list, end. They run in tmux on Side A's own socket, so they survive the daemon.
   The phone can also start Antigravity when `agy` is on the daemon's login-shell PATH. It starts the CLI with
   `-i <prompt>` and accepts Antigravity's launch model and permission modes. Antigravity login selection and session
   moves are unavailable on the daemon.
+- Quit Session and Quit Idle on the phone, by the Mac's rules: a hosted session ends with its tmux session, any other gets
+  SIGTERM, and an automated run (`claude -p`) is left alone.
 - Permission requests from Claude Code, once you run `sidead hooks on`: [below](#permission-requests).
 - Accounts and limits: [below](#accounts).
 - Moving a hosted session to a linked computer and receiving one: [below](#moving-sessions).
@@ -166,9 +175,12 @@ sidead accounts remove work  # takes it off the list; its folder and login stay
 The phone lists the same (`GET /v1/accounts`, the snapshot's accounts, `usage.update` events) and can pick an account when it
 starts a hosted session; the session then runs with that account's `CLAUDE_CONFIG_DIR`, and the daemon reads sessions
 and transcripts from every account's folder. Limits come from one request per account to Anthropic's usage endpoint with
-that account's own token, at most once a minute. **`sidead` never refreshes a login**: a refresh token is spent when
-used, and doing it outside Claude Code risks signing the account out. An expired token shows "sign in again" and the
-last reading, marked old, until a session of that account runs and renews it.
+that account's own token, every three minutes, or once a minute when the phone pulls to refresh. That endpoint refuses a login
+read much more often (429); the account is then left alone for ten minutes and keeps its last reading. **`sidead` never
+refreshes a login**: a refresh token is spent when used, and doing it outside Claude Code risks signing the account out. An
+access token lasts some hours, so an account no session has used since then shows its last reading with its time (none once `sidead` has restarted) until a
+session of that account runs and renews it, which the phone can start. "Sign in again" is for a login that ended: it was
+refused, or Claude Code has nothing left to renew it with.
 
 `--account-selector securestorage` sets `CLAUDE_SECURESTORAGE_CONFIG_DIR` (what the Mac uses to move only the login)
 instead. Anthropic does not document it and whether it moves the file on Linux is unknown, so it is off by default.

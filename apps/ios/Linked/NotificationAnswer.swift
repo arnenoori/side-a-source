@@ -95,9 +95,9 @@ enum NotificationAnswer {
             // It may have been typed: a Retry under its key is answered from the first if so, where a draft would go again.
             await outbox.remove(item.id)
             var unsent = flight
-            unsent.move(.unsent(reason: "\(mac.endpoint.kind.sentenceThe(mac.endpoint.name)) may not have it."))
+            unsent.move(.unsent(reason: "\(mac.displayName) may not have it."))
             await outbox.setFlight(unsent, item: item.id, mac: macID)
-            return .kept("\(mac.endpoint.name) couldn't say whether it got your reply. Open Side A Remote to check, then retry it.")
+            return .kept("\(mac.displayName) couldn't say whether it got your reply. Open Side A Remote to check, then retry it.")
         } catch let failure as RemoteFailure where !failure.error.retryable {
             await settle(item, in: outbox)
             NotificationDrafts.keep(text, session: session, mac: macID)
@@ -109,16 +109,16 @@ enum NotificationAnswer {
             guard await outbox.withdraw(item.id, now: Date.now.timeIntervalSince1970) else {
                 guard saved else {
                     NotificationDrafts.keep(text, session: session, mac: macID)
-                    return .kept("Couldn't reach \(mac.endpoint.name). Your reply is in Side A Remote: open it to send.")
+                    return .kept("Couldn't reach \(mac.displayName). Your reply is in Side A Remote: open it to send.")
                 }
-                return .queued(mac: mac.endpoint.name)
+                return .queued(mac: mac.displayName)
             }
             // Posted, so perhaps typed: it goes again only as it went, under this key, which the Mac replays if it landed.
             var waiting = flight
             waiting.move(.unanswered)
             waiting.key = item.id
             await outbox.setFlight(waiting, item: item.id, mac: macID)
-            return .held(mac: mac.endpoint.name)
+            return .held(mac: mac.displayName)
         }
     }
 
@@ -142,7 +142,7 @@ enum NotificationAnswer {
         }
         guard let mac = PairedMac.load(item.macID),
               let file = SharedStorage.database, let outbox = try? Outbox(file: file) else { return .noMac }
-        return await post(item, in: outbox, via: RemoteClient(endpoint: mac.endpoint, credentials: KeychainCredentials()), mac: mac.endpoint.name)
+        return await post(item, in: outbox, via: RemoteClient(endpoint: mac.endpoint, credentials: KeychainCredentials()), mac: mac.displayName)
     }
 
     static func post(_ item: Outbox.Item, in outbox: Outbox, via client: RemoteClient, mac: String) async -> Result {

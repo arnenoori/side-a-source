@@ -156,8 +156,10 @@ export function parseChangelog(changelogMarkdown, releaseNotesByTag = {}) {
     const highlights = parseReleaseNotes(markdown);
     if (highlights.length === 0) continue;
     const corpus = highlights.map((item) => `${item.lead} ${item.text}`).join(' ');
-    const entry = { ...meta, details: [], highlights, platforms: detectPlatforms(meta.channel, corpus), releaseURL: `${RELEASES_TAG_BASE}${meta.tag}`, sourceURL: `${SOURCE_RELEASES_BASE}${meta.tag}.md` };
-    const beforeIndex = entries.findIndex((existing) => existing.channel === meta.channel && compareSemver(existing.version, meta.version) < 0);
+    // A release with no CHANGELOG.md heading can say its day in its own notes: `<!-- date: YYYY-MM-DD -->`.
+    const date = /^<!-- date: (\d{4}-\d{2}-\d{2}) -->$/m.exec(markdown)?.[1] ?? '';
+    const entry = { ...meta, date, details: [], highlights, platforms: detectPlatforms(meta.channel, corpus), releaseURL: `${RELEASES_TAG_BASE}${meta.tag}`, sourceURL: `${SOURCE_RELEASES_BASE}${meta.tag}.md` };
+    const beforeIndex = entries.findIndex((existing) => (existing.channel === meta.channel && compareSemver(existing.version, meta.version) < 0) || (date && existing.date && existing.date < date));
     if (beforeIndex >= 0) {
       entries.splice(beforeIndex, 0, entry);
     } else {

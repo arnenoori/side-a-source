@@ -21,6 +21,7 @@ extension Hosting {
     }
 
     private struct BottomMenu {
+        /// Empty when the options end the screen.
         let hint: String
         let header: [String]
         let options: [String]
@@ -34,9 +35,7 @@ extension Hosting {
         var rows = plainLines(screen).map { $0.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression) }
         while rows.last?.isEmpty == true { rows.removeLast() }
         let bottom = Array(rows.suffix(30))
-        guard let hintIndex = bottom.indices.last else { return nil }
-        let hint = bottom[hintIndex].trimmingCharacters(in: .whitespaces)
-        guard hint == "Esc to cancel" || hint.hasPrefix("Enter to confirm") else { return nil }
+        let (hint, hintIndex) = menuHint(bottom)
         let aboveHint = Array(bottom[..<hintIndex])
         guard let pointerIndex = aboveHint.lastIndex(where: { pointerMatch($0) != nil && !isRule($0) }),
               !(pointerIndex > 0 && isRule(aboveHint[pointerIndex - 1])),
@@ -71,26 +70,54 @@ extension Hosting {
         return BottomMenu(hint: hint, header: header, options: options, selected: above.count)
     }
 
+    /// The hint under a menu and the row it starts on, past the last row without one. A narrow pane wraps it once.
+    private static func menuHint(_ rows: [String]) -> (String, Int) {
+        let isHint = { (text: String) in text == "Esc to cancel" || text.hasPrefix("Enter to confirm") }
+        let last = rows.suffix(2).map { $0.trimmingCharacters(in: .whitespaces) }
+        if let hint = last.last, isHint(hint) { return (hint, rows.count - 1) }
+        if last.count == 2, last[0].hasPrefix("Enter to confirm") { return (last.joined(separator: " "), rows.count - 2) }
+        return ("", rows.count)
+    }
+
+    /// The account dialog's options with the rows a narrow pane wrapped them over joined again, and which one is selected.
+    /// Only these choices start a row in it, so any other row carries on the one above.
+    private static func accountOptions(_ menu: BottomMenu) -> (labels: [String], selected: Int) {
+        let starts = ["Exit Claude Code", "Change login", "Go Back", "Copy ", "Continue"]
+        var labels: [String] = [], selected = 0
+        for (row, text) in menu.options.enumerated() {
+            if labels.isEmpty || row == menu.selected || starts.contains(where: text.hasPrefix) { labels.append(text) } else {
+                labels[labels.count - 1] += " " + text
+            }
+            if row == menu.selected { selected = labels.count - 1 }
+        }
+        return (labels, selected)
+    }
+
     /// Bottom rows only: a transcript that quotes the prompt sits above the composer, the live one ends the screen.
     public static func accountPrompt(screen: String) -> AccountPrompt? {
         guard let menu = bottomMenu(screen: screen) else { return nil }
         if menu.hint == "Esc to cancel" {
             return menu.header.contains("Select login method:") ? .loginPicker : nil
         }
-        if menu.header.contains(where: { $0.contains("This session belongs to another account") || $0.hasPrefix("Started as") }),
-           menu.options.contains(where: { $0 == "Exit Claude Code" || $0 == "Change login" }),
-           let copyIndex = menu.options.firstIndex(where: isOneTimeCopy) {
-            let copy = menu.options[copyIndex]
-            let email = between(copy, "Copy to ", " and continue")
-                ?? afterEmail(copy, "Continue this session as ")
-                ?? loggedInEmail(in: menu.header)
-            return .otherAccount(email: email, selected: menu.selected, copyIndex: copyIndex)
+        let (options, selected) = accountOptions(menu)
+        let header = menu.header.joined(separator: " ")
+        if !menu.hint.isEmpty, header.contains("This session belongs to another account") || menu.header.contains(where: { $0.hasPrefix("Started as") }),
+           options.contains(where: { $0 == "Exit Claude Code" || $0 == "Change login" }),
+           let copyIndex = options.firstIndex(where: isOneTimeCopy) {
+            let copy = options[copyIndex]
+            let email = email(in: copy, after: "Copy to ")
+                ?? email(in: copy, after: "Continue this session as ")
+                ?? email(in: header, after: "Logged in as ")
+            return .otherAccount(email: email, selected: selected, copyIndex: copyIndex)
         }
-        if let heading = menu.header.first(where: { $0.hasPrefix("Copy this session to ") && $0.hasSuffix("?") }),
-           menu.options.contains("Go Back"),
-           let continueIndex = menu.options.firstIndex(where: { $0 == "Continue" || $0 == "Copy and continue" }) {
-            let email = between(heading, "Copy this session to ", "?")
-            return .copyConfirm(email: email, selected: menu.selected, continueIndex: continueIndex)
+        // The confirmation, which has just these two choices.
+        if options.count == 2, options.contains("Go Back"), let heading = header.range(of: "Copy this session to ", options: .backwards),
+           header[heading.upperBound...].contains("?"),
+           let continueIndex = options.firstIndex(where: { $0 == "Continue" || $0 == "Copy and continue" }) {
+            let email = email(in: String(header[heading.lowerBound...]), after: "Copy this session to ")
+            // An address a narrow pane broke in two reads as none, and it may be an account Side A doesn't know.
+            guard email != nil || header[heading.upperBound...].hasPrefix("your current account") else { return nil }
+            return .copyConfirm(email: email, selected: selected, continueIndex: continueIndex)
         }
         return nil
     }
@@ -127,11 +154,10 @@ extension Hosting {
     /// leaving the refused message back in the prompt box.
     public static func refusedAccountNotice(screen: String) -> Bool {
         guard accountPrompt(screen: screen) == nil else { return false }
-        let tail = plainLines(screen).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.suffix(20)
-        return tail.contains {
-            $0.contains("This session belongs to another account, so nothing was sent")
-                || $0.contains("Send a message to choose which account to use")
-        }
+        // Joined, since a narrow pane wraps the notice.
+        let tail = plainLines(screen).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.suffix(20).joined(separator: " ")
+        return tail.contains("This session belongs to another account, so nothing was sent")
+            || tail.contains("Send a message to choose which account to use")
     }
 
     /// True when Claude Code's status bar shows an active turn that can be interrupted.
@@ -173,23 +199,10 @@ extension Hosting {
         return String(text.dropFirst(digits.count + 2))
     }
 
-    private static func loggedInEmail(in header: [String]) -> String? {
-        for line in header where line.hasPrefix("Logged in as") {
-            let rest = line.dropFirst("Logged in as".count).trimmingCharacters(in: .whitespaces)
-            if rest.contains("@"), !rest.contains(" ") { return rest }
-        }
-        return nil
-    }
-
-    private static func afterEmail(_ text: String, _ head: String) -> String? {
-        guard text.hasPrefix(head) else { return nil }
-        let rest = String(text.dropFirst(head.count)).trimmingCharacters(in: .whitespaces)
-        return rest.contains("@") && !rest.contains(" ") ? rest : nil
-    }
-
-    private static func between(_ text: String, _ head: String, _ tail: String) -> String? {
-        guard text.hasPrefix(head), text.hasSuffix(tail), text.count > head.count + tail.count else { return nil }
-        let inner = text.dropFirst(head.count).dropLast(tail.count)
-        return inner.contains("@") && !inner.contains(" ") ? String(inner) : nil
+    /// The address that follows `head`, or nil when the words there aren't one ("your current account").
+    private static func email(in text: String, after head: String) -> String? {
+        guard let found = text.range(of: head, options: .backwards),
+              let word = text[found.upperBound...].split(separator: " ").first?.trimmingCharacters(in: CharacterSet(charactersIn: "?")) else { return nil }
+        return word.contains("@") ? word : nil
     }
 }

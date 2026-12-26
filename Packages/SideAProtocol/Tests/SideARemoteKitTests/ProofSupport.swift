@@ -87,11 +87,11 @@ final class ProofTransport: Transport, @unchecked Sendable {
     }
 }
 
-func proofEngine(_ transport: ProofTransport, outbox: Outbox) throws -> SyncEngine {
+func proofEngine(_ transport: ProofTransport, outbox: Outbox, endpoint: Endpoint? = nil) throws -> SyncEngine {
     var timing = SyncTiming()
     timing.coalesce = 0
     timing.ping = 3_600
-    return SyncEngine(endpoint: try proofEndpoint(), credentials: ProofKeys(), outbox: outbox, transport: transport,
+    return SyncEngine(endpoint: try endpoint ?? proofEndpoint(), credentials: ProofKeys(), outbox: outbox, transport: transport,
                       info: ClientInfo(version: "1", build: 41, system: "iOS", capabilities: [.events]), timing: timing, now: { 100 })
 }
 
@@ -103,3 +103,14 @@ func awaitProof(_ condition: () async -> Bool) async throws {
     try #require(await condition())
 }
 
+/// Waits for `condition`, checking every 20 ms: for what crosses a real queue or socket, which `awaitProof`'s yields can
+/// outrun. Six times `seconds` on a loaded Mac, as in `Tests/SideATests/Eventually.swift`.
+@discardableResult
+func eventually(_ seconds: Double = 10, isolation: isolated (any Actor)? = #isolation, _ condition: () async -> Bool) async -> Bool {
+    let end = Date().addingTimeInterval(seconds * 6)
+    while Date() < end {
+        if await condition() { return true }
+        try? await Task.sleep(for: .milliseconds(20))
+    }
+    return await condition()
+}

@@ -1,8 +1,14 @@
 import './style.css';
+// The first screen shows the top of the demos, so their styles load with the page and not with their scripts.
+import './how.css';
+import './app-mock.css';
+import './keep-awake.css';
+import './remote.css';
 import { analytics } from './analytics';
 import { initLoveEggs } from './love-egg';
-import { latestDownloadableRelease, releaseAPI, releasesURL } from './release.mjs';
-import { platformDownloads, visitorPlatform } from './platform.mjs';
+import builtDownload from './generated/download.json';
+import { appcastRelease, newer, releaseStatus } from './release.mjs';
+import { isHandheld, platformDownloads, visitorPlatform } from './platform.mjs';
 
 analytics.capture('$pageview');
 // oxlint-disable-next-line no-console -- the console greeting is the point.
@@ -20,56 +26,59 @@ document.querySelectorAll<HTMLDialogElement>('dialog').forEach(dialog => {
   dialog.addEventListener('click', event => { if (event.target === dialog) { const r = dialog.getBoundingClientRect(); if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) dialog.close(); } });
 });
 
-const download = document.querySelector<HTMLAnchorElement>('#download')!;
+const siteURL = 'https://getsidea.com/';
 const visitor = visitorPlatform(navigator);
-const theirs = visitor === 'mac' ? null : platformDownloads[visitor];
+const handheld = isHandheld(visitor);
+const computer = visitor === 'ios' ? 'Mac' : 'computer';
+const theirs = handheld ? { label: 'canShare' in navigator ? `Send to your ${computer}` : 'Copy the link', href: siteURL } : platformDownloads[visitor];
+const labels = document.querySelectorAll('[data-download-label]');
+const releaseLine = document.querySelector('#release-status')!;
+document.querySelectorAll<HTMLElement | SVGElement>('[data-for]').forEach(item => item.toggleAttribute('hidden', !item.dataset.for!.split(' ').includes(visitor)));
 if (theirs) {
   for (const link of document.querySelectorAll<HTMLAnchorElement>('#download, [data-download=cta]')) {
     link.removeAttribute('data-download');
     link.href = theirs.href;
+    if (handheld) link.addEventListener('click', event => { event.preventDefault(); void sendToComputer(); });
   }
-  const heading = document.querySelector('#download-label');
-  if (heading) heading.textContent = theirs.label;
-  const other = document.querySelector<HTMLAnchorElement>('#also-other');
-  if (other) { other.textContent = theirs.other.label; other.href = theirs.other.href; }
-  document.querySelector('#also')?.removeAttribute('hidden');
+  labels.forEach(label => { label.textContent = theirs.label; });
+  releaseLine.textContent = '';
+}
+// A phone can't run any of the downloads, so its button hands the address to a computer that can.
+async function sendToComputer() {
+  if ('canShare' in navigator) {
+    try { await navigator.share({ url: siteURL }); return; } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return;
+    }
+  }
+  const copied = await navigator.clipboard?.writeText(siteURL).then(() => true, () => false);
+  labels.forEach(label => { label.textContent = copied ? 'Copied' : 'getsidea.com'; });
+  releaseLine.textContent = copied ? 'Copied the link to getsidea.com' : `Open getsidea.com on your ${computer}`;
+  if (copied) setTimeout(() => { labels.forEach(label => { label.textContent = 'Copy the link'; }); }, 2000);
 }
 const downloads = [...document.querySelectorAll<HTMLAnchorElement>('[data-download]')];
-const setDownload = (href: string, disabled = false) => downloads.forEach(link => {
-  link.href = href;
-  if (disabled) link.setAttribute('aria-disabled', 'true'); else link.removeAttribute('aria-disabled');
-});
-const label = theirs ? document.createElement('span') : document.querySelector('#download-label')!;
-const status = document.querySelector('#release-status')!;
-let downloadVersion: string | undefined;
-downloads.forEach(link => link.addEventListener('click', event => {
-  if (link.getAttribute('aria-disabled') === 'true') { event.preventDefault(); return; }
-  if (downloadVersion) analytics.capture('download_clicked', { version: downloadVersion, source: link.dataset.download || 'hero' });
-  else if (link.href === releasesURL) analytics.capture('release_list_opened');
-}));
-async function loadRelease() {
-  try {
-    const response = await fetch(releaseAPI, { signal: AbortSignal.timeout(7000), credentials: 'omit', headers: { Accept: 'application/vnd.github+json' } });
-    if (!response.ok && response.status !== 404) throw new Error('Release lookup unavailable');
-    const release = response.ok ? latestDownloadableRelease(await response.json()) : null;
-    if (release) {
-      setDownload(release.url);
-      downloadVersion = release.version;
-      label.textContent = 'Download for Mac';
-      status.textContent = `v${release.version} · ${(release.size / 1_048_576).toFixed(1)} MB · Free public preview`;
-    } else {
-      setDownload(download.href, true);
-      label.textContent = 'Coming soon';
-      status.textContent = 'The first signed download is on its way.';
-    }
-  } catch {
-    analytics.capture('release_lookup_failed');
-    setDownload(releasesURL);
-    label.textContent = 'View downloads';
-    status.textContent = 'Check available versions on GitHub.';
-  }
+type Release = { version: string, url: string, size?: number };
+let offered = builtDownload as Release | null;
+function offer(release: Release) {
+  offered = release;
+  downloads.forEach(link => { link.href = release.url; });
+  if (theirs) return;
+  labels.forEach(label => { label.textContent = 'Download for Mac'; });
+  releaseLine.textContent = releaseStatus(release);
 }
-void loadRelease();
+downloads.forEach(link => link.addEventListener('click', () => {
+  if (offered) analytics.capture('download_clicked', { version: offered.version, source: link.dataset.download || 'hero' });
+  else analytics.capture('release_list_opened');
+}));
+// The site itself passes on the app's update feed, so a release that came out after this page was built is offered too.
+async function checkForNewer() {
+  try {
+    const response = await fetch('./appcast.xml', { signal: AbortSignal.timeout(7000), credentials: 'omit' });
+    if (!response.ok) throw new Error('Update feed unavailable');
+    const release = appcastRelease(await response.text());
+    if (release && (!offered || newer(release.version, offered.version))) offer(release);
+  } catch { analytics.capture('release_lookup_failed'); }
+}
+void checkForNewer();
 const fallback = document.querySelector<HTMLImageElement>('#fallback')!;
 const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
 const lightweight = matchMedia('(prefers-reduced-motion: reduce), (max-width: 600px), (pointer: coarse)').matches

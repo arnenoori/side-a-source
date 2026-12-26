@@ -16,7 +16,9 @@ export class Ledger extends DurableObject<Env> {
   }
 
   async registered(dayEnds: number): Promise<void> {
-    await this.ctx.storage.put('count', await this.registrations() + 1);
+    // Read and written without yielding, so two that arrive together both count.
+    const { kv } = this.ctx.storage;
+    kv.put('count', (kv.get<number>('count') ?? 0) + 1);
     await this.ctx.storage.setAlarm(dayEnds);
   }
 

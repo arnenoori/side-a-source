@@ -216,6 +216,26 @@ func commandsThatDeleteOrRunUnseenCodeNeedAClick(command: String, expected: Isla
     #expect(IslandSession.verdict(request, arrived: arrived, in: [], alive: { _ in true }) == .open)
 }
 
+/// Each redraw lays out the whole notch window, so the countdown asks for one only when its words change.
+@Test func theCountdownRedrawsOnlyWhenItReadsDifferently() {
+    let end = Date(timeIntervalSinceReferenceDate: 820_000_000.123)
+    func ticks(_ left: TimeInterval) -> [Date] {
+        Array(sequence(first: end.addingTimeInterval(-left)) { IslandHold.nextTick(after: $0, until: end) }.prefix(5_000))
+    }
+    func words(_ left: TimeInterval) -> [String] { ticks(left).map { IslandHold.countdown(end.timeIntervalSince($0)) } }
+
+    #expect(words(3.4) == ["0:04", "0:03", "0:02", "0:01", "0:00"])
+    #expect(words(120).count == 121 && words(120).first == "2:00" && words(120).last == "0:00")
+    #expect(words(720.5).prefix(4) == ["13 min", "12 min", "11 min", "10:00"])
+    let day = words(IslandHold.hosted)
+    #expect(day.count == 1_428 + 601 && day.first == "23 h 58 min" && Set(day).count == day.count)
+    #expect(day.contains("1 h 0 min") && day.contains("59 min"))
+    #expect(ticks(120).last == end && ticks(0) == [end] && ticks(-30).count == 1)
+    #expect(IslandHold.countdown(-30) == "0:00")
+    // The Mac slept through most of the wait: the next tick is counted from the end, not from the last one drawn.
+    #expect(IslandHold.nextTick(after: end.addingTimeInterval(-41.7), until: end) == end.addingTimeInterval(-41))
+}
+
 @Test func hostedRequestsWaitAndHeadlessOnesGoBack() throws {
     #expect(IslandHold.handBack(agent: .claude, headless: false, hosted: false) == nil)
     #expect(IslandHold.handBack(agent: .codex, headless: false, hosted: false) == 120)

@@ -1,6 +1,7 @@
 // Development-only: turns Side A Remote simulator screenshots into the landing page's phone screens.
 // Run from site/: node tools/bake-remote.mjs <name>=<screenshot.png> ...
-// Names are the screens in index.html's #remote (sessions, approve, answer, start); the icon comes from design/icon.png.
+// Names are the screens in index.html's #remote (approve, answer); the icon comes from design/icon.png.
+// Look at each screenshot first: made-up project and account names only, never a real one.
 import sharp from 'sharp';
 import { mkdir } from 'node:fs/promises';
 const out = new URL('../public/remote/', import.meta.url);

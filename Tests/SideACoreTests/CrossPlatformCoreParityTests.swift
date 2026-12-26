@@ -68,4 +68,10 @@ struct CrossPlatformCoreParityTests {
         #expect(subs.cursor(for: SessionKey("s3")) == nil)
         #expect(subs.cursors.count == 7)
     }
+    @Test func aSessionAskedForAgainIsNotTheOneThatFallsOff() {
+        var subs = EventSubscriptions()
+        for i in 1...8 { subs.subscribe([SessionKey("s\(i)"): Cursor("c\(i)")]) }
+        subs.subscribe([SessionKey("s1"): Cursor("c1"), SessionKey("s9"): Cursor("c9")])
+        #expect(Set(subs.keys) == Set((3...9).map { SessionKey("s\($0)") } + [SessionKey("s1")]))
+    }
 }

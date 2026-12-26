@@ -1,0 +1,35 @@
+/* The Sessions window's list, sized like the app's sidebar. */
+.how .desk .lv-head { display: flex; align-items: baseline; gap: 6px; padding: 14px 8px 4px; font-size: 11px; font-weight: 500; color: var(--m-3); font-variant-numeric: tabular-nums; }
+.lv-head b { font-weight: 600; letter-spacing: .05em; text-transform: uppercase; }
+.desk.solo[data-live-mock] .mw { flex: 1; }
+.lv { min-height: 352px; padding: 0 12px 14px; border-top: .5px solid var(--m-line); }
+.how .desk .lv-project { padding: 6px 0 2px 27px; font-size: 11px; font-weight: 500; color: var(--m-3); }
+.lv-row { display: flex; align-items: center; gap: 7px; height: 40px; padding: 0 6px 0 8px; }
+.lv-project[hidden], .lv-row[hidden], .lv-fold[hidden] { display: none; }
+.lv-again[hidden] { visibility: hidden; }
+.lv-row .s-lead { flex: none; display: grid; place-items: center; width: 12px; }
+.spokes { font-size: 12px; color: var(--m-2); stroke-width: 2.2; }
+.idle-dot { width: 5px; height: 5px; border-radius: 50%; background: rgba(0, 0, 0, .3); }
+.lv-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.lv-top { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.lv-title { min-width: 0; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lv-top .mark { margin-right: auto; font-size: 10px; color: #d97757; stroke-width: 2.4; }
+.lv-sub { font-size: 11px; color: var(--m-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lv .chip { flex: none; height: 16px; padding: 0 6px; border-radius: 99px; background: rgba(0, 0, 0, .06); color: var(--m-2); font-size: 11px; font-weight: 500; line-height: 16px; font-variant-numeric: tabular-nums; }
+.lv .chip.warn { background: rgba(240, 138, 0, .13); color: #a85a00; }
+.lv-fold { display: flex; align-items: center; gap: 7px; height: 32px; margin-top: 8px; padding: 0 6px 0 4px; transition: opacity 200ms ease-out; }
+.lv-fold.going { opacity: 0; }
+.lv-idle { flex: 1; display: flex; align-items: center; gap: 7px; height: 100%; padding: 0 4px; border: 0; background: none; font-size: 12px !important; color: var(--m-2) !important; text-align: left; cursor: pointer; }
+.lv-idle span { font-size: 11px; color: var(--m-3); font-variant-numeric: tabular-nums; }
+.lv-idle svg { width: 12px; font-size: 9px; stroke-width: 3; color: var(--m-3); transition: transform 150ms ease-out; }
+.lv-idle[aria-expanded=true] svg { transform: rotate(90deg); }
+@media (hover: hover) and (pointer: fine) { .lv-idle:hover { color: var(--m-ink) !important; } }
+.desk .push.small { height: 20px; padding: 0 10px; font-size: 11.5px; }
+.lv-again { align-self: center; margin-top: 12px; }
+
+.lv-ask { inset: 0; width: 260px; margin: auto; padding: 18px 16px 16px; border: 0; border-radius: 20px; background: rgba(248, 248, 250, .97); box-shadow: 0 0 0 .5px rgba(0, 0, 0, .16), 0 20px 60px rgba(20, 30, 60, .35); color: inherit; font: inherit; }
+.how .desk .lv-ask p { margin: 0 4px 4px; font-size: 11.5px; }
+.how .desk .lv-ask p:first-child { font-size: 13px; }
+.lv-ask .push { width: 100%; height: 28px; margin-top: 8px; background: rgba(0, 0, 0, .07); box-shadow: none; }
+.lv-ask .danger { margin-top: 12px; color: #d70015; }
+@media (prefers-reduced-motion: reduce) { .lv-fold, .lv-idle svg { transition: none; } }

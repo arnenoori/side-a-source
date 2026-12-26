@@ -1,0 +1,43 @@
+/* The account move: a terminal, the notch and the menu on one screen. The page ships the finished state. */
+.desk.move { grid-template-columns: minmax(0, 1fr) 320px; column-gap: 40px; padding: 34px 14px 36px 40px; }
+.move .mm { grid-column: 2; grid-row: 1 / span 2; }
+.move .mm-provider .mark { margin-right: 5px; font-size: 11px; vertical-align: -1px; stroke-width: 2.4; }
+.move .mm-provider .claude { color: #d97757; }
+.move .mm-foot .mm-today { cursor: default; }
+.move .mini-btn { font-size: 10.5px; }
+.move .mini-l { font-size: 10px; }
+.move .mm-limited { font-size: 11px; }
+.move .solo { grid-column: 4; }
+.move .solo + .mm-use { grid-column: 5; }
+
+.move-notch { --notch-w: 150px; --w: var(--notch-w); --event-w: 380px; }
+.move-notch.large { --w: var(--event-w); --h: 88px; }
+.move-notch.large .island-body { box-shadow: 0 8px 36px #00000059; }
+.move-notch:not(.large) .island-body::after { opacity: 0; }
+.move-notch .event { border: 0; background: none; text-align: left; cursor: pointer; }
+.move-notch .band-l { gap: 6px; color: #d9d9d9; }
+.move-notch .disc { width: 16px; height: 16px; }
+.move-notch .event-text { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; font-size: 12px; color: #fff9; }
+.telling .move-notch .disc { animation: disc-turn 1.8s linear 3; }
+@keyframes disc-turn { to { transform: rotate(360deg); } }
+
+.move-term { grid-column: 1; grid-row: 1; height: 248px; margin-top: 108px; padding: 0 18px; border-radius: 12px; background: #1c1f1e; box-shadow: 0 0 0 .5px #0000004d, 0 24px 60px #141e3c47; font: 13px/1.75 ui-monospace, "SF Mono", Menlo, monospace; color: #e4e8e5; overflow: hidden; }
+.how .desk .move-title { display: flex; align-items: center; gap: 7px; height: 36px; font-size: 11.5px; color: #8d9691; }
+.move-title i { width: 10px; height: 10px; border-radius: 50%; background: #474d4a; }
+.move-title span { margin-left: 8px; }
+.move-lines p { white-space: pre-wrap; }
+.move-lines .q { color: #8d9691; }
+.move-lines .dot { color: #6fce9a; }
+.move-lines .star { color: #e08a66; }
+.move-again { grid-column: 1; grid-row: 2; justify-self: start; margin-top: 16px; }
+.move-again[hidden] { visibility: hidden; }
+
+@media (min-width: 1240px) { .desk.move { width: 1120px; margin-inline: -40px; } }
+@media (max-width: 1239px) { .move .mm { margin-top: 90px; } }
+@media (max-width: 860px) {
+  .desk.move { grid-template-columns: minmax(0, 1fr); row-gap: 14px; padding: 34px 12px 14px; }
+  .move .mm { grid-column: 1; grid-row: 1; justify-self: center; }
+  .move-term { grid-row: 2; height: 232px; margin-top: 0; padding: 0 12px; font-size: 11.5px; }
+  .move-again { grid-row: 3; margin-top: 0; justify-self: center; }
+}
+@media (prefers-reduced-motion: reduce) { .telling .move-notch .disc { animation: none; } }

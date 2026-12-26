@@ -22,8 +22,9 @@ export function mountHow(root: HTMLElement) {
   const observer = new IntersectionObserver(entries => {
     for (const entry of entries) {
       entry.target.classList.toggle('playing', entry.isIntersecting);
-      if (entry.isIntersecting) entry.target.classList.add('seen');
+      // The pen stroke waits until a quarter of its section shows; the loops run whenever any of it does.
+      if (entry.intersectionRatio >= 0.25) entry.target.classList.add('seen');
     }
-  }, { threshold: 0.25 });
+  }, { threshold: [0, 0.25] });
   root.querySelectorAll('[data-demo]').forEach(section => observer.observe(section));
 }

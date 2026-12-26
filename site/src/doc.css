@@ -22,5 +22,5 @@ main.doc { display: block; width: min(680px, 100%); margin: 0 auto; padding: 64p
 @media (hover: hover) and (pointer: fine) { .doc .remote-beta:hover { background: #3b4540; } }
 .doc .remote-soon svg, .doc .remote-beta svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; }
 .doc .remote-store img { display: block; height: 40px; width: auto; }
-.doc .download { min-width: 0; }
+.doc .actions a:not([class]) { font-size: 14px; color: var(--ink); }
 @media (max-width: 600px) { main.doc { padding: 40px 0 72px; } .doc h2 { margin-top: 44px; } }

@@ -12,7 +12,7 @@ main.landing { display: block; width: min(1080px, 100%); margin: 0 auto; padding
 .landing section.landing-hero { margin-bottom: 72px; }
 .install { display: inline-flex; align-items: center; gap: 14px; max-width: 100%; padding: 6px 6px 6px 22px; border-radius: 30px; background: var(--ink); text-align: left; }
 .install pre { min-width: 0; margin: 0; overflow-x: auto; scrollbar-width: none; }
-.landing .install code { padding: 0; background: none; font-size: 14px; color: #fff; white-space: pre; }
+.landing .install code { padding: 0; background: none; font-size: 14px; color: #fff; white-space: pre-wrap; overflow-wrap: anywhere; }
 .install code::before { content: "$ "; color: #8f9a94; }
 .install button { flex: none; min-width: 72px; min-height: 44px; padding: 0 16px; border: 0; border-radius: 22px; background: #fff; font-size: 13px; font-weight: 500; color: var(--ink); }
 .landing .release { margin: 16px 0 0; font-size: 12px; color: var(--muted); }
@@ -61,7 +61,7 @@ main.landing { display: block; width: min(1080px, 100%); margin: 0 auto; padding
 .landing-steps .remote-beta svg, .landing-steps .remote-soon svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; }
 .landing-steps .remote-store img { display: block; height: 40px; width: auto; }
 
-.landing-head { margin: 0 0 44px; text-align: center; }
+.landing .landing-head { margin: 0 0 44px; text-align: center; }
 .points { list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 36px 48px; margin: 0; padding: 0; }
 .points li { font-size: 15px; }
 .points b { display: block; margin-bottom: 4px; font-size: 16px; font-weight: 600; color: var(--ink); }
@@ -79,8 +79,9 @@ main.landing { display: block; width: min(1080px, 100%); margin: 0 auto; padding
 }
 @media (max-width: 600px) {
   main.landing { padding: 36px 0 72px; }
-  .install { padding-left: 16px; gap: 8px; }
-  .landing .install code { font-size: 12px; }
+  .install { padding-left: 16px; gap: 6px; border-radius: 28px; }
+  .install button { min-width: 68px; padding: 0 10px; }
+  .landing .install code { font-size: 11.5px; }
   .demo { padding-top: 0; }
   .landing section.landing-hero { margin-bottom: 48px; }
   .terminal { width: 94%; }

@@ -40,8 +40,10 @@ quiet for five minutes, because the move costs them their prompt cache.
   login another item holds, which no running session reads, is deleted, since the first refresh
   of either copy would end the other.
 
-- **Pool mode (off by default).** Side A listens on `127.0.0.1` only, and accepts a request only
-  with the random 256-bit key it keeps in `runtime/pool-key` (readable only by you), which the
+- **Pool mode (off until you turn it on).** When a second account of one agent arrives, Side A asks
+  whether sessions should carry on with it once the first is full, and until you answer it moves
+  nothing and changes no file of yours. On, Side A listens on `127.0.0.1` only, and accepts a request
+  only with the random 256-bit key it keeps in `runtime/pool-key` (readable only by you), which the
   shell line passes as `ANTHROPIC_AUTH_TOKEN` only to `claude` commands (the Anthropic SDKs read
   the same variables, so other commands never get it), and never over a base URL or token you set
   yourself. It answers only Claude Code (by its user agent) and forwards only `/v1/` routes, to
@@ -97,24 +99,63 @@ quiet for five minutes, because the move costs them their prompt cache.
 
   | Setting | File | Change |
   | --- | --- | --- |
-  | Switch in Terminal | `~/.zshrc` | One line marked `# side-a shell integration` |
-  | Host terminal sessions | `~/.zshrc` | A second line marked `# side-a host terminal sessions`: `claude` and `codex` functions that start interactive runs in Side A's tmux server |
+  | Switch in Terminal | `~/.zshrc` | One line marked `# side-a shell integration`. **Carry On**, Pool mode, **Use** and **Open Terminal** need it and say so before they add it |
+  | Keep Terminal sessions running when their window closes | `~/.zshrc` | A second line marked `# side-a host terminal sessions`: `claude` and `codex` functions that start interactive runs in Side A's tmux server |
   | Live limits from Claude Code | `~/.claude/settings.json` | `statusLine` wrapped; your own command is kept and restored exactly |
   | React the moment a limit hits | `~/.claude/settings.json` | A `StopFailure` hook marked `side-a-limit` |
-  | Dynamic Island (Claude Code) | `~/.claude/settings.json` | `PermissionRequest`, `Stop`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure` and `PostModelSwitch` hooks marked `side-a-island` |
-  | Codex permission requests | `~/.codex/hooks.json` (or `$CODEX_HOME`) | `PermissionRequest` and `Stop` hooks marked `side-a-island` |
-  | Attach to Dock (onboarding, opt-in) | `com.apple.dock` (`persistent-apps`) | One tile for `Side A.app`, added only when chosen in onboarding and removed by **Remove Side A** |
+  | Answer Claude Code in Side A | `~/.claude/settings.json` | `PermissionRequest`, `Stop`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure` and `PostModelSwitch` hooks marked `side-a-island` |
+  | Answer Codex in Side A | `~/.codex/hooks.json` (or `$CODEX_HOME`) | `PermissionRequest` and `Stop` hooks marked `side-a-island` |
+  | Mad Max | none beyond the two rows above | Settings in `mad-max.json` and, while it is on, the file `runtime/mad-max`, both in Side A's folder and readable only by you. See [Mad Max](#mad-max) |
 
+  Side A 0.5.76 and earlier could also add one tile for `Side A.app` to the Dock's list (`com.apple.dock`, `persistent-apps`),
+  when that was chosen in the first run. **Remove Side A** takes it out and restarts the Dock.
+
+  The three **Answer … in Side A** switches are off until you turn one on (**Connect** on a session that is waiting, or
+  **Configure…** beside the agent in Settings > Providers), turn on Notch or pair an iPhone; the last two add Claude
+  Code's hooks only. Turning the notch off or removing your last iPhone leaves the hooks, since the Sessions window
+  answers through them too; their own switch takes them out. When Side A isn't running they exit at once and the CLI asks
+  in the terminal. A request that its agent shows nowhere else (Codex, Antigravity, an automated run, a Claude subagent) goes back at
+  once when the notch, banners and iPhone are off and the Sessions window is closed.
+
+- **A project's account.** Choosing an account for a project stores the path of its git folder and
+  the account's id in `config.json`, and nothing in the repository. If Switch in Terminal is off, Side A
+  asks before it adds that line; without it, only sessions Side A starts follow the choice. While it is on,
+  `runtime/project-accounts` lists those paths with the login each uses, and the `~/.zshrc` line,
+  only while that file exists, looks for the folder's `.git` before each command: it reads the
+  first line of a `.git` file and of the `commondir` it names, and runs no program. A project whose
+  account is signed out points at an empty folder in `runtime/signed-out/`, so `claude` there has
+  no login instead of another account's. If you sign in at the prompt it then shows, that login is
+  saved for this folder alone: Side A doesn't list it, and **Remove Side A** doesn't delete it. Sign
+  in from Side A instead. Turning Switch in Terminal off removes the file.
+- **Claude Code's account question.** When a session's login changes, Claude Code (2.1.339 and
+  later) asks which account should go on with it, because going on sends the conversation so far
+  under the new account, where that account's organisation may be able to read it. While Autopilot
+  and **Continue sessions once a limit lifts** are both on, Side A answers for you, so a session it moves
+  carries on. It does so in two ways. The `~/.zshrc` line above, and the launch file of a hosted
+  session, start `claude` with `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1`: only while Side A runs, new
+  commands use an account Autopilot may use and has another to move them to, the terminal isn't
+  pinned (`sidea use`) and has no API endpoint of its own, the command isn't `claude --continue` or `--resume`, and never over a value
+  you set.
+  `runtime/continue-accounts` holds the app's process id while this applies and is removed when it
+  doesn't; a session keeps the value it started with until it ends. And in a session already
+  showing the question, in Side A's tmux or yours, Side A presses the keys that continue once,
+  only for an account in your library; this needs only **Continue sessions once a limit lifts**. It never
+  picks "don't ask again", and in the usage-limit menu it only picks "Stop and wait", never usage
+  credits. Turn **Continue sessions once a limit lifts** off to be asked every time, in sessions you start after that.
+  **An employer's login:** taking it out of Autopilot stops Side A moving its sessions. It doesn't stop
+  `/resume` inside a session on another account from opening its conversations unasked; only turning the
+  setting off does.
 - **Hosted sessions.** Sessions Side A resumes or forks run in its own tmux server (`tmux -L
   sidea`, socket `/private/tmp/tmux-<uid>/sidea`, config `runtime/tmux.conf`; your own tmux and
   `~/.tmux.conf` are untouched) and the terminal tab attaches to them. The tmux is the build
   signed with the app at `Contents/Helpers/tmux`; development builds fall back to Homebrew's
   tmux 3.4 or later. The server starts with a fixed environment, so variables of the tab that
-  started it never reach other sessions. While terminal hosting or Remote is on, Side A starts
-  that server (holding no sessions) when it launches, so the first session doesn't wait for it.
+  started it never reach other sessions. A session you start in Side A runs there too. Side A starts that server
+  (holding no sessions) when it launches, so the first session doesn't wait for it. None of this changes `~/.zshrc`; only the switch above does.
   What you have typed to a session in the Sessions window and not sent is kept in
   `runtime/session-drafts.json` (readable only by you) so it survives a quit; a draft goes from
-  the file when it is sent or cleared, and one older than 30 days is not brought back. A message set aside with ⌘S is kept in
+  the file when it is sent or cleared, and one older than 30 days is not brought back. Comments on a session's changes that
+  you haven't added to a message are kept the same way in `runtime/session-comments.json`. A message set aside with ⌘S is kept in
   `runtime/prompt-stash.json` (readable only by you) until it is taken back or removed. Side A reads
   `side-a.json` and `package.json` in a session's folder for the commands under Run, and runs one
   only when you choose it, in a terminal tab, after showing you a command it hasn't run in that
@@ -131,7 +172,7 @@ quiet for five minutes, because the move costs them their prompt cache.
   prompt still holds exactly the text it pasted, and never types over a draft. A session started
   with a worktree gets `<repo>/.sidea-worktrees/<name>` on a new local branch `sidea/<name>`
   (no upstream), one `/.sidea-worktrees/` line in the repository's `.git/info/exclude`, and copies
-  of the checkout's gitignored `.env*` files (listed in `runtime/hosted/<name>/copied.txt`). When
+  of the checkout's gitignored `.env*` files that its commit ignores too (listed in `runtime/hosted/<name>/copied.txt`). When
   the session ends, copies still identical to their source are deleted, then the worktree and
   branch are removed only if git and Cleanup's checks allow it; nothing is forced. Hosted Codex
   sessions start with `check_for_update_on_startup=false`, so no update prompt waits unseen.
@@ -149,9 +190,11 @@ quiet for five minutes, because the move costs them their prompt cache.
   signals only the process listening on that port. Each asks first. Right before signalling, Side A
   lists again and checks it is the same process (pid and start time), that a session is still idle
   and a server still belongs to that session; it never signals pid 0, launchd or itself. Memory and
-  ports come from `ps` and `lsof`, read-only. Running Codex sessions are found the same way (one
+  ports come from the kernel's process list, `ps` and `lsof`, read-only. Running Codex sessions are found the same way (one
   `lsof` names each one's open rollout), and `tmux -L sidea list-panes` says which run under Side A's
   own tmux server.
+- **The bridge's compiled form.** Python would compile Side A's scripts on every start, so their compiled form is kept in
+  `runtime/compiled` (readable only by you) and made again when a script changes. Nothing is written inside the app.
 - **Images stay in the transcripts.** The session index records where each image's base64 sits in
   a transcript (offset, length, SHA-1, size), never the bytes, and the bridge never prints them. An
   image Codex keeps in its own file is read only if it starts with an image signature.
@@ -160,7 +203,7 @@ quiet for five minutes, because the move costs them their prompt cache.
   standard input, so it stays out of process lists. A login too long for that goes to `security`
   as a command-line argument, which is what Claude Code itself does, and for that moment it is
   visible to other processes running as you.
-- **Dynamic Island hooks.** The hooks run a small stdlib script with Python in isolated mode (`-I -S`), so nothing
+- **Claude Code and Codex hooks.** They run a small stdlib script with Python in isolated mode (`-I -S`), so nothing
   from the session's folder is imported. It talks to Side A over a Unix socket at
   `~/Library/Application Support/SideA/runtime/island.sock` (mode 0600); Side A accepts a
   connection only from a process of the same macOS user (peer uid check). The hook sends the
@@ -183,7 +226,7 @@ quiet for five minutes, because the move costs them their prompt cache.
 - **Reply** wakes a finished Claude Code session through its `Stop` hook (`asyncRewake`): the
   hook waits in the background for up to an hour and hands your text to Claude Code as the
   session's next instruction. Nothing is typed into your terminal.
-- **Opening terminal tabs.** Go and Show terminal use Apple Events to bring forward the tab in
+- **Opening terminal tabs.** Go and Show in Terminal use Apple Events to bring forward the tab in
   Terminal, iTerm or Ghostty (macOS asks once). For Warp, Side A reads Warp's own session
   database read-only and, with Accessibility permission you grant, raises the window and picks
   the tab with Warp's ⌘1–9 shortcuts.
@@ -201,7 +244,7 @@ quiet for five minutes, because the move costs them their prompt cache.
   keep-awake, sound, banner, player and resume-terminal settings, with when each was set and the hashed id of the Mac that set
   it. Logins, Remote settings, pairing, lid-closed keep-awake and session names never go there. Files from other Macs are
   treated as untrusted: a broken one is skipped, and a value is applied only for a listed setting of the right type and range.
-  A setting that arrives can install or remove the island's hooks, as its toggle would. Lid-closed keep-awake and Remote always
+  An arriving "Notch on" installs the Claude Code hooks, as its toggle would; nothing that arrives removes them. Lid-closed keep-awake and Remote always
   need approval on each Mac.
 - **Analytics** are off unless you opt in, and never include account data.
 - **Updates** are Ed25519-signed (Sparkle), and installers are Developer ID signed and
@@ -228,9 +271,37 @@ Opening the ACP Registry tab requests the catalog from `cdn.agentclientprotocol.
 launch configuration. Testing it starts the selected executable, which can include an `npx` or `uvx` package runner.
 The ACP test opens a stdio connection and closes it after the handshake.
 
-The Antigravity CLI requests switch is opt-in. The bridge manages the `side-a-island` key in
+The **Answer Antigravity in Side A** switch is opt-in. The bridge manages the `side-a-island` key in
 `~/.gemini/config/hooks.json`. Turning the switch off or removing Side A removes that key. Side A reads
 `~/.gemini/antigravity-cli/user_email` to find a login it can adopt.
+
+## Mad Max
+
+**Mad Max** (Settings > Notch, off by default, confirmed when turned on) answers every permission request that reaches Side A with
+a plain allow, without showing it. It never saves an "always" rule and never changes a session's permission mode. Questions and
+plans stay yours. It can only be turned on from the Mac's own Settings: it is not one of the settings your Macs share, and a
+paired phone has no way to turn it on. It is off again whenever Side A starts. Its file, `mad-max.json`, keeps your guards and
+lines but not whether it is on, so no program can turn it on by writing that file. A program that can write your files could still
+loosen the guards there for the next time you turn it on; a request to change that file is marked as destructive.
+
+Guards stop bulk deletes, rewriting git history or discarding work, disks, sudo and shutdown, credentials files, agent settings
+(Side A's own included) and things that run later, and commands Side A can't read, such as `eval "$X"` or `curl … | sh`. Each can
+be turned off, and you can add lines of your own. A guarded call is denied, or, in Claude Code, shown to you if you choose Ask me;
+Codex and Antigravity can't be made to wait for you, so theirs are always denied. Because a session
+that skips permissions may raise no request, the `PreToolUse` hooks also ask Side A before each tool call while Mad Max is on.
+
+**A guard is a seat belt, not a sandbox.** It reads the text of a call. It does not see what a script, a Makefile or a program does
+once it runs, so an agent that writes a script and then runs it gets past it, and so can a command written to deceive. Not guarded unless
+you add a line for them: deleting files by name or by a pattern such as `*.log`, also one by one in a loop; emptying or overwriting
+a file; moving a branch back with `git reset HEAD~3`; printing the environment with `env`; databases (`DROP TABLE`,
+`prisma migrate reset`); containers and their volumes; and publishing, deploying or destroying something remote (`terraform destroy`,
+`gh repo delete`).
+
+**Guards need Side A.** If Side A is closed, nothing is accepted for you and nothing is guarded either: the CLI goes on as it is set
+up, so a session that skips permissions runs the call. The same goes for a check Side A doesn't answer within two seconds; a request
+the CLI raises waits longer, and is still judged by the guards before it is accepted. Quitting Side A removes
+`runtime/mad-max`; after a crash the first hook to find nobody listening removes it. The last 50 accepted and blocked calls are
+kept in memory only, with secrets taken out, for Show Recent.
 
 ## Keep awake
 
@@ -242,7 +313,7 @@ seconds, Side A holds one `PreventUserIdleSystemSleep` power assertion named lik
 agents working" (`pmset -g assertions` lists it), and releases it two minutes after the last one
 stops, or when you quit. A busy session counts as stuck, not working, once neither its transcript
 nor its subagents' transcripts have changed for three hours. While one is busy, Side A also reads the
-session list the Sessions window shows (from its session bridge, which runs `ps` and reads the end of
+session list the Sessions window shows (from its session bridge, which lists the running processes and reads the end of
 each transcript, read-only), and a session that list shows stopped with Control-Z, or done with its
 turn, doesn't count.
 
@@ -298,7 +369,7 @@ off in Login Items. The demo (`--demo`) holds no assertion, registers nothing an
 
 ## Side A Remote
 
-**Remote** (Settings > Remote, off by default) lets paired iPhones see sessions, answer requests,
+**Remote** (Settings > iPhone, off by default) lets paired iPhones see sessions, answer requests,
 reply and watch hosted sessions. Turning it on makes Side A listen on one port (47800; 47900 for
 development builds) on the Mac's Tailscale address, plus the Wi-Fi address if you turn on Wi-Fi
 (off by default, since Tailscale and the tunnel already reach the Mac), and opens the relay tunnel
@@ -307,7 +378,7 @@ to `127.0.0.1`; REST and WebSockets share it. The TLS key is a self-signed P-256
 Keychain. The pairing QR code carries the SHA-256 of its public key, and the phone refuses any
 connection that presents another key, so nothing else on the network can stand in for the Mac.
 
-- **Pairing** needs the Pair iPhone sheet open. It shows a one-time code (five minutes, single
+- **Pairing** needs the pairing sheet open. It shows a one-time code (five minutes, single
   use, renewed at most six times while the sheet stays open). Both the phone and the Mac then
   show a six-digit comparison code computed from that code, both sides' nonces and keys, and
   the TLS key the phone saw. You approve that exact attempt on the Mac. If a second device uses
@@ -316,18 +387,21 @@ connection that presents another key, so nothing else on the network can stand i
   Mac's, or a paired Mac's name on a different id, gets a warning and Pair Anyway. Agent text and terminals can't open pairing
   links, in either form. App Review's demo link asks first when a Mac is paired, since it disconnects them.
 - **The relay tunnel** (Reach this Mac from anywhere, on by default while Remote is on; turn it off
-  in Settings > Remote) keeps a connection open from the Mac to `push.getsidea.com`, which carries
+  in Settings > iPhone) keeps a connection open from the Mac to `push.getsidea.com`, which carries
   phones' connections to the Mac. The TLS above runs through it end to end, under the same pinned
   key, so the relay sees neither tokens nor content. It does see your install id, device ids, both
   ends' IP addresses, and when and how much data moved. It can refuse or drop connections. A stolen
   relay credential gets a TLS stream to the Mac and nothing else. Failed-attempt limits count all
   tunnel streams as one source, so opening new streams earns no new tries.
 - **Tokens.** A paired phone gets a random token once. The Mac keeps only its SHA-256, in a
-  Keychain item (`AfterFirstUnlockThisDeviceOnly`), never in a file. Revoking a phone closes its
-  sockets at once. Unauthenticated requests are limited to a burst of 5, then 10 a minute, with a
+  Keychain item (`AfterFirstUnlockThisDeviceOnly`), never in a file. Unpairing a phone closes its
+  sockets at once, also when the Keychain can't save the shorter list yet: Side A keeps the phone's id in its preferences
+  (`remoteRemoved`), lets it in no more, also after a restart, and tries the save again every minute. The relay
+  is asked to forget the phone until it answers, and the ids still waiting for that are kept in Side A's preferences
+  (`remoteForgetting`; `relay-forgetting.json` in `sidead`'s folder). Unauthenticated requests are limited to a burst of 5, then 10 a minute, with a
   one-minute lockout; each phone is limited too.
 - **A stolen token can read.** A stolen device token can read transcripts, images and search without
-  a signature, until the phone is revoked. `Remove Device` on the Mac is how.
+  a signature, until the phone is unpaired in Settings › iPhone on the Mac.
 - **A token alone can't run anything.** The calls below that run or change something also need a signature from a key in the phone's Secure
   Enclave: the unlock key (usable while the phone is unlocked) or the confirm key (Face ID or Touch
   ID). The Mac checks every signature against the exact call, within two minutes, once. "Once" is kept in
@@ -491,7 +565,8 @@ connection that presents another key, so nothing else on the network can stand i
   into `~/Library/Logs/SideA/hang-<time>-<what>.txt` (mode 0600). The file lists what each of Side A's threads was
   running: function names and the libraries they come from, none of Side A's data. At most one is taken an hour for
   each kind of stall, each is cut to 2 MB, and only the newest three are kept. The demo never takes one. Side A never
-  quits or restarts itself over a stall; while one lasts, a paired phone's requests are answered `busy`.
+  quits or restarts itself over a stall; while one lasts, a paired phone that connects gets the greeting and state Side A
+  last built, kept in memory only, and its other requests are answered `busy`.
 - **Pending pushes.** `remote/pending-pushes.json` (mode 0600, in Side A's data folder) lists which paired
   phones show a request, question or plan notification, by its collapse id and device id, so a relaunch can
   replace notifications nothing can answer. It holds no words from a request and is removed once they are
@@ -533,7 +608,10 @@ connection that presents another key, so nothing else on the network can stand i
   - A push that didn't come from the Mac can still show its own words on the Lock Screen, since iOS runs the Service
     Extension only when the push asks. It can't be acted on: buttons work only when the notification's title, subtitle, body
     and category are exactly what the phone derives from the sealed payload it opened, and the long-press card shows only that
-    payload. The signature names the request, not its words, so this check is on the phone.
+    payload. The signature names the request, not its words, so this check is on the phone. With several computers paired
+    the subtitle starts with the name of the one asking. The check covers that name as the phone wrote it, so a changed or
+    missing one stops the buttons and renaming the computer later doesn't; the answer goes to the computer whose key opened
+    the payload, never to one looked up by name.
 - **On the phone.** The app lock sits in its own window above every sheet, and a locked app signs and answers nothing; a
   notification's answer or Reply relies on iOS's own unlock instead. The app switcher sees a cover, not a transcript. Requests show
   bidi, zero-width and control characters as visible escapes, whatever the Mac sent, and one with any loses its swipe and Lock
@@ -580,8 +658,8 @@ means the confirm key only.
 These need only the token, and why:
 
 - **Reads** (sessions, transcripts, images, search, usage, setup, diagnostics): a phone's Lock Screen
-  widgets and background refresh read them. A stolen token exposes all of it until you revoke the
-  phone with `Remove Device`.
+  widgets and background refresh read them. A stolen token exposes all of it until you unpair the
+  phone in Settings › iPhone.
 - **Uploads:** a photo runs nothing until a signed reply or start refers to it. Each phone holds at
   most 500 MB until its photos expire after 7 days, then gets a clear refusal.
 - **Calls' settings and voice samples:** the settings say only whether there is a key. A stolen token alone could make
@@ -590,7 +668,7 @@ These need only the token, and why:
   sessions an hour and 36 a day of at most about 22 s each (most last a few seconds): at worst 13 minutes a day, about 65
   cents at the Live rate.
 - **Transcribe:** it changes nothing on the Mac and answers only the words of the recording sent with it. A stolen
-  token could spend the Mac's speech-to-text credit until you revoke the phone, at most 120 recordings of up to 5
+  token could spend the Mac's speech-to-text credit until you unpair the phone, at most 120 recordings of up to 5
   minutes an hour, one at a time.
 - **Interrupt and delete a queued note:** they only stop or withdraw, and must work at once. An interrupt's
   `resend` types again only what that stop took off the prompt: words a signed reply already sent.
@@ -615,14 +693,14 @@ text, and nothing of a session's content goes into the logs.
   it only as that phone's signed reply. Turning hands-free off only takes the grant away.
 - **Register push:** the phone sends this on every connection, including background refresh on a locked
   phone, where its unlock key can't sign. So a stolen token can silence that phone's notifications or
-  change what it wants to hear about, until you revoke it. It runs nothing and reads nothing.
+  change what it wants to hear about, until you unpair it. It runs nothing and reads nothing.
 
 ## Moving a session to another computer
 
 Design: `docs/moving-sessions-prd.md`. Two linked computers each hold a token for the other's Remote server, a
 relay device secret and two signing keys for calls to it, kept in a Keychain item of their own ("Side A linked
-computers") beside the paired devices. Each lists the other with its phones and can revoke it; unlinking on one
-tells the other. **A linked computer can start sessions on the other, which is the ability to run commands
+computers") beside the paired devices. Each lists the other under Settings › Computers, also when only one of them can reach
+the other, and can unlink it; unlinking on one tells the other. **A linked computer can start sessions on the other, which is the ability to run commands
 there**; the link sheet and the Pair prompt say so. The move and standby routes answer only a device that paired
 as a computer, never a phone's token, and a Mac with Accept Sessions off refuses them all.
 
@@ -700,6 +778,9 @@ folder (a `tmux.conf` and per-session launch scripts), and the service's `~/.con
 `~/.codex` by itself, and never refreshes a login: a Claude account is a folder started with `CLAUDE_CONFIG_DIR`, and its token is
 read only to ask for its limits. A login and a transcript are written or moved only with a moved session (**Moving sessions**
 below). `uninstall.sh` removes everything above except the state folder, which `--purge` also removes.
+`install.sh` also turns on lingering for your user (`loginctl enable-linger`), so your systemd services, `sidead` among them, keep
+running after you log out. `--no-linger` skips that. `uninstall.sh` leaves it on, because your other services may need it by then, and
+prints the command that turns it off.
 The one file outside the state folder it will change is Claude Code's `settings.json`, and only when you run `sidead hooks on`:
 see **Permission requests** below.
 
@@ -707,8 +788,8 @@ see **Permission requests** below.
 By default it also keeps one outbound connection to the relay at `push.getsidea.com`, as the Mac does, which is what lets the
 phone reach it from anywhere and carries push; `--no-relay` (or `SIDEAD_RELAY_URL=off`) turns that off, and `--relay URL` names
 another. A relay install is an Ed25519 key the daemon made, registered with no name or machine details; the relay moves bytes
-it cannot read. One request per Claude account to `api.anthropic.com`, at most a minute apart, with that account's own token,
-for its limits. For a move or an unlink, pinned TLS to a linked computer's own listener on the addresses its link names (never
+it cannot read. One request per Claude account to `api.anthropic.com` every three minutes, and no sooner than a minute after the last when a phone
+asks or the network was away; each `sidead accounts` asks once too. It goes with that account's own token, for its limits. For a move or an unlink, pinned TLS to a linked computer's own listener on the addresses its link names (never
 through the relay). `install.sh` from getsidea.com downloads one tarball and its SHA-256 sums from the public releases repository
 on GitHub (and asks `api.github.com` for the latest version), and installs nothing when the sum does not match.
 
@@ -726,6 +807,11 @@ answer, which needs the same signatures as on the Mac. With the daemon stopped, 
 exits at once printing nothing, and Claude Code asks in its own terminal. A request is also handed back to the terminal after two
 minutes for a headless run (`claude -p`), when the session leaves "waiting" or its process ends, and when the daemon stops. Questions
 and plans are always handed back; the phone does not answer them on Linux yet. Codex is not hooked.
+
+**Replies into your own tmux.** A paired phone's reply, with the same signatures as any other, can also go into a session you started
+yourself in your own tmux server. To find its pane, the daemon reads that process's environment, terminal and
+parents in `/proc` and uses only `TMUX`, `TMUX_PANE` and Side A's own mark. It reads the pane's screen, and pastes the reply and presses
+Enter only while the session is idle and its prompt is empty. It never ends or resizes such a pane.
 
 **Moving sessions.** As in [Moving a session to another computer](#moving-a-session-to-another-computer), with these
 differences. **A device that paired as a computer can start sessions on this one, which is running commands as you**;

@@ -25,7 +25,11 @@ final class PairAgainTests: XCTestCase {
         defer { for account in accounts { keychain.set(saved[account], for: account) } }
         for root in roots { for mac in root.macs { mac.link?.stop() } }
         try await drainCache()
-        for id in ids { try removeCache(id) }
+        for id in ids {
+            try removeCache(id)
+            MacNicknames.set(nil, for: id)
+            MacTags.forget(mac: id)
+        }
     }
 
     /// A Mac no pairing on this simulator has a token for: its link reaches nothing.
@@ -87,8 +91,10 @@ final class PairAgainTests: XCTestCase {
         let before = try model("pair-again-a", in: root)
         try cacheSomething(on: before)
 
+        before.mac.rename("Work", macID: "pair-again-a")
         root.paired(mac("pair-again-a"))
         let after = try model("pair-again-a", in: root)
+        XCTAssertEqual(after.mac.name, "Work")
         try await eventually("the replacement reads its cache") { after.transcripts.messages["s"] != nil }
         XCTAssertFalse(after === before, "pairing again builds a new model")
         XCTAssertEqual(after.transcripts.drafts["s"], "half a thought")
@@ -100,6 +106,25 @@ final class PairAgainTests: XCTestCase {
         let file = try XCTUnwrap(cached)
         XCTAssertEqual(file.drafts, ["s": "half a thought"])
         XCTAssertEqual(file.transcripts["s"]?.map(\.text), ["kept"])
+    }
+
+    /// A Linux computer has no Pair iPhone button to click, and isn't "your Mac".
+    func testPairingTalksAboutTheComputerItIs() async {
+        func title(_ code: ErrorCode, _ host: HostOS) async -> String {
+            await PairingFailure(RemoteFailure(status: 400, error: APIError(code: code, message: "")), macName: "build-box", host: host).title
+        }
+        let refusals: [ErrorCode] = [.noPairing, .badCode, .confirmTimeout, .upgradeClient, .upgradeMac]
+        for code in refusals {
+            let said = await title(code, .linux)
+            XCTAssertFalse(said.contains("Mac") || said.contains("click"), said)
+        }
+        let onLinux = await title(.noPairing, .linux), onMac = await title(.noPairing, .macos)
+        XCTAssertEqual(onLinux, "On build-box, run “sidead pair”, then scan the new code.")
+        XCTAssertEqual(onMac, "Click Pair iPhone on your Mac, then scan the new code.")
+        let lost = await PairingFailure(URLError(.timedOut), macName: "build-box", host: .linux).title
+        XCTAssertEqual(lost, "Couldn't reach build-box. Check that its firewall allows Side A.")
+        XCTAssertFalse(LensCopy.hint([.macos]).contains("sidead"))
+        XCTAssertTrue(LensCopy.hint([.macos, .linux]).contains("“sidead pair”"))
     }
 
     func testUnpairingAMacDeletesItsCache() async throws {
@@ -123,9 +148,13 @@ final class PairAgainTests: XCTestCase {
         stale.tools.apply(state)
         XCTAssertEqual(stale.tools.answersAs, "pair-again-b")
         try cacheSomething(on: stale)
+        MacNicknames.set("Work", for: "pair-again-a")
+        MacTags.setColor(.green, for: "pair-again-a")
 
         root.paired(mac("pair-again-b"))
         XCTAssertEqual(root.macs.map(\.macID), ["pair-again-b"])
+        XCTAssertEqual(try model("pair-again-b", in: root).mac.name, "Work", "the name it was given stays")
+        XCTAssertEqual(try model("pair-again-b", in: root).mac.tagColor, .green)
         try await eventually("the old record's cache is deleted") { !cached("pair-again-a") }
     }
 

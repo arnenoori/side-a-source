@@ -41,6 +41,7 @@ struct TranscriptView: View {
     @State private var landed = false
     @State private var loadAttempt = 0
     @State private var scrolled = false
+    @State private var scrolledAt = Date.distantPast
     @State private var openedAt = Date.now
     @State private var composerFocused = false
     @State private var unfolded: Set<String> = []
@@ -113,13 +114,7 @@ struct TranscriptView: View {
                                 // A sent message's bubble becomes the session's copy of it under the same id. The two look
                                 // alike, so an animation going on at the time would only cross-fade them.
                                 .transaction(value: shown.item.isSessionCopy) { $0.animation = nil }
-                                .background {
-                                    if flashed == shown.id {
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .fill(Color(.tertiarySystemFill))
-                                            .padding(-Space.xs)
-                                    }
-                                }
+                                .background { flash(shown.id) }
                                 .padding(.top, spacing(before: shown.item))
                                 .id(shown.id)
                                 .transition(.opacity)
@@ -137,11 +132,9 @@ struct TranscriptView: View {
                     .transition(.asymmetric(insertion: .identity, removal: .unfold(from: .top)))
                 }
                 if let flag = session?.flag, flag.kind != .bloated, flag.kind != .unsent {
-                    HealthCard(flag: flag, session: session, canNote: session?.abilities.contains(.note) == true) {
-                        presenter.note = NoteTarget(session: sessionID)
-                    }
-                    .padding(.top, Space.m)
-                    .transition(.unfold(from: .top))
+                    HealthCard(flag: flag, session: session)
+                        .padding(.top, Space.m)
+                        .transition(.unfold(from: .top))
                 }
             }
             .padding(.horizontal, Space.m)
@@ -188,6 +181,7 @@ struct TranscriptView: View {
         .onScrollPhaseChange { _, phase in
             if phase == .interacting {
                 scrolled = true
+                scrolledAt = .now
                 hold.readerScrolled()
             }
             dragging = phase == .interacting || phase == .decelerating
@@ -248,7 +242,7 @@ struct TranscriptView: View {
             if subagent != nil {
                 EmptyView()
             } else if let past {
-                Button("Copy Conversation ID", systemImage: "doc.on.doc") { UIPasteboard.general.string = past.id }
+                Button("Copy Session ID", systemImage: "doc.on.doc") { UIPasteboard.general.string = past.id }
             } else {
                 TranscriptTitleMenu(sessionID: sessionID, session: session, showsInfo: $showsInfo) {
                     withAnimation(Motion.smooth(reduceMotion)) { showsFind = true }
@@ -300,9 +294,11 @@ struct TranscriptView: View {
             _ = await (options, models)
         }
         .task(id: match) { await reveal() }
+        .task(id: model.transcripts.sought[sessionID]) { await revealAsked() }
         #if DEBUG
         // `--unfold`: every turn's steps open, to look at them without tapping.
         .task(id: items.count) { if ProcessInfo.processInfo.arguments.contains("--unfold") { for case .turn(let fold) in items { unfolded.insert(fold.id) } } }
+        .modifier(TerminalAtLaunch(name: session?.hosted))
         #endif
         .onChange(of: session?.title, initial: true) { _, title in if let title { lastTitle = title } }
         .onChange(of: session, initial: true) { _, session in if let session { lastSession = session } }
@@ -389,19 +385,55 @@ struct TranscriptView: View {
         var earlierAsked = 0
         for _ in 0..<60 {
             if let message = model.transcripts.messages[sessionID]?.first(where: { $0.uuid == match }) {
-                let id = message.role == .user ? echoes.id(of: TranscriptItem.user(message)) : "m-\(message.seq)"
                 for case .turn(let fold) in layout() where fold.holds(message: message.seq) { unfolded.insert(fold.id) }
-                try? await Task.sleep(for: .milliseconds(150))
-                withAnimation(Motion.smooth(reduceMotion)) { position.scrollTo(id: id, anchor: .center) }
-                withAnimation(.easeOut(duration: 0.15)) { flashed = id }
-                try? await Task.sleep(for: .seconds(1.2))
-                withAnimation(.easeOut(duration: 0.6)) { flashed = nil }
-                return
+                return await land(on: message.role == .user ? echoes.id(of: TranscriptItem.user(message)) : "m-\(message.seq)")
             }
             let earlier = model.transcripts.earlier[sessionID] ?? 0
             if earlier > 0, model.transcripts.messages[sessionID] != nil, earlierAsked < 10 {
                 earlierAsked += 1
                 model.transcripts.loadEarlier(sessionID)
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+            if Task.isCancelled { return }
+        }
+    }
+
+    @ViewBuilder private func flash(_ id: String) -> some View {
+        if flashed == id {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(.tertiarySystemFill))
+                .padding(-Space.xs)
+        }
+    }
+
+    private func land(on id: String) async {
+        try? await Task.sleep(for: .milliseconds(150))
+        withAnimation(Motion.smooth(reduceMotion)) { position.scrollTo(id: id, anchor: .center) }
+        withAnimation(.easeOut(duration: 0.15)) { flashed = id }
+        try? await Task.sleep(for: .seconds(1.2))
+        withAnimation(.easeOut(duration: 0.6)) { flashed = nil }
+    }
+
+    /// To what a notification asked, answered by the time it was opened. Never found, the page stays at its end.
+    private func revealAsked() async {
+        guard let asked = model.transcripts.sought[sessionID] else { return }
+        defer { if model.transcripts.sought[sessionID] == asked { model.transcripts.sought[sessionID] = nil } }
+        // Its computer can take minutes to answer. Whoever scrolled or typed here meanwhile stays where they are.
+        guard scrolledAt < asked.opened, !composerFocused else { return }
+        scrolled = false
+        var pages = 0
+        for _ in 0..<60 where !scrolled {
+            switch asked.place(in: layout(), of: model.transcripts.messages[sessionID] ?? [], earlier: model.transcripts.earlier[sessionID] ?? 0) {
+            case .row(let id, let fold):
+                if let fold { unfolded.insert(fold) }
+                // The reader's place is there now: what comes in at the end no longer moves the page.
+                scrolled = true
+                await land(on: id)
+            case .earlier where pages < 10:
+                pages += 1
+                model.transcripts.loadEarlier(sessionID)
+            case .leftOut(let seq): model.transcripts.loadSteps(sessionID, through: seq)
+            case .earlier, nil: break
             }
             try? await Task.sleep(for: .milliseconds(250))
             if Task.isCancelled { return }
@@ -423,6 +455,7 @@ struct TranscriptView: View {
             } step: { step in
                 // Its words so far are no reply yet: copying and forking wait for the turn's end.
                 self.step(step, ended: fold.live ? ended.union(fold.latestWords.map { [$0.seq] } ?? []) : ended)
+                    .background { flash(step.id) }
             }
             // A turn ending is one motion with its answer coming in, whatever else changed with it.
             .transaction(value: fold.live) { $0.animation = Motion.smooth(reduceMotion) }
@@ -564,7 +597,7 @@ struct TranscriptView: View {
 
     private var usage: String? {
         guard past == nil, let session else { return nil }
-        return session.backgroundTasks.flatMap { $0 > 0 ? "\($0) running" : nil }
+        return session.backgroundTasks.flatMap { $0 > 0 ? "\($0) background task\($0 == 1 ? "" : "s")" : nil }
     }
 
     private var findMatchMessages: [TranscriptMessage] {
@@ -764,23 +797,29 @@ private extension TranscriptItem {
 struct HealthCard: View {
     let flag: SessionFlag
     var session: RemoteSession?
-    var canNote = true
-    var onNote: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s) {
             Label(flag.text, systemImage: flag.kind == .failing ? "exclamationmark.triangle.fill" : "exclamationmark.triangle")
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(flag.kind == .failing ? AnyShapeStyle(Color.destructive) : AnyShapeStyle(.primary))
-            HStack(spacing: Space.xs) {
-                if canNote { Button(Steer.note.title, action: onNote).buttonStyle(.glass) }
-                RestartButton(session: session, title: "Restart Fresh…", symbol: nil).buttonStyle(.glass)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Space.xs) { buttons }
+                VStack(alignment: .leading, spacing: Space.xs) { buttons }
             }
+            .buttonStyle(.glass)
             .controlSize(.regular)
+            .needsMac()
         }
         .padding(Space.m)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: Radius.inlineCard, style: .continuous))
+    }
+
+    /// See what it hangs on before deciding to restart it.
+    @ViewBuilder private var buttons: some View {
+        TerminalButton(session: session, title: "Open Terminal").labelStyle(.titleOnly)
+        RestartButton(session: session, title: "Restart Fresh…", symbol: nil)
     }
 }
 
@@ -812,9 +851,16 @@ struct SessionInfoSheet: View {
                     LabeledContent("Project", value: session.project)
                     if let branch = session.branch { LabeledContent("Branch") { Text(branch).font(.body.monospaced()) } }
                     if session.worktree { LabeledContent("Worktree", value: "Yes") }
-                    if let hosted = session.hosted { LabeledContent("tmux") { Text(hosted).font(.body.monospaced()) } }
+                    if let hosted = session.hosted {
+                        LabeledContent("Terminal Name") {
+                            HStack(spacing: Space.xxs) {
+                                Text(hosted).font(.body.monospaced())
+                                CopyButton(text: hosted, label: "Copy Terminal Name")
+                            }
+                        }
+                    }
                 }
-                Section("Conversation ID") {
+                Section("Session ID") {
                     Text(session.conversationID ?? session.id)
                         .font(.footnote.monospaced())
                         .textSelection(.enabled)

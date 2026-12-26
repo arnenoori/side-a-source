@@ -11,7 +11,7 @@ private func reading(_ percent: Double, reset: Double? = 200, stale: Bool = fals
 }
 
 @Test func plannerEligibilityAndPriorityAgreeWithBoundaryMatrix() {
-    let thresholds: [Double] = [0, 89, 90, 94, 95, 100]
+    let thresholds: [Double] = [0, 50, 51, 89, 90, 94, 95, 100]
     for percent in thresholds {
         for mask in 0..<16 {
             var alex = Account(id: "alex", name: "alex", ready: mask & 1 == 0, allowAuto: mask & 2 == 0)
@@ -20,7 +20,7 @@ private func reading(_ percent: Double, reset: Double? = 200, stale: Bool = fals
             let health: [String: LoginHealth] = mask & 4 == 0 ? [:] : ["alex": .signIn(replacedBy: "test")]
             let usage = ["alex": reading(percent, stale: mask & 8 != 0), "you": reading(94)]
             let picked = Planner.best([you, alex], usage: usage, health: health, active: you.id, full: 95, now: 100)
-            #expect(picked == (mask == 0 && percent < 90 ? alex.id : you.id), "percent \(percent), flags \(mask)")
+            #expect(picked == (mask == 0 && percent <= 50 ? alex.id : you.id), "percent \(percent), flags \(mask)")
         }
     }
 }
@@ -38,8 +38,13 @@ private func reading(_ percent: Double, reset: Double? = 200, stale: Bool = fals
         #expect(Planner.best([you, alex], usage: ["alex": reading(94), "you": value], active: alex.id, full: 95, now: 100) == alex.id, trace)
     }
     you.priority = .first
-    for elapsed in [0.0, 3599, 3600, 3601] {
-        #expect(Planner.priorityMoveWaits(from: alex, to: you, usage: reading(94, reset: 9_000), movedAt: 100, full: 95, now: 100 + elapsed) == (elapsed < 3600))
+    var last = alex
+    last.priority = .last
+    for elapsed in [0.0, 3599, 3600, 3601, 86_399, 86_400, 86_401] {
+        let waits = { (from: Account) in
+            Planner.priorityMoveWaits(from: from, to: you, usage: reading(94, reset: 900_000), movedAt: 100, full: 95, now: 100 + elapsed)
+        }
+        #expect(waits(alex) == (elapsed < 86_400) && waits(last) == (elapsed < 3600))
     }
     for input in [Double.nan, .infinity, -.infinity] {
         #expect(reading(input).weekly?.percent == 0)

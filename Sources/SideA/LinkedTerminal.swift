@@ -325,7 +325,7 @@ actor LinkedTerminal {
         case .closed(let code):
             ready = false
             await closed(code)
-        case .copyMode: break
+        case .copyMode, .pasteEnded: break
         }
     }
 

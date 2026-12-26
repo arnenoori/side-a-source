@@ -1,4 +1,5 @@
 import Foundation
+import NIOCore
 
 /// A blocking client for the control socket: one JSON object per line each way.
 public final class ControlClient {
@@ -45,7 +46,7 @@ public final class ControlClient {
     }
 }
 
-/// `sidead run | pair | accounts | status | devices | revoke | version`.
+/// `sidead run | pair | accounts | status | devices | rename | unpair | version`.
 public enum DaemonCLI {
     static let usage = """
         usage: sidead [run] [--state-dir DIR] [--port N] [--listen ADDRESS]... [--lan] [--allow-host NAME]... [--no-discover] [--name NAME] [--project DIR]... [--landing DIR] [--relay URL | --no-relay] [--no-tunnel]
@@ -57,7 +58,9 @@ public enum DaemonCLI {
                sidead move --all COMPUTER         send every hosted, idle session there, one at a time
                sidead moves | move --run-here MOVE [--yes]   the moves this computer sent; start one whose outcome is unknown here again
                sidead config [accept-sessions on|off | include-env on|off | standby COMPUTER|off]   moves and standby
-               sidead status | devices | revoke ID | version
+               sidead devices | unpair ID         the phones, tablets and computers paired with this one; unpair one
+               sidead rename ID NAME              what this computer calls one of them ("" for its own name again)
+               sidead status | version
         """
 
     struct Options {
@@ -118,8 +121,16 @@ public enum DaemonCLI {
         return options
     }
 
+    /// What `parse` stopped at.
+    static func refusal(_ arguments: [String]) -> String {
+        // Every beginning up to the word it refuses is one it takes, a flag still waiting for its value aside.
+        let taken = (0..<arguments.count).last { parse(Array(arguments.prefix($0))) != nil } ?? 0
+        let word = arguments.dropFirst(taken).first ?? ""
+        return word == "--account-selector" ? "--account-selector takes configdir or securestorage." : "there's no option \"\(word)\"."
+    }
+
     public static func main(_ arguments: [String]) async -> Int32 {
-        guard let options = parse(arguments) else { return fail(usage, 2) }
+        guard let options = parse(arguments) else { return fail("sidead: \(refusal(arguments)) `sidead help` lists what there is.", 2) }
         let paths = DaemonPaths.resolve(override: options.stateDir)
         switch options.command {
         case "version": return out("sidead \(SideADaemon.version)")
@@ -129,14 +140,16 @@ public enum DaemonCLI {
         case "accounts": return await accounts(options, paths)
         case "status": return status(paths)
         case "devices": return devices(paths)
-        case "revoke": return revoke(paths, options.rest.first)
+        case "rename": return rename(paths, options.rest)
+        // `revoke` is its old name.
+        case "unpair", "revoke": return unpair(paths, options.rest.first)
         case "hooks": return await hooks(options, paths)
         case "computers": return computers(paths)
         case "unlink": return unlink(paths, options.rest.first)
         case "move": return move(paths, options)
         case "moves": return moves(paths)
         case "config": return await config(paths, options.rest)
-        default: return fail(usage, 2)
+        default: return fail("sidead: there's no command \"\(options.command)\". `sidead help` lists what there is.", 2)
         }
     }
 
@@ -148,6 +161,12 @@ public enum DaemonCLI {
     // MARK: run
 
     static func run(_ options: Options, _ paths: DaemonPaths) async -> Int32 {
+        // Its control socket would be taken from the one that runs, and `sidead pair` and `status` would then ask the wrong one.
+        if let other = try? ControlClient(path: paths.socket.path) {
+            other.send(["cmd": "status"])
+            let state = (other.receive()?["status"] as? [String: String])?["state"] ?? paths.state.path
+            return fail("sidead is already running\(state == paths.state.path ? "" : ", with the state folder \(state)"). `sidead status` shows it.")
+        }
         var config = DaemonConfig(paths: paths)
         config.listen = options.listen
         config.lan = options.lan
@@ -169,13 +188,16 @@ public enum DaemonCLI {
             let control = try await ControlServer.start(daemon: daemon, path: paths.socket.path)
             let paired = await daemon.devices.devices.count
             out("sidead \(config.version) listening on https://\(config.listen.first ?? "127.0.0.1"):\(daemon.port) key \(daemon.identity.keyID) fp \(daemon.identity.spkiHash)")
-            out(paired == 0 ? "No iPhone is paired. Run `sidead pair` to pair one." : "\(paired) iPhone\(paired == 1 ? "" : "s") paired.")
+            out(paired == 0 ? nothingPaired : "\(paired) device\(paired == 1 ? "" : "s") paired.")
             await withTaskCancellationHandler {
                 await Signals.untilTerminated()
             } onCancel: {}
             try await control.stop()
             try await daemon.stop()
             return 0
+        } catch let error as IOError where error.errnoCode == EADDRINUSE {
+            return fail("sidead: another program uses port \(config.port). Start it on a free one, as `sidead run --port \(config.port + 1)`, "
+                + "or for the service add --port \(config.port + 1) to SIDEAD_ARGS in ~/.config/side-a/sidead.env and restart it.")
         } catch {
             return fail("sidead: \(error)")
         }
@@ -190,8 +212,13 @@ public enum DaemonCLI {
         if let url = environment["SIDEAD_USAGE_URL"].flatMap({ URL(string: $0) }) { reader = UsageReader(url: url) }
         let accounts = AccountsService(book: AccountBook(state: paths.state), selector: selector, reader: reader)
         var projects = options.projects + (environment["SIDEAD_PROJECTS"]?.split(separator: ":").map(String.init) ?? [])
+        let chosen = !projects.isEmpty
         if projects.isEmpty { projects = [FileManager.default.homeDirectoryForCurrentUser.path] }
         var settings = SessionServices.Settings(root: paths.state.appendingPathComponent("root"), projects: projects)
+        if !chosen {
+            let book = AccountBook(state: paths.state)
+            settings.recent = RecentFolders { [book.home.appendingPathComponent(".claude")] + book.load().map { URL(fileURLWithPath: $0.configDir) } }
+        }
         if let claude = environment["SIDEAD_CLAUDE"] { settings.agents[.claude] = claude }
         if let codex = environment["SIDEAD_CODEX"] { settings.agents[.codex] = codex }
         settings.accountEnvironment = { await accounts.environment(for: $0) }
@@ -253,8 +280,11 @@ public enum DaemonCLI {
                 let list = await AccountsService(book: book, selector: selector, reader: reader).list(refresh: true)
                 if list.isEmpty { return out("No accounts. Add one with `sidead accounts add NAME`, or `sidead accounts adopt NAME` for the login already on this computer.") }
                 let now = Date().timeIntervalSince1970
+                let idle = Set(book.load().filter { LoginFile.read($0, home: book.home).expired(at: now) }.map(\.id))
                 for account in list {
-                    let state = account.issue.map { $0.kind == .signedOut ? "not signed in" : $0.kind == .signIn ? "sign in again" : "limits unavailable" } ?? "ready"
+                    let state = account.issue.map { $0.kind == .signedOut ? "not signed in" : $0.kind == .signIn ? "sign in again" : "limits unavailable" }
+                        ?? (account.usage?.stale == false ? "ready"
+                            : idle.contains(account.id) ? "ready, its limits are read when a session next uses it" : "ready, but its limits can't be read right now")
                     out("\(account.name)  \(account.email.isEmpty ? "-" : account.email)  \(state)")
                     for window in (account.usage?.windows ?? []) {
                         let reset = window.resetsAt.map { "  resets in \(Self.duration($0 - now))" } ?? ""
@@ -281,6 +311,7 @@ public enum DaemonCLI {
         guard let client = try? ControlClient(path: paths.socket.path) else {
             return fail("sidead isn't running. Start it first with `sidead run`, or `systemctl --user start sidead`.")
         }
+        var phone = false
         client.send(["cmd": "pair"])
         while let event = client.receive() {
             switch event["event"] as? String {
@@ -292,6 +323,7 @@ public enum DaemonCLI {
             case "confirm":
                 let name = event["device"] as? String ?? "An iPhone"
                 let keyMatches = event["keyMatches"] as? Bool ?? false
+                phone = ["iPhone", "iPad"].contains { (event["model"] as? String ?? "").hasPrefix($0) }
                 out("\n\(name) wants to pair.\nCheck that its screen shows  \(event["comparison"] as? String ?? "")")
                 if !keyMatches {
                     out("It saw a different security key than this daemon's, so pairing can't continue.")
@@ -302,7 +334,10 @@ public enum DaemonCLI {
                 let answer = (readLine() ?? "").trimmingCharacters(in: .whitespaces).lowercased()
                 client.send(["cmd": "decide", "decision": answer == "y" || answer == "yes" ? "pair" : answer == "m" ? "mismatch" : "cancel"])
             case "paired":
-                return out("\nPaired \(event["device"] as? String ?? "the iPhone").")
+                out("\nPaired \(event["device"] as? String ?? "the iPhone").")
+                // Without the hook no permission request reaches the phone, and nothing on the phone says so.
+                if phone, Hooks(paths: paths).areOff { out("\nNext: sidead hooks on   (sends Claude Code's permission requests to it)") }
+                return 0
             case "stopped":
                 return fail("\n\(event["reason"] as? String ?? "Pairing stopped.") Run `sidead pair` to try again.")
             default: continue
@@ -311,7 +346,9 @@ public enum DaemonCLI {
         return fail("sidead closed the connection.")
     }
 
-    // MARK: status, devices, revoke
+    // MARK: status, devices, rename, unpair
+
+    static let nothingPaired = "Nothing is paired yet. Run `sidead pair`."
 
     static func status(_ paths: DaemonPaths) -> Int32 {
         guard let client = try? ControlClient(path: paths.socket.path) else {
@@ -322,7 +359,7 @@ public enum DaemonCLI {
         guard let answer = client.receive(), let status = answer["status"] as? [String: String] else { return fail("No answer from sidead.") }
         out("sidead \(status["version"] ?? "") running on \(status["name"] ?? "") (\(status["os"] ?? ""))")
         out("listening on port \(status["port"] ?? "")  key \(status["key"] ?? "")")
-        out("paired iPhones: \(status["devices"] ?? "0")")
+        out("paired devices: \(status["devices"] ?? "0")")
         out(status["relay"].map { "relay: \($0)  tunnel: \(status["tunnel"] ?? "")" } ?? "relay: off")
         out("secrets: \(status["secrets"] ?? "")")
         return 0
@@ -332,25 +369,44 @@ public enum DaemonCLI {
         guard let client = try? ControlClient(path: paths.socket.path) else { return fail("sidead isn't running.") }
         client.send(["cmd": "devices"])
         guard let answer = client.receive(), let devices = answer["devices"] as? [[String: Any]] else { return fail("No answer from sidead.") }
-        if devices.isEmpty { return out("No iPhone is paired.") }
-        for device in devices {
-            let id = (device["id"] as? String ?? "").prefix(8)
-            out("\(id)  \(device["name"] as? String ?? "")  \(device["model"] as? String ?? "")  app \(device["app"] as? String ?? "")")
-        }
-        return 0
+        return out(devices.isEmpty ? nothingPaired : devices.map(row).joined(separator: "\n"))
     }
 
-    static func revoke(_ paths: DaemonPaths, _ id: String?) -> Int32 {
-        guard let id else { return fail("usage: sidead revoke ID") }
+    /// One line of `sidead devices`. The day tells two phones of one model apart.
+    static func row(_ device: [String: Any]) -> String {
+        let text = { (key: String) in device[key] as? String ?? "" }
+        let day = DateFormatter()
+        day.locale = Locale(identifier: "en_US_POSIX")
+        day.dateFormat = "yyyy-MM-dd"
+        let paired = (device["created"] as? Double).map { "paired \(day.string(from: Date(timeIntervalSince1970: $0)))" } ?? ""
+        let model = text("model") == text("name") ? "" : text("model")
+        return [String(text("id").prefix(8)), text("name"), model, paired, text("app").isEmpty ? "" : "app \(text("app"))"]
+            .filter { !$0.isEmpty }.joined(separator: "  ")
+    }
+
+    static func rename(_ paths: DaemonPaths, _ rest: [String]) -> Int32 {
+        guard rest.count > 1 else { return fail("usage: sidead rename ID NAME") }
+        guard let client = try? ControlClient(path: paths.socket.path) else { return fail("sidead isn't running.") }
+        client.send(["cmd": "rename", "id": rest[0], "name": rest.dropFirst().joined(separator: " ")])
+        guard let answer = client.receive() else { return fail("No answer from sidead.") }
+        guard answer["ok"] as? Bool == true, let was = answer["was"] as? String, let name = answer["name"] as? String else {
+            return fail(answer["error"] as? String ?? "Couldn't rename it.")
+        }
+        return out(was == name ? "It's called \(name)." : "\(was) is now \(name).")
+    }
+
+    static func unpair(_ paths: DaemonPaths, _ id: String?) -> Int32 {
+        guard let id else { return fail("usage: sidead unpair ID") }
         guard let client = try? ControlClient(path: paths.socket.path) else { return fail("sidead isn't running.") }
         client.send(["cmd": "revoke", "id": id])
         guard let answer = client.receive() else { return fail("No answer from sidead.") }
-        if answer["ok"] as? Bool == true { return out("Revoked \(answer["revoked"] as? String ?? "the device").") }
-        return fail(answer["error"] as? String ?? "Couldn't revoke it.")
+        if answer["ok"] as? Bool == true { return out("Unpaired \(answer["revoked"] as? String ?? "the device").") }
+        return fail(answer["error"] as? String ?? "Couldn't unpair it.")
     }
 }
 
-/// SIGTERM and SIGINT end `run`, so systemd's stop and Ctrl-C both leave through the same clean exit.
+/// SIGTERM and SIGINT end `run`, so systemd's stop and Ctrl-C both leave through the same clean exit. A second one
+/// ends the process as it is: the clean exit waits five seconds for a phone that is gone to say goodbye.
 enum Signals {
     static func untilTerminated() async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -373,6 +429,11 @@ enum Signals {
         private var sources: [DispatchSourceSignal] = []
         init(_ continuation: CheckedContinuation<Void, Never>) { self.continuation = continuation }
         func keep(_ sources: [DispatchSourceSignal]) { lock.lock(); self.sources = sources; lock.unlock() }
-        func fire() { lock.lock(); let next = continuation; continuation = nil; lock.unlock(); next?.resume() }
+        /// The first signal starts the clean exit; the next one doesn't wait for it.
+        func fire() {
+            lock.lock(); let next = continuation; continuation = nil; lock.unlock()
+            guard let next else { _exit(130) }
+            next.resume()
+        }
     }
 }

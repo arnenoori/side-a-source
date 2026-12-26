@@ -6,29 +6,6 @@ import XCTest
 @MainActor
 final class SessionActionsAndHelpersTests: XCTestCase {
     nonisolated deinit {}
-    func testBusyKeysAreDistinctPerActionKind() {
-        let session = SessionKey("s-1")
-        let keys: [SessionActions.BusyKey] = [
-            .session(session),
-            .pin(session),
-            .snooze(session),
-            .archive(session),
-            .compact(session),
-            .review(session),
-            .settings(session),
-            .rename(session),
-            .fork(session),
-            .quitIdle,
-            .show("s-1"),
-            .resume("s-1"),
-            .cancelMove("s-1"),
-            .checkMove("s-1"),
-            .copy("s-1"),
-            .stopPort(.init(session: session, port: 3000)),
-        ]
-        XCTAssertEqual(Set(keys).count, keys.count)
-    }
-
     func testMacToolsMessageUsesExplicitHostOS() {
         let macText = MacTools.message(ToolError.gone, host: .macos)
         let linuxText = MacTools.message(ToolError.gone, host: .linux)

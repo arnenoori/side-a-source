@@ -52,6 +52,45 @@ struct DependencyStatusView: View {
     }
 }
 
+extension AccountStore {
+    /// No Python answers, which takes everything with it: no account is found, no limit read. False until the first look.
+    var needsPython: Bool { [.missing, .incompatible].contains(dependencies.python.state) }
+}
+
+/// The menu's line while there is no Python. It looks again every few seconds while it shows, so the accounts are there soon
+/// after Apple's installer is done.
+struct CommandLineToolsRow: View {
+    @Bindable var store: AccountStore
+    @State private var installing = false
+    /// Apple's installer refuses when its tools are there already, whatever the age of the Python in them.
+    private var tooOld: Bool { store.dependencies.python.state == .incompatible }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(tooOld ? "Side A needs Python 3.9 or later." : installing ? "Follow Apple's installer. Your accounts appear when it's done."
+                : "Side A needs Apple's Command Line Tools.")
+                .font(.system(size: 12))
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            if tooOld {
+                if let url = URL(string: "https://www.python.org/downloads/macos/") { Link("Get Python", destination: url).buttonStyle(.bordered).controlSize(.small) }
+            } else {
+                Button(installing ? "Open Again" : "Install") {
+                    installing = true
+                    if !store.isDemo { DependencyCheck.installCommandLineTools() }
+                }
+                .controlSize(.small)
+            }
+        }
+        .task {
+            while !Task.isCancelled, store.needsPython, !store.isDemo {
+                await store.refreshDependencies()
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
+    }
+}
+
 struct UsagePreference: View {
     @Bindable var analytics: AppAnalytics
     var body: some View {

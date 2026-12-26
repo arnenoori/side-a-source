@@ -137,6 +137,21 @@ describe('rate limits', () => {
     for (let i = 0; i < 50; i++) expect((await attempt(await newMac(), i + 1)).status).toBe(201);
     expect((await attempt(await newMac(), 999)).status).toBe(429);
   });
+
+  it('stops an IPv6 site that registers from ever new networks at 500 a day, and leaves its Macs and its neighbour alone', async () => {
+    const open = { ...env, REGISTER_LIMIT: { limit: async () => ({ success: true }) } } as unknown as Env;
+    const attempt = async (mac: Mac, address: string) => (await worker.fetch(incoming(
+      await signed(mac, 'POST', '/v1/installs', { publicKey: b64url(mac.publicKey) }, { headers: { 'cf-connecting-ip': address } })), open, context)).status;
+    const first = await newMac();
+    expect(await attempt(first, '2001:db8:99:ffff::1')).toBe(201);
+    await Promise.all(Array.from({ length: 10 }, async (_, subnet) => {
+      for (let i = 0; i < 49; i++) expect(await attempt(await newMac(), `2001:db8:99:${subnet}::1`)).toBe(201);
+    }));
+    for (let i = 0; i < 9; i++) expect(await attempt(await newMac(), `2001:db8:99:a${i}::1`)).toBe(201);
+    expect(await attempt(await newMac(), '2001:db8:99:beef::1')).toBe(429);
+    expect(await attempt(first, '2001:db8:99:beef::1')).toBe(200);
+    expect(await attempt(await newMac(), '2001:db8:9a:beef::1')).toBe(201);
+  });
 });
 
 describe('cleanup alarm', () => {

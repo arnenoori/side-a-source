@@ -33,6 +33,10 @@ test('agent download check distinguishes no release from network failure', async
   const status = async () => JSON.parse((await tool.execute()).content[0].text).status;
   t.mock.method(globalThis, 'fetch', async () => ({ ok: true, json: async () => [] }));
   assert.equal(await status(), 'coming-soon');
+  for (const code of [404, 403]) {
+    t.mock.method(globalThis, 'fetch', async () => ({ ok: false, status: code, json: async () => ({}) }));
+    assert.equal(await status(), 'unknown');
+  }
   t.mock.method(globalThis, 'fetch', async () => { throw new Error('offline'); });
   assert.equal(await status(), 'unknown');
 });

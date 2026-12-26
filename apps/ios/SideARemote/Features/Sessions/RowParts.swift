@@ -185,7 +185,7 @@ extension EnvironmentValues {
     @Entry var rowContext = RowContext()
     /// The text size the person chose, for the rows; nil outside the session list.
     @Entry var rowTypeSize: DynamicTypeSize?
-    /// The rows' Mac has been out of reach past `ListFade`'s delay.
+    /// The rows' Mac is said to be out of reach (`MacConnection.showsCached`).
     @Entry var rowsFaded = false
 }
 
@@ -202,23 +202,6 @@ struct SystemTypeSize: ViewModifier {
         content
             .environment(\.rowTypeSize, size)
             .onReceive(NotificationCenter.default.publisher(for: UIContentSizeCategory.didChangeNotification)) { _ in size = Self.current }
-    }
-}
-
-/// Follows `ListFade`: true once the Mac has been out of reach past the delay, false the moment it answers again.
-struct FadeFollower: ViewModifier {
-    let state: MacConnection.State
-    @Binding var faded: Bool
-
-    func body(content: Content) -> some View {
-        content.task(id: state) {
-            guard let delay = ListFade.delay(state) else {
-                faded = false
-                return
-            }
-            if delay > .zero { try? await Task.sleep(for: delay) }
-            if !Task.isCancelled { faded = true }
-        }
     }
 }
 

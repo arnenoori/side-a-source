@@ -86,7 +86,7 @@ enum LiveBuilder {
     }
 
     static func reasons(_ row: LiveRow, status: SessionStatus) -> [String: String]? {
-        row.hosted == nil ? [SessionAbility.type.rawValue: "Reply from the phone needs a session Side A started. Start one from the phone, or run it under `sidead host`."] : nil
+        row.hosted == nil ? [SessionAbility.type.rawValue: "Reply from the phone needs a session started from the phone, or one running in tmux."] : nil
     }
 
     static func session(_ row: LiveRow) -> RemoteSession {
@@ -99,6 +99,8 @@ enum LiveBuilder {
                                     hosted: row.hosted, abilities: abilities(row, status: status), headless: row.headless, ports: row.ports.isEmpty ? nil : row.ports,
                                     memoryBytes: row.memory.map { $0 << 20 }, contextPercent: row.contextPercent,
                                     abilityReasons: reasons(row, status: status), turnID: row.turnID)
+        // Told as idle, so this is what keeps the phone's Quit Idle from ending the job, and makes its Quit ask first.
+        if row.status == .shell { session.backgroundTasks = 1 }
         if row.model != nil || row.effort != nil || row.mode != nil {
             session.settings = SessionSettings(model: row.model, effort: row.effort.map { Effort(rawValue: $0) }, mode: row.mode.map { PermissionMode(rawValue: $0) })
         }

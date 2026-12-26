@@ -8,7 +8,8 @@ types in [protocol](protocol.md), push and the site's download section in
 [relay-and-release](relay-and-release.md). Where this file changes one of them, the change is
 listed under [Changes to other specs](#changes-to-other-specs).
 
-Status: built and shipping (Side A 0.5.44). Written as the plan in October 2026; where this differs from the code, the code wins. Copy follows [design](../design.md): one
+Status: built and shipping (Side A 0.5.44). Written as the plan in October 2026; where this differs from the code, the code wins. Settings has a sidebar now:
+the Setup tab described here became [Terminal](../design.md#settings). Copy follows [design](../design.md): one
 fact per line, plain words, real states only, no exclamation marks, no promotion.
 
 **Transport assumed here** (from the security review, superseding Tailscale Serve in the plan and
@@ -17,7 +18,7 @@ self-signed key it keeps in the Keychain. It binds its **tailnet address** (and,
 LAN with the same TLS). Tailscale is only the network. The phone pins the key's SPKI hash, taken
 from the QR code at pairing. Pairing ends with a **6-digit short authentication string** (SAS)
 shown on both devices, which the user confirms match. The pairing code is **8 characters**,
-carried only in the QR code; pairing is QR-only. No MagicDNS, HTTPS certificates or
+carried only in the QR code and the link it holds; nobody types it. No MagicDNS, HTTPS certificates or
 `tailscale serve` are needed.
 
 ## Principles
@@ -46,10 +47,10 @@ carried only in the QR code; pairing is QR-only. No MagicDNS, HTTPS certificates
 
 | | Starts at | Path |
 |---|---|---|
-| A | Side A on the Mac, no phone app | Mac: Setup tab row or tour step → Settings > Remote checklist → Pair iPhone → Camera scans QR → site install page → App Store → scan again in the app → codes match → Pair on the Mac |
+| A | Side A on the Mac, no phone app | Mac: Setup tab row or tour step → Settings > iPhone checklist → Pair iPhone → Camera scans QR → site install page → App Store → scan again in the app → codes match → Pair on the Mac |
 | B | Phone app, no Mac app | Phone welcome → "Don't have Side A on your Mac?" → send the link to the Mac (AirDrop, Messages, Mail, Copy) → continue as A on the Mac. Or **Try a Demo** while waiting |
-| C | getsidea.com | Remote section on the home page → `/remote` setup guide → "Open Settings › Remote" (Side A installed) or "Get Side A" (not) → continue as A |
-| D | One phone paired, adding another phone or another Mac | Second phone: Mac › Settings › Remote › Pair iPhone, phone app goes straight to the scanner. Second Mac: phone › Settings › Pair Another Mac, the Mac runs its checklist |
+| C | getsidea.com | Remote section on the home page → `/remote` setup guide → "Open Settings › iPhone" (Side A installed) or "Get Side A" (not) → continue as A |
+| D | One phone paired, adding another phone or another Mac | Second phone: Mac › Settings › iPhone › Pair iPhone, phone app goes straight to the scanner. Second Mac: phone › Settings › Pair Another Mac, the Mac runs its checklist |
 | E | Re-pairing (revoked, phone app reinstalled, Side A removed or reinstalled, Mac's key changed) | The phone shows why, with **Pair Again**, which opens the scanner directly |
 
 ### A. Side A on the Mac, getting the phone app
@@ -57,12 +58,12 @@ carried only in the QR code; pairing is QR-only. No MagicDNS, HTTPS certificates
 1. The Mac learns about Remote in three places, all real states rather than promotion:
    - **Settings > Setup** gets a "Side A Remote" section at the top (see [Setup tab](#setup-tab)).
    - **The guided tour** gets one more step, `.remote`, ringed around the gear button: "Your
-     sessions on iPhone: Settings › Remote." It's shown only while nothing is paired, and only in
+     sessions on iPhone: Settings › iPhone." It's shown only while nothing is paired, and only in
      the tour (new installs). Existing users see
      it once on the first launch of the version that ships Remote: the tour runs with only that
      step (`tourSeenRemote` in `UserDefaults`, separate from `tourSeen`).
    - **The release notes** of that version, as for any feature.
-2. Settings > Remote shows the [checklist](#the-mac-checklist). Required steps gate the Remote
+2. Settings > iPhone shows the [checklist](#the-mac-checklist). Required steps gate the Remote
    switch. Turning it on starts the listener on the tailnet address.
 3. **Pair iPhone…** opens the pairing sheet. Its instruction line covers both cases:
    "Scan with the iPhone camera. If Side A Remote isn't installed yet, the camera opens the
@@ -83,7 +84,7 @@ The welcome screen (wireframe below) has **Pair with Your Mac**, **Try a Demo** 
 - Body: "Side A Remote shows what Side A sees on your Mac. Install Side A there first; it's free."
 - Requirements line: "macOS 14 or later, with Claude Code or Codex CLI."
 - **Send Link to My Mac**: `ShareLink(item: URL("https://getsidea.com/remote"), subject:
-  "Side A for Mac", message: "Install Side A on your Mac, then open Settings › Remote.")`. The share
+  "Side A for Mac", message: "Install Side A on your Mac, then open Settings › iPhone.")`. The share
   sheet carries AirDrop (the obvious one for a Mac next to the phone), Messages, Mail and Notes.
 - **Copy Link**, a plain text button, with a `.success` haptic and "Copied" for 2 s.
 - **Try a Demo Meanwhile**.
@@ -106,13 +107,13 @@ guide" link to `/remote`. The guide is the same journey on one page ([Website](#
 first button depends on nothing the page can detect reliably, so it shows both:
 
 - **Get Side A** (the existing download button, `data-download="remote"`).
-- **Already have it? Open Settings › Remote**, linking `sidea://remote/setup`. If Side A is older
+- **Already have it? Open Settings › iPhone**, linking `sidea://remote/setup`. If Side A is older
   than the Remote release or not installed, the browser does nothing or says it can't open the
   link; the line under the button says "Needs Side A 0.6 or later."
 
 ### D. A second phone or a second Mac
 
-**Second phone, same Mac.** Settings > Remote › iPhones › **Pair iPhone…**, the same sheet. The
+**Second phone, same Mac.** Settings > iPhone › **Pair iPhone or iPad…**, the same sheet. The
 new phone runs the full phone flow (it needs Tailscale too). The Mac's checklist is already
 green, so nothing else changes. Copy in the sheet when one phone is already paired: "Pairing
 another iPhone doesn't affect Arne’s iPhone."
@@ -127,19 +128,19 @@ from an already paired Mac's, the phone shows before pairing:
 > [Pair Anyway] [Cancel]
 
 **Replacing a phone.** A new phone pairs normally. The old one stays in the Mac's list with "last
-seen 12 days ago" and Revoke. If the new device has the same name and model as one not seen for
-24 hours, the confirm sheet adds a checkbox, on by default: "Remove Old iPhone (last seen 12 days
-ago)".
+seen 12 days ago" and Unpair. Once the new one is paired, the sheet asks about an old one of the same
+kind (phone or tablet) that hasn't been seen for 7 days: "Unpair iPhone 15 Pro?" "Last seen 12 days
+ago." [Keep] [Unpair]. Keep doesn't ask about that one again.
 
 ### E. Re-pairing
 
 | What happened | The phone sees | Copy | Action |
 |---|---|---|---|
-| Revoked on the Mac | 401 on any call | "MacBook Pro doesn't accept this iPhone any more. It was removed in Side A, or Side A was set up again." | **Pair Again** (scanner) |
+| Unpaired on the Mac | 401 on any call | "MacBook Pro doesn't accept this iPhone any more. It was removed in Side A, or Side A was set up again." | **Pair Again** (scanner) |
 | Remove Side A, or Side A set up on a new Mac (device list and TLS key are `ThisDeviceOnly`) | the pinned key no longer matches, or 401 | "MacBook Pro has a new security key, so this iPhone has to pair again." (key changed) / the 401 copy | **Pair Again** |
 | Side A Remote deleted and reinstalled | Keychain items survive the delete; the App Group snapshot doesn't | "Side A Remote was paired with MacBook Pro before." | **Reconnect** (checks `GET /v1/hello` with the old token over the pinned key; `paired: true` restores it and re-registers push), **Start Over** (deletes the old token, pin and push key) |
 | The Mac's tailnet address changed (rare: Tailscale keeps a machine's address unless it's removed and re-added) | no route to the stored address; Tailscale is up | "Can't reach MacBook Pro at its last address. If you re-added it to Tailscale, scan a new code." | **Scan New Code** |
-| Removed on the phone (Settings › Macs › Remove This iPhone) | | Confirmation: "Remove this iPhone from MacBook Pro? You'll need to pair again to use it." | `DELETE /v1/devices/self`, or the relay's `DELETE /device` when the Mac is out of reach |
+| Unpaired on the phone (its card, or Settings › its page › Unpair This Mac) | | Confirmation: "Unpair MacBook Pro? Its sessions keep running. To see them here again, pair it again." | `DELETE /v1/devices/self`, or the relay's `DELETE /device` when the Mac is out of reach |
 
 Pair Again sends `replaces: <old deviceID>` in `PairRequest`, so on confirm the Mac drops the
 stale record instead of listing the same iPhone twice. A revoked record is already gone; the
@@ -149,7 +150,7 @@ otherwise.
 
 ## The Mac checklist
 
-Settings > Remote, top of the tab while anything required is missing. Once Remote is on and a
+Settings > iPhone, top of the tab while anything required is missing. Once Remote is on and a
 phone is paired, the checklist collapses into the **Connection** section (one ✓ line each), and
 any row that later fails reappears there with its fix.
 
@@ -247,7 +248,7 @@ The sheet from mac-server, with the transport above:
 - **QR code** (`https://getsidea.com/pair#…`, everything in the fragment): tailnet address and port, LAN
   address when row 9 is on, the key's SPKI SHA-256 (`fp`), Mac name, Mac id, tailnet name and the
   8-character code. See [Endpoints](#endpoints-and-fields-this-needs). The sheet shows no code
-  or address to type: pairing is QR-only.
+  or address to type.
 - Instruction: scan it from Side A Remote, or with the iPhone camera once the app is installed.
 - **Confirm, with the SAS.** After a right code, both devices derive the same 6 digits from both
   public keys, the pairing nonce and the code (protocol, Pairing) and show them:
@@ -297,7 +298,7 @@ is there:
    | paired | "Arne’s iPhone · connected now" / "· last seen 2 h ago" | **Open…** |
    | a row failing after setup | the failing row's line, e.g. "Tailscale is off." | **Fix…** |
 
-   Every button sets `store.settingsTab = .remote`.
+   Every button sets `store.settingsTab = .iphone`.
 
 2. **Tools gains Tailscale and tmux rows**, by extending `DependencyReport` with `tailscale` and
    `tmux` (`Dependency` values, probed in `DependencyCheck.scan()` with the same bounded
@@ -311,7 +312,7 @@ is there:
 ### Arriving from a link
 
 Side A registers the URL scheme `sidea` (new `CFBundleURLTypes` entry). `sidea://remote` and
-`sidea://remote/setup` open Settings on the Remote tab. On the first visit through a link (the
+`sidea://remote/setup` open Settings on the iPhone pane. On the first visit through a link (the
 website, or the phone's share link opened on the Mac via the guide), the guided tour overlay
 draws its yellow ring once around the first unmet row's button with the note "Start here." and a
 single **Got it**. It's the same `TourOverlay`, given a one-step list.
@@ -345,7 +346,7 @@ confirm) and, after a scan, whether a route to the Mac's 100.x address exists.
 | Tailscale not installed | "Side A Remote reaches your Mac through Tailscale, a private network between your devices." · "Install it and sign in with the same account as your Mac." | **Get Tailscale** (App Store), **I've Installed It** |
 | Installed | "Make sure Tailscale is on and signed in with the same account as your Mac." | **Open Tailscale**, **Continue** |
 
-Then: "On your Mac, open Side A › Settings › Remote and click Pair iPhone." and **Scan Code**.
+Then: "On your Mac, open Side A › Settings › iPhone and click Pair iPhone." and **Scan Code**.
 Coming back from the Tailscale app re-checks `canOpenURL`.
 
 ### Scan
@@ -354,10 +355,16 @@ Coming back from the Tailscale app re-checks `canOpenURL`.
 - Camera permission: the system prompt appears when the scanner first opens. Usage string
   (`NSCameraUsageDescription`): "Side A Remote uses the camera to scan the pairing code on your Mac
   and to take photos for a prompt."
-- Denied: "Camera access is needed to pair." [Open Settings]. There is no other path: pairing is
-  QR-only.
+- **Paste** (the system's button, which asks nothing first) is at the bottom of the scanner and is the
+  main button wherever the camera can't be used. It takes the link the Mac's **Copy Link** copies, line
+  breaks from a terminal included, and does what tapping that link does: "Pair with X?", then the
+  six digits on both sides.
+- Denied: "Turn on the camera in Settings, or copy the link on your Mac and paste it here." [Paste]
+  [Open Settings].
+- The camera fails: "Copy the link on your Mac and paste it here." [Paste] [Try Again]. A device that
+  can't scan, or whose camera Screen Time holds back, has [Paste] alone.
 - Not a Side A code: a capsule under the frame for 2 s, "That isn't a Side A pairing code." The
-  scanner keeps looking.
+  scanner keeps looking. Something else pasted: "That isn't a Side A pairing link."
 - **Local network permission** is asked only when the QR carries a LAN address and the tailnet
   address doesn't answer.
   `NSLocalNetworkUsageDescription`: "Side A Remote connects to Side A on your Mac over this Wi-Fi
@@ -406,7 +413,7 @@ Calm full cards with one primary action, never alerts. Each names the device to 
 | Connection refused | "MacBook Pro is on, but Side A isn't answering." · "Open Side A on the Mac and turn on Remote in Settings." | **Try Again** |
 | TLS key doesn't match the QR's `fp` | "This isn't the Mac that showed the code." · "Something at this address answered with a different security key. Scan the code again on your own network." | **Scan Again** |
 | TLS key changed for a paired Mac | "MacBook Pro has a new security key, so this iPhone has to pair again." | **Pair Again** |
-| Not a Side A `Hello` | "Something other than Side A answers at this address." · "Check the address in Side A › Settings › Remote." | **Scan Again** |
+| Not a Side A `Hello` | "Something other than Side A answers at this address." · "Check the address in Side A › Settings › iPhone." | **Scan Again** |
 | `Hello` protocol too old / too new | "Update Side A on your Mac to 0.6 or later." / "Update Side A Remote to pair with this Mac." | **Try Again** / **App Store** |
 | `POST /v1/pair` 404 `no_pairing` | "Click Pair iPhone on your Mac first, then scan the new code." | **Scan Again** |
 | 401 `bad_code` | "That code is no longer valid. Scan the code on your Mac again." | **Scan Again** |
@@ -415,6 +422,7 @@ Calm full cards with one primary action, never alerts. Each names the device to 
 | 403 `sas_mismatch` | "The codes didn't match, so pairing stopped." · "Start again on your Mac. If they differ again, pair on another network." | **Scan Again** |
 | 408 `confirm_timeout` | "Nobody clicked Pair on MacBook Pro." | **Try Again** (re-posts the same code if it is still valid; a new TLS session gives a new SAS) |
 | 429 | "Too many tries. Wait a minute and try again." | **Try Again** (disabled with a countdown) |
+| The same from Linux or Windows (`sidead`) | It goes by its name, and `no_pairing` says "On build-box, run “sidead pair”, then scan the new code." | as above |
 | Events socket refused after pairing | Not a card: pairing succeeds, the Mac chip says "Updates every 20 s", and Test Connection names the step | |
 
 ### After pairing: Sessions, then two cards
@@ -455,7 +463,7 @@ each a one-time dismissible row:
 | Mac state | Row |
 |---|---|
 | Codex installed, hooks on, never heard from | "Run /hooks in Codex once on MacBook Pro to answer Codex requests here." |
-| Codex hooks off | "Codex requests stay in the terminal. Turn them on in Side A › Settings › Remote." |
+| Codex hooks off | "Codex requests stay in the terminal. Turn them on in Side A › Settings › iPhone." |
 | Keep awake off | "MacBook Pro sleeps when idle, and then this iPhone can't reach it. Keep awake is in Side A › Settings › General." |
 | tmux missing | Not a row. New Session explains it when tapped: "Starting sessions needs tmux 3.4 or later on MacBook Pro. Install it with brew install tmux." [Copy Command] |
 
@@ -478,8 +486,12 @@ relay row runs beside the others and doesn't wait on them; the rest need the Mac
 |---|---|---|---|---|
 | 1 | Reaching the Mac | `Paths.retest()`: the path in use, or a fresh race of every address and the relay. A path that answered a pinned hello is reachability, so there's no separate TCP step | "Reached MacBook Pro over Wi‑Fi · 192.168.1.20" / "over Tailscale · 100.101.12.4" / "through the relay" | the race's reason: a new security key, Local Network denied, the relay turning this iPhone away, else "Couldn't reach MacBook Pro." with "Tailscale looks off on this iPhone." when a tailnet address needs it and no VPN shows |
 | 2 | Relay | `Paths.checkRelay()`: the relay socket says whether the Mac is on it, then a pinned hello through it, whichever path won row 1 | "The relay works: MacBook Pro is online on it" | "MacBook Pro isn't on the relay." / the relay's refusal / "The relay couldn't reach MacBook Pro." with why. No relay in the pairing: "Not set up" |
-| 3 | Paired and live | `GET /v1/hello` (key, Remote on), `GET /v1/sessions` (token), then the engine's events socket, asked to reconnect now and given 6 s | "Paired as Arne’s iPhone, with live updates · Side A 0.6.1" | the first of: "MacBook Pro has a new security key…", the hello's own message, "Remote is off in Side A on MacBook Pro.", "MacBook Pro doesn't accept this iPhone any more.", "Connected, but live updates are blocked." |
+| 3 | Paired and live | `GET /v1/hello` (key, Remote on), `GET /v1/sessions` (token), then the engine's events socket, asked to reconnect now and given 6 s | "Paired as Arne’s iPhone, live" | the first of: "MacBook Pro has a new security key…", the hello's own message, "Remote is off in Side A on MacBook Pro.", "MacBook Pro doesn't accept this iPhone any more.", "Connected, but live updates are blocked." |
 | 4 | Notifications | `UNUserNotificationCenter` settings, then `GET /v1/setup`'s push line for this device | "MacBook Pro can reach this iPhone" | "Notifications are off for Side A Remote." / the relay's last result (`gone`, unreachable, rejected). **Send Test Notification** sits in the row; its result replaces it |
+
+Under the rows: the computer's own name when it was given another, its Side A version and protocol,
+its addresses and the first 8 characters of its key's hash. The report carries the same line. The
+computer's page shows only the version.
 
 The demo's Macs show a made-up passing run and send nothing.
 
@@ -488,7 +500,7 @@ It is collapsed by its id, so running the test twice leaves one.
 
 ### Test connection: Mac
 
-Settings > Remote › Connection › **Test Connection**. The same ladder from the inside out, then
+Settings > iPhone › Connection › **Test Connection**. The same ladder from the inside out, then
 outward to the phones.
 
 | # | Step | How | Pass line | First failure says |
@@ -536,13 +548,13 @@ Content, in order:
 1. **Title:** "Set up Side A Remote". Lead: "See and answer your Mac's Claude Code and Codex sessions
    from your iPhone, over your own Tailscale network." Requirements line: "Side A 0.6 or later on
    macOS 14+, Side A Remote on iOS 26+, and Tailscale on both, signed in to the same account."
-   Buttons: **Get Side A** and **Open Settings › Remote** (see C), and the App Store badge.
+   Buttons: **Get Side A** and **Open Settings › iPhone** (see C), and the App Store badge.
 2. **Steps**, an ordered list, each one sentence plus a screenshot placeholder:
 
    | Step | Text | Screenshot |
    |---|---|---|
    | 1 | "Install Tailscale on your Mac and your iPhone, and sign in to the same account on both." | `remote/step-1-tailscale.webp`: both devices signed in (our own drawing, no Tailscale marks beyond the name) |
-   | 2 | "In Side A, open Settings › Remote. It checks your Mac and shows what's left." | `remote/step-2-checklist.webp`: the Mac checklist with one row to fix |
+   | 2 | "In Side A, open Settings › iPhone. It checks your Mac and shows what's left." | `remote/step-2-checklist.webp`: the Mac checklist with one row to fix |
    | 3 | "Turn on Side A Remote, then click Pair iPhone." | `remote/step-3-pair-sheet.webp`: the pairing sheet with a sample QR code |
    | 4 | "Scan the code with your iPhone camera. Without the app, it opens the App Store first." | `remote/step-4-scan.webp`: the phone scanner |
    | 5 | "Check that both devices show the same 6-digit code, then click Pair on your Mac." | `remote/step-5-codes.webp`: the Mac's confirm sheet beside the phone's card, same digits |
@@ -571,10 +583,10 @@ The target of the `https://getsidea.com/pair#…` form the Mac shows: `site/pair
 
 ## Wireframes
 
-### Mac: Settings > Remote, not set up
+### Mac: Settings > iPhone, not set up
 
 ```
-┌ Remote ──────────────────────────────────────────────────────────┐
+┌ iPhone ──────────────────────────────────────────────────────────┐
 │ [ ] Side A Remote                                   (disabled)   │
 │     See and answer your sessions from your iPhone, over          │
 │     Tailscale. 1 step left.                                      │
@@ -696,7 +708,7 @@ The target of the `https://getsidea.com/pair#…` form the Mac shows: `site/pair
 ### Test connection: phone and Mac
 
 ```
- Phone                                  Mac (Settings > Remote › Test Connection)
+ Phone                                  Mac (Settings > iPhone › Test Connection)
 ┌─────────────────────────────────┐    ┌──────────────────────────────────────────────────┐
 │ ‹  Test Connection              │    │ Test Connection                                  │
 │ MacBook Pro                     │    │  ✓ Tailscale 1.90.2                               │
@@ -740,10 +752,10 @@ certificate, two ports and `/v1/ws` on 443):
 | Code auto-renewal while the sheet is open | up to six renewals, each code still five minutes and single use | mac-server (Pairing) |
 | iPhones on the tailnet | `TailscaleStatus` parses `Peer[*].OS`, `HostName`, `Online` | mac-server (`TailscaleStatus`) |
 | Firewall state | `socketfilterfw --getglobalstate` and `--getappblocked <path>`, read-only | mac-server (diagnostics) |
-| Make a new key | a Settings > Remote action that replaces the identity and revokes every device (they must re-pair; their pins no longer match) | mac-server (Settings > Remote) |
+| Make a new key | a Settings > iPhone action that replaces the identity and revokes every device (they must re-pair; their pins no longer match) | mac-server (Settings > iPhone) |
 | Codex trust signal | `Island` records `lastCodexHookAt` on any Codex hook message, persisted; reset when the hooks are rewritten | mac-server (Island changes) |
 | Tailscale and tmux as dependencies | `DependencyReport.tailscale` and `.tmux`; Tailscale install type from the bundle id | `DependencyCheck` |
-| Opening the Remote tab from outside | `sidea://remote`, `sidea://remote/setup` (`CFBundleURLTypes`), plus `SettingsTab.remote` (already in mac-server) | mac-server (Settings > Remote) |
+| Opening the iPhone pane from outside | `sidea://remote`, `sidea://remote/setup` (`CFBundleURLTypes`), plus `SettingsTab.iphone` (already in mac-server) | mac-server (Settings > iPhone) |
 | Tour step for existing users | `TourStep.remote`, anchored on the gear button; `tourSeenRemote` | `GuidedTour.swift`, `MenuPlayer.swift` |
 | Phone name | the user-assigned device name entitlement, so `DeviceInfo.name` is the real name | ios-app (capabilities) |
 | Detecting Tailscale on the phone | `tailscale` in `LSApplicationQueriesSchemes`; confirm the Tailscale iOS app registers that scheme | ios-app (4.1) |
@@ -753,7 +765,7 @@ Inconsistencies found while writing this, to settle in the owning spec:
 
 1. **Code length.** ios-app 4.1 says a 6-character code; mac-server and protocol say 8. It is 8
    everywhere; the 6 digits are the SAS, a different thing, and the copy never calls both "code"
-   on one screen (the 8 characters travel only in the QR code; no screen shows them).
+   on one screen (the 8 characters travel only in the QR code and its link; no screen shows them).
 2. **Transport in the other specs.** remote.md, mac-server (Tailscale Serve, MagicDNS and HTTPS
    checks, ports 443/8443, `Host` allowlist by MagicDNS name), protocol (Conventions, `/v1/ws` on
    443), ios-app ("No ATS exceptions: Tailscale Serve gives a real ts.net certificate"; its
@@ -774,14 +786,12 @@ Inconsistencies found while writing this, to settle in the owning spec:
   Notifications step moves out of onboarding to the post-pairing card; error cards take this
   file's table (the HTTPS-certificates card goes); pairing shows the SAS; welcome gains Try a Demo
   and "Don't have Side A on your Mac?"; Settings › Macs › Mac gains Test Connection; pairing is
-  QR-only (no typed code).
-- **mac-server, Tailscale Serve and Settings > Remote:** Serve set-up, teardown and the MagicDNS /
+  by QR code or its link (no typed code).
+- **mac-server, Tailscale Serve and Settings > iPhone:** Serve set-up, teardown and the MagicDNS /
   HTTPS states go; the checklist above sits over the switch until required steps pass; the
   pairing sheet's QR, instruction, SAS confirm and renewal change as above; the Connection
   section gains Test Connection.
 - **relay-and-release, Site:** the Remote section links `/remote`; `/pair` loads no analytics.
-- **design.md, Settings:** when Remote ships, the tab list gains Remote, and Setup's description
-  mentions Remote's section.
 
 ## Live checks
 

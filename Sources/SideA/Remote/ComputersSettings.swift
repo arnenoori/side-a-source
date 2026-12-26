@@ -6,6 +6,7 @@ struct ComputersSection: View {
     let remote: RemoteController
     @State private var linking = false
     @State private var unlinking: LinkedComputer?
+    @State private var turningAway: RemoteDevice?
     @AppStorage(MoveSettings.acceptsKey) private var accepts = true
     @AppStorage(MoveSettings.envKey) private var includesEnv = false
     @AppStorage(MoveSettings.standbyKey) private var standby = ""
@@ -29,7 +30,22 @@ struct ComputersSection: View {
                     }
                 }
             }
-            if remote.computers.all.isEmpty {
+            ForEach(remote.oneWayComputers) { device in
+                LabeledContent {
+                    Button("Unlink") { turningAway = device }
+                        .accessibilityLabel("Unlink \(device.shownName)")
+                } label: {
+                    Label {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(device.shownName).lineLimit(1).truncationMode(.middle)
+                            Text("Sends sessions here only" + (device.lastSeenAgo.map { " · Last seen \($0)" } ?? "")).font(.caption).foregroundStyle(.secondary)
+                        }
+                    } icon: {
+                        Image(systemName: "desktopcomputer")
+                    }
+                }
+            }
+            if remote.computers.all.isEmpty, remote.oneWayComputers.isEmpty {
                 Label("No computer yet", systemImage: "desktopcomputer").foregroundStyle(.secondary)
             }
         } header: {
@@ -47,16 +63,23 @@ struct ComputersSection: View {
         } message: { computer in
             Text("This Mac and \(computer.name) will no longer be able to send each other sessions.")
         }
-        if !remote.computers.all.isEmpty {
+        .confirmationDialog("Unlink computer?", isPresented: Binding(get: { turningAway != nil }, set: { if !$0 { turningAway = nil } }), presenting: turningAway) { device in
+            Button("Unlink \(device.shownName)", role: .destructive) { remote.revoke(device.id) }
+        } message: { device in
+            Text("\(device.shownName) will no longer be able to send sessions to this Mac.")
+        }
+        if !remote.computers.all.isEmpty || !remote.oneWayComputers.isEmpty {
             Section("Moving Sessions") {
                 Toggle("Accept sessions", isOn: $accepts).settingsRow(.acceptSessions)
-                Toggle("Include ignored .env files", isOn: $includesEnv).settingsRow(.includeEnv)
-                Picker("Standby", selection: $standby) {
-                    Text("Off").tag("")
-                    ForEach(remote.computers.all) { Text($0.name).tag($0.id) }
+                if !remote.computers.all.isEmpty {
+                    Toggle("Include ignored .env files", isOn: $includesEnv).settingsRow(.includeEnv)
+                    Picker("Standby", selection: $standby) {
+                        Text("Off").tag("")
+                        ForEach(remote.computers.all) { Text($0.name).tag($0.id) }
+                    }
+                    .onChange(of: standby) { Task { await remote.moves.checkpointAll() } }
+                    .settingsRow(.standby)
                 }
-                .onChange(of: standby) { Task { await remote.moves.checkpointAll() } }
-                .settingsRow(.standby)
             }
         }
     }
@@ -94,14 +117,14 @@ struct LinkComputerSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             if let pending {
                 Text("Check \(pending.name)").font(.title2.weight(.semibold))
-                Text("If it shows these digits, click Pair there.").foregroundStyle(.secondary)
+                Text("If it shows these digits, approve it there.").foregroundStyle(.secondary)
                 Text(PairingTranscript.display(pending.code))
                     .font(.system(size: 40, weight: .semibold, design: .rounded).monospacedDigit())
                     .frame(maxWidth: .infinity)
                     .accessibilityLabel(pending.code.map(String.init).joined(separator: " "))
             } else {
                 Text("Link a Computer").font(.title2.weight(.semibold))
-                Text("On the other computer: Settings > iPhone > Pair iPhone > Copy Link. Link only your own computers.")
+                Text("On the other computer: Settings > iPhone > Pair iPhone or iPad > Copy Link. Link only your own computers.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 TextField("Pairing link", text: $link).textFieldStyle(.roundedBorder).onSubmit(start)
             }

@@ -13,8 +13,7 @@ export async function startPlayer() {
   const hint = document.querySelector('#model-hint')!;
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const [response, environmentResponse] = await Promise.all([fetch(meshURL), fetch(environmentURL)]);
-  if (!response.ok) throw new Error('Model unavailable');
-  if (!response.body) throw new Error('Model unavailable');
+  if (!response.ok || !response.body) throw new Error('Model unavailable');
   const data = await new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
   const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'low-power' });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
@@ -59,7 +58,8 @@ export async function startPlayer() {
     const material = new THREE.MeshStandardMaterial({ color: new THREE.Color().setRGB(item.color[0] ?? 0, item.color[1] ?? 0, item.color[2] ?? 0, THREE.SRGBColorSpace), metalness: item.metallic, roughness: item.roughness });
     const mesh = new THREE.Mesh(geometry, material);
     mesh.name = item.name;
-    mesh.userData.action = item.action;
+    // The symbol on a button lies on top of it, so it has to press the button it is printed on.
+    mesh.userData.action = item.action ?? item.name.match(/^legend_(\w+)$/)?.[1];
     if (item.lid) { mesh.position.set(0, -0.45, 2.05); hinge.add(mesh); }
     else if (item.name === 'Disc' || item.name.startsWith('Disc groove') || item.name === 'Disc label') { mesh.userData.action = 'spin'; disc.add(mesh); }
     else player.add(mesh);

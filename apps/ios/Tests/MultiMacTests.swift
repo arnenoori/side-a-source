@@ -20,6 +20,7 @@ final class MultiMacTests: XCTestCase {
 
     override func tearDown() async throws {
         for account in accounts { keychain.set(saved[account], for: account) }
+        for id in ["m1", "m2"] { MacNicknames.set(nil, for: id) }
     }
 
     func testACodeThatMayNotBeFromItsMacWarns() throws {
@@ -31,6 +32,46 @@ final class MultiMacTests: XCTestCase {
         XCTAssertNil(PairedMac.identityWarning(invitation(fp: "other", name: "Mac mini", id: "m9")), "another Mac")
         XCTAssertNotNil(PairedMac.identityWarning(invitation(fp: "evil", name: "MacBook Pro", id: "m1")), "the pin changes")
         XCTAssertNotNil(PairedMac.identityWarning(invitation(fp: "evil", name: "macbook pro ", id: "m9")), "a paired Mac's name")
+    }
+
+    /// "Work", which calls itself MacBook Pro: what the person reads says Work.
+    func testTheNameGivenToAComputerIsTheOneSaid() throws {
+        store([mac("m1", tailnet: nil)])
+        MacNicknames.set("Work", for: "m1")
+        XCTAssertEqual(PairedMac.load("m1")?.displayName, "Work")
+        XCTAssertEqual(PairFirst.title(PairedMac.all()), "Work")
+
+        func warning(fp: String, name: String, id: String) throws -> String {
+            try XCTUnwrap(PairedMac.identityWarning(PairingClient.Invitation(address: "100.64.0.9:47800", fp: fp, macName: name, macID: id, code: "ABCD")))
+        }
+        let changed = try warning(fp: "evil", name: "MacBook Pro", id: "m1")
+        XCTAssertTrue(changed.hasPrefix("This code's security key isn't the one Work paired with."), changed)
+        let twin = try warning(fp: "k9", name: "MacBook Pro", id: "m9")
+        XCTAssertTrue(twin.hasPrefix("Work is already paired and calls itself MacBook Pro, "), twin)
+        let given = try warning(fp: "k9", name: "work", id: "m9")
+        XCTAssertTrue(given.hasPrefix("Work is already paired, "), given)
+    }
+
+    /// The other computer's name comes from the host a session moves from, which can't know what the person calls it.
+    func testAMovedSessionSaysTheNameGivenToTheOtherComputer() {
+        MacNicknames.set("Work", for: "m1")
+        let away = MoveRecord(id: "mv", conversationID: "c", agent: .claude, title: nil, project: "app", state: .away, computer: "m1",
+                              computerName: "MacBook Pro", at: 0)
+        XCTAssertEqual(MoveText.status(away), "On Work")
+        XCTAssertEqual(RemoteComputer(id: "m2", name: "Mac mini").calledName, "Mac mini", "never named")
+    }
+
+    /// Named from the phone, or on the computer: both reach whoever words the link's errors.
+    func testANewNameIsPassedOnOnceAndOnlyWhenItChanges() {
+        let mac = MacConnection(name: "MacBook Pro", state: .live, lastSeen: .now)
+        var heard: [String] = []
+        mac.onRename = { [weak mac] in heard.append(mac?.name ?? "") }
+        mac.nickname = "Work"
+        mac.nickname = "Work"
+        mac.nickname = nil
+        mac.reportedName = "Studio"
+        mac.reportedName = "Studio"
+        XCTAssertEqual(heard, ["Work", "MacBook Pro", "Studio"])
     }
 
     private func mac(_ id: String, tailnet: String?, relay: Bool = false) -> PairedMac {
@@ -54,6 +95,34 @@ final class MultiMacTests: XCTestCase {
         XCTAssertEqual(PairedMac.all().map(\.endpoint.macID), ["m1"])
         XCTAssertNil(keychain.data("mac"))
         XCTAssertEqual(PairedMac.load("m1")?.endpoint.name, "MacBook Pro")
+    }
+
+    private func hello(_ id: String, name: String, paired: Bool?) -> Hello {
+        Hello(app: "1", build: 1, mac: MacInfo(id: id, name: name), capabilities: [], epoch: "e", serverTime: 0, paired: paired,
+              endpoints: Endpoints(tailnet: "100.64.0.1:47800"), keyID: "k")
+    }
+
+    /// Renamed in System Settings: the next hello brings the new name, and it's there at the next launch.
+    func testAComputerRenamedOnTheComputerIsRenamedHere() throws {
+        store([mac("m1", tailnet: nil), mac("m2", tailnet: nil)])
+        let before = try XCTUnwrap(PairedMac.load("m1"))
+        XCTAssertEqual(before.updating(hello("m1", name: "Studio", paired: true)).endpoint.name, "Studio")
+        XCTAssertEqual(PairedMac.all().map(\.endpoint.name), ["Studio", "Mac mini"])
+
+        for unknown in [false, nil] {
+            XCTAssertEqual(before.updating(hello("m1", name: "Someone Else", paired: unknown)), before, "it doesn't know this phone")
+        }
+        XCTAssertEqual(before.updating(hello("m9", name: "Someone Else", paired: true)).endpoint.name, "MacBook Pro", "another computer's name")
+        XCTAssertEqual(PairedMac.load("m1")?.endpoint.name, "MacBook Pro")
+    }
+
+    func testANewNameIsOneVisibleLine() {
+        let old = mac("m1", tailnet: nil).endpoint
+        XCTAssertEqual(old.updated(name: " Alex\u{2019}s\n\u{202E}Mac\u{200B}\u{7} mini ").name, "Alex\u{2019}s Mac mini")
+        XCTAssertEqual(old.updated(name: "👩\u{200D}💻 Mac").name, "👩\u{200D}💻 Mac")
+        for blank in ["", "  ", "\u{202E}\u{200B}", " \u{200D} "] { XCTAssertEqual(old.updated(name: blank), old) }
+        XCTAssertEqual(old.updated(name: String(repeating: "a", count: 300)).name.count, 100)
+        XCTAssertEqual(old.updated(name: "Studio").addresses, old.addresses)
     }
 
     func testForgetRemovesOnlyThatMacAndKeepsItsTokenForTheRevocation() {

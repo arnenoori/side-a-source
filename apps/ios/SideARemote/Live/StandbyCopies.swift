@@ -20,13 +20,18 @@ final class StandbyCopies {
     func set(_ copies: [StandbyCopy]) { if self.copies != copies { self.copies = copies } }
 }
 
+extension StandbyCopy {
+    /// The computer it came from by the name the person gave it here, else the name its host sent.
+    var calledComputer: String { MacNicknames.name(computerName, macID: computer) }
+}
+
 enum StandbyText {
     static func title(_ copy: StandbyCopy) -> String { copy.title ?? copy.project ?? "Session" }
 
-    static func from(_ copy: StandbyCopy) -> String { "From \(copy.computerName)" }
+    static func from(_ copy: StandbyCopy) -> String { "From \(copy.calledComputer)" }
 
     /// The one thing that matters before a copy: the computer it came from may still be running the original.
     static func warning(_ copy: StandbyCopy) -> String {
-        "If \(copy.computerName) is still running this session, both will work, and anything they do outside the repository happens twice."
+        "If \(copy.calledComputer) is still running this session, both will work, and anything they do outside the repository happens twice."
     }
 }

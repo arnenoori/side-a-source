@@ -56,7 +56,7 @@ if [[ -z "$package" ]]; then
     cd /work
     find . -mindepth 1 -maxdepth 1 ! -name .build -exec rm -rf {} +
     tar -C /src --exclude=.build --exclude=./.git --exclude=./site --exclude=./relay --exclude=./apps --exclude=node_modules -cf - . | tar -C /work -xf -
-    swift build --package-path Daemon --scratch-path /work/.build/daemon -c release --product sidead 2>&1 | tail -3
+    swift build --package-path Daemon --scratch-path /work/.build/daemon -c release --disable-build-manifest-caching --product sidead 2>&1 | tail -3
     mkdir -p /root/work /root/userhome /root/state'
 else
   [[ -f "$package" ]] || { echo "linux-e2e.sh: $package isn't a file." >&2; exit 1; }

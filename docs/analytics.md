@@ -1,22 +1,21 @@
 # Website analytics
 
-Side A uses the US PostHog project **598589**. The [website dashboard](https://us.posthog.com/project/598589/dashboard/2074027) shows 30 days of visits, download clicks, demo use, and coarse failures.
+Side A uses the US PostHog project **598589**. The [website dashboard](https://us.posthog.com/project/598589/dashboard/2074027) shows 30 days of home-page visits, download clicks, demo use, and coarse failures. The other pages send nothing.
 
 The native app before 0.4.0 does not collect analytics. Version 0.4.0 adds a separate opt-in described below. The website uses the [public capture API](https://posthog.com/docs/api/capture), without the SDK, autocapture, replay, cookies, or persistent visitor identifiers. Every page load creates a random ID held only in memory. Counts represent visits, not unique people or returning users. PostHog receives no account names, emails, conversation content, URL queries, hashes, or referrers. GeoIP enrichment and person profiles are disabled on every event. Project-level IP discard is enabled; session replay is disabled.
 
 | Event | Trigger | Additional properties |
 | --- | --- | --- |
 | `$pageview` | Production page loads | None |
-| `download_clicked` | Enabled, validated DMG download is clicked | `version`, `format: dmg`, `source: hero` |
+| `download_clicked` | Enabled, validated DMG download is clicked | `version`, `format: dmg`, `source`: hero or cta |
 | `release_list_opened` | Fallback GitHub release-list CTA is clicked | None |
-| `setup_opened` | Setup dialog opens | None |
 | `demo_interacted` | A working physical player control is activated | `action`: open, next, previous, play, stop, mode, hold |
 | `release_lookup_failed` | GitHub lookup fails | None |
 | `demo_load_failed` | Interactive preview fails to initialize | None |
 
 All events have `surface: landing`, `schema_version: 1`, and the canonical homepage URL. Properties and action names are allowlisted at the capture boundary. Network errors are swallowed; analytics never blocks a download. Requests use `keepalive` to survive navigation and omit cookies and HTTP referrers. There is no retry loop.
 
-Only HTTPS `getsidea.com` sends events. Local development, Vercel previews, Do Not Track, and Global Privacy Control are excluded. Visitors can disable statistics in Setup → Requirements → Privacy. Only that opt-out preference is persisted in local storage. Restricted storage fails closed. A reload starts a new visit; browser blockers and opt-outs mean totals are incomplete. Download clicks are not completed downloads or installs; use GitHub release asset counts as a separate download-request metric. Brief launch verification generates real events and should be excluded by date when comparing launch traffic.
+Only HTTPS `getsidea.com` sends events. Local development, Vercel previews, Do Not Track, and Global Privacy Control are excluded. Visitors can disable statistics under Privacy, at the foot of the home page. Only that opt-out preference is persisted in local storage. Restricted storage fails closed. A reload starts a new visit; browser blockers and opt-outs mean totals are incomplete. Download clicks are not completed downloads or installs; use GitHub release asset counts as a separate download-request metric. Brief launch verification generates real events and should be excluded by date when comparing launch traffic.
 
 ## Operations
 
@@ -29,7 +28,7 @@ npx --yes @posthog/cli@0.18.1 api call --json project-get '{}'
 
 Choose US, then Side A. The CLI credential lives outside the repository in `~/.posthog/credentials.json` (mode 0600). Never print it, commit it, or use it in browser code. Dashboard and insight write scopes suffice for maintaining these charts. The `phc_` project token in `site/src/analytics-config.json` is a public write-only ingestion token, not a management credential. Keep CSP ingestion permissions synchronized in the `site/index.html` meta tag, `vercel.json`, and `site/public/_headers`.
 
-Run `npm --prefix site test` and `npm --prefix site run build`. For a production check, open getsidea.com in Arc, open Setup, activate a demo control, click Download, and verify those events with the CLI `execute-sql` tool or PostHog Activity. Check the opt-out control stops subsequent events and persists across reloads. Do not send synthetic success events for a failed action.
+Run `npm --prefix site test` and `npm --prefix site run build`. For a production check, open getsidea.com in Arc, activate a demo control, click Download, and verify those events with the CLI `execute-sql` tool or PostHog Activity. Check the opt-out control stops subsequent events and persists across reloads. Do not send synthetic success events for a failed action.
 
 ## Native app (0.4.0+)
 

@@ -23,6 +23,11 @@ public struct PairedDevice: Codable, Sendable, Equatable, Identifiable {
     public var lastSeen: Double?
     /// The host id of the linked computer that comes in as this device (`POST /v1/computers`); nil for a phone.
     public var computer: String?
+    /// What `sidead rename` called it on this computer. Nothing here changes what the phone calls itself.
+    public var givenName: String?
+
+    public var shownName: String { givenName ?? defaultName }
+    var defaultName: String { DeviceName.shown(own: name, model: model) }
 
     /// Paired as another computer running Side A, not as a phone (`Capability.computer` in its `DeviceInfo`).
     public var isComputer: Bool { capabilities?.contains(.computer) == true || computer != nil }
@@ -57,9 +62,28 @@ public actor DeviceRegistry {
 
     public func device(id: String) -> PairedDevice? { devices.first { $0.id == id } }
 
+    enum Find { case one(PairedDevice), missing, several }
+
+    /// The device whose id is `text` or starts with it, as `sidead devices` prints it.
+    func find(_ text: String) -> Find {
+        if let exact = device(id: text) { return .one(exact) }
+        let found = text.isEmpty ? [] : devices.filter { $0.id.hasPrefix(text) }
+        return found.count > 1 ? .several : found.first.map(Find.one) ?? .missing
+    }
+
+    /// Nothing visible in `name`, or the name it has anyway, and it goes by its own again. Its name afterwards.
+    func rename(_ id: String, to name: String) throws -> String? {
+        guard let device = device(id: id) else { return nil }
+        let name = DeviceName.cleaned(name)
+        try update(id) { $0.givenName = name.isEmpty || name == device.defaultName ? nil : name }
+        return self.device(id: id)?.shownName
+    }
+
+    /// The same phone paired again keeps the name it was given here.
     public func add(_ device: PairedDevice, replacing old: String?) throws {
         var next = devices.filter { $0.id != device.id && $0.id != old }
         next.append(device)
+        next[next.count - 1].givenName = device.givenName ?? devices.first { $0.id == device.id || $0.id == old }?.givenName
         try save(next)
     }
 

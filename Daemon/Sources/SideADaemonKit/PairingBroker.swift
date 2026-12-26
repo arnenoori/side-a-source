@@ -14,6 +14,9 @@ import SideAProtocol
 public actor PairingBroker {
     public static let renewals = 6
     public static let confirmTime: TimeInterval = 60
+    /// How long a phone that was let in has to collect its token: its wait is open when Pair is answered, so this is for one
+    /// that lost its connection and asks again.
+    public static let collectTime: TimeInterval = 30
 
     public struct Attempt: Sendable, Equatable {
         public let id: String
@@ -41,6 +44,7 @@ public actor PairingBroker {
         case timeout = "Nobody confirmed in time."
         case cancelled = "Pairing was cancelled."
         case unsaved = "The iPhone couldn't be saved."
+        case uncollected = "The iPhone stopped answering before pairing finished."
     }
 
     public enum Decision: Sendable { case pair, cancel, mismatch, timeout }
@@ -54,6 +58,7 @@ public actor PairingBroker {
     private var waiters: [String: [CheckedContinuation<Decision, Never>]] = [:]
     private var decided: [String: Decision] = [:]
     private var approved: [String: (attempt: Attempt, key: PushKey?)] = [:]
+    private var approvedAt = Date.distantPast
     private var watchers: [UUID: AsyncStream<Phase>.Continuation] = [:]
     public let installID: String?
 
@@ -103,7 +108,13 @@ public actor PairingBroker {
 
     public func tick(now: Date = Date()) {
         if case .confirm(let attempt) = phase, now.timeIntervalSince(attempt.at) >= Self.confirmTime {
-            decide(.timeout)
+            decide(.timeout, now: now)
+            return
+        }
+        // Nobody came for the token: the phone gets none later either, and `sidead pair` stops waiting.
+        if case .pairing(let attempt) = phase, now.timeIntervalSince(approvedAt) >= Self.collectTime, approved.removeValue(forKey: attempt.id) != nil {
+            decided[attempt.id] = .cancel
+            publish(.stopped(.uncollected))
             return
         }
         guard case .code = phase, let current = code, now.timeIntervalSince1970 >= current.expiresAt else { return }
@@ -150,6 +161,8 @@ public actor PairingBroker {
     public func wait(_ attemptID: String) async -> Decision {
         if let done = decided[attemptID] { return done }
         if let attempt, attempt.id == attemptID, !attempt.keyMatches { return .mismatch }
+        // The pairing closed since the caller saw the attempt: nobody is left to answer.
+        guard macKeys[attemptID] != nil else { return .cancel }
         return await withCheckedContinuation { waiters[attemptID, default: []].append($0) }
     }
 
@@ -173,9 +186,9 @@ public actor PairingBroker {
     }
 
     /// The person at the machine answered. Pair is refused when the phone saw another TLS key than this daemon's.
-    public func decide(_ decision: Decision) {
+    public func decide(_ decision: Decision, now: Date = Date()) {
         guard let attempt, decision != .pair || attempt.keyMatches else { return }
-        if decision == .pair { approved[attempt.id] = (attempt, pushKey(attempt)) }
+        if decision == .pair { approved[attempt.id] = (attempt, pushKey(attempt)); approvedAt = now }
         finish(attempt.id, decision)
         code?.finish()
         publish(decision == .pair ? .pairing(attempt)
@@ -184,7 +197,7 @@ public actor PairingBroker {
 
     public func finished(_ attemptID: String, saved: Bool) {
         guard case .pairing(let attempt) = phase, attempt.id == attemptID else { return }
-        publish(saved ? .paired(attempt.request.device.name) : .stopped(.unsaved))
+        publish(saved ? .paired(attempt.request.device.shownName) : .stopped(.unsaved))
     }
 
     private func finish(_ id: String, _ decision: Decision) {

@@ -1,18 +1,20 @@
 import Foundation
 import SideACore
 
-/// `gh` can take seconds and needs a sign-in, so it runs detached, at most once a minute per pull request; a Mac without
-/// it, or signed out of it, sends the link alone and stops asking for ten minutes.
+/// `gh` can take seconds and needs a sign-in, so it runs detached, at most once a minute per pull request, and less often
+/// where nothing can change or nobody looks (`wait`); a Mac without it, or signed out of it, sends the link alone and
+/// stops asking for ten minutes.
 @MainActor
 final class PullRequests {
-    static let fresh: TimeInterval = 60
+    nonisolated static let fresh: TimeInterval = 60
+    nonisolated static let quiet: TimeInterval = 600
     static let restAfterRefusal: TimeInterval = 600
     static let candidates = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh"]
 
     typealias Check = (status: String?, conclusion: String?, state: String?)
 
     private var reads: [String: (pull: PullRequest, at: Date)] = [:]
-    private var running: Set<String> = []
+    private(set) var running: Set<String> = []
     private var resting: Date?
     var run: @Sendable (String, [String]) async -> ProcessRunner.Result = { executable, arguments in
         await Task.detached(priority: .utility) {
@@ -25,11 +27,20 @@ final class PullRequests {
 
     init(changed: (@MainActor () -> Void)? = nil) { self.changed = changed }
 
-    func pull(_ url: String?, now: Date = Date()) -> PullRequest? {
+    /// `watched`: someone can see the answer, in a window here or on a connected phone.
+    func pull(_ url: String?, watched: Bool = true, now: Date = Date()) -> PullRequest? {
         guard let url, Self.accepted(url) else { return nil }
         let known = reads[url]
-        if known.map({ now.timeIntervalSince($0.at) >= Self.fresh }) ?? true { refresh(url, now: now) }
+        let due = known.map { read in Self.wait(read.pull, watched: watched).map { now.timeIntervalSince(read.at) >= $0 } ?? false } ?? true
+        if due { refresh(url, now: now) }
         return known?.pull ?? PullRequest(url: url)
+    }
+
+    /// How long an answer holds. Merged is for good, once the checks that were still running have ended; a closed one can
+    /// be opened again.
+    nonisolated static func wait(_ pull: PullRequest, watched: Bool) -> TimeInterval? {
+        if pull.state == .merged, pull.checks != .pending { return nil }
+        return pull.state == .closed || !watched ? quiet : fresh
     }
 
     /// The link comes from the transcript, which a repo's files can steer, and `gh` and the phone's browser both follow

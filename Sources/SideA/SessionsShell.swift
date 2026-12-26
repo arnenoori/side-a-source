@@ -67,6 +67,10 @@ struct SessionsShell: View {
                     .transition(reduceMotion ? .opacity : Ink.rise(-6))
                 }
             }
+            .overlay(alignment: .bottom) {
+                // The list shows it otherwise, and Board and a hidden sidebar have no list.
+                if desk.viewMode == .board || desk.sidebarHidden, let undo = desk.undo { UndoToast(desk: desk, item: undo).padding(.bottom, 16).transition(.opacity) }
+            }
             .animation(reduceMotion ? nil : Ink.glide, value: desk.switching)
             .sheet(isPresented: Binding(get: { desk.doctorOpen }, set: { desk.doctorOpen = $0 })) {
                 MacDoctorSheet(store: model.store)

@@ -40,7 +40,7 @@ extension MacTools {
         }
         let body = MoveRequest(computer: computer.id, when: when)
         let record = try await withFaceID(.action, subject: ConfirmMessage.subject(action: .moveSession, target: session.id, body: body),
-                                        reason: "Move to \(computer.name)", reaching: true) { client, confirm in
+                                        reason: "Move to \(computer.calledName)", reaching: true) { client, confirm in
             try await client.move(session.id, body, confirm: confirm, idempotencyKey: key)
         }
         moves.update(record)

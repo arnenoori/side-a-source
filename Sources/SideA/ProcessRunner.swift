@@ -3,7 +3,8 @@ import Foundation
 /// Runs a program to its end without holding a Swift concurrency thread for it. Stdout and stderr drain at the same
 /// time, so a child that fills one pipe while the other is read never stalls; stdin is `input` or the null device.
 /// A run past `timeout` gets SIGTERM, and SIGKILL a second later if that didn't end it; a second after that the
-/// caller has its answer even if something the child started still holds a pipe open.
+/// caller has its answer even if something the child started still holds a pipe open. With `cancels`, cancelling the
+/// calling task ends the run the same way.
 enum ProcessRunner {
     struct Result: Sendable {
         var status: Int32 = -1
@@ -22,7 +23,7 @@ enum ProcessRunner {
     /// runs; this app's own working folder otherwise.
     static func run(_ executable: String, _ arguments: [String], environment: [String: String] = [:], removing: [String] = [],
                     input: Data? = nil, timeout: TimeInterval?, priority: QualityOfService = .default, group: Bool = false,
-                    directory: URL? = nil) async -> Result {
+                    directory: URL? = nil, cancels: Bool = false) async -> Result {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
@@ -39,7 +40,17 @@ enum ProcessRunner {
         process.standardError = errors
         process.standardInput = input == nil ? FileHandle.nullDevice : stdin
         let run = Run()
-        return await withCheckedContinuation { continuation in
+        return await withTaskCancellationHandler {
+            await wait(for: process, run, output: output, errors: errors, stdin: stdin, input: input, timeout: timeout, group: group, cancels: cancels)
+        } onCancel: {
+            // One that hasn't started is ended by `wait`, once it has.
+            if cancels { timers.async { if process.isRunning { end(process, run, group: group) } } }
+        }
+    }
+
+    private static func wait(for process: Process, _ run: Run, output: Pipe, errors: Pipe, stdin: Pipe, input: Data?, timeout: TimeInterval?,
+                             group: Bool, cancels: Bool) async -> Result {
+        await withCheckedContinuation { continuation in
             run.continuation = continuation
             process.terminationHandler = { finished in
                 run.finish { $0.result.status = finished.terminationStatus; $0.result.signaled = finished.terminationReason == .uncaughtSignal }
@@ -62,15 +73,22 @@ enum ProcessRunner {
                 timers.asyncAfter(deadline: .now() + timeout) {
                     guard run.waiting else { return }
                     run.finish(counts: false) { $0.result.timedOut = true }
-                    // Exited, but something it started still holds a pipe open: the caller doesn't wait for that.
-                    guard process.isRunning else { return run.abandon() }
-                    stop(process, group: group, signal: SIGTERM)
-                    timers.asyncAfter(deadline: .now() + 1) {
-                        stop(process, group: group, signal: SIGKILL)
-                        timers.asyncAfter(deadline: .now() + 1) { run.abandon() }
-                    }
+                    end(process, run, group: group)
                 }
             }
+            if cancels, Task.isCancelled { timers.async { end(process, run, group: group) } }
+        }
+    }
+
+    /// On `timers`: SIGTERM, then what doesn't take it as an answer, and the caller's answer in two seconds at most.
+    private static func end(_ process: Process, _ run: Run, group: Bool) {
+        guard run.waiting else { return }
+        // Exited, but something it started still holds a pipe open: the caller doesn't wait for that.
+        guard process.isRunning else { return run.abandon() }
+        stop(process, group: group, signal: SIGTERM)
+        timers.asyncAfter(deadline: .now() + 1) {
+            stop(process, group: group, signal: SIGKILL)
+            timers.asyncAfter(deadline: .now() + 1) { run.abandon() }
         }
     }
 

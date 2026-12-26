@@ -1,7 +1,8 @@
+import { runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseDeviceBearer, parseSignature } from '../src/auth';
 import { b64url, sha256 } from '../src/bytes';
-import { BASE, FakeApns, alert, call, newMac, newPhone, paired, phoneCall, putDevice, randomId, register, signed, stubApns } from './helpers';
+import { BASE, FakeApns, alert, call, newMac, newPhone, paired, phoneCall, putDevice, randomId, register, signed, stub, stubApns } from './helpers';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -139,6 +140,17 @@ describe('devices', () => {
     expect((await phoneCall(phone, 'POST', '/v1/device/verify', { challenge: challenge.body.verify.challenge })).status).toBe(204);
     const after = await call(await signed(mac, 'POST', '/v1/send', alert(phone)));
     expect(await after.json()).toMatchObject({ results: [{ device: phone.deviceId, result: 'ok' }] });
+  });
+
+  it('refuses a proof whose challenge is over an hour old', async () => {
+    const apns = new FakeApns();
+    const mac = await newMac();
+    await register(mac);
+    const phone = newPhone(mac);
+    await putDevice(mac, phone);
+    await runInDurableObject(stub(mac.installId), (_, { storage }) => { storage.sql.exec('UPDATE devices SET challenge_sent = challenge_sent - 3600000'); });
+    const { challenge } = apns.last(phone.apnsToken)!.body.verify;
+    expect((await phoneCall(phone, 'POST', '/v1/device/verify', { challenge })).status).toBe(403);
   });
 
   it("can't be claimed by someone who only knows the token", async () => {

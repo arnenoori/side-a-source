@@ -28,29 +28,26 @@ struct ChangesChip: View {
 
 /// What changed, from one of four places: this turn's edits, the working tree, the branch since it left the main
 /// one, or one of its commits. A click on a line takes a remark; the remarks go to the agent as one message.
-struct ChangesSheet: View {
+struct ChangesInspector: View {
     enum Source: Hashable { case turn, uncommitted, branch, commit(String) }
 
     let model: SessionStore
     let live: LiveSession
     let turnID: String?
-    var embedded = false
-    var onClose: (() -> Void)?
-    @Environment(\.dismiss) private var dismiss
+    let onClose: () -> Void
     @State private var source: Source
     @State private var files: [FileDiff]?
     @State private var running = false
     @State private var note: String?
     @State private var failure: String?
     @State private var commits: [GitChanges.Commit] = []
-    @State private var comments: [DiffComment] = []
     @State private var viewed: Set<String> = []
     /// The line a remark is being typed for, and its words so far.
     @State private var writing: String?
     @State private var words = ""
 
-    init(model: SessionStore, live: LiveSession, turnID: String?, embedded: Bool = false, onClose: (() -> Void)? = nil) {
-        self.model = model; self.live = live; self.turnID = turnID; self.embedded = embedded; self.onClose = onClose
+    init(model: SessionStore, live: LiveSession, turnID: String?, onClose: @escaping () -> Void) {
+        self.model = model; self.live = live; self.turnID = turnID; self.onClose = onClose
         _source = State(initialValue: turnID == nil ? .uncommitted : .turn)
     }
 
@@ -76,33 +73,32 @@ struct ChangesSheet: View {
                     Text(summary).font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit()
                 }
                 Spacer()
-                if embedded {
-                    Button { onClose?() } label: {
-                        Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Close Changes Inspector (⌥⌘0)")
-                    .accessibilityLabel("Close changes inspector")
-                } else {
-                    Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(action: onClose) {
+                    Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
                 }
+                .buttonStyle(.plain)
+                .help("Close Changes Inspector (⌥⌘0)")
+                .accessibilityLabel("Close changes inspector")
             }
-            .padding(.horizontal, embedded ? 12 : 18).padding(.vertical, embedded ? 10 : 12)
+            .padding(.horizontal, 12).padding(.vertical, 10)
             Divider()
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
             if !comments.isEmpty {
+                let waits = model.commentsWait(id)
                 Divider()
                 HStack {
                     Text(comments.count == 1 ? "1 comment" : "\(comments.count) comments").font(.callout).foregroundStyle(.secondary)
-                    Button("Clear") { comments = [] }.buttonStyle(.link)
+                    Button("Clear") { model.desk.comments[id] = nil }.buttonStyle(.link)
                     Spacer()
-                    Button("Add to Message") { hand() }.keyboardShortcut(.return, modifiers: .command).buttonStyle(.borderedProminent)
-                        .disabled(live.sessionID == nil)
+                    Button("Add to Message") { model.addComments(toMessageOf: id) }
+                        .keyboardShortcut(.return, modifiers: .command).buttonStyle(.borderedProminent)
+                        .disabled(waits != nil)
+                        .help(waits ?? "Add to your message (⌘↩)")
                 }
-                .padding(.horizontal, embedded ? 12 : 18).padding(.vertical, 10)
+                .padding(.horizontal, 12).padding(.vertical, 10)
             }
         }
-        .frame(minWidth: embedded ? 340 : 620, idealWidth: embedded ? 420 : 780, minHeight: embedded ? 0 : 440, idealHeight: embedded ? nil : 660)
+        .frame(minWidth: 340, idealWidth: 420)
         .task(id: Stamp(source: source, status: live.status, turn: live.turnID)) { await load() }
         .onChange(of: source) { files = nil; failure = nil; writing = nil }
     }
@@ -135,7 +131,7 @@ struct ChangesSheet: View {
                             ReviewDiffCard(file: file, viewed: viewed.contains(file.path),
                                            toggleViewed: { toggleViewed(file.path) },
                                            comments: comments.filter { $0.path == file.path && $0.scope == scope }, writing: $writing, words: $words,
-                                           add: add, remove: { id in comments.removeAll { $0.id == id } })
+                                           add: add, remove: { gone in model.desk.comments[id]?.removeAll { $0.id == gone } })
                         }
                     }
                     .padding(18)
@@ -163,31 +159,23 @@ struct ChangesSheet: View {
     }
 
     private var scope: String { "\(source)" }
+    private var id: SessionKey { WireBuilders.key(live) }
+    private var comments: [DiffComment] { model.desk.comments[id] ?? [] }
 
     private func toggleViewed(_ path: String) {
         if viewed.contains(path) { viewed.remove(path) } else { viewed.insert(path) }
-        let key = WireBuilders.key(live)
         let store = model.store.remote.upgrades.diffReviews
-        var state = store.state(for: key)
+        var state = store.state(for: id)
         state.viewed = Array(viewed).sorted()
         // swiftlint:disable:next swallowed_try -- best-effort local persistence of viewed checkmark
-        _ = try? store.save(state, for: key)
+        _ = try? store.save(state, for: id)
     }
 
     private func add(_ comment: DiffComment) {
         var comment = comment
         comment.scope = scope
-        comments.append(comment)
+        model.desk.comments[id, default: []].append(comment)
         writing = nil; words = ""
-    }
-
-    /// The remarks join whatever is typed to the session, ready to send.
-    private func hand() {
-        guard let id = live.sessionID else { return }
-        let draft = model.drafts[id] ?? ""
-        model.drafts[id] = (draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : draft + "\n\n") + DiffReview.message(comments)
-        model.desk.composerFocus += 1
-        dismiss()
     }
 
     private func load() async {

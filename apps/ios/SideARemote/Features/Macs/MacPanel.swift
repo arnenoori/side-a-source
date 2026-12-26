@@ -56,19 +56,32 @@ struct MacsMenu: View {
     private var tried: Date? { summary.tried }
     private var state: MacConnection.State { summary.state }
 
-    /// Picks one representative computer so both chip state and `lastTriedAt` come from the same machine.
-    static func summary(of visible: [AppModel]) -> (state: MacConnection.State, tried: Date?) {
+    /// Unseen this long, a computer is switched off or left somewhere, which is no news to whoever switched it off.
+    static let offAfter: TimeInterval = 86_400
+
+    /// Picks one representative computer so both chip state and `lastTriedAt` come from the same machine. One that's off
+    /// doesn't count beside one that's live, or the chip would warn for as long as it stays off; its own card still says so.
+    static func summary(of visible: [AppModel], now: Date = .now) -> (state: MacConnection.State, tried: Date?) {
         guard !visible.isEmpty else { return (.connecting, nil) }
-        if let offline = visible.first(where: { $0.mac.shown.isOffline }) {
-            return (offline.mac.shown, offline.mac.lastTriedAt)
+        let visible = visible.contains { $0.mac.said == .live } ? visible.filter { !isOff($0.mac, now: now) } : visible
+        if let offline = visible.first(where: { $0.mac.said.isOffline }) {
+            return (offline.mac.said, offline.mac.lastTriedAt)
         }
-        if let reconnecting = visible.first(where: { if case .reconnecting = $0.mac.shown { true } else { false } }) {
-            return (reconnecting.mac.shown, reconnecting.mac.lastTriedAt)
+        if let reconnecting = visible.first(where: { if case .reconnecting = $0.mac.said { true } else { false } }) {
+            return (reconnecting.mac.said, reconnecting.mac.lastTriedAt)
         }
-        if let connecting = visible.first(where: { $0.mac.shown == .connecting }) {
-            return (connecting.mac.shown, connecting.mac.lastTriedAt)
+        if let connecting = visible.first(where: { $0.mac.said == .connecting }) {
+            return (connecting.mac.said, connecting.mac.lastTriedAt)
         }
         return (.live, visible.first?.mac.lastTriedAt)
+    }
+
+    /// Trying again counts as off too: every return to the app tries it. A pairing or an update only a person can mend
+    /// doesn't, however old.
+    private static func isOff(_ mac: MacConnection, now: Date) -> Bool {
+        guard mac.said != .live, now.timeIntervalSince(mac.lastSeen) > offAfter else { return false }
+        if case .offline(let reason) = mac.said { return reason.passes }
+        return true
     }
 }
 
@@ -117,6 +130,7 @@ struct MacPanel: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var path: [SettingsPage] = []
+    @State private var renaming: Renaming?
     @State private var height: CGFloat?
     /// The sheet's bar over the cards, once it's open: taller on an iPad than on a phone. Read from the scroll view's
     /// insets rather than from the sheet's height, which changes with it. A phone's sheet adds the home indicator's
@@ -134,10 +148,10 @@ struct MacPanel: View {
         NavigationStack(path: $path) {
             ScrollViewReader { proxy in
                 ScrollView {
-                    MacPanelCards(pick: pick, details: { path.append(.mac($0)) }, customize: { path.append(.name($0)) },
+                    MacPanelCards(pick: pick, details: { path.append(.mac($0)) }, rename: { renaming = Renaming(id: $0) },
                                   testConnection: { path.append(.test($0)) }, pairAnother: { onPairAnother() })
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
-                        .animation(Motion.smooth(reduceMotion), value: root.macs.map(\.mac.shown))
+                        .animation(Motion.smooth(reduceMotion), value: root.macs.map(\.mac.said))
                         .animation(Motion.smooth(reduceMotion), value: root.shown)
                 }
                 .onAppear { if let focus { proxy.scrollTo(focus, anchor: .top) } }
@@ -159,16 +173,24 @@ struct MacPanel: View {
         .presentationDetents(detents)
         .presentationBackground { Color(.systemGroupedBackground).opacity(fading && !faded ? 0 : 1) }
         .sensoryFeedback(.selection, trigger: picks)
+        .sheet(item: $renaming) { target in
+            if let mac = root.model(for: target.id) { MacNameSheet(mac: mac.mac, macID: mac.macID, persist: !mac.isDemo) }
+        }
         #if DEBUG
         .task {
             if let id = DemoMacPanel.detail(in: root) {
                 path = [.mac(id)]
             } else if let id = DemoMacPanel.nameEditor(in: root) {
                 path = [.mac(id), .name(id)]
+            } else if let id = DemoMacPanel.renaming(in: root) {
+                renaming = Renaming(id: id)
             }
         }
         #endif
     }
+
+    /// The computer whose name is being edited, by its id.
+    private struct Renaming: Identifiable { let id: String }
 
     private var cards: CGFloat? { (height ?? fitted).flatMap { $0 > 0 ? $0 : nil } }
     private var barHeight: CGFloat { bar.flatMap { $0 > 0 ? $0 : nil } ?? Self.phoneBar }
@@ -217,8 +239,8 @@ struct MacPanel: View {
     /// Reachable computers appear before offline ones, keeping pairing order within each group.
     static func ordered(_ macs: [AppModel]) -> [AppModel] {
         guard macs.count > 1 else { return macs }
-        let online = macs.filter { !$0.mac.shown.isOffline }
-        let offline = macs.filter { $0.mac.shown.isOffline }
+        let online = macs.filter { !$0.mac.said.isOffline }
+        let offline = macs.filter { $0.mac.said.isOffline }
         return online + offline
     }
 }
@@ -227,13 +249,13 @@ struct MacPanel: View {
 struct MacPanelCards: View {
     let pick: (String?) -> Void
     let details: (String) -> Void
-    var customize: (String) -> Void = { _ in }
+    var rename: (String) -> Void = { _ in }
     var testConnection: (String) -> Void = { _ in }
     var pairAnother: () -> Void = {}
     @Environment(AppRoot.self) private var root
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var showsLabelTip: Bool {
+    private var showsNameTip: Bool {
         root.macs.count > 1
             && !root.macs.contains { $0.mac.isNicknamed || $0.mac.tagLabel != nil || $0.mac.tagColor != nil }
             && !root.tips.isDismissed(.labelComputers)
@@ -246,16 +268,16 @@ struct MacPanelCards: View {
         let kinds = root.macs.map(\.mac.kind).shared
         VStack(spacing: Space.s) {
             // This phone's own trouble, said once rather than on every card.
-            if root.macs.contains(where: { $0.mac.shown == .offline(.noNetwork) }) {
+            if root.macs.contains(where: { $0.mac.said == .offline(.noNetwork) }) {
                 Label(ConnectionNotice.phoneOffline, systemImage: MacConnection.Offline.noNetwork.symbol)
                     .font(.subheadline.weight(.semibold))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, Space.xs)
                     .padding(.bottom, Space.xxs)
             }
-            if showsLabelTip, let first = ordered.first {
-                InlineTipBanner(symbol: "tag.fill", title: "Label \(kinds.plural) to tell them apart", actionTitle: "Label") {
-                    customize(first.macID)
+            if showsNameTip, let first = ordered.first {
+                InlineTipBanner(symbol: "pencil", title: "Name your \(kinds.plural) to tell them apart", actionTitle: "Rename") {
+                    rename(first.macID)
                 } onDismiss: {
                     withAnimation(Motion.snappy(reduceMotion)) { root.tips.dismiss(.labelComputers) }
                 }
@@ -267,7 +289,7 @@ struct MacPanelCards: View {
                         expanded: MacPanel.expands(mac.macID, among: root.macs.count, shown: root.shown),
                         mixedOS: mixedOS,
                         select: { pick(mac.macID) }, details: { details(mac.macID) },
-                        customize: { customize(mac.macID) }, testConnection: { testConnection(mac.macID) })
+                        rename: { rename(mac.macID) }, testConnection: { testConnection(mac.macID) })
                     .environment(mac)
                     .id(mac.macID)
             }
@@ -389,7 +411,7 @@ private struct AllMacsChoice: View {
 
     var body: some View {
         let kinds = root.macs.map(\.mac.kind).shared
-        let live = root.macs.filter { $0.mac.shown == .live }
+        let live = root.macs.filter { $0.mac.said == .live }
         let activity = MacActivity.all(live)
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s))
             : AnyLayout(HStackLayout(spacing: Space.s))

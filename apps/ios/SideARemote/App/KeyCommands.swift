@@ -94,6 +94,13 @@ private struct CloseOnEscape: ViewModifier {
 
 #if DEBUG
 enum LaunchLinks {
+    /// `--search <text>`: the list's search with this typed in it.
+    static var search: String? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "--search"), index + 1 < arguments.count else { return nil }
+        return arguments[index + 1]
+    }
+
     static var url: URL? {
         let arguments = ProcessInfo.processInfo.arguments
         guard let index = arguments.firstIndex(of: "--open"), index + 1 < arguments.count else { return nil }
@@ -101,5 +108,21 @@ enum LaunchLinks {
     }
 
     static var newSession: Bool { ProcessInfo.processInfo.arguments.contains("--new-session") }
+    /// With `--open-session sync`: that session's terminal over its page.
+    static var terminal: Bool { ProcessInfo.processInfo.arguments.contains("--open-terminal") }
+    /// With `--open-terminal`: scrolled back, with keys waiting.
+    static var terminalHistory: Bool { ProcessInfo.processInfo.arguments.contains("--terminal-history") }
+    /// With `--open-terminal`: the Aa sheet over it.
+    static var look: Bool { ProcessInfo.processInfo.arguments.contains("--open-look") }
+}
+
+struct TerminalAtLaunch: ViewModifier {
+    let name: String?
+    @Environment(SessionActions.self) private var actions
+    @Environment(AppModel.self) private var model
+
+    func body(content: Content) -> some View {
+        content.task(id: name) { if LaunchLinks.terminal, let name { actions.on(model).openTerminal(name) } }
+    }
 }
 #endif

@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { b64url, sha256 } from '../src/bytes';
-import { network } from '../src/index';
+import { network, site } from '../src/networks';
 import type { Install } from '../src/install';
 import type { Ledger } from '../src/ledger';
 import { CLAIM_LIFETIME } from '../src/ledger';
@@ -166,6 +166,12 @@ describe('what counts as one network', () => {
     expect(network('2001:DB8:0001:0002::')).toBe('2001:db8:1:2');
     expect(network('2001:db8:1:3::1')).not.toBe(network('2001:db8:1:2::1'));
     expect(network('::1')).toBe('0:0:0:0');
+  });
+
+  it('belongs to a /48 site when it is IPv6', () => {
+    expect(site('2001:db8:1:2::1')).toBe(site('2001:DB8:0001:ffff::9'));
+    expect(site('2001:db8:2:2::1')).not.toBe(site('2001:db8:1:2::1'));
+    expect(site('198.51.100.9')).toBeNull();
   });
 });
 

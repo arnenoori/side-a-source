@@ -18,6 +18,8 @@ struct SideARemoteApp: App {
 
     init() {
         Launch.mark("app init")
+        // Before `AppRoot`, whose links pick their first route as they are made.
+        Diagnostics.start()
         root = AppRoot(arguments: ProcessInfo.processInfo.arguments)
     }
 
@@ -151,7 +153,7 @@ final class AppRoot {
                 let text = switch kind {
                 case .trust: "Do you trust the files in this folder?"
                 case .unsent: "It may not have been sent."
-                default: "It may not have compacted. Look at the session."
+                default: "It may not have compacted. Check the terminal."
                 }
                 macs[0].tools.show(HostedAttention(name: "sa-side-a-91be", kind: kind, text: text))
             }
@@ -248,6 +250,7 @@ final class AppRoot {
         let wasUnavailable = pairingsUnavailable
         pairingsUnavailable = false
         let id = mac.endpoint.macID
+        for stale in macs where stale.macID != id && stale.tools.answersAs == id { MacTags.carry(from: stale.macID, to: id) }
         let leftDemo = model.isDemo
         if leftDemo {
             if reviewing { ReviewDemo.end() }

@@ -33,6 +33,9 @@ public protocol Transport: Sendable {
     func resetBackoff() async
     /// The actual destination URL currently selected by the transport, when it routes internally.
     func activeAddress() async -> URL?
+    /// Sends `request` if no open connection would otherwise be left to use `seconds` from now. How it goes changes nothing:
+    /// a missed one costs the next request a handshake.
+    func keepWarm(_ request: URLRequest, for seconds: TimeInterval) async
 }
 
 extension Transport {
@@ -40,6 +43,7 @@ extension Transport {
     public var routesInternally: Bool { false }
     public func resetBackoff() async {}
     public func activeAddress() async -> URL? { nil }
+    public func keepWarm(_ request: URLRequest, for seconds: TimeInterval) async {}
 }
 
 /// The Mac answered with a TLS key other than the one pinned at pairing. Nothing was sent: the

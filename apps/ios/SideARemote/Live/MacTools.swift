@@ -474,14 +474,18 @@ final class MacTools {
     }
 
     func terminal(_ name: String) async -> TerminalModel {
-        guard let live else { return TerminalModel(name: name, session: nil) }
+        guard let live else {
+            let demo = TerminalModel(name: name, session: nil)
+            demo.scrolls = { true }
+            return demo
+        }
         let paired = live.paired
         let confirm = needsKeys ? nil : DeviceKeys.terminal(macID: paired.endpoint.macID, deviceID: paired.deviceID)
         let session = TerminalSession(client: await live.engine.client, name: name, viewer: TerminalModel.viewer(for: name, mac: paired.endpoint.macID),
                                       outbox: live.outbox,
                                       confirm: confirm)
         let model = TerminalModel(name: name, session: session)
-        model.kind = paired.endpoint.kind
+        model.scrolls = { [weak self] in self?.can(.terminalScroll) ?? false }
         return model
     }
 

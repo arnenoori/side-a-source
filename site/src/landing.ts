@@ -2,7 +2,7 @@
 import './style.css';
 import './doc.css';
 import './landing.css';
-import { latestSideadRelease, releaseAPI, releasesURL } from './release.mjs';
+import { fetchReleases, latestSideadRelease } from './release.mjs';
 
 const status = document.getElementById('release-status');
 const packages = document.getElementById('packages');
@@ -15,10 +15,8 @@ const setLink = (name: string, href: string) => {
 
 async function load() {
   try {
-    const response = await fetch(releaseAPI, { signal: AbortSignal.timeout(7000), credentials: 'omit', headers: { Accept: 'application/vnd.github+json' } });
-    if (!response.ok && response.status !== 404) throw new Error('Release lookup unavailable');
-    const release = response.ok ? latestSideadRelease(await response.json()) : null;
-    if (!release) return; // "Coming soon" stays until a sidead release is published.
+    const release = latestSideadRelease(await fetchReleases());
+    if (!release) return;
     for (const arch of ['amd64', 'arm64']) {
       const files = release.packages[arch];
       if (!files) continue;
@@ -27,10 +25,11 @@ async function load() {
     }
     setLink('checksums', release.checksums);
     if (packages) packages.hidden = false;
-    if (status) status.textContent = `Version ${release.version}`;
-  } catch {
-    status?.replaceChildren(Object.assign(document.createElement('a'), { href: releasesURL, textContent: 'View downloads' }));
-  }
+    // Replacing a link someone is on would drop their keyboard focus, so then it waits until they leave it.
+    const showVersion = () => { if (status && !status.contains(document.activeElement)) status.textContent = `Version ${release.version}`; };
+    showVersion();
+    status?.addEventListener('focusout', showVersion);
+  } catch { /* The page already links to the downloads. */ }
 }
 void load();
 

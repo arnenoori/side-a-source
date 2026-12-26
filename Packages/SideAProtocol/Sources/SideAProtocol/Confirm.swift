@@ -67,13 +67,19 @@ public enum ConfirmPolicy {
     }
 }
 
+private extension String {
+    /// Whether `separator` is among the code points, which are what is signed. `contains` compares Characters, and a carriage
+    /// return, a combining mark or a variation selector joins the separator beside it into another one.
+    func holds(_ separator: Unicode.Scalar) -> Bool { unicodeScalars.contains(separator) }
+}
+
 /// The string a confirm signs, built here so the Mac and the phone produce the same bytes.
 public enum ConfirmMessage {
     public enum Invalid: Error, Equatable { case newline(String), separator(String) }
 
     /// `sidea-confirm-v1\n<macID>\n<deviceID>\n<purpose>\n<subject>\n<unix seconds>`. No field may hold a newline.
     public static func text(macID: String, deviceID: String, purpose: ConfirmPurpose, subject: String, at: Int) throws -> String {
-        for (name, value) in [("macID", macID), ("deviceID", deviceID), ("purpose", purpose.rawValue), ("subject", subject)] where value.contains("\n") {
+        for (name, value) in [("macID", macID), ("deviceID", deviceID), ("purpose", purpose.rawValue), ("subject", subject)] where value.holds("\n") {
             throw Invalid.newline(name)
         }
         return ["sidea-confirm-v1", macID, deviceID, purpose.rawValue, subject, String(at)].joined(separator: "\n")
@@ -84,7 +90,7 @@ public enum ConfirmMessage {
     /// re-encoded as sorted-key JSON>` (the Mac hashes the answers it decoded, never the raw body). Nil for deny and
     /// terminal, which never need a signature.
     public static func subject(requestID: RequestID, answer: RemoteAnswer) throws -> String? {
-        guard !requestID.contains(":") else { throw Invalid.separator("requestID") }
+        guard !requestID.holds(":") else { throw Invalid.separator("requestID") }
         let part: String
         switch answer {
         case .allow: part = "allow"
@@ -98,20 +104,20 @@ public enum ConfirmMessage {
 
     /// The `.allow` subject of an allow that switches mode (`AnswerBody.mode`): `<requestID>:allowMode:<mode>`.
     public static func subject(requestID: RequestID, allowMode mode: PermissionMode) throws -> String {
-        guard !requestID.contains(":") else { throw Invalid.separator("requestID") }
-        guard !mode.rawValue.contains("\n") else { throw Invalid.newline("mode") }
+        guard !requestID.holds(":") else { throw Invalid.separator("requestID") }
+        guard !mode.rawValue.holds("\n") else { throw Invalid.newline("mode") }
         return "\(requestID):allowMode:\(mode.rawValue)"
     }
 
     /// The `.trust` subject, `<name>:<base64url SHA-256 of the HostedSession's cwd>`: the folder the user saw.
     public static func subject(trust name: String, cwd: String) throws -> String {
-        guard !name.contains(":") else { throw Invalid.separator("name") }
+        guard !name.holds(":") else { throw Invalid.separator("name") }
         return "\(name):\(digest(Data(cwd.utf8)))"
     }
 
     /// The `.account` subject, `<accountID>:use`.
     public static func subject(useAccount id: String) throws -> String {
-        guard !id.contains(":") else { throw Invalid.separator("accountID") }
+        guard !id.holds(":") else { throw Invalid.separator("accountID") }
         return "\(id):use"
     }
 
@@ -127,13 +133,13 @@ public enum ConfirmMessage {
 
     /// The `.rotation` subject of a priority, `<accountID>:priority:<level>`: the account and the level the user chose.
     public static func subject(account id: String, priority: PriorityLevel) throws -> String {
-        guard !id.contains(":") else { throw Invalid.separator("accountID") }
+        guard !id.holds(":") else { throw Invalid.separator("accountID") }
         return "\(id):priority:\(priority.rawValue)"
     }
 
     /// The `.rotation` subject of an account's Auto, `<accountID>:auto:true` or `:auto:false`.
     public static func subject(account id: String, auto enabled: Bool) throws -> String {
-        guard !id.contains(":") else { throw Invalid.separator("accountID") }
+        guard !id.holds(":") else { throw Invalid.separator("accountID") }
         return "\(id):auto:\(enabled)"
     }
 
@@ -148,14 +154,14 @@ public enum ConfirmMessage {
 
     /// The `.keys` subject, `<sessionID>:<base64url SHA-256 of the keys' raw values joined by "\n">`.
     public static func subject(sessionID: SessionKey, keys: [Key]) throws -> String {
-        guard !sessionID.contains(":") else { throw Invalid.separator("sessionID") }
+        guard !sessionID.holds(":") else { throw Invalid.separator("sessionID") }
         return "\(sessionID):\(digest(Data(keys.map(\.rawValue).joined(separator: "\n").utf8)))"
     }
 
     /// The `.settings` subject, `<sessionID>:<base64url SHA-256 of the change as sorted-key JSON>` (the Mac hashes the
     /// change it decoded). For a `StartHosted`, `start:<base64url SHA-256 of the StartHosted as sorted-key JSON>`.
     public static func subject(sessionID: SessionKey, settings: SettingsChange) throws -> String {
-        guard !sessionID.contains(":") else { throw Invalid.separator("sessionID") }
+        guard !sessionID.holds(":") else { throw Invalid.separator("sessionID") }
         return "\(sessionID):\(digest(try canonicalJSON.encode(settings)))"
     }
 

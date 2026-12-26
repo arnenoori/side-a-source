@@ -114,7 +114,7 @@ struct StartingSessionView: View {
             .navigationTitle(title)
             .navigationSubtitle(started.project)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarTitleMenu { StartingTitleMenu(name: name, tools: model.tools) }
+            .toolbarTitleMenu { StartingTitleMenu(name: name, model: model) }
             .toolbar { SessionPageToolbar(name: name, compact: width == .compact, tools: model.tools) }
             .hidesTabBar()
             .sessionActions()
@@ -181,7 +181,8 @@ struct SessionMoreMenu: View {
 /// or look up until the computer lists the session, but it can be opened on the computer once it has a name.
 struct StartingTitleMenu: View {
     var name: String?
-    let tools: MacTools
+    /// The computer it starts on, which New Session can choose apart from the one shown.
+    let model: AppModel
 
     var body: some View {
         Button("Session Info", systemImage: "info.circle") {}
@@ -189,8 +190,8 @@ struct StartingTitleMenu: View {
         Section {
             if let name {
                 ShowOnMacButton(name: name)
-            } else if tools.can(.hostedShow) {
-                Button("Open on Mac", systemImage: "macwindow") {}.disabled(true)
+            } else if model.tools.can(.hostedShow) {
+                Button("Open on \(model.mac.name)", systemImage: "macwindow") {}.disabled(true)
             }
         }
     }

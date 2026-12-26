@@ -235,7 +235,8 @@ struct Machine {
 
     func cleanUp() async {
         if let tmux = Run.which("tmux") { _ = await Run.process(tmux, ["-S", socket, "kill-server"], environment: settings.environment) }
-        do { try FileManager.default.removeItem(at: home) } catch { Issue.record(error) }
+        // What ran here may still be writing as it ends, which makes a removal fail.
+        #expect(await eventually { (try? FileManager.default.removeItem(at: home)) != nil })
     }
 }
 
@@ -364,6 +365,7 @@ struct StallingPeer: MovePeer {
     func abort(_ move: String) async throws -> MoveState { try await inner.abort(move) }
     func state(_ move: String) async throws -> MoveState { try await inner.state(move) }
 }
+/// One after another: side by side they load the machine enough that the ones which count on a turn's timing fail now and then.
 @Suite(.serialized, .enabled(if: Machine.available)) struct MoveTests {
     @Test func aLoginGoesWithTheSessionAndIsTakenBackWhenTheStartFails() async throws {
         var source = try Machine("build-box")
@@ -410,6 +412,13 @@ struct StallingPeer: MovePeer {
             #expect(((try? FileManager.default.contentsOfDirectory(atPath: a.machine.home.appendingPathComponent("root/runtime/moves/logins").path)) ?? []).isEmpty)
             // This computer's own login was never touched.
             #expect(FileManager.default.fileExists(atPath: b.machine.ownFolder.appendingPathComponent(".credentials.json").path))
+
+            // It goes back. The record of its arrival there goes with it, and the computer it first came from, asking late,
+            // still hears that the login was stored there.
+            _ = try await b.moves.move(try #require(there.hosted), to: "build-box")
+            #expect(await b.moves.incoming[moved.id] == nil)
+            #expect(await b.moves.state(moved.id).account == "alex@example.com")
+            #expect(try await b.moves.commit(moved.id).account == "alex@example.com")
         }
     }
 
@@ -474,6 +483,13 @@ struct StallingPeer: MovePeer {
             #expect(relinked.confirmKey != nil)
             #expect(await b.moves.links.all.map(\.id) == [a.machine.hostID])
             #expect(await b.daemon.devices.devices.filter(\.isComputer).map(\.computer) == [a.machine.hostID])
+
+            // Unlinked, its way in closes even when the list of links can't be saved: a folder in its place refuses the file.
+            let list = b.machine.state.appendingPathComponent("computers.json")
+            try FileManager.default.removeItem(at: list)
+            try FileManager.default.createDirectory(at: list, withIntermediateDirectories: false)
+            await #expect(throws: (any Error).self) { try await b.moves.unlink(a.machine.hostID) }
+            #expect(await !b.daemon.devices.devices.contains(where: \.isComputer))
         }
     }
 }
@@ -523,6 +539,8 @@ extension MoveTests {
             let (a, b) = (computers[0], computers[1])
             try await link(a, to: b)
             let row = try await a.host(folder, prompt: "keep a copy")
+            // The end of this turn is noticed now, not at a later look of the daemon's own, once a standby is chosen.
+            await a.engine.lookAgain()
             let conversation = try #require(row.id)
             let name = try #require(row.hosted)
             // No standby chosen: nothing goes anywhere.
@@ -533,14 +551,21 @@ extension MoveTests {
             #expect(set["ok"] as? Bool == true)
             #expect((set["settings"] as? [[String: String]])?.contains { $0["key"] == "standby" && $0["value"] == "spare-box" } == true)
             #expect(await a.moves.settings().standby == b.machine.hostID)
-            // The end of a turn sends one, without waiting for the minute's pass.
-            _ = await a.engine.tmux.run(["send-keys", "-t", HostedTmux.target(name), "-l", "and another"])
-            _ = await a.engine.tmux.run(["send-keys", "-t", HostedTmux.target(name), "Enter"])
-            #expect(await eventually(60) { await !b.moves.copies().isEmpty })
             // The copy is kept there before this computer is done with it: it notes when it went, then lets go of the ref
             // the capture made in the repository. A pass of its own still under way makes another one for that session
             // stand aside, so each step below starts once none is, and counts its minute from the time noted here.
             func quiet() async -> Bool { await eventually { await a.moves.checkpointing.isEmpty } }
+            // Choosing it sends what there is. The next turn waits for that: begun before it, whether this copy goes, and
+            // whether the turn is in it, would be a matter of which came first.
+            #expect(await eventually(60) { await !b.moves.copies().isEmpty })
+            #expect(await quiet())
+            let chosen = try #require(await b.moves.kept.values.first)
+            let chosenAt = try #require(await a.moves.sent.checkpoints[conversation]?.at)
+            // A minute on, the end of a turn sends one, without waiting for the minute's pass.
+            await a.moves.set(clock: { chosenAt + 61 })
+            _ = await a.engine.tmux.run(["send-keys", "-t", HostedTmux.target(name), "-l", "and another"])
+            _ = await a.engine.tmux.run(["send-keys", "-t", HostedTmux.target(name), "Enter"])
+            #expect(await eventually(60) { await b.moves.kept.values.contains { $0.complete && $0.id != chosen.id } })
             #expect(await quiet())
             let first = try #require(await b.moves.kept.values.first)
             #expect(first.offer.conversationID == conversation && first.complete && first.offer.from.id == a.machine.hostID)

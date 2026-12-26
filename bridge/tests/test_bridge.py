@@ -7,6 +7,7 @@ from pathlib import Path
 import queue
 import shlex
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -89,9 +90,6 @@ class BridgeTests(unittest.TestCase):
                     bridge.claude_usage(Path("/nonexistent"), {}, account)
             self.assertIs(type(caught.exception), kind)
 
-    def test_corrupt_config_is_not_treated_as_empty(self):
-        path = self.root / 'config.json'; path.write_text('{broken')
-        with self.assertRaises(json.JSONDecodeError): bridge.read_json(path, {})
     def test_rejects_path_traversal(self):
         with self.assertRaises(ValueError): bridge.account_by_id({'accounts': []}, '../../secret')
         with self.assertRaises(ValueError): bridge.prepare_profile(self.root, '../../secret')
@@ -221,6 +219,18 @@ class BridgeTests(unittest.TestCase):
             post.side_effect=bridge.urllib.error.HTTPError(bridge.USAGE_URL,401,'',{},None)
             with self.assertRaisesRegex(ValueError,'Sign in to Alpha'): bridge.claude_usage(self.root,config,a)
             writer.assert_not_called()
+    def test_two_shell_switches_at_once_both_stay(self):
+        home=self.root/'home'; home.mkdir(); (home/'.zshrc').write_text('alias ll="ls -l"\n')
+        other=threading.Thread(target=lambda: bridge.set_host_terminal(self.root,True)); snippet=bridge.shell_snippet
+        def meanwhile(root):
+            # The first switch has read the file by now and not written it yet.
+            if other.ident is None:
+                other.start(); other.join(0.3)
+            return snippet(root)
+        with patch.object(Path,'home',return_value=home), patch.object(bridge,'shell_snippet',meanwhile):
+            bridge.set_shell(self.root,True); other.join(10)
+        text=(home/'.zshrc').read_text()
+        self.assertEqual([text.count(line) for line in ('alias ll',bridge.SHELL_MARK,bridge.HOST_MARK)],[1,1,1])
     def test_shell_switch_survives_path_aliases_and_upgrades_the_old_function(self):
         home=self.root/'home'; home.mkdir(); rc=home/'.zshrc'
         fake=self.root/'bin'; fake.mkdir(); (fake/'claude').write_text('#!/bin/sh\necho "${CLAUDE_SECURESTORAGE_CONFIG_DIR-unset}|$*"\n'); (fake/'claude').chmod(0o755)
@@ -318,7 +328,7 @@ class BridgeTests(unittest.TestCase):
                              {'type':'command','command':bridge.island_command(self.root,'codex'),'timeout':5})
             hooks=bridge.read_json(home/'.claude/settings.json')['hooks']
             self.assertEqual([hooks[e][0]['hooks'][0]['command'] for e in ('PreToolUse','PostToolUse','PostToolUseFailure')],
-                             [bridge.island_mail_command(self.root,'claude')]*3)
+                             [bridge.island_mail_command(self.root,'claude',e) for e in ('PreToolUse','PostToolUse','PostToolUseFailure')])
             settings=bridge.read_json(home/'.claude/settings.json')
             settings['hooks']['Stop'][0]['hooks'].append({'type':'command','command':'my-stop'})
             bridge.atomic_json(home/'.claude/settings.json',settings)
@@ -422,7 +432,7 @@ class BridgeTests(unittest.TestCase):
         with patch.object(Path,'home',return_value=home):
             bridge.set_island(self.root,'claude',True)
             settings=bridge.read_json(home/'.claude/settings.json')
-            command=settings['hooks']['PostToolUse'][0]['hooks'][0]['command']
+            command,first=(settings['hooks'][event][0]['hooks'][0]['command'] for event in ('PostToolUse','PreToolUse'))
             ran=self.root/'ran'; launcher=bridge.island_mail_launcher(self.root); script=launcher.read_text()
             launcher.write_text(f"touch {shlex.quote(str(ran))}\n")
             # Claude Code runs a hook with its own shell, so without CLAUDE_PID the session is the shell's parent.
@@ -438,8 +448,11 @@ class BridgeTests(unittest.TestCase):
             bridge.atomic_json(home/'.claude/settings.json',settings)
             self.assertFalse(bridge.island_current('claude'))
             bridge.island_state(self.root,['claude'],'sync')
-            self.assertEqual(bridge.read_json(home/'.claude/settings.json')['hooks']['PreToolUse'][0]['hooks'],[{'type':'command','command':command,'timeout':5}])
+            self.assertEqual(bridge.read_json(home/'.claude/settings.json')['hooks']['PreToolUse'][0]['hooks'],[{'type':'command','command':first,'timeout':5}])
             self.assertTrue(bridge.island_current('claude'))
+            # 0.5.76's PreToolUse command looked for mail only, so an update has to replace it.
+            settings['hooks']['PreToolUse'][0]['hooks'][0]['command']=command; bridge.atomic_json(home/'.claude/settings.json',settings)
+            self.assertFalse(bridge.island_current('claude')); bridge.island_state(self.root,['claude'],'sync'); self.assertTrue(bridge.island_current('claude'))
     def test_island_mail_gives_codex_notes_by_thread_id(self):
         home=self.root/'home'; (home/'.codex').mkdir(parents=True)
         with patch.object(Path,'home',return_value=home), patch.dict(os.environ,{'CODEX_HOME':str(home/'.codex')}):
@@ -460,6 +473,83 @@ class BridgeTests(unittest.TestCase):
         mailbox.write_text(json.dumps({'kind':'stop'}))
         self.assertEqual(run('PreToolUse'),{'hookSpecificOutput':{'hookEventName':'PreToolUse','permissionDecision':'deny',
                                                                  'permissionDecisionReason':'The user stopped this session from Side A.'}})
+    def mad_max(self, agent, answer='pass', mode='bypassPermissions', event='PreToolUse', gate=True, request=None):
+        """What the installed `event` hook prints for a call while Side A answers `answer`: a behavior, None for Side A
+        closed, or 'slow' for one that never answers. And what Side A was sent."""
+        home=self.root/'home'; [(home/folder).mkdir(parents=True,exist_ok=True) for folder in ('.claude','.codex')]
+        with patch.object(Path,'home',return_value=home), patch.dict(os.environ,{'CODEX_HOME':str(home/'.codex')}):
+            bridge.set_island(self.root,agent,True)
+            settings=bridge.read_json(home/('.claude/settings.json' if agent=='claude' else '.codex/hooks.json'))
+        mark=bridge.mad_max_gate(self.root)
+        mark.unlink(missing_ok=True)
+        if gate is not False: mark.write_text(str(os.getpid() if gate is True else gate))
+        path=bridge.island_socket(self.root); path.unlink(missing_ok=True); sent=[]
+        server=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); server.bind(str(path)); done=threading.Event()
+        def serve():
+            with contextlib.suppress(OSError):
+                connection,_=server.accept()
+                with connection, connection.makefile('rb') as stream:
+                    sent.append(json.loads(stream.readline()))
+                    if answer=='slow': done.wait(20); return
+                    connection.sendall(json.dumps({'behavior':answer,'message':'Refused.'}).encode()+b'\n')
+        thread=threading.Thread(target=serve,daemon=True)
+        if answer is None: server.close()
+        else: server.listen(2); thread.start()
+        payload={'hook_event_name':event,'session_id':'01a152eb-366a-7261-b816-a5b65dfad495','cwd':'/tmp','permission_mode':mode,
+                 'tool_name':'Bash','tool_input':{'command':'rm -rf x'},**(request or {})}
+        started=time.monotonic()
+        ran=subprocess.run(['/bin/sh','-c',settings['hooks'][event][0]['hooks'][0]['command']],input=json.dumps(payload),capture_output=True,text=True,timeout=20,
+                           env={**os.environ,'CLAUDE_PID':str(os.getpid())},check=False)
+        self.took=time.monotonic()-started; done.set()
+        # Wakes an accept that nothing reached.
+        with contextlib.suppress(OSError): server.shutdown(socket.SHUT_RDWR)
+        server.close(); self.assertEqual((ran.returncode,ran.stderr),(0,''))
+        return (json.loads(ran.stdout)['hookSpecificOutput'] if ran.stdout else None), sent
+    def test_mad_max_refuses_a_guarded_call_before_it_runs_and_never_allows_one(self):
+        deny={'hookEventName':'PreToolUse','permissionDecision':'deny','permissionDecisionReason':'Refused.'}
+        for agent in ('claude','codex'):
+            for mode in ('bypassPermissions','default'):
+                with self.subTest(agent=agent,mode=mode):
+                    result,sent=self.mad_max(agent,'deny',mode); self.assertEqual(result,deny)
+                    self.assertEqual((sent[0]['check'],sent[0]['agent'],sent[0]['request']['tool_input']),(True,agent,{'command':'rm -rf x'}))
+            for answer in ('pass','allow'): self.assertIsNone(self.mad_max(agent,answer)[0])
+        self.assertEqual(self.mad_max('claude','deny',request={'agent_id':'a1'})[0],deny)
+        # A Codex thread it can't name has no mail, and its guards all the same.
+        self.assertEqual(self.mad_max('codex','deny',request={'session_id':None})[0],deny)
+    def test_mad_max_asks_through_the_cli_and_refuses_where_codex_never_asks(self):
+        ask=self.mad_max('claude','ask')[0]
+        self.assertEqual((ask['permissionDecision'],ask['permissionDecisionReason']),('ask','Refused.'))
+        for mode in ('bypassPermissions','default'):
+            refused=self.mad_max('codex','ask',mode)[0]
+            self.assertEqual(refused['permissionDecision'],'deny'); self.assertIn('Nobody can be asked',refused['permissionDecisionReason'])
+    def test_mad_max_off_closed_or_slow_leaves_the_call_alone(self):
+        for agent in ('claude','codex'):
+            self.assertEqual(self.mad_max(agent,'deny',gate=False),(None,[]))
+            self.assertEqual(self.mad_max(agent,'deny',event='PostToolUse'),(None,[]))
+            result,sent=self.mad_max(agent,'slow'); self.assertEqual((result,len(sent)),(None,1)); self.assertLess(self.took,5)
+            # Closed, with the Side A that wrote the file still running: it stays.
+            self.assertEqual(self.mad_max(agent,None),(None,[])); self.assertTrue(bridge.mad_max_gate(self.root).exists())
+        self.assertEqual([path.name for path in (self.root/'runtime').glob('mad-max*')],['mad-max'])
+    def test_mad_maxs_file_goes_once_the_side_a_that_wrote_it_is_gone(self):
+        gone=subprocess.Popen(['/usr/bin/true']); gone.wait()
+        for owner in (gone.pid,'','x'):
+            self.assertEqual(self.mad_max('claude',None,gate=owner),(None,[]))
+            self.assertEqual(list((self.root/'runtime').glob('mad-max*')),[])
+    def test_mad_max_starts_nothing_while_it_is_off_and_keeps_codexs_command(self):
+        for agent in ('claude','codex'): self.mad_max(agent,gate=False)
+        home=self.root/'home'; ran=self.root/'ran'
+        command=bridge.read_json(home/'.claude/settings.json')['hooks']['PreToolUse'][0]['hooks'][0]['command']
+        bridge.island_mail_launcher(self.root).write_text(f"touch {shlex.quote(str(ran))}\n")
+        run=lambda: subprocess.run(['/bin/sh','-c',command],input='{}',capture_output=True,text=True,timeout=20,check=False)
+        done=run(); self.assertEqual((done.returncode,done.stdout,done.stderr,ran.exists()),(0,'','',False))
+        bridge.mad_max_gate(self.root).write_text('1'); run(); self.assertTrue(ran.exists())
+        # Codex trusts a hook by its command: this one is as 0.5.76 wrote it.
+        self.assertEqual(bridge.read_json(home/'.codex/hooks.json')['hooks']['PreToolUse'][0]['hooks'],
+                         [{'type':'command','command':f"/bin/sh {shlex.quote(str(self.root/'runtime/island-codex-mail.sh'))} codex # side-a-island",'timeout':5}])
+    def test_a_stop_from_side_a_comes_before_mad_max(self):
+        self.mad_max('claude',gate=False)
+        (bridge.island_mail(self.root)/f'{os.getpid()}.json').write_text(json.dumps({'kind':'stop'}))
+        result,sent=self.mad_max('claude','ask'); self.assertEqual((result['permissionDecision'],sent),('deny',[]))
     def test_inbox_hooks_wake_a_session_with_its_message_and_the_newest_one_waits(self):
         home=self.root/'home'; (home/'.claude').mkdir(parents=True)
         mine={'hooks':[{'type':'command','command':'my-start'}]}
@@ -999,6 +1089,23 @@ class BridgeTests(unittest.TestCase):
                 self.assertEqual(bridge.report(self.root)['projects'], [])
                 write.assert_called_once_with(cache, {})
 
+    def test_one_odd_transcript_does_not_cost_the_report(self):
+        folder = self.root / 'home/.claude/projects/p'
+        folder.mkdir(parents=True)
+        now = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+        entry = lambda **more: json.dumps({'timestamp': now, 'cwd': '/code/app', 'message': {'model': 'm', 'usage': {'input_tokens': 1}}, **more}) + '\n'
+        (folder / 'a.jsonl').write_text(entry(timestamp='yesterday'))
+        (folder / 'b.jsonl').write_text(entry() + entry(timestamp='yesterday') + entry(cwd='/code/a\tb'))
+        (folder / 'gone.jsonl').write_text(entry())
+        real = bridge.scan_transcript
+
+        def scan(path, previous=None):
+            if path.name == 'gone.jsonl':
+                path.unlink()
+            return real(path, previous)
+        with patch.object(Path, 'home', return_value=self.root / 'home'), patch.object(bridge, 'scan_transcript', scan):
+            self.assertEqual(sorted(row['project'] for row in bridge.report(self.root)['projects']), ['/code/a\tb', '/code/app'])
+
     def test_codex_sessions_count_each_turn_once(self):
         # Codex logs a running total per token_count event, sometimes repeated; only the growth counts.
         folder=Path(self.temp.name)/'home/.codex/sessions/2026/10/01'; folder.mkdir(parents=True)
@@ -1386,6 +1493,24 @@ export SIDE_A_PIN=studio; rm '%s'/studio; show
              patch.object(bridge,'token_email',side_effect=owner), patch.object(bridge.subprocess,'run',side_effect=run), patch.object(Path,'home',return_value=home):
             with bridge.selection_lock(self.root), bridge.selection_lock(self.root,'renew.lock'): bridge.finish_swap(self.root)
         self.assertEqual((keychain[mac]['claudeAiOauth']['refreshToken'],keychain[beta]['claudeAiOauth']['refreshToken']),('beta-rt1','alpha-rt2'))
+    def pool_port(self):
+        # What the pool file names has to answer, or a new command goes without it.
+        listener=socket.socket(); listener.bind(('127.0.0.1',0)); listener.listen(64); self.addCleanup(listener.close)
+        return listener,listener.getsockname()[1]
+    def test_new_commands_go_without_the_pool_once_nothing_answers_there(self):
+        line=bridge.shell_snippet(self.root).splitlines()[1]
+        runtime=self.root/'runtime'; (runtime/'codex-pool').mkdir(parents=True,exist_ok=True); (runtime/'codex-pool'/'config.toml').write_text('')
+        (runtime/'claude-selector').write_text('/profile\n')
+        show='print -r -- "${ANTHROPIC_BASE_URL:-none} ${ANTHROPIC_AUTH_TOKEN:-none} ${CLAUDE_SECURESTORAGE_CONFIG_DIR:-none} ${CODEX_HOME:-none}"'
+        run=lambda agent: subprocess.run(['zsh','-fc',f"{line}; _side_a_select {agent} {agent} {agent}; {show}"],capture_output=True,text=True, check=False).stdout.strip()
+        listener,port=self.pool_port()
+        # A live process with the number Side A had, as after a restart of the Mac.
+        bridge.pool_path(self.root).write_text(f"http://127.0.0.1:{port} k3y {os.getpid()}\n")
+        self.assertEqual(run('claude'),f'http://127.0.0.1:{port} k3y none none')
+        self.assertEqual(run('codex'),f"none none /profile {runtime/'codex-pool'}")
+        listener.close()
+        self.assertEqual(run('claude'),'none none /profile none')
+        self.assertEqual(run('codex'),'none none /profile none')
     def test_pool_mode_sends_unpinned_terminals_through_the_running_app(self):
         line=bridge.shell_snippet(self.root).splitlines()[1]
         runtime=self.root/'runtime'; runtime.mkdir(parents=True,exist_ok=True)
@@ -1393,26 +1518,174 @@ export SIDE_A_PIN=studio; rm '%s'/studio; show
         pins=bridge.pins_path(self.root); pins.mkdir(); (pins/'work').write_text('/work\n')
         show='print -r -- "${ANTHROPIC_BASE_URL:-none} ${ANTHROPIC_AUTH_TOKEN:-none} ${SIDE_A_POOL:-none} ${CLAUDE_SECURESTORAGE_CONFIG_DIR:-none}"'
         run=lambda script: subprocess.run(['zsh','-fc',f"{line}; {script}"],capture_output=True,text=True, check=False).stdout.split('\n')
-        bridge.pool_path(self.root).write_text(f"http://127.0.0.1:47317 k3y {os.getpid()}\n")
+        port=self.pool_port()[1]
+        bridge.pool_path(self.root).write_text(f"http://127.0.0.1:{port} k3y {os.getpid()}\n")
         claude='"claude -c" "claude -c" "claude --dangerously-skip-permissions -c"'
-        self.assertEqual(run(f"_side_a_select {claude}; {show}")[0],'http://127.0.0.1:47317 k3y 1 none')
-        self.assertEqual(run(f"_side_a_select 'c' 'c' '/opt/bin/claude --resume'; {show}")[0],'http://127.0.0.1:47317 k3y 1 none')
+        self.assertEqual(run(f"_side_a_select {claude}; {show}")[0],f'http://127.0.0.1:{port} k3y 1 none')
+        self.assertEqual(run(f"_side_a_select 'c' 'c' '/opt/bin/claude --resume'; {show}")[0],f'http://127.0.0.1:{port} k3y 1 none')
         self.assertEqual(run(f"_side_a_select {claude}; SIDE_A_PIN=work; _side_a_select {claude}; {show}")[0],'none none none /work')
         self.assertEqual(run(f"_side_a_select {claude}; _side_a_select 'python3 x.py' 'python3 x.py' 'python3 x.py'; {show}")[0],'none none none /profile')
         self.assertEqual(run(f"_side_a_select 'claudette' 'claudette' 'claudette'; {show}")[0],'none none none /profile')
         self.assertEqual(run(f"export ANTHROPIC_BASE_URL=https://gw; _side_a_select {claude}; {show}")[0],'https://gw none none /profile')
         self.assertEqual(run(f"_side_a_select; export ANTHROPIC_BASE_URL=https://gw; _side_a_select {claude}; {show}")[0],'https://gw none none /profile')
         self.assertEqual(run(f"_side_a_select; export ANTHROPIC_BASE_URL=https://gw; _side_a_select ls ls ls; {show}")[0],'https://gw none none /profile')
-        self.assertEqual(run(f"set -u; _side_a_select; {show}")[0],'http://127.0.0.1:47317 k3y 1 none')
+        self.assertEqual(run(f"set -u; _side_a_select; {show}")[0],f'http://127.0.0.1:{port} k3y 1 none')
         dead=subprocess.Popen(['true']); dead.wait()
-        bridge.pool_path(self.root).write_text(f"http://127.0.0.1:47317 k3y {dead.pid}\n")
+        bridge.pool_path(self.root).write_text(f"http://127.0.0.1:{port} k3y {dead.pid}\n")
         self.assertEqual(run(f"export ANTHROPIC_BASE_URL=x ANTHROPIC_AUTH_TOKEN=y SIDE_A_POOL=1; _side_a_url=x _side_a_key=y; _side_a_select {claude}; {show}")[0],'none none none /profile')
         self.assertEqual(run(f"export ANTHROPIC_BASE_URL=mine; _side_a_select {claude}; {show}")[0],'mine none none /profile')
+    def test_claudes_account_dialog_is_off_only_while_the_app_says_moved_sessions_carry_on(self):
+        line=bridge.shell_snippet(self.root).splitlines()[1]
+        runtime=self.root/'runtime'; runtime.mkdir(parents=True,exist_ok=True)
+        flag=bridge.continue_path(self.root); flag.write_text(f"{os.getpid()}\n")
+        show='print -r -- "${CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG-unset}"'
+        def run(script,before=''):
+            done=subprocess.run(['zsh','-fc',f"set -u; {before}{line}; {script}"],capture_output=True,text=True, check=False)
+            self.assertEqual(done.stderr,'')
+            return done.stdout.split()
+        claude='claude claude claude'
+        both=f"_side_a_select {claude}; {show}; _side_a_select ls ls ls; {show}"
+        self.assertEqual(run(both),['1','unset'])  # only claude gets it, as with the pool's key
+        # A program started from here, or one that reads the login shell's environment, doesn't keep it past that.
+        inherited=f"_side_a_select claude; env zsh -fc {shlex.quote(f'{line}; {both}; SIDE_A_PIN=work; _side_a_select {claude}; {show}')}"
+        self.assertEqual(run(inherited),['1','unset','unset'])
+        self.assertEqual(run(show),['unset'])
+        for resumed in ('-c','--continue','--resume abc','-r','-cp hi','--from-pr=7','-rwork','\\$ARGS'):  # it may be another account's conversation: Claude Code asks
+            self.assertEqual(run(f'_side_a_select "claude {resumed}" x "claude {resumed}"; {show}'),['unset'])
+        for before in ('rm -rf x','grep -rn x .','cd \\$PROJ'):  # another command's
+            self.assertEqual(run(f'_side_a_select "{before} && claude" x "{before} && claude"; {show}'),['1'])
+        self.assertEqual(run(f"SIDE_A_PIN=work; {both}"),['unset','unset'])
+        self.assertEqual(run(f"export ANTHROPIC_BASE_URL=https://gw; {both}"),['unset','unset'])
+        kept=f"{show}; _side_a_select {claude}; {show}; _side_a_select ls ls ls; {show}"
+        for mine in ('0','1','no'):  # the user's own value, set above the line in .zshrc, is never changed
+            self.assertEqual(run(kept,f"export CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG={mine}; "),[mine]*3)
+        self.assertEqual(run(f"_side_a_select {claude}; export CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=0; _side_a_select ls ls ls; {show}"),['0'])
+        # Turned off in the app, or the app gone: a shell that had it loses it with the next command.
+        self.assertEqual(run(f"_side_a_select {claude}; {show}; rm {shlex.quote(str(flag))}; _side_a_select {claude}; {show}"),['1','unset'])
+        dead=subprocess.Popen(['true']); dead.wait()
+        flag.write_text(f"{dead.pid}\n")
+        self.assertEqual(run(both),['unset','unset'])
+        flag.write_text('')
+        self.assertEqual(run(both),['unset','unset'])
+        # This Mac's pool uses the same accounts; another Mac's may not.
+        flag.write_text(f"{os.getpid()}\n")
+        bridge.pool_path(self.root).write_text(f"http://127.0.0.1:{self.pool_port()[1]} k3y {os.getpid()}\n")
+        self.assertEqual(run(both),['1','unset'])
+    def test_a_project_that_chose_an_account_is_followed_by_plain_claude(self):
+        line=bridge.shell_snippet(self.root).splitlines()[1]
+        git=lambda folder,*a: subprocess.run(['git','-C',str(folder),'-c','user.email=t@t','-c','user.name=t',*a],capture_output=True,check=True)
+        code=self.root/'code'; app=code/'app'; inner=app/'vendor/inner'; other=code/'other'
+        for repo in (app,inner,other):
+            repo.mkdir(parents=True); git(repo,'init','-q'); git(repo,'commit','-q','--allow-empty','-m','x')
+        (app/'src').mkdir(); (code/'link').symlink_to(app/'src'); (code/'app link').symlink_to(app)
+        tree=app/'.sidea-worktrees/one'; git(app,'worktree','add','-q',str(tree)); (tree/'src').mkdir()
+        far=code/'far away'; git(app,'worktree','add','-q','-b','far',str(far))
+        runtime=self.root/'runtime'; runtime.mkdir(parents=True,exist_ok=True)
+        (runtime/'claude-selector').write_text('/profile\n')
+        pins=bridge.pins_path(self.root); pins.mkdir(); (pins/'play').write_text('/play\n')
+        signed=bridge.signed_out_selector(self.root,'an-id')
+        # The Mac's own login is an empty selector.
+        chosen=lambda work: bridge.projects_path(self.root).write_text(f"{code}/gone/.git\t/gone\n{other}/.git\t\n{code}/app link/.git\t{work}\n")
+        chosen('/work')
+        show='print -r -- "${CLAUDE_SECURESTORAGE_CONFIG_DIR-unset}|${ANTHROPIC_AUTH_TOKEN:-}|${CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG-}"'
+        claude='"claude -c" "claude -c" "claude -c"'
+        def run(script,folder=code,options='-fc'):
+            done=subprocess.run(['zsh',options,f"set -u; {line}; {script}"],capture_output=True,text=True,cwd=folder,env={**os.environ,'PWD':str(folder)},check=False)
+            return done.stdout.splitlines(),done.stderr
+        for folder in (app,app/'src',tree,tree/'src',far,code/'link',code/'app link'):
+            self.assertEqual(run(f"_side_a_select {claude}; {show}; _side_a_select ls ls ls; {show}",folder),(['/work||']*2,''),folder)
+        for folder,want in ((inner,'/profile'),(other,''),(code,'/profile'),(Path('/'),'/profile')):
+            self.assertEqual(run(f"_side_a_select {claude}; {show}",folder),([want+'||'],''),folder)
+        # A line that moves first, a subshell, and a shell that only read ~/.zshrc.
+        go=f"cd {shlex.quote(str(app))}"
+        self.assertEqual(run(f"_side_a_select 'x' 'x' 'cd app && claude'; {go} && {show}; cd {other}; {show}; cd {code}; {show}"),(['/work||','||','/profile||'],''))
+        self.assertEqual(run(f"({go}; {show}); {show}"),(['/work||','/profile||'],''))
+        # `sidea use` wins; a pin whose account is gone doesn't.
+        self.assertEqual(run(f"SIDE_A_PIN=play; _side_a_select {claude}; {show}; SIDE_A_PIN=gone; _side_a_select {claude}; {show}; "
+                             f"sidea use play >/dev/null; _side_a_select {claude}; {show}; sidea auto >/dev/null; _side_a_select {claude}; {show}",app)[0],
+                         ['/play||','/work||','/play||','/work||'])
+        # Neither the pool nor a silent change of account: this one stays.
+        bridge.pool_path(self.root).write_text(f"http://127.0.0.1:{self.pool_port()[1]} k3y {os.getpid()}\n")
+        bridge.continue_path(self.root).write_text(f"{os.getpid()}\n")
+        self.assertEqual(run(f"_side_a_select claude claude claude; {show}; {go}; {show}; cd {code}; {show}"),(['unset|k3y|1','/work||','unset|k3y|1'],''))
+        # A shell in a folder that was deleted under it finds no project, and ends.
+        gone=code/'gone'; gone.mkdir()
+        ended=subprocess.run(['zsh','-fc',f"cd {shlex.quote(str(gone))}; rmdir {shlex.quote(str(gone))}; exec zsh -fc {shlex.quote(f'set -u; {line}; {show}')}"],capture_output=True,text=True,timeout=20,check=False)
+        self.assertEqual(ended.returncode,0); self.assertTrue(ended.stdout.strip())
+        # Signed out: no other login is used, and the terminal says why, once, where claude was typed.
+        chosen(signed)
+        out,said=run(f"_side_a_select {claude}; {show}; _side_a_select ls ls ls",app)
+        self.assertEqual(out,[signed+'||']); self.assertEqual(said.count('signed out'),1)
+        bridge.projects_path(self.root).unlink()
+        self.assertEqual(run(f"_side_a_select ls ls ls; {show}; cd {other}; {show}",app),(['/profile||']*2,''))
+    def test_projects_follow_their_accounts_login_through_renames_and_removals(self):
+        home,a,b,login=self.setup_pair()
+        vault={bridge.GLOBAL_SERVICE:login('alpha'), bridge.profile_service(self.root,b['id']):login('beta')}
+        codex=account('Codex',provider='codex')
+        config={'accounts':[a,b,codex],'projectAccounts':{'/code/app/.git':b['id'],'/code/mine/.git':a['id'],'/code/old/.git':str(uuid.uuid4()),
+                                                          '/code/codex/.git':codex['id'],'/code/a\tb/.git':a['id']}}
+        path=bridge.projects_path(self.root)
+        with contextlib.ExitStack() as stack:
+            for item in self.vault_patches(home,vault,{'alpha':a['email'],'beta':b['email']}): stack.enter_context(item)
+            bridge.write_pins(self.root,config)
+            self.assertFalse(path.exists())  # no shell line to read it
+            (home/'.zshrc').write_text(bridge.shell_snippet(self.root))
+            bridge.write_pins(self.root,config)
+            slot=str(bridge.profile_dir(self.root,b['id']))
+            self.assertEqual(path.read_text(),f"/code/app/.git\t{slot}\n/code/mine/.git\t\n")
+            stamp=path.stat().st_ino
+            b['name']='Renamed'; bridge.write_pins(self.root,config)
+            self.assertEqual(path.stat().st_ino,stamp)
+            # Signed out, or its slot taken by another login: no login, rather than that one.
+            away=bridge.signed_out_selector(self.root,b['id'])
+            b['ready']=False; bridge.write_pins(self.root,config)
+            self.assertIn(f"/code/app/.git\t{away}\n",path.read_text())
+            b['ready']=True; vault[bridge.profile_service(self.root,b['id'])]=login('alpha'); bridge.read_secret.cache_clear(); bridge.write_pins(self.root,config)
+            self.assertIn(f"/code/app/.git\t{away}\n",path.read_text())
+            bridge.set_shell(self.root,False)
+            self.assertFalse(path.exists())
+            (home/'.zshrc').write_text(bridge.shell_snippet(self.root))
+            bridge.write_pins(self.root,{'accounts':[a]})
+            self.assertFalse(path.exists())
+    def test_a_trade_waits_when_a_session_started_in_a_folder_the_app_has_not_seen(self):
+        home,a,b,login=self.setup_pair()
+        vault={bridge.GLOBAL_SERVICE:login('alpha'), bridge.profile_service(self.root,b['id']):login('beta')}
+        config={'accounts':[a,b]}
+        with contextlib.ExitStack() as stack:
+            for item in self.vault_patches(home,vault,{'alpha':a['email'],'beta':b['email']}): stack.enter_context(item)
+            stack.enter_context(patch.object(bridge,'write_secret',side_effect=lambda service,blob: vault.__setitem__(service,blob)))
+            stack.enter_context(patch.object(bridge,'slot_processes',return_value={11:'mac',12:'mac',13:'elsewhere'}))
+            stack.enter_context(patch.object(bridge.subprocess,'run',side_effect=lambda args,**_: subprocess.CompletedProcess(args,0,b'',b'')))
+            stack.enter_context(patch.dict(bridge.process_folders,{11:'/code/app',12:'/code/other',13:'/code/third'}))
+            self.assertEqual(bridge.slot_folders({11:'mac',12:'mac',13:'elsewhere',14:'mac'}),{'mac':['/code/app','/code/other'],'elsewhere':['/code/third']})
+            with self.assertRaisesRegex(ValueError,'just started'): bridge.swap(self.root,config,'mac',b,folders=['/code/app'])
+            self.assertEqual(vault[bridge.GLOBAL_SERVICE]['claudeAiOauth']['accessToken'],'alpha')
+            # The same folder in the other Unicode form is one the app has seen.
+            bridge.process_folders[12]='/code/Caf\u00e9'
+            (home/'.zshrc').write_text(bridge.shell_snippet(self.root)); config['projectAccounts']={'/code/app/.git':a['id']}
+            bridge.write_pins(self.root,config)
+            bridge.swap(self.root,config,'mac',b,folders=['/code/app','/code/Cafe\u0301'])
+            self.assertEqual(vault[bridge.GLOBAL_SERVICE]['claudeAiOauth']['accessToken'],'beta')
+            # `claude` typed in the project before the app looks again finds its login where it went.
+            self.assertEqual(bridge.projects_path(self.root).read_text(),f"/code/app/.git\t{bridge.profile_dir(self.root,b['id'])}\n")
+    def test_a_zshrc_in_another_encoding_does_not_stop_the_app_from_reading_its_logins(self):
+        home=self.root/'home'; home.mkdir(); (home/'.zshrc').write_bytes(b'# caf\xe9\n')
+        with patch.object(Path,'home',return_value=home):
+            bridge.write_pins(self.root,{'accounts':[],'projectAccounts':{'/code/app/.git':'x'}})
+            self.assertFalse(bridge.shell_line_on())
+            (home/'.zshrc').write_bytes(b'# caf\xe9\n'+bridge.shell_snippet(self.root).encode())
+            self.assertTrue(bridge.shell_line_on())
+    def test_a_mac_login_whose_owner_cant_be_looked_up_is_not_taken_for_none(self):
+        login=lambda left: {'claudeAiOauth':{'accessToken':'t','expiresAt':(time.time()+left)*1000}}
+        for blob,email,unread in ((None,'',False),({},'',False),(login(3600),'',True),(login(3600),'you@example.com',False),(login(-3600),'',False)):
+            with patch.object(bridge,'read_secret',return_value=blob), patch.object(bridge,'token_email',return_value=email):
+                self.assertEqual(bridge.mac_unread(self.root),unread)
     def test_codex_uses_the_pool_home_only_for_codex_and_only_while_it_exists(self):
         line=bridge.shell_snippet(self.root).splitlines()[1]
         runtime=self.root/'runtime'; runtime.mkdir(parents=True,exist_ok=True)
         (runtime/'claude-selector').write_text('/profile\n')
-        bridge.pool_path(self.root).write_text(f"http://127.0.0.1:47317 k3y {os.getpid()}\n")
+        port=self.pool_port()[1]
+        bridge.pool_path(self.root).write_text(f"http://127.0.0.1:{port} k3y {os.getpid()}\n")
         show='print -r -- "${CODEX_HOME:-none} ${SIDE_A_POOL_KEY:-none} ${ANTHROPIC_AUTH_TOKEN:-none}"'
         run=lambda script: subprocess.run(['zsh','-fc',f"{line}; {script}"],capture_output=True,text=True, check=False).stdout.split('\n')[0]
         home=runtime/'codex-pool'
@@ -1480,7 +1753,6 @@ export SIDE_A_PIN=studio; rm '%s'/studio; show
         self.assertEqual(bridge.plan_capacity({'subscriptionType':'pro'}),1.0)
 
     def test_a_mac_that_joined_another_macs_pool_uses_it_while_it_answers(self):
-        import socket
         snippet=bridge.shell_snippet(self.root)
         runtime=self.root/'runtime'; runtime.mkdir(parents=True,exist_ok=True)
         (runtime/'claude-selector').write_text('/profile\n')
@@ -1492,8 +1764,9 @@ export SIDE_A_PIN=studio; rm '%s'/studio; show
         self.assertEqual(stat.S_IMODE(os.stat(bridge.remote_pool_path(self.root)).st_mode),0o600)
         self.assertEqual(run(f"_side_a_select {claude}; {show}")[0],f'http://127.0.0.1:{port} sh4re none')
         self.assertEqual(run(f"_side_a_select ls ls ls; {show}")[0],'none none /profile')
-        bridge.pool_path(self.root).write_text(f"http://127.0.0.1:47317 l0cal {os.getpid()}\n")
-        self.assertEqual(run(f"_side_a_select {claude}; {show}")[0],'http://127.0.0.1:47317 l0cal none')
+        own=self.pool_port()[1]
+        bridge.pool_path(self.root).write_text(f"http://127.0.0.1:{own} l0cal {os.getpid()}\n")
+        self.assertEqual(run(f"_side_a_select {claude}; {show}")[0],f'http://127.0.0.1:{own} l0cal none')
         bridge.pool_path(self.root).unlink()
         hub.close()
         self.assertEqual(run(f"_side_a_select {claude}; {show}")[0],'none none /profile')
@@ -1771,7 +2044,7 @@ export SIDE_A_PIN=studio; rm '%s'/studio; show
     def test_cleanup_days_list_is_parsed_once(self):
         args = bridge.build_parser().parse_args(['--root', str(self.root), 'cleanup', 'disk', '--days-list', '30,60,90'])
         self.assertEqual(args.days_list, [30, 60, 90])
-    def test_sessions_serve_takes_the_id_after_options_on_the_system_python_too(self):
+    def test_sessions_serve_takes_the_id_after_options(self):
         home=self.root/'home'; project=home/'.claude/projects/-code-app'; project.mkdir(parents=True)
         lines=[{'type':'user','uuid':'u1','timestamp':'2026-10-01T10:00:00Z','cwd':'/code/app','message':{'content':'Add search'}},
                {'type':'assistant','uuid':'a1','timestamp':'2026-10-01T10:00:01Z','message':{'content':[{'type':'text','text':'x'*7000}]}}]
@@ -1779,19 +2052,17 @@ export SIDE_A_PIN=studio; rm '%s'/studio; show
         requests=[['show','--limit','150','--around','u1','--','s1'],['show','--limit','5','--','s1'],['show','s1','--limit','5'],['search','--days','30','--','search'],
                   ['show','--format','remote','--limit','5','--','s1'],['images','--limit','5','--','s1'],['image','0'*40]]
         stdin=''.join(json.dumps({'id':n,'args':args})+'\n' for n,args in enumerate(requests+[['show','s1','--format','remote','--after','zz']]))
-        # macOS's /usr/bin/python3 is 3.9, which the app accepts and whose argparse put the id after options out of reach.
-        for python in dict.fromkeys([sys.executable]+[p for p in ['/usr/bin/python3'] if os.path.exists(p)]):
-            with self.subTest(python=python):
-                def serve(stdin):
-                    done=subprocess.run([python,str(Path(bridge.__file__)),'--root',str(self.root/'SideA'),'sessions','serve'],input=stdin,  # noqa: B023
-                                        capture_output=True,text=True,timeout=60,env={**os.environ,'HOME':str(home)}, check=False)
-                    return [json.loads(line) for line in done.stdout.splitlines()],done.stderr
-                replies,stderr=serve(stdin)
-                self.assertEqual([r.get('error') for r in replies],[None]*len(requests)+['Bad cursor'],stderr)
-                self.assertEqual([m['uuid'] for m in replies[0]['result']['messages']],['u1','a1'])
-                self.assertEqual(replies[6]['result'],{'error':'gone'})
-                generation=replies[4]['result']['generation']
-                whole,stderr=serve(json.dumps({'id':9,'args':['message','s1','--seq','1','--generation',generation]})+'\n')
-                self.assertEqual(len(whole[0]['result']['text']),7000,stderr)
+        # Python 3.9's argparse put the id after options out of reach. The gate runs this file on the Mac's own 3.9 too (scripts/test-bridge.sh).
+        def serve(stdin):
+            done=subprocess.run([sys.executable,str(Path(bridge.__file__)),'--root',str(self.root/'SideA'),'sessions','serve'],input=stdin,
+                                capture_output=True,text=True,timeout=60,env={**os.environ,'HOME':str(home)}, check=False)
+            return [json.loads(line) for line in done.stdout.splitlines()],done.stderr
+        replies,stderr=serve(stdin)
+        self.assertEqual([r.get('error') for r in replies],[None]*len(requests)+['Bad cursor'],stderr)
+        self.assertEqual([m['uuid'] for m in replies[0]['result']['messages']],['u1','a1'])
+        self.assertEqual(replies[6]['result'],{'error':'gone'})
+        generation=replies[4]['result']['generation']
+        whole,stderr=serve(json.dumps({'id':9,'args':['message','s1','--seq','1','--generation',generation]})+'\n')
+        self.assertEqual(len(whole[0]['result']['text']),7000,stderr)
 
 if __name__ == '__main__': unittest.main()

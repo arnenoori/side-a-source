@@ -319,8 +319,7 @@ final class Moves {
                     try record { $0.carry(id, login: account) }
                     do { login = try await logins.hold(account) } catch {
                         // Whatever a failed hold left aside goes back into its slot before the record is cleared.
-                        await logins.restore(account)
-                        note { $0.carry(id, login: nil) }
+                        await kept(id)
                         if plan.answer.account == .missing { throw error }
                     }
                 }
@@ -354,14 +353,20 @@ final class Moves {
     /// and put back if it is not.
     private func handed(_ id: String, stored: Bool, to peer: String) async {
         guard let account = journal[id]?.login else { return }
-        if stored { await logins.release(account, to: peer) } else { await logins.restore(account) }
+        guard stored else { return await kept(id) }
+        await logins.release(account, to: peer)
         note { $0.carry(id, login: nil) }
     }
 
-    /// The session stays here: a login taken out of use for the move goes back.
+    /// The session stays here: a login taken out of use for the move goes back. One that couldn't stays on the record,
+    /// and `settle` tries again.
     private func kept(_ id: String) async {
-        guard let account = journal[id]?.login else { return }
-        await logins.restore(account)
+        guard let entry = journal[id], let account = entry.login else { return }
+        // Taken since for a later move: what is held aside now is that move's, and may be on its way.
+        let taken = journal.all.contains {
+            $0.role == .source && $0.startedAt > entry.startedAt && $0.login == account && [MoveJournal.Step.sent, .committing, .unknown].contains($0.step)
+        }
+        if !taken { guard await logins.restore(account) else { return } }
         note { $0.carry(id, login: nil) }
     }
 
@@ -416,9 +421,20 @@ final class Moves {
         _ = try? await hosted.start(Self.restart(conversation, as: journal[id]?.restart ?? Self.restart(of: session, seat: seat), agent: agent, cwd: cwd))
     }
 
+    /// Logins a finished move left aside, tried again. A session that runs on the other computer may have its login there.
+    func returnLogins() async {
+        for entry in journal.all where entry.role == .source && entry.login != nil && !inFlight.contains(entry.id) {
+            if entry.step == .returned { await kept(entry.id) }
+            if entry.step == .away, let peer = peer(entry.peer), let state = try? await peer.state(entry.id), state.status == .live {
+                await handed(entry.id, stored: state.account != nil, to: entry.peerName)
+            }
+        }
+    }
+
     /// Finishes what an app restart or a lost answer left open. Safe to call at any time.
     func settle() async {
         await resolveStarting()
+        await returnLogins()
         for entry in journal.all where entry.role == .source && !inFlight.contains(entry.id) {
             switch journal.recovery(entry.id) {
             case .nothing: continue

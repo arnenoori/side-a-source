@@ -69,7 +69,7 @@ final class SessionDrafts {
 }
 
 extension SessionStore {
-    /// Brings back what was being typed when Side A last quit. The demo keeps nothing.
+    /// Brings back what was being typed, and the comments not yet sent, when Side A last quit. The demo keeps nothing.
     func restoreDrafts() {
         guard desk.saved == nil, !store.isDemo else { return }
         let saved = SessionDrafts(root: store.root)
@@ -79,6 +79,9 @@ extension SessionStore {
             MainActor.assumeIsolated { if let self { saved?.write(SessionDrafts.worthKeeping(self.drafts)) } }
         }
         for (id, text) in saved.load() where (drafts[id] ?? "").isEmpty { drafts[id] = text }
+        let comments = ReviewComments(root: store.root)
+        desk.comments.merge(comments.load()) { made, _ in made }
+        desk.savedComments = comments
     }
 
     /// Continue a conversation that has ended by typing to it: it resumes in Side A's tmux with the message as its
@@ -93,7 +96,7 @@ extension SessionStore {
     /// It has ended, its folder is known, and Side A can host it.
     func canContinue(_ session: SessionInfo) -> Bool {
         guard session.cwd != nil, liveByID[session.id] == nil, !live.contains(where: { $0.sessionID == session.id }) else { return false }
-        return store.isDemo || (store.hostingWanted && store.hosted.available)
+        return store.isDemo || store.hosted.available
     }
 }
 

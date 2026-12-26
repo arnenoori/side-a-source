@@ -1,13 +1,16 @@
+import functools
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 import move
@@ -42,20 +45,29 @@ def fingerprint(top):
     return lines
 
 
+@functools.cache
+def committed():
+    """The repository every move starts from, made once: git is most of what these tests wait for, and each gets its own copy."""
+    folder = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(folder.cleanup)
+    source = Path(folder.name)
+    git(source, "init", "-q", "-b", "main")
+    for name, data in (("staged.txt", "one\n"), ("both.txt", "one\n"), ("gone-staged.txt", "x\n"), ("gone.txt", "x\n"),
+                       ("run.sh", "#!/bin/sh\n"), ("old-name.txt", "a\n"), ("blob.bin", b"bin\0ary\n"),
+                       (".gitignore", "*.log\nbuild/\n.env*\n"), ("pkg/deep.txt", "deep\n")):
+        write(source / name, data)
+    git(source, "add", "-A")
+    git(source, "commit", "-qm", "base")
+    return source
+
+
 class Repos(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.base = Path(os.path.realpath(self.temp.name))
         self.source = self.base / "source" / "app"
         self.out = self.base / "out"
-        self.source.mkdir(parents=True)
-        git(self.source, "init", "-q", "-b", "main")
-        for name, data in (("staged.txt", "one\n"), ("both.txt", "one\n"), ("gone-staged.txt", "x\n"), ("gone.txt", "x\n"),
-                           ("run.sh", "#!/bin/sh\n"), ("old-name.txt", "a\n"), ("blob.bin", b"bin\0ary\n"),
-                           (".gitignore", "*.log\nbuild/\n.env*\n"), ("pkg/deep.txt", "deep\n")):
-            write(self.source / name, data)
-        git(self.source, "add", "-A")
-        git(self.source, "commit", "-qm", "base")
+        shutil.copytree(committed(), self.source)
 
     def tearDown(self):
         self.temp.cleanup()
@@ -144,12 +156,18 @@ class WorkspaceTests(Repos):
         self.assertEqual(git(landed["folder"], "log", "--oneline").count("\n"), 1)
 
     def test_an_edit_of_the_same_size_made_right_after_a_commit_is_captured(self):
-        for attempt in range(5):
-            write(self.source / "staged.txt", f"n{attempt}\n")
-            git(self.source, "commit", "-qam", f"commit {attempt}")
-            write(self.source / "staged.txt", f"m{attempt}\n")
-            manifest = move.capture(self.source, f"move-racy-{attempt}", self.out)
-            self.assertEqual([entry["path"] for entry in manifest["files"]], ["staged.txt"], attempt)
+        # The file and git's index with one and the same time, as when both were written in the same tick of the clock.
+        # Only the system sets a file's change time, so git is told to leave that one out.
+        git(self.source, "config", "core.trustctime", "false")
+        edited, index = self.source / "staged.txt", self.source / ".git/index"
+        tick = (index.stat().st_mtime_ns,) * 2
+        os.utime(edited, ns=tick)
+        git(self.source, "update-index", "--refresh")
+        write(edited, "two\n")
+        for path in (edited, index):
+            os.utime(path, ns=tick)
+        manifest = move.capture(self.source, "move-racy", self.out)
+        self.assertEqual([entry["path"] for entry in manifest["files"]], ["staged.txt"])
 
     def test_a_clean_checkout_moves_and_a_second_move_gets_another_worktree(self):
         other = self.clone()
@@ -413,6 +431,29 @@ class ConversationTests(unittest.TestCase):
         with self.assertRaises(move.Refused):
             move.import_conversation("claude", SESSION, path, expected, projects=self.there / "projects", folder=self.folder)
         self.assertFalse(self.there.exists())
+
+    def test_a_park_cut_short_brings_every_file_back(self):
+        """Each file moved before it was recorded: one moved as Side A stopped was unknown to unpark, which deleted it."""
+        self.claude()
+        away, projects = self.here / "away", self.here / "projects"
+        before = {path: path.read_bytes() for path in projects.rglob("*") if path.is_file()}
+        real, left = {"write_private": move.write_private, "move": move.shutil.move}, []
+
+        def step(name):
+            def run(*args):
+                if not left:
+                    raise KeyboardInterrupt
+                left.pop()
+                return real[name](*args)
+            return run
+        for steps in range(4):
+            left[:] = [1] * steps
+            with self.subTest(steps=steps), patch.object(move, "write_private", step("write_private")), patch.object(move.shutil, "move", step("move")):
+                with self.assertRaises(KeyboardInterrupt):
+                    move.park("claude", SESSION, away, projects=projects)
+                left[:] = [1] * 9
+                move.unpark(SESSION, away)
+                self.assertEqual({path: path.read_bytes() for path in projects.rglob("*") if path.is_file()}, before)
 
     def test_a_parked_conversation_cannot_be_found_and_comes_back_where_it_was(self):
         self.claude()

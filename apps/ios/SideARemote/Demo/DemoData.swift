@@ -151,7 +151,7 @@ struct DemoData {
                           cwd: "~/Coding/storefront", project: "storefront", branch: "pg17", accountID: "work", accountName: "Work",
                           model: "sonnet", status: .working, statusAt: ago(31), step: "Running pnpm db:migrate",
                           flag: SessionFlag(kind: .stuck, text: "No progress for 12 minutes"),
-                          abilities: [.transcript, .note, .interrupt, .followUp],
+                          hosted: "sa-storefront-7b20", abilities: [.transcript, .note, .interrupt, .followUp, .terminal, .end],
                           ports: [ListeningPort(port: 3000, process: "node")], memoryBytes: 2_100_000_000),
             RemoteSession(id: ID.spec, conversationID: ID.spec, agent: .claude, title: "Write the iOS spec", cwd: "~/Coding/side-a",
                           project: "side-a", accountID: "work", accountName: "Work", model: "opus", status: .finished,

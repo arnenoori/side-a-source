@@ -11,12 +11,28 @@ public enum Connection: Sendable, Equatable {
     public enum Cause: Sendable, Equatable {
         case unknown
         case macAsleep
+        /// Side A was quit there.
+        case macQuit
+        /// Remote was turned off there.
+        case remoteOff
         case relayRefused
+        /// iOS doesn't let this app use the local network, and the Mac has no other route.
+        case localNetworkOff
         /// The phone itself has no network: the loop waits for the path monitor rather than its backoff.
         case noNetwork
         /// The Mac took the connection, its pinned key and all, and never answered the request on it: Side A there is
         /// open but stuck, which neither waiting nor another network fixes.
         case notResponding
+
+        /// What the Mac's `bye` says about why it's gone, for the reasons worth repeating until it answers again.
+        init?(goodbye reason: String) {
+            switch reason {
+            case ServerEvent.byeSleep: self = .macAsleep
+            case ServerEvent.byeQuit: self = .macQuit
+            case ServerEvent.byeOff: self = .remoteOff
+            default: return nil
+            }
+        }
     }
 
     public var isLive: Bool { if case .live = self { true } else { false } }
@@ -75,6 +91,9 @@ public struct RemoteState: Sendable, Equatable {
     // This is the engine's rotation address; routed requests may use another path.
     public var address: URL?
     public var stall: Stall?
+    /// When the Mac was last heard on the events socket; nil before the first time. A pong moves it without publishing, so it
+    /// is exact in the state that says the connection is gone.
+    public var heardAt: Timestamp?
     /// The latest `call.update` this device's events socket carried. The Mac sends it to the calling device alone, with no
     /// `seq`, and never replays it: after a reconnect the call is read back (`RemoteClient.call(_:)`), not waited for.
     public var call: CallUpdate?
@@ -133,7 +152,7 @@ public actor SyncEngine {
     public private(set) var client: RemoteClient
 
     private let outbox: Outbox
-    private let info: ClientInfo
+    let info: ClientInfo
     let timing: SyncTiming
     let now: @Sendable () -> Timestamp
     private let owner = UUID().uuidString.lowercased()
@@ -149,7 +168,7 @@ public actor SyncEngine {
     var settled: [String: Outbox.Item] = [:]
     private var lastClockKey: Int64 = 0
     var feeds: [SessionKey: TranscriptFeed] = [:]
-    private var foreground = true
+    var foreground = true
     var viewing: SessionKey?
     var recentWindows: [SessionKey: TranscriptWindow] = [:]
     var recentWindowOrder: [SessionKey] = []
@@ -260,6 +279,9 @@ public actor SyncEngine {
         await client.transport.resetBackoff()
         if run == nil {
             start()
+        } else if stored.connection.isLive, client.stalls.stall != nil {
+            // The socket outlives a stuck Mac, so there's no wait to end: ask it again.
+            await pingMac()
         } else {
             waiting?.cancel()
         }
@@ -416,11 +438,12 @@ public actor SyncEngine {
         if !wasCaughtUp, stored.caughtUp { Task { await self.drain() } }
     }
 
-    public func refreshRequests() async throws {
+    /// The Mac's own list, also when it can't replace the one held: a relaunched Mac's waits for its next snapshot.
+    @discardableResult public func refreshRequests() async throws -> RequestList {
         let asked = stored.epoch
         let list = try await client.requests()
-        guard recon.replace(list, asked: asked) else { return }
-        publish()
+        if recon.replace(list, asked: asked) { publish() }
+        return list
     }
 
     public func refreshAccounts() async throws {
@@ -489,10 +512,14 @@ public actor SyncEngine {
             if !stored.connection.isLive, !stored.connection.isTerminal, stored.connection.cause == .unknown { set(.connecting) }
             let opened = now()
             let next: Next
-            if let greeted = await greet() { next = greeted } else {
+            let early = await dialEarly()
+            if let greeted = await greet() {
+                early?.socket.close(code: 1000, reason: nil)
+                next = greeted
+            } else {
                 keyChanged = 0
                 triedInRound = 0
-                next = await connect()
+                next = await connect(early)
             }
             // Halted while awaiting: `socket`, `run` and the connection may already be the next run's.
             if Task.isCancelled { return }
@@ -509,7 +536,7 @@ public actor SyncEngine {
                 set(.needsUpdate(mac: true))
                 delay = timing.updateCheck
             case .stop(let connection):
-                // A normal close after a goodbye for sleep: the loop ends, and the Mac is still asleep.
+                // A normal close after a goodbye that said why: the loop ends, and that is still why.
                 let final = (connection == .idle && cause != .unknown)
                     ? Connection.offline(retryAt: now(), reason: "Side A on the Mac closed", cause: cause)
                     : connection
@@ -591,6 +618,8 @@ public actor SyncEngine {
     }
 
     private func greet() async -> Next? {
+        // Only ever about the last try: the next one finds out again.
+        if cause == .localNetworkOff { cause = .unknown }
         let hello: Hello
         do { hello = try await client.hello(within: timing.hello) } catch let failure as RemoteFailure {
             if failure.status == 503 { stallChanged(); return .backoff(failure.error.message) }
@@ -599,6 +628,9 @@ public actor SyncEngine {
             return .nextAddress("\(endpoint.name) has a new security key", keyChanged: true)
         } catch let refused as RelayRefused {
             return .nextAddress(refused.localizedDescription, refused: true)
+        } catch is LocalNetworkDenied where endpoint.localNetworkOnly {
+            cause = .localNetworkOff
+            return .nextAddress("Local Network access is off")
         } catch {
             return await unanswered(error)
         }
@@ -624,9 +656,12 @@ public actor SyncEngine {
         return nil
     }
 
-    private func connect() async -> Next {
-        let socket: any SocketConnection
-        do { socket = try await client.socket("/v1/ws/events") } catch { return .backoff(error.localizedDescription) }
+    private func connect(_ early: Dialed?) async -> Next {
+        let dialed: Dialed
+        if let early { dialed = early } else {
+            do { dialed = try await dial() } catch { return .backoff(error.localizedDescription) }
+        }
+        let socket = dialed.socket
         guard !Task.isCancelled else {
             socket.close(code: 1000, reason: nil)
             return .stop(.idle)
@@ -642,8 +677,8 @@ public actor SyncEngine {
             if !Task.isCancelled { socketGeneration += 1 }
         }
         do {
-            try await socket.send(.text(Self.text(.hello(epoch: stored.epoch, lastSeq: stored.epoch == nil ? nil : stored.seq,
-                                                         capabilities: info.capabilities))))
+            // The hello got through and this didn't, so it was on a path the hello has since left.
+            do { try await dialed.hello.value } catch let lost as URLError where early != nil && RoutedTransport.lost.contains(lost.code) { return .now }
             while !Task.isCancelled {
                 let message = try await socket.receive()
                 guard !Task.isCancelled else { return .stop(.idle) }
@@ -731,7 +766,7 @@ public actor SyncEngine {
             return nil
         case .bye(let reason):
             bye = reason
-            if reason == ServerEvent.byeSleep { cause = .macAsleep }
+            if let said = Connection.Cause(goodbye: reason) { cause = said }
             return nil
         case .transcriptAppend(let delta), .transcriptReplace(let delta):
             await feeds[delta.sessionID]?.receive(event)

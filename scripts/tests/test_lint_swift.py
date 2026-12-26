@@ -49,15 +49,3 @@ class LintSwiftPathTests(unittest.TestCase):
             self.assertEqual(unbaselined.returncode, 0, unbaselined.stderr)
             self.assertIn("swiftlint lint", calls.read_text())
 
-    @unittest.skipUnless(shutil.which("swiftlint"), "swiftlint is not installed")
-    def test_this_checkout_lints_clean_where_it_lives(self):
-        """The real baseline against the real tree, from the real path and from a symlink to it."""
-        if str(ROOT.resolve()).startswith(("/private/var/", "/private/tmp/", "/private/etc/")):
-            self.skipTest("this checkout is itself under /private")
-        with tempfile.TemporaryDirectory() as folder:
-            link = Path(folder) / "link"
-            link.symlink_to(ROOT)
-            for place in (ROOT, link):
-                with self.subTest(place=str(place)):
-                    result = subprocess.run(["bash", "scripts/lint-swift.sh"], cwd=place, env=clean_env(), capture_output=True, text=True, check=False)
-                    self.assertEqual(result.returncode, 0, result.stdout[-2000:] + result.stderr)

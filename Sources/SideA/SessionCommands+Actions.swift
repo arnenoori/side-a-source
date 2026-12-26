@@ -71,7 +71,7 @@ extension SessionCommands {
         if start.fork, !Hosting.supportsFork(agent) { throw Self.cannot("Antigravity can resume a session. Choose Resume instead of Fork.") }
         if agent == .antigravity, !images.isEmpty { throw Self.cannot("Start Antigravity without image attachments.") }
         if let id = start.providerID, id != start.agent.rawValue { throw Self.cannot("Choose a matching built-in provider.") }
-        guard store.providers.instance(start.agent.rawValue)?.enabled == true else {
+        guard let provider = store.providers.instance(start.agent.rawValue), provider.enabled else {
             throw Self.cannot("Enable \(start.agent.title) in Settings › Providers to start a session.")
         }
         let mode: Hosting.Mode = start.resume.map { start.fork ? .fork($0) : .resume($0, model: start.model) } ?? .new(model: start.model)
@@ -81,6 +81,8 @@ extension SessionCommands {
         guard Self.safeBranch(chosenBase) else { throw .invalid("That branch isn't one Side A can start a worktree from.", "invalid_option") }
         guard Hosting.safeOption(start.model), Hosting.safeOption(start.effort) else { throw .invalid("That model or effort isn't one Side A can start.", "invalid_option") }
         var request = HostedSessions.Start(agent: agent, cwd: start.cwd, mode: mode)
+        // A conversation from before is where the plain CLI left it, which another profile wouldn't find.
+        request.provider = start.resume == nil ? provider : nil
         request.origin = origin
         request.prompt = start.prompt
         request.images = images
@@ -114,7 +116,7 @@ extension SessionCommands {
             throw Self.cannot("\(live.provider.title) can’t fork this session. Start a new session or resume it from the CLI.")
         }
         guard let conversation = live.sessionID, let cwd = live.cwd else { throw .noSession }
-        return try await start(StartHosted(cwd: cwd, agent: live.provider, accountID: store.sessions.accountID(of: live), resume: conversation, fork: true),
+        return try await start(StartHosted(cwd: cwd, agent: live.provider, accountID: store.startAccountID(of: live), resume: conversation, fork: true),
                                origin: origin)
     }
 
@@ -125,7 +127,7 @@ extension SessionCommands {
         guard let live = Target(id, store: store)?.live, let conversation = live.sessionID, IDs.safe(conversation), let cwd = live.cwd else {
             throw .noSession
         }
-        let accountID = store.sessions.accountID(of: live)
+        let accountID = store.startAccountID(of: live)
 
         async let recentData = store.sessions.remoteSearch(["recent", "--only", conversation])
         async let pageData = store.sessions.remoteReply(["show", "--format", "remote", "--limit", "40", "--", conversation])

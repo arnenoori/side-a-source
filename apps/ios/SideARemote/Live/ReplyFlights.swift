@@ -47,6 +47,8 @@ final class ReplyFlights {
     }
 
     var state: RemoteState { link?.state ?? RemoteState() }
+    /// What the person calls this computer now: `mac` is as it was when the app opened.
+    var macName: String { model?.mac.name ?? mac.displayName }
 
     func track(_ state: RemoteState) { link?.track(state) }
 
@@ -267,7 +269,7 @@ final class ReplyFlights {
         // Joined, they go again as one new message under a new key, which can't replay an earlier one that landed.
         let mayHave = ([(item, flight)] + earlier).contains { $0.1.queuedAt != nil && !refused($0.0) }
         let said = !earlier.isEmpty && mayHave
-            ? reason + " Some of it may have reached \(mac.endpoint.kind.the(mac.endpoint.name)) already: check the session before sending it again." : reason
+            ? reason + " Some of it may have reached \(macName) already: check the session before sending it again." : reason
         flight = Self.joined(flight, after: earlier.map(\.value))
         flight.move(.unsent(reason: said))
         setFlight(flight, item: item)

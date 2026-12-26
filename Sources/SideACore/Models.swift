@@ -60,10 +60,15 @@ public struct Configuration: Codable, Equatable, Sendable {
     public var continueStopped: Bool?
     /// Claude Code in Terminal goes through Side A's local proxy, which picks an account per conversation. Nil means off.
     public var pool: Bool?
+    /// A second account of one agent arrived and the person hasn't said yet whether sessions go on with it. False once
+    /// they have, or had two before Side A asked; nil means it never came up.
+    public var asksToCarryOn: Bool?
     /// Pool mode also serves the user's other Macs over Tailscale. Nil means off.
     public var poolShare: Bool?
     /// Logins the user removed, as "provider:email", so a Mac login Side A finds again isn't added back on its own.
     public var removedLogins: [String]?
+    /// Projects whose sessions run on one Claude account and never move off it (`ProjectAccounts`). Nil means none.
+    public var projectAccounts: ProjectAccounts.Choices?
     public init() {}
 
     public var selected: Account? { accounts.first { $0.id == selectedID } }
@@ -328,9 +333,9 @@ public struct WeekForecast: Equatable, Sendable {
 
 /// Decides which account should hold the Mac-wide login, and which idle windows to start.
 /// Switching now interrupts Claude Code sessions, so an active account stays in use until it
-/// reaches `Move at` (or a higher-priority tier is free). When a move is needed, accounts with
-/// real room left (at least a quarter of the most on offer) are ranked by soonest weekly reset
-/// so expiring quota is spent before quota that keeps.
+/// reaches `Move at` (or a higher-priority tier has room worth a move). When a move is needed, accounts
+/// that last (`stretch`: at least a quarter of the longest on offer, which puts a plan without a 5-hour limit
+/// ahead) are ranked by soonest weekly reset so expiring quota is spent before quota that keeps.
 public enum Planner {
     /// Accounts Autopilot could use if they were signed in.
     public static func signedOut(_ accounts: [Account], except id: String, health: [String: LoginHealth]) -> [Account] {
@@ -391,7 +396,25 @@ public enum Planner {
         return min(five, week) * (usage.capacity ?? 1)
     }
 
-    public static func best(_ candidates: [Account], usage: [String: AccountUsage], health: [String: LoginHealth] = [:], active: String?, full: Double, now: Double) -> String? {
+    /// About how many full 5-hour windows a week holds. Only the order of magnitude matters: an account with a
+    /// 5-hour limit is left again within hours, one without it lasts until its week runs out.
+    static let windowsPerWeek = 8.0
+
+    /// Whether the plan has a 5-hour limit, as far as its reading shows. An idle window can be missing or have no reset,
+    /// as it is on a plan without the limit; a window that has run and reset still names a plan that has it.
+    static func hasFiveHourLimit(_ usage: AccountUsage) -> Bool { usage.fiveHour?.resetsAt != nil }
+
+    /// How much work an account can take before Autopilot has to leave it again, in Pro-plan percent of a week.
+    public static func stretch(_ usage: AccountUsage, now: Double) -> Double {
+        let week = 100 - (live(usage.weekly, now)?.percent ?? 0)
+        let five = hasFiveHourLimit(usage) ? (100 - (live(usage.fiveHour, now)?.percent ?? 0)) / windowsPerWeek : week
+        return min(five, week) * (usage.capacity ?? 1)
+    }
+
+    /// The account to use: the active one for as long as it has room, else the one that lasts. `moves` is false where the
+    /// answer places new work and moves none (the pool), so a First account needs only room, not room worth a move.
+    public static func best(_ candidates: [Account], usage: [String: AccountUsage], health: [String: LoginHealth] = [:], active: String?, full: Double, now: Double,
+                            moves: Bool = true) -> String? {
         let usable = candidates.filter { account in
             guard account.ready, account.allowAuto, health[account.id]?.takesWork != false,
                   let value = usage[account.id], !value.stale else { return false }
@@ -406,13 +429,17 @@ public enum Planner {
                 && (!weekly || (live(value.weekly, now)?.percent ?? 0) < target))
         }
         var eligible = usable.filter { roomy($0, true) }
-        if eligible.isEmpty { eligible = usable.filter { roomy($0, false) } }
+        let scarce = eligible.isEmpty
+        if scarce { eligible = usable.filter { roomy($0, false) } }
         // Priority before room: a Last account waits even when its week is the one about to lapse.
         let rank = { (account: Account) in (account.priority ?? .normal).rank }
+        // Keep the active account until it reaches Move at, unless a higher tier has room worth a move.
+        if let mine = eligible.first(where: { $0.id == active }) {
+            eligible = eligible.filter { rank($0) < rank(mine) && (!moves || mine.priority == .last || usage[$0.id].map { worthMovingFor($0, now: now) } == true) }
+            if eligible.isEmpty { return mine.id }
+        }
         if let tier = eligible.map(rank).min() { eligible = eligible.filter { rank($0) == tier } }
-        // Keep the active account until it reaches Move at (unless a higher-priority tier opened up).
-        if let active, eligible.contains(where: { $0.id == active }) { return active }
-        let roomOf = { (account: Account) in usage[account.id].map { room($0, now: now) } ?? 0 }
+        let roomOf = { (account: Account) in usage[account.id].map { stretch($0, now: now) } ?? 0 }
         guard let most = eligible.map(roomOf).max() else { return nil }
         let order = { (account: Account) -> (Double, Double, Double) in
             let value = usage[account.id]
@@ -420,18 +447,75 @@ public enum Planner {
                     live(value?.fiveHour, now)?.resetsAt ?? .infinity,
                     -roomOf(account))
         }
-        return eligible.filter { roomOf($0) >= most / 4 }
+        // With little left anywhere, the most room means the fewest moves; expiring quota no longer matters.
+        return eligible.filter { roomOf($0) >= (scarce ? most : most / 4) }
             .min { order($0) < order($1) }?.id
     }
 
+    /// Whether a First account has enough room to leave a Normal one for, which still has some: one with less would be
+    /// left again within the hour, two moves for little work. It is still used first once a move is needed anyway.
+    static func worthMovingFor(_ usage: AccountUsage, now: Double) -> Bool {
+        (live(usage.fiveHour, now)?.percent ?? 0) <= 50 && (live(usage.weekly, now)?.percent ?? 0) <= 75
+    }
+
+    /// Where new commands should start instead of on `active`, or nil to leave them there. They may join an account
+    /// sessions already use when it has no 5-hour limit to fill sooner, so one account at a time is spent.
+    public static func newCommands(from active: String, among accounts: [Account], usage: [String: AccountUsage], health: [String: LoginHealth] = [:],
+                                   busy: Set<String>, kept: Set<String> = [], full: Double, now: Double) -> String? {
+        // A login a project keeps never moves, so what starts on it would wait there for its limit: with little room left,
+        // new commands go elsewhere while there is somewhere to go. A Last account isn't until the kept one is out.
+        if kept.contains(active) {
+            let mine = health[active]?.takesWork == false ? nil : usage[active].flatMap { $0.stale ? nil : $0 }
+            if let mine, worthMovingFor(mine, now: now) { return nil }
+            let room = mine.map { hasHeadroom($0, full: full, now: now) } == true
+            let others = accounts.filter { !kept.contains($0.id) && !(room && $0.priority == .last) }
+            return best(others.filter { !busy.contains($0.id) }, usage: usage, health: health, active: nil, full: full, now: now)
+                ?? best(others.filter { usage[$0.id].map { !hasFiveHourLimit($0) } == true }, usage: usage, health: health, active: nil, full: full, now: now)
+        }
+        // Sessions run there: new commands stay with them and move when they do. Not on a Last account, which is left as
+        // soon as another has room, while its sessions wait for a pause to move.
+        if busy.contains(active), accounts.first(where: { $0.id == active })?.priority != .last, let value = usage[active], hasHeadroom(value, full: full, now: now),
+           health[active]?.takesWork != false { return nil }
+        let free = accounts.filter { $0.id == active || !busy.contains($0.id) }
+        let pick = best(free, usage: usage, health: health, active: active, full: full, now: now)
+        guard pick != active else { return nil }
+        let joinable = accounts.filter { account in
+            account.id != active && busy.contains(account.id) && !kept.contains(account.id) && usage[account.id].map { !hasFiveHourLimit($0) } == true
+        }
+        guard let shared = best(joinable, usage: usage, health: health, active: nil, full: full, now: now) else { return pick }
+        guard let pick else { return shared }
+        let rank = { (id: String) in accounts.first { $0.id == id }.map { ($0.priority ?? .normal).rank } ?? 1 }
+        return rank(shared) <= rank(pick) ? shared : pick
+    }
+
+    /// Nothing has been read about the account yet, or not since it was signed in again. That says nothing about its limits,
+    /// so it isn't left for it; one whose login is gone is.
+    public static func awaitsReading(_ account: Account, usage: AccountUsage?, health: LoginHealth?) -> Bool {
+        account.ready && health?.takesWork != false && usage?.stale != false
+    }
+
+    /// The readings a login is planned by: Fable's when its sessions run it, every model's when none does. Sessions
+    /// whose model isn't known yet stay on plain room, unless a session hit the Fable cap there (`fableHit`): the newest
+    /// session on the Mac running Fable says nothing about these.
+    public static func planned(for id: String, needsFable: Bool?, fableHit: Bool, plain: [String: AccountUsage], following: [String: AccountUsage],
+                               full: Double, now: Double) -> [String: AccountUsage] {
+        switch needsFable {
+        case true?: plain.compactMapValues { $0.forFable(now: now) }
+        case false?: plain
+        case nil: !fableHit && plain[id].map { hasHeadroom($0, full: full, now: now) } == true ? plain : following
+        }
+    }
+
     /// A move only for priority, off an account with room, waits this long after the login's last move, so
-    /// limits coming and going (Fable above all) can't bounce its sessions between tiers and cost their cache each time.
-    public static let priorityDwell = 3600.0
+    /// limits coming and going (a 5-hour window, Fable) can't bounce its sessions between tiers: every move costs them
+    /// their cache, and Claude Code asks about each. Leaving a Last account, which may bill or be kept free, waits less.
+    public static let priorityDwell = 86_400.0
+    public static let lastDwell = 3600.0
 
     public static func priorityMoveWaits(from: Account, to: Account, usage: AccountUsage?, movedAt: Double?, full: Double, now: Double) -> Bool {
         guard let usage, let movedAt, hasHeadroom(usage, full: full, now: now),
               (to.priority ?? .normal).rank < (from.priority ?? .normal).rank else { return false }
-        return now - movedAt < priorityDwell
+        return now - movedAt < (from.priority == .last ? lastDwell : priorityDwell)
     }
 
     /// Sessions keep their prompt cache only while they stay on one account, so a trade the account doesn't need yet
@@ -448,6 +532,13 @@ public enum Planner {
         guard let models, !models.isEmpty else { return nil }
         if models.contains(where: { $0?.localizedCaseInsensitiveContains("fable") == true }) { return true }
         return models.contains(nil) ? nil : false
+    }
+
+    /// Whether only logins kept for a project (`kept`, by slot) run Fable now. Their sessions stay whatever they run, so
+    /// that the newest session on the Mac uses Fable is then no reason to choose other sessions' account by it.
+    public static func onlyKeptRunFable(_ models: [String: [String?]], kept: Set<String>) -> Bool {
+        let fable = models.filter { needsFable($0.value) == true }.keys
+        return !fable.isEmpty && fable.allSatisfy(kept.contains)
     }
 
     /// When `slot`'s Fable sessions have spent their account's Fable share and no free account has any: another
@@ -470,10 +561,18 @@ public enum Planner {
 
     /// A live reading whose weekly window resets at a different time than the account's own
     /// (still running) week came from another account's login. (From brandeddaniel's fork.)
-    public static func belongsElsewhere(_ windows: [UsageWindow], known: AccountUsage?, now: Double) -> Bool {
-        guard let mine = known?.weekly?.resetsAt, mine > now,
-              let theirs = windows.first(where: { $0.id == "seven_day" })?.resetsAt else { return false }
-        return abs(mine - theirs) > 3600
+    /// An account whose week hasn't started has nothing to compare, so there a reading that is another account's
+    /// (`others`), down to its reset and about its percentage, is that account's: taken as this one's, a full reading left
+    /// over from before a trade would make Autopilot leave the account it just moved to.
+    public static func belongsElsewhere(_ windows: [UsageWindow], known: AccountUsage?, others: [AccountUsage] = [], now: Double) -> Bool {
+        guard let week = windows.first(where: { $0.id == "seven_day" }), let theirs = week.resetsAt else { return false }
+        if let mine = known?.weekly?.resetsAt, mine > now { return abs(mine - theirs) > 3600 }
+        return others.contains { other in
+            guard live(other.weekly, now).map({ abs(($0.resetsAt ?? 0) - theirs) < 120 && abs($0.percent - week.percent) <= 5 }) == true else { return false }
+            // Two accounts can have weeks that reset together. Their 5-hour windows then tell them apart.
+            guard let mine = windows.first(where: { $0.id == "five_hour" })?.resetsAt, mine > now, let its = live(other.fiveHour, now)?.resetsAt else { return true }
+            return abs(mine - its) < 120
+        }
     }
 
     /// A 5-hour window only starts on the first message; starting it early makes it reset early.

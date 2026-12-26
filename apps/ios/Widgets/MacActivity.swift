@@ -260,7 +260,7 @@ struct ActivityWords {
         // A Mac that stopped updating may have finished the turn the timer would go on counting.
         if stale, shown.mode == .working { shown.since = nil }
         self.shown = shown
-        url = request.flatMap { request in request.rid.flatMap { URL(string: "sidea-remote://request/\(request.mac)/\($0)") } } ?? shown.session
+        url = request?.requestLink ?? shown.session
     }
 }
 
@@ -389,11 +389,13 @@ private struct RequestButtons: View {
                     .buttonStyle(.borderedProminent)
                     .tint(allowAmber)
             default:
-                Link(destination: URL(string: "sidea-remote://request/\(request.mac)/\(requestID)")!) {
-                    prominent("Open")
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 7)
-                        .background(allowAmber, in: .capsule)
+                if let link = request.requestLink {
+                    Link(destination: link) {
+                        prominent("Open")
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(allowAmber, in: .capsule)
+                    }
                 }
             }
         }
@@ -452,8 +454,8 @@ private extension PushPayload {
     }
 }
 
-let activityAmber = Color("AmberText")
-private let allowAmber = Color("Amber")
+let activityAmber = StatusColor.waitingText.color
+private let allowAmber = StatusColor.waitingFill.color
 /// The app's risk red: the system red in dark, deeper in light, where the system red is under 4:1.
 private let activityRed = Color(UIColor { $0.userInterfaceStyle == .dark ? .systemRed : UIColor(red: 0.84, green: 0, blue: 0.08, alpha: 1) })
 

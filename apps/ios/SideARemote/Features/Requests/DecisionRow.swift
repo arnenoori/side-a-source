@@ -42,7 +42,7 @@ enum DecisionTone {
     var fill: Color {
         switch self {
         case .quiet: .quietFill
-        case .amber: .amber
+        case .amber: .amberFill
         case .strong: .strongFill
         case .destructive: Color.riskText.opacity(0.14)
         }

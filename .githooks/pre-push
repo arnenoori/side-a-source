@@ -1,19 +1,26 @@
 #!/usr/bin/env bash
-# Runs scripts/check.sh on every branch commit about to be pushed, then posts its `local-check` status once the push
-# has landed (GitHub can't take a status for a commit it doesn't have yet). Do not skip it with --no-verify (AGENTS.md):
-# scripts/merge-pr.sh still refuses a PR with no local-check status.
+# Lints every branch commit about to be pushed and scans it for private data (check.sh --lint). The builds and tests run
+# once, when scripts/merge-pr.sh merges; main itself gets them here. A commit that already passed the whole gate gets its
+# `local-check` status once the push has landed (GitHub can't take one for a commit it doesn't have yet). Do not skip
+# this with --no-verify (AGENTS.md).
 set -euo pipefail
 root="$(git rev-parse --show-toplevel)"
 # Read the refs first: check.sh clears the GIT_* variables the hook runs with.
 shas=()
+whole=""
 while read -r _ local_sha remote_ref _; do
-  [[ "$remote_ref" == refs/heads/* && "$local_sha" != 0000000000000000000000000000000000000000 ]] && shas+=("$local_sha")
+  [[ "$remote_ref" == refs/heads/* && "$local_sha" != 0000000000000000000000000000000000000000 ]] || continue
+  shas+=("$local_sha")
+  [[ "$remote_ref" != refs/heads/main ]] || whole="$local_sha"
 done
 git fetch -q origin main 2>/dev/null || true
 common="$(git rev-parse --path-format=absolute --git-common-dir)"
 log="$common/sidea-local-check.log"
 for sha in ${shas[@]+"${shas[@]}"}; do
-  [[ -f "$common/sidea-local-check/$sha" ]] || "$root/scripts/check.sh" --sha "$sha"
+  if [[ ! -f "$common/sidea-local-check/$sha" ]]; then
+    if [[ "$sha" != "$whole" ]]; then "$root/scripts/check.sh" --lint "$sha"; continue; fi
+    "$root/scripts/check.sh" --sha "$sha"
+  fi
   # Detached, so the push isn't held up: it waits for the commit to reach GitHub, posts, and writes to the log.
   (cd "$root" && nohup ./scripts/check.sh --post "$sha" --wait </dev/null >>"$log" 2>&1 &)
 done

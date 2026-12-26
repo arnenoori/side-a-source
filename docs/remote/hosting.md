@@ -88,6 +88,8 @@ set -g  status off
 set -g  prefix None                 # Ctrl+B belongs to Claude Code (background a task)
 set -g  prefix2 None
 set -g  mouse on                    # wheel scrolls tmux history (see Warp and scrollback)
+bind -T copy-mode    M-WheelUpPane   send-keys -X scroll-up    # one line, for a phone's finger; the
+bind -T copy-mode    M-WheelDownPane send-keys -X scroll-down  # same two in copy-mode-vi
 set -g  destroy-unattached off
 set -g  remain-on-exit on           # a finished pane stays until Side A has read it
 set -g  remain-on-exit-format "Session ended (#{?pane_dead_status,status #{pane_dead_status},signal #{pane_dead_signal}})."
@@ -136,7 +138,7 @@ tmux is the source of truth, held in session user options. They can be read in
 | `@sidea_branch` | `sidea/<name>` when Side A created the worktree |
 | `@sidea_origin` | `mac`, `phone`, `terminal` (a wrapper) or `continue` (Continue on phone) |
 | `@sidea_session` | the agent's session id: known up front for resume, filled in once matched for new ones |
-| `@sidea_account` | the `sidea use` pin name the session was started on, or empty (follows Side A) |
+| `@sidea_account` | the `sidea use` pin name the session was started on (picked, or its project's), or empty (follows Side A) |
 | `@sidea_created` | Unix time |
 
 Per-session files live in `runtime/hosted/<name>/` (0700): `launch.zsh`, `prompt.txt` (deleted by
@@ -170,8 +172,8 @@ them (experiment 10). On `pane-died` (or at adoption):
 4. Worktree cleanup (below).
 
 Nothing is kept for later: one dead session costs nothing, but a stuck "Session ended" tab would
-confuse people. A server with no sessions left stays up (`exit-empty off`). The app runs
-`kill-server` only when Remote is off and no session has existed for an hour.
+confuse people. A server with no sessions left stays up (`exit-empty off`). Remove Side A
+runs `kill-server` when no session is left in it.
 
 ## Launch
 
@@ -326,7 +328,7 @@ exactly the common one being resumed. See the guard under
 | Variable | From |
 | --- | --- |
 | `SIDE_A_HOSTED=<name>` | `new-session -e`; the wrappers, `live` and the island hook read it |
-| `SIDE_A_PIN` | `new-session -e`, only when an account was picked or the wrapper's tab had `sidea use` |
+| `SIDE_A_PIN` | `new-session -e`, only when an account was picked, its project has one, or the wrapper's tab had `sidea use` |
 | `CODEX_HOME` | `new-session -e`, from `codex_bridge.invocation` for a picked Codex account |
 | `TMUX`, `TMUX_PANE`, `TERM=tmux-256color`, `TERM_PROGRAM=tmux` | tmux |
 | everything else | the login shell |
@@ -534,9 +536,9 @@ sidea() {
 `$PINS` and `$ROOT` are the quoted paths `shell_snippet` already substitutes. With no name,
 `attach` joins the only session in the current folder, or lists all of them.
 
-### Host terminal sessions (opt-in wrappers)
+### Keep Terminal sessions running when their window closes (opt-in wrappers)
 
-Settings > Remote > **Host terminal sessions** adds a second marked line to `~/.zshrc`, after the
+Settings > Sessions > **Keep Terminal sessions running when their window closes** ("Host terminal sessions" before) adds a second marked line to `~/.zshrc`, after the
 first one, and creates the flag file `runtime/host-terminal`. `set_shell` handles it like the
 existing line: marker, one line, removed together. Turning the setting off deletes the flag
 first, and shells that are already open stop hosting at their next command, without a restart.
@@ -621,9 +623,15 @@ brings it back.
   it has to be tried by hand before Host terminal sessions is offered (remote.md open question 1).
 - **Copy mode is per pane, so every client sees it.** If someone on the Mac scrolls into history,
   the phone's terminal view shows copy mode too, and typing on either side goes to copy mode
-  until it's left. The phone therefore never sends wheel events (its history is the native
-  transcript), and the terminal view shows a "Mac is scrolling, Exit" pill when `#{pane_in_mode}`
-  is 1. Exit sends `send-keys -t =NAME: -X cancel`.
+  until it's left. The phone sends wheel steps only to a host with `terminal.scroll`, and only
+  while the window is the phone's size, so a swipe never moves the page under someone typing on the
+  Mac. While `#{pane_in_mode}` is 1, whoever started it, the terminal view shows **Back to Live**,
+  which sends `live`; the Mac then runs `send-keys -t =NAME: -X cancel`. Keys typed on the phone
+  wait until then. A phone that goes away while it had scrolled is given 30 seconds to come back,
+  then the Mac cancels the mode so its tab isn't left in the history. tmux moves five lines per
+  wheel step; the ⌥ wheel steps bound above move one, which is what a finger needs. Claude's
+  fullscreen renderer asks for the mouse, so there the steps scroll Claude's own conversation and
+  tmux never enters the mode.
 - **Warp.** Inside tmux, Warp's blocks, input editor and per-command features don't apply. That
   was already mostly true while Claude's TUI ran, but scrollback and selection change as above.
   `WARP_FOCUS_URL` keeps working through the client pid. The Warp tab title follows Claude's
@@ -955,7 +963,7 @@ paints.
 
 Hosted sessions show up in the same Running list as all the others. The list gets a terminal
 badge, and `LiveSession` gains `hosted: String?`. `sessions.py live` does the matching, since it
-already takes one `ps` snapshot (`process_tree`):
+already lists the running processes once (`process_tree`):
 
 1. `tmux -L sidea list-panes -a -F '#{session_name}\t#{pane_pid}\t#{pane_dead}\t#{@sidea_agent}'`,
    using the binary in `runtime/tmux-path`. If there's no server, nothing is hosted.

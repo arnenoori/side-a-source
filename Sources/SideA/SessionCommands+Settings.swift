@@ -30,7 +30,7 @@ extension SessionCommands {
         if live.provider == .claude, reach == .tmux {
             return try await claudeSettings(target, change) { [store] model, effort, mode in
                 guard TerminalFocus.inFront(live.pid) else { throw Self.cannot("The session isn't what its terminal shows right now.") }
-                guard let pane = await TerminalFocus.tmuxPane(of: live.pid) else { throw Self.cannot("The session's tmux pane could not be found.") }
+                guard let pane = await TerminalFocus.tmuxPane(of: live.pid) else { throw Self.cannot("Side A couldn't find this session's terminal.") }
                 await TerminalTyping.lock(pane)
                 defer { TerminalTyping.unlock(pane) }
                 return try await store.hosted.change(own: pane, model: model, effort: effort, mode: mode)

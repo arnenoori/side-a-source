@@ -3,7 +3,7 @@ import SideAProtocol
 import SwiftUI
 import UserNotifications
 
-/// `--notification-card question|questions|question-open|plan|request|request-destructive [--notification-card-taps 0,1]`:
+/// `--notification-card question|questions|question-open|plan|request|request-computer|request-destructive [--notification-card-taps 0,1]`:
 /// the Content Extension's card on a demo push, drawn the way the system expands a notification, for screenshots where
 /// the Simulator can't be long-pressed. `DemoPushes/<name>.apns` is the payload; the taps pick those options in turn.
 struct NotificationCardSample: View {
@@ -15,7 +15,7 @@ struct NotificationCardSample: View {
               let url = Bundle.main.url(forResource: arguments[index + 1], withExtension: "apns"),
               let push = (try? Data(contentsOf: url)).flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }),
               let aps = push["aps"] as? [String: Any], let category = aps["category"] as? String else { return nil }
-        card = NotificationCardModel(category: category, payload: PushPayload(userInfo: push))
+        card = NotificationCardModel(category: category, payload: PushPayload(userInfo: push), computer: push["computer"] as? String)
         actions = NotificationCategories.actions(PushCategory(rawValue: category))
         if let taps = arguments.firstIndex(of: "--notification-card-taps"), taps + 1 < arguments.count {
             for index in arguments[taps + 1].split(separator: ",").compactMap({ Int($0) }) {

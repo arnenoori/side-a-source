@@ -131,7 +131,7 @@ class LauncherTests(unittest.TestCase):
         while time.time() < end:
             if path.exists() and path.read_text().strip():
                 return path.read_text().splitlines()
-            time.sleep(0.1)
+            time.sleep(0.02)
         self.fail(f'{path.name} never appeared')
 
     def test_warm_starts_the_server_with_no_session_and_is_safe_to_repeat(self):
@@ -164,6 +164,35 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(again.stdout.strip(), name, self.tmux('list-panes', '-a', '-F', '#{pane_dead} #{pane_dead_status} #{@sidea_session} #{session_name}') + again.stderr)
         self.assertEqual(len(self.tmux('list-sessions', '-F', '#{session_name}').split()), 1)
 
+    def test_a_command_of_ones_own_replaces_the_agents(self):
+        own = Path(self.temp.name) / 'my tools' / 'claude-next'
+        own.parent.mkdir()
+        shutil.copy(self.bin / 'claude', own)
+        started = self.run_launcher('host', 'claude', '--detach', '--command', str(own), '--env', 'CODEX_HOME=/one', '--env', 'CODEX_HOME=/two', '--', '--own')
+        self.assertEqual(started.returncode, 0, started.stderr)
+        # A later --env wins, as a chosen account's must over the provider's own.
+        lines = self.wait_for(self.out / f'{started.stdout.strip()}.txt')
+        self.assertEqual((lines[0].split('|')[2], lines[1:]), ('/two', ['<--own>']))
+        self.assertIn('claude-next', (self.root / f'runtime/hosted/{started.stdout.strip()}/launch.zsh').read_text())
+
+    def test_a_folder_is_never_read_as_a_tmux_format(self):
+        """tmux reads -c as a format and runs what is in #(...). The folder the pane started in tells for certain: whether
+        the command itself gets to run is a race. The payload has no slash, which a name can't hold."""
+        launcher = self.root / 'runtime/sidea-tmux'
+        if not launcher.exists():  # Written on a Mac only (hostos.has_launcher).
+            launcher.write_text(hosting.LAUNCHER)
+            launcher.chmod(0o700)
+        for name in ('pwn #(cd;touch PWNED)', 'a#[fg=red]b', 'C# notes', '#{pane_id}', 'ends;'):
+            with self.subTest(name=name):
+                folder = Path(self.temp.name) / name
+                folder.mkdir()
+                started = self.run_launcher('host', 'claude', '--detach', '--cwd', str(folder), '--', 'hi')
+                self.assertEqual(started.returncode, 0, started.stderr)
+                found = self.tmux('list-panes', '-t', f'={started.stdout.strip()}:', '-F', '#{pane_start_path}|#{@sidea_cwd}').strip().split('|')
+                self.assertEqual([os.path.realpath(found[0]), found[1]], [str(folder.resolve()), str(folder)])
+                self.assertEqual(self.wait_for(self.out / f'{started.stdout.strip()}.txt')[0].split('|')[-1], str(folder))
+        self.assertFalse((self.home / 'PWNED').exists(), 'the folder name ran as a command')
+
     def test_a_prompt_like_a_flag_comes_after_the_end_of_options(self):
         prompt = self.root / 'runtime/p.txt'
         prompt.write_text('--permission-mode=bypassPermissions')
@@ -171,6 +200,49 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(started.returncode, 0, started.stderr)
         lines = self.wait_for(self.out / f'{started.stdout.strip()}.txt')
         self.assertEqual(lines[1:], ['<--model>', '<opus>', '<-->', '<--permission-mode=bypassPermissions>'])
+
+    def test_a_hosted_claude_starts_with_its_account_dialog_off_only_while_the_app_says_so(self):
+        claude = self.bin / 'claude'
+        claude.write_text(f'#!/bin/zsh -f\nprint -r -- "${{CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG-unset}}" > {self.out}/$SIDE_A_HOSTED.new\n'
+                          f'mv {self.out}/$SIDE_A_HOSTED.new {self.out}/$SIDE_A_HOSTED.txt\nsleep 30\n')
+        flag = self.root / 'runtime/continue-accounts'
+
+        def value(*options, then=()):
+            name = self.run_launcher('host', 'claude', '--detach', *options, '--', *then).stdout.strip()
+            return self.wait_for(self.out / f'{name}.txt')[0]
+        self.assertEqual(value(), 'unset')
+        flag.write_text(f'{os.getpid()}\n')
+        self.assertEqual(value(), '1')
+        self.assertEqual(value(then=('--model', 'opus')), '1')
+        self.assertEqual(value(then=('--continue',)), 'unset')
+        rc = self.home / '.zshrc'
+        path = rc.read_text()
+        rc.write_text(path + '_side_a_select() { export CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG="${3// /_}" }\n')
+        self.assertEqual([value(), value(then=('--resume', 'S1'))], ['claude_', 'claude_-c'])
+        rc.write_text(path)
+        self.assertEqual(value('--pin', 'work'), 'unset')
+        self.assertEqual(value('--env', 'CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=0'), '0')
+        gone = subprocess.Popen(['true'])
+        gone.wait()
+        flag.write_text(f'{gone.pid}\n')
+        self.assertEqual(value(), 'unset')
+
+    def test_a_hosted_claude_uses_its_account_without_the_shell_line(self):
+        claude = self.bin / 'claude'
+        claude.write_text(f'#!/bin/zsh -f\nprint -r -- "<${{CLAUDE_SECURESTORAGE_CONFIG_DIR-unset}}>" > {self.out}/$SIDE_A_HOSTED.new\n'
+                          f'mv {self.out}/$SIDE_A_HOSTED.new {self.out}/$SIDE_A_HOSTED.txt\nsleep 30\n')
+        pins = self.root / 'runtime/accounts'
+        pins.mkdir()
+        (pins / 'work').write_text('/logins/work it\n')
+        (pins / 'mac').write_text('\n')
+
+        def value(*options):
+            name = self.run_launcher('host', 'claude', '--detach', *options, '--').stdout.strip()
+            return self.wait_for(self.out / f'{name}.txt')[0]
+        self.assertEqual(value(), '<unset>')
+        self.assertEqual(value('--pin', 'work'), '</logins/work it>')
+        self.assertEqual(value('--pin', 'mac'), '<>')
+        self.assertEqual(value('--pin', 'gone'), '<unset>')
 
     def test_a_retried_start_returns_the_first_session(self):
         first = self.run_launcher('host', 'codex', '--detach', '--key', 'k-1', '--env', f'CODEX_HOME={self.home}/codex;', '--', 'hello')
@@ -214,6 +286,28 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(failed.returncode, 65)
         self.assertIn('Not in a git repository', failed.stderr)
         self.assertEqual(len(self.tmux('list-sessions', '-F', '#{session_name}').split()), 1)
+        # An ignored folder isn't in the worktree: the session starts at its top, not as a worktree nobody owns.
+        started = self.run_launcher('host', 'claude', '--detach', '--cwd', str(repo / 'node_modules'), '--worktree', 'HEAD', '--')
+        self.assertEqual(started.returncode, 0, started.stderr)
+        name = started.stdout.strip()
+        self.assertEqual(self.wait_for(self.out / f'{name}.txt')[0], f'{name}|||{repo.resolve()}/.sidea-worktrees/{name}')
+
+    def test_an_env_file_the_worktrees_commit_does_not_ignore_is_not_copied(self):
+        """`git add -A` there would commit the keys: the checkout ignores it, and the commit doesn't yet."""
+        repo = self.home / 'app'
+        repo.mkdir()
+        git = lambda *command, cwd=repo: subprocess.run(['git', '-c', 'user.name=you', '-c', 'user.email=you@example.com', *command],
+                                                        cwd=cwd, check=True, capture_output=True, text=True).stdout
+        git('init', '-q')
+        (repo / '.gitignore').write_text('.env\n')
+        git('add', '-A'); git('commit', '-q', '-m', 'first')
+        (repo / '.gitignore').write_text('.env*\n')
+        for name in ('.env', '.env.local'):
+            (repo / name).write_text('KEY=1')
+        name = self.run_launcher('host', 'claude', '--detach', '--cwd', str(repo), '--worktree', 'HEAD', '--').stdout.strip()
+        tree = repo.resolve() / '.sidea-worktrees' / name
+        self.assertEqual([p.name for p in tree.glob('.env*')], ['.env'])
+        self.assertEqual(git('status', '--porcelain', cwd=tree), '')
 
     def test_a_worktree_adds_its_exclude_line_on_a_line_of_its_own(self):
         """The line went straight after the user's last pattern when the file had no final newline, merging the two,
@@ -238,7 +332,7 @@ class LauncherTests(unittest.TestCase):
         name = self.run_launcher('host', 'claude', '--detach', '--', '--exit').stdout.strip()
         end = time.time() + 10
         while time.time() < end and self.tmux('list-panes', '-t', f'={name}:', '-F', '#{pane_dead}').strip() != '1':
-            time.sleep(0.1)
+            time.sleep(0.02)
         self.assertEqual(self.tmux('list-panes', '-t', f'={name}:', '-F', '#{pane_dead}|#{pane_dead_status}').strip(), '1|3')
         self.assertEqual(hosting.panes(self.root), {})
 

@@ -9,12 +9,10 @@ enum SettingsIssue: Hashable {
     case signIn(String)
     /// Autopilot is on but can't move Terminal to another account.
     case switchInTerminal
-    /// Pool mode is on and couldn't start, or a request through it was refused.
+    /// Pool mode is on and couldn't start, a request through it was refused, or its helper is switched off in Login Items.
     case pool
     /// Python, or the command line tool of an agent with accounts here, isn't installed.
     case tools
-    /// Remote is on and no iPhone is paired.
-    case pairIPhone
     /// Remote is on but an iPhone can't reach this Mac: its key, the network, the port, the paired devices or the firewall.
     case iPhoneOutOfReach
     /// Remote is on and this Mac can fall asleep, which takes it out of the iPhone's reach.
@@ -28,7 +26,7 @@ enum SettingsIssue: Hashable {
         case .switchInTerminal: .autopilot
         case .pool: .pool
         case .tools: .terminal
-        case .pairIPhone, .iPhoneOutOfReach, .macCanSleep: .iphone
+        case .iPhoneOutOfReach, .macCanSleep: .iphone
         case .keepAwake: .general
         }
     }
@@ -37,11 +35,10 @@ enum SettingsIssue: Hashable {
 extension AccountStore {
     var settingsIssues: [SettingsIssue] {
         var issues = config.accounts.filter { rowAction(for: $0) == .signIn }.map { SettingsIssue.signIn($0.id) }
-        if config.smartMode && !shellSwitching { issues.append(.switchInTerminal) }
+        if cantSwitchTerminal { issues.append(.switchInTerminal) }
         if poolNeedsYou { issues.append(.pool) }
         if toolsMissing { issues.append(.tools) }
         if remote.on {
-            if remote.awaitsPairing { issues.append(.pairIPhone) }
             if remote.outOfReach { issues.append(.iPhoneOutOfReach) }
             if !keepAwake.settings.enabled { issues.append(.macCanSleep) }
         }
@@ -51,12 +48,17 @@ extension AccountStore {
 
     func settingsIssues(in tab: SettingsTab) -> Int { settingsIssues.filter { $0.tab == tab }.count }
 
-    /// What Pool flags in red: a proxy that couldn't start, a refused request, or another Mac's pool that didn't answer.
+    /// What Pool flags: a proxy that couldn't start, a refused request, another Mac's pool that didn't answer, or a helper
+    /// macOS keeps from running.
     var poolNeedsYou: Bool {
         guard config.pool == true else { return false }
+        if poolHelperBlocked { return true }
         if case .failed = poolRun { return true }
         return poolHealth.values.contains { $0.failing } || remotePool?.answered == false
     }
+
+    /// Autopilot has an account to move Terminal to and no way to: one account needs no switch.
+    var cantSwitchTerminal: Bool { config.smartMode && !shellSwitching && config.agentWithSpare != nil }
 
     var toolsMissing: Bool {
         guard !checkingDependencies, dependencies.claude.state != .checking else { return false }
@@ -66,15 +68,12 @@ extension AccountStore {
 }
 
 extension RemoteController {
-    /// Remote is up and nothing is paired: the iPhone pane's pair row says so.
-    var awaitsPairing: Bool { on && pairReadiness == .ready && devices.devices.isEmpty }
-
-    /// The states the iPhone pane shows with a warning in place of Pair iPhone, and the firewall's.
+    /// The states the iPhone pane shows with a warning in place of the pairing button, and the firewall's.
     var outOfReach: Bool {
         guard on else { return false }
         switch pairReadiness {
         case .keyBroken, .noNetwork, .cantListen, .devicesUnreadable: return true
-        case .ready, .starting, .keyWaiting: return firewall?.blocksPhones == true
+        case .ready, .starting, .keyWaiting: return reach.firewall == .asks || reach.way == .unreachable
         }
     }
 }

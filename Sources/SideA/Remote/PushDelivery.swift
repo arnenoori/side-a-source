@@ -14,6 +14,8 @@ final class PushDelivery {
     var transmit: ((RelayClient.Send) async throws -> [RelayClient.Result])?
     var relay: () -> RelayClient? = { nil }
     var canSend: Bool { transmit != nil || relay() != nil }
+    /// Whether a phone still belongs to this Mac.
+    var paired: (_ device: String) -> Bool = { _ in true }
     var noted: (_ device: String, _ result: String) -> Void = { _, _ in }
     var failed: (Error) -> Void = { _ in }
     var log: (String) -> Void = { RemoteLog.shared($0) }
@@ -98,6 +100,10 @@ final class PushDelivery {
         var final: [String: String] = [:]
         var attempt = 1
         while true {
+            // Unpaired while this waited its turn or for the relay: it gets nothing more.
+            for device in body.devices where !paired(device) { final[device] = "settled" }
+            body = body.restricted(to: body.devices.filter(paired))
+            guard !body.devices.isEmpty else { return (final, attempt) }
             var again: [String] = []
             var wait = 0.0
             do {

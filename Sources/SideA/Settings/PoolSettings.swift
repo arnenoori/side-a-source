@@ -1,3 +1,4 @@
+import ServiceManagement
 import SideACore
 import SideAProtocol
 import SwiftUI
@@ -6,6 +7,7 @@ struct PoolSettings: View {
     @Bindable var store: AccountStore
     /// Turning Pool on asks first, saying what it does; turning it off doesn't.
     @State private var confirming: Bool
+    @Environment(\.settingsPaneActive) private var paneActive
 
     /// `confirming` opens with the question up, for a picture of it.
     init(store: AccountStore, confirming: Bool = false) {
@@ -23,6 +25,16 @@ struct PoolSettings: View {
                     Text(poolStatus)
                 }
                 .settingsRow(.poolMode)
+                if store.config.pool == true, store.poolHelperBlocked {
+                    // A session keeps the address it started with, so without the helper nothing answers it.
+                    HStack {
+                        Label("When Side A quits, the sessions that are running stop working. Allow it in Login Items to keep them going.",
+                              systemImage: "exclamationmark.triangle.fill")
+                        Spacer()
+                        Button("Open Login Items") { SMAppService.openSystemSettingsLoginItems() }
+                    }
+                    .font(.callout)
+                }
                 if store.config.pool == true || store.remotePool != nil {
                     PoolHealthRows(store: store)
                 }
@@ -51,11 +63,19 @@ struct PoolSettings: View {
         .formStyle(.grouped)
         .settingsAnimation(value: store.config.pool == true)
         .settingsAnimation(value: store.config.poolShare == true)
+        .settingsAnimation(value: store.poolHelperBlocked)
+        .task(id: "\(paneActive)-\(store.config.pool == true)") {
+            guard paneActive, store.config.pool == true, !store.isDemo else { return }
+            while !Task.isCancelled {
+                store.checkPoolHelper()
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
         .alert("Turn on Pool mode?", isPresented: $confirming) {
             Button("Turn On") { Task { await store.setPool(true) } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Routes Terminal sessions through Side A to move conversations when an account fills. Logins stay on this Mac.\(store.shellSwitching ? "" : " Turns on Switch in Terminal.")")
+            Text("Routes Terminal sessions through Side A to move conversations when an account fills. Logins stay on this Mac.\(store.shellSwitching ? "" : " Adds a line to ~/.zshrc.")")
         }
     }
 
@@ -107,7 +127,7 @@ struct PoolHealthRows: View {
             ForEach(store.config.accounts.filter { results[$0.id] != nil }) { account in
                 if let result = results[account.id] {
                     LabeledContent("\(account.name) · \(account.provider.title)") {
-                        Text(result.label).foregroundStyle(result.isReady ? .green : .red)
+                        Text(result.label).foregroundStyle(result.isReady ? Ink.ready : .red)
                     }
                 }
             }

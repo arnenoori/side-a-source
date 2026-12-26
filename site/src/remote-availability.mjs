@@ -19,6 +19,13 @@ export function testFlightURL(config) {
   return url;
 }
 
+// What the home page adds after "Free" on an iPhone or iPad.
+export function remoteLine(config) {
+  const store = appStoreURL(config), beta = testFlightURL(config);
+  if (store) return ` · Then get the iPhone app on the <a href="${store}">App Store</a>`;
+  return beta ? ` · Then join the iPhone beta on <a href="${beta}">TestFlight</a>` : '';
+}
+
 // root is the way back to the site's top from the page: './' on the home page, '../' one folder down.
 export function availabilityHTML(config, root = './') {
   const url = appStoreURL(config);

@@ -62,6 +62,40 @@ public struct IslandRequest: Sendable, Equatable {
     /// The risk judged afresh, as it would be if the request arrived now: links in its paths may have changed since.
     public var currentRisk: IslandRisk { Self.assess(tool, action, cwd: cwd).0 }
 
+    /// An Always button's words: what it lets through from now on, short enough for a button. The suggestion's own title says
+    /// all of it, with where it applies.
+    public func alwaysLabel(_ suggestion: IslandSuggestion) -> String {
+        if agent == .codex {
+            guard case .patch(let files, _) = action, files.count == 1 else { return "Allow edits to these files this session" }
+            return "Allow edits to \(Self.short(Self.file(files[0]))) this session"
+        }
+        guard let entry = try? JSONSerialization.jsonObject(with: suggestion.json) as? [String: Any], entry["type"] as? String == "addRules" else {
+            return DisplayText.escaped(suggestion.title)
+        }
+        let rules = (entry["rules"] as? [[String: Any]] ?? []).compactMap { rule -> String? in
+            guard let tool = rule["toolName"] as? String else { return nil }
+            guard let content = rule["ruleContent"] as? String, !content.isEmpty else { return tool }
+            guard tool == "Bash" else { return Self.short("\(tool)(\(content))") }
+            // "npm test:*" and "npm test *" are how Claude Code writes "npm test, whatever follows".
+            for ending in [":*", " *"] where content.hasSuffix(ending) && content.count > ending.count {
+                return "\(Self.short(String(content.dropLast(ending.count)))) commands"
+            }
+            return Self.short(content)
+        }
+        guard let first = rules.first else { return DisplayText.escaped(suggestion.title) }
+        // Every rule is named or counted: one lost in a cut could be the wide one.
+        let all = rules.joined(separator: ", ")
+        return "Always allow \(rules.count == 1 || all.count <= 28 ? all : "\(first) and \(rules.count - 1) more")"
+    }
+
+    /// Cut in the middle, so the command and what it works on both show.
+    static func short(_ text: String, to limit: Int = 28) -> String {
+        let line = DisplayText.escaped(text).split(whereSeparator: \.isNewline).joined(separator: " ")
+        guard line.count > limit else { return line }
+        let head = limit / 2, tail = limit - 1 - head
+        return line.prefix(head).trimmingCharacters(in: .whitespaces) + "…" + line.suffix(tail).trimmingCharacters(in: .whitespaces)
+    }
+
     /// Always keeps a rule for next time, so it is never offered for a destructive request, nor for a command
     /// whose effect can't be read off it.
     public var offersAlways: Bool {
@@ -272,8 +306,11 @@ extension IslandRisk {
         (regex(#"\bosascript\b"#), "Scripts other apps"),
         (regex(#"\bcrontab\s|\blaunchctl\s+(load|bootstrap|enable|submit)\b"#), "Schedules something to run later"),
     ]
-    private static let agentConfig = regex(#"(^|/)\.claude/(settings(\.local)?\.json$|hooks/)|(^|/)\.codex/(hooks\.json|config\.toml)$|(^|/)\.claude\.json$|(^|/)\.gemini/(config/hooks\.json|settings\.json)$"#)
+    private static let agentConfig = regex(#"(^|/)\.claude/(settings(\.local)?\.json$|hooks/)|(^|/)\.codex/(hooks\.json|config\.toml)$|(^|/)\.claude\.json$|(^|/)\.gemini/(config/hooks\.json|settings\.json)$|(^|/)SideA/mad-max\.json$"#)
     private static let secretPaths = regex(#"(^|/)(\.ssh/|\.aws/|\.gnupg/|\.netrc$|\.env(\.|$)|id_(rsa|ed25519|ecdsa)|\.npmrc$|\.pypirc$|Keychains/|credentials(\.json)?$)"#)
+    /// Logins the request card doesn't know, for Mad Max's guard: the agents' own, a whole folder of keys, and `.env*`.
+    private static let loginPaths = regex(#"(^|/)(\.credentials\.json|\.git-credentials|\.pgpass|application_default_credentials\.json|\.env[*{?]|\.envrc$|\.dev\.vars|\.vault-token$|oauth_creds\.json$|credentials\.toml$)|(^|/)\.(codex|gemini)/auth\.json$|/profiles/[^/]+/auth\.json$|(^|/)\.(ssh|aws|gnupg)/?$|(^|/)\.kube(/config|/?$)|(^|/)\.docker/config\.json$|(^|/)gh/hosts\.yml$"#)
+    private static let publicKeys = regex(#"(^|/)\.ssh/(.*\.pub|known_hosts)$"#)
     private static let secretTemplates = regex(#"\.env\.(example|sample|template|dist)$"#)
     private static let runsLater = regex(#"(^|/)\.(zshrc|zshenv|zprofile|zlogin|bashrc|bash_profile|profile)$|(^|/)Library/Launch(Agents|Daemons)(/|$)|(^|/)\.git/(hooks(/|$)|config$)"#)
 
@@ -296,6 +333,26 @@ extension IslandRisk {
     private static func commandRisk(_ text: String) -> String? {
         let range = NSRange(location: 0, length: text.utf16.count)
         return commandRules.first { $0.0.firstMatch(in: text, range: range) != nil }?.1
+    }
+
+    /// Every rule a text matches, not only the first. `atStart` counts only a match that begins the text, for a command
+    /// already split into words, where a rule's words further on are an argument: `git commit -m "graceful shutdown"`.
+    static func reasons(_ text: String, atStart: Bool = false) -> [String] {
+        let range = NSRange(location: 0, length: text.utf16.count)
+        return commandRules.filter { $0.0.firstMatch(in: text, options: atStart ? .anchored : [], range: range) != nil }.map(\.1)
+    }
+
+    static var allReasons: Set<String> { Set(commandRules.map(\.1)) }
+
+    enum PathKind: Equatable { case credentials, agentSettings, runsLater }
+
+    /// What a path is to the rules above, as written.
+    static func kinds(of path: String) -> [PathKind] {
+        var kinds: [PathKind] = []
+        if matches(secretPaths, path) || matches(loginPaths, path), !matches(secretTemplates, path), !matches(publicKeys, path) { kinds.append(.credentials) }
+        if matches(agentConfig, path) { kinds.append(.agentSettings) }
+        if matches(runsLater, path) { kinds.append(.runsLater) }
+        return kinds
     }
 
     /// A command whose effect can't be read off it: inline code for an interpreter, a nested shell, process

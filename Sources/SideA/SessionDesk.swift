@@ -15,11 +15,6 @@ enum SessionsViewMode: String, Equatable, CaseIterable {
     }
 }
 
-enum MacOnboardingTip: String, CaseIterable, Hashable {
-    case queueDefault
-    case boardView
-}
-
 /// What the Sessions window remembers between uses: the sidebar's width, and the New Session sheet's last choices.
 struct SessionPrefs {
     static let sidebarWidthKey = "sessionsSidebarWidth"
@@ -27,7 +22,6 @@ struct SessionPrefs {
     static let viewModeKey = "sessionsViewMode"
     static let inspectorOpenKey = "sessionsChangesInspectorOpen"
     static let queueByDefaultKey = "sessionsQueueByDefault"
-    static let dismissedTipsKey = "sessionsDismissedTips"
     static let startKey = "sessionsLastStart"
     static let sidebarRange: ClosedRange<Double> = 240...520
     static let sidebarDefault: Double = 320
@@ -61,9 +55,12 @@ struct SessionPrefs {
         var folder = ""
         var agent = ""
         /// Whether a started session also opens in a terminal tab.
-        var terminal = true
+        var terminal = false
         var agents: [String: PerAgent] = [:]
         var folders: [String: PerFolder] = [:]
+
+        /// Earlier builds saved `terminal` as on without anyone choosing it, so the choice has a name of its own.
+        private enum CodingKeys: String, CodingKey { case folder, agent, agents, folders, terminal = "opensTerminal" }
 
         init() {}
 
@@ -72,7 +69,7 @@ struct SessionPrefs {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             folder = try values.decodeIfPresent(String.self, forKey: .folder) ?? ""
             agent = try values.decodeIfPresent(String.self, forKey: .agent) ?? ""
-            terminal = try values.decodeIfPresent(Bool.self, forKey: .terminal) ?? true
+            terminal = try values.decodeIfPresent(Bool.self, forKey: .terminal) ?? false
             agents = try values.decodeIfPresent([String: PerAgent].self, forKey: .agents) ?? [:]
             folders = try values.decodeIfPresent([String: PerFolder].self, forKey: .folders) ?? [:]
         }
@@ -129,11 +126,6 @@ struct SessionPrefs {
         nonmutating set { defaults.set(newValue, forKey: Self.queueByDefaultKey) }
     }
 
-    var dismissedTips: Set<MacOnboardingTip> {
-        get { Set((defaults.stringArray(forKey: Self.dismissedTipsKey) ?? []).compactMap(MacOnboardingTip.init(rawValue:))) }
-        nonmutating set { defaults.set(newValue.map(\.rawValue).sorted(), forKey: Self.dismissedTipsKey) }
-    }
-
     var start: Start {
         get { defaults.data(forKey: Self.startKey).flatMap { try? JSONDecoder().decode(Start.self, from: $0) } ?? Start() }
         nonmutating set {
@@ -167,20 +159,9 @@ final class SessionDesk {
 
     var sidebarWidth: Double { didSet { if persist { prefs.sidebarWidth = sidebarWidth } } }
     var sidebarHidden: Bool { didSet { if persist { prefs.sidebarHidden = sidebarHidden } } }
-    var viewMode: SessionsViewMode {
-        didSet {
-            if persist { prefs.viewMode = viewMode }
-            if viewMode == .board { dismissTip(.boardView) }
-        }
-    }
+    var viewMode: SessionsViewMode { didSet { if persist { prefs.viewMode = viewMode } } }
     var changesInspectorOpen: Bool { didSet { if persist { prefs.changesInspectorOpen = changesInspectorOpen } } }
-    var queueByDefault: Bool {
-        didSet {
-            if persist { prefs.queueByDefault = queueByDefault }
-            if queueByDefault { dismissTip(.queueDefault) }
-        }
-    }
-    private(set) var dismissedTips: Set<MacOnboardingTip>
+    var queueByDefault: Bool { didSet { if persist { prefs.queueByDefault = queueByDefault } } }
 
     /// Sessions being started from this Mac, newest first.
     var launches: [Launch] = []
@@ -236,9 +217,13 @@ final class SessionDesk {
 
     /// Where unsent messages are kept across a quit, once the window has opened.
     @ObservationIgnored var saved: SessionDrafts?
+    /// Comments on each session's changes, until they are added to its message.
+    var comments: [SessionKey: [DiffComment]] = [:] { didSet { if comments != oldValue { savedComments?.write(comments) } } }
+    @ObservationIgnored var savedComments: ReviewComments?
 
     /// Conversations as the phone reads them, for the detailed view, by conversation id.
     var wire: [String: WireWindow] = [:]
+
     var wireLoading: Set<String> = []
     @ObservationIgnored var wireOrder: [String] = []
     /// How many reads of each conversation have been asked for, so an earlier one finishing late is dropped.
@@ -255,14 +240,6 @@ final class SessionDesk {
         viewMode = persist ? prefs.viewMode : .sessions
         changesInspectorOpen = persist ? prefs.changesInspectorOpen : false
         queueByDefault = persist ? prefs.queueByDefault : false
-        dismissedTips = persist ? prefs.dismissedTips : []
-    }
-
-    func isTipDismissed(_ tip: MacOnboardingTip) -> Bool { dismissedTips.contains(tip) }
-
-    func dismissTip(_ tip: MacOnboardingTip) {
-        guard dismissedTips.insert(tip).inserted else { return }
-        if persist { prefs.dismissedTips = dismissedTips }
     }
 
     func visited(_ id: String?) { if let id { trail.visit(id) } }

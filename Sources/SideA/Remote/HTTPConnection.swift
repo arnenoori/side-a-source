@@ -27,6 +27,10 @@ final class HTTPConnection: @unchecked Sendable {
     private(set) var lastActive = Date()
     private var peer: WebSocketPeer?
     private var ended = false
+    /// Its last words are on their way out, and it closes itself once they have gone.
+    private(set) var leaving = false
+    /// Runs once the connection has closed, last words and all.
+    var gone: (@Sendable () -> Void)?
     private var bytesIn = 0
     private var bytesOut = 0
     private let from: String
@@ -65,7 +69,10 @@ final class HTTPConnection: @unchecked Sendable {
             case .failed(let error):
                 RemoteLog.shared("#\(id) \(secured ? "failed" : "TLS failed") after \(milliseconds(since: opened)) ms from \(from): \(error)")
                 finish()
-            case .cancelled: finish()
+                gone?()
+            case .cancelled:
+                finish()
+                gone?()
             default: break
             }
         }
@@ -219,6 +226,7 @@ final class HTTPConnection: @unchecked Sendable {
     }
 
     func sendThenClose(_ data: Data) {
+        leaving = true
         bytesOut += data.count
         connection.send(content: data, completion: .contentProcessed { [weak self] _ in self?.cancel() })
     }

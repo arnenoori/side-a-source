@@ -24,16 +24,10 @@ public final class SessionMetaStore: @unchecked Sendable {
     public static let maxCheckpointChars = 160
     public static let maxEntries = 400
 
-    private struct DiskStamp: Equatable {
-        let modified: Date?
-        let size: UInt64?
-        let inode: UInt64?
-    }
-
     private let url: URL
     private let lock = NSLock()
     private var entries: [SessionKey: Entry]?
-    private var loadedStamp: DiskStamp?
+    private var loadedStamp: FileStamp?
 
     public init(url: URL) {
         self.url = url
@@ -99,12 +93,12 @@ public final class SessionMetaStore: @unchecked Sendable {
         if let data = try? JSONEncoder().encode(map) {
             // swiftlint:disable:next swallowed_try -- best-effort metadata persistence; in-memory state stays authoritative
             try? PrivateFiles.writePrivate(data, to: url)
-            loadedStamp = Self.diskStamp(for: url)
+            loadedStamp = FileStamp(url)
         }
     }
 
     private func loadIfNeeded() {
-        let stamp = Self.diskStamp(for: url)
+        let stamp = FileStamp(url)
         if entries != nil, stamp == loadedStamp { return }
         guard let data = try? Data(contentsOf: url),
               let decoded = try? JSONDecoder().decode([SessionKey: Entry].self, from: data) else {
@@ -114,14 +108,5 @@ public final class SessionMetaStore: @unchecked Sendable {
         }
         entries = decoded
         loadedStamp = stamp
-    }
-
-    private static func diskStamp(for url: URL) -> DiskStamp? {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
-        return DiskStamp(
-            modified: attrs[.modificationDate] as? Date,
-            size: (attrs[.size] as? NSNumber)?.uint64Value,
-            inode: (attrs[.systemFileNumber] as? NSNumber)?.uint64Value
-        )
     }
 }

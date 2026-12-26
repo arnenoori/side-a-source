@@ -138,8 +138,22 @@ final class LiveLink {
         guard !stopped else { return }
         self.model = model
         flights.model = model
+        if routed {
+            let paths = Paths.shared(for: mac.endpoint, credentials: KeychainCredentials())
+            let shown = model.mac
+            shown.onRename = { [weak shown] in Task { if let shown { await paths.setShownName(shown.name) } } }
+            shown.onRename()
+        }
         let engine = engine
         model.requests.onAnswer = { [weak self] request, answer, mode, confirm in self?.send(request, answer, mode: mode, confirm: confirm) }
+        model.requests.onCheck = { [weak self] id in
+            let list = try await engine.refreshRequests()
+            let state = await engine.state
+            // The list can be older than what this phone has heard or answered since.
+            let settled = state.resolved[id] != nil || state.pending.contains { $0.answering == id }
+            if state.requests[id] != nil || !settled && list.requests.contains(where: { $0.id == id }) { return .open }
+            return .closed(why: state.resolved[id].flatMap { $0.unanswered ? self?.resolutionLine($0) : nil })
+        }
         model.transcripts.onRetry = { [weak self] answered in self?.retry(answered) }
         model.transcripts.onDraftsChanged = { [weak self] in self?.saveSoon() }
         model.transcripts.photosBack = { [weak model] photos, session in
@@ -202,7 +216,10 @@ final class LiveLink {
     }
 
     func setForeground(_ foreground: Bool) {
-        if !foreground { save() }
+        if !foreground {
+            save()
+            model?.mac.backgrounded()
+        }
         flights.inFront = foreground
         if foreground {
             if let model {
@@ -347,7 +364,8 @@ final class LiveLink {
     }
 
     private func resolutionLine(_ resolution: RequestResolution?) -> String? {
-        resolution?.line(thisDevice: mac.deviceID, host: mac.endpoint.kind.isMac ? "Mac" : mac.endpoint.name)
+        let nicknamed = model?.mac.isNicknamed == true
+        return resolution?.line(thisDevice: mac.deviceID, host: mac.endpoint.kind.isMac && !nicknamed ? "Mac" : model?.mac.name ?? mac.displayName)
     }
 
     /// The next snapshot covers a refresh that never gets through.
@@ -446,13 +464,13 @@ final class LiveLink {
             sweepNotifications()
         }
         if state.epoch != nil { Launch.mark("snapshot", "\(state.sessions.count) sessions") }
-        if let hello = state.hello, hello.paired == true {
-            let updated = mac.updating(hello.endpoints, capabilities: hello.capabilities, os: hello.mac.os)
+        if let hello = state.hello {
+            let updated = mac.updating(hello)
             if mac != updated { mac = updated }
         }
         guard let model else { return }
         if restarted {
-            model.transcripts.restarted(mac: mac.endpoint.name, receipts: Set(state.sessions.values.flatMap { $0.receipts ?? [] }.map(\.id)))
+            model.transcripts.restarted(mac: model.mac.name, receipts: Set(state.sessions.values.flatMap { $0.receipts ?? [] }.map(\.id)))
         }
         // Until the first snapshot the engine's state is empty, and the cache drawn at launch stays.
         if state.epoch != nil {
@@ -590,6 +608,9 @@ extension TranscriptStore.Delivery {
 }
 
 extension RequestResolution {
+    /// Closed without an answer from anybody.
+    var unanswered: Bool { [.handedBack, .sessionEnded, .turnFinished].contains(by) }
+
     func line(thisDevice: String, host: String = "Mac") -> String {
         switch by {
         case .mac: answer == .allow ? "Allowed on \(host)" : answer == .deny ? "Denied on \(host)" : "Answered on \(host)"
@@ -631,6 +652,7 @@ extension MacConnection {
             keepAwake = mac.keepAwake
         }
         let next: State
+        let known = Offline(known: remote.connection.cause)
         switch remote.connection {
         // The events socket outlives a stuck main thread, since the Mac's server answers its pings; the Mac's own `busy`
         // or ping is what says it's stuck.
@@ -639,12 +661,13 @@ extension MacConnection {
         case .live:
             next = .live
             lastSeen = now
-        case .offline(_, _, .macAsleep):
+        case .offline where known != nil:
             if case .reconnecting(let since) = state, retryingFrom == remote.connection,
                now.timeIntervalSince(since) < Self.reconnectingFor(remote.connection) {
                 next = state
             } else {
-                next = .offline(.macAsleep)
+                // Without a way there, that is what to mend, and what the Mac said last may no longer be so.
+                next = .offline(!vpnUp && onTailnet && !hasRelay ? .tailscaleOff : known ?? .macUnreachable)
             }
         case .offline(_, _, .relayRefused):
             next = .offline(.relayRefused)
@@ -668,7 +691,10 @@ extension MacConnection {
         case .needsUpdate(let macIsOld):
             next = .offline(macIsOld ? .incompatible(installed: remote.hello?.app) : .appOutdated)
         }
+        // Not `now`: a phone back after days still holds the state from when it left.
+        if let heard = remote.heardAt { lastSeen = Date(timeIntervalSince1970: heard) }
         if case .reconnecting = next {} else { retryingFrom = nil }
+        phoneOffline = remote.connection.cause == .noNetwork
         if state != next { state = next }
     }
 }

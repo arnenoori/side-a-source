@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[2]
+from test_check_env import ROOT, clean_env, copy_of
 
 FAKE_GH = r'''#!/usr/bin/env python3
 import base64, json, os, sys
@@ -56,46 +56,49 @@ printf '%s\\n' "[\\"$(basename "$0")\\", \\"$*\\"]" >> "$SHIP_LOG"
 '''
 
 
+METADATA = plistlib.loads((ROOT / "scripts/Info.plist").read_bytes())
+VERSION, BUILD = METADATA["CFBundleShortVersionString"], METADATA["CFBundleVersion"]
+
+
+def main_ready_to_ship(base):
+    repo, env = base / "repo", clean_env()
+    shutil.copytree(ROOT / "scripts", repo / "scripts", ignore=shutil.ignore_patterns("tests", "__pycache__"))
+    (repo / "scripts/publish-site.py").write_text(
+        'import json, os\nopen(os.environ["SHIP_LOG"], "a").write(json.dumps(["publish-site"]) + "\\n")\n')
+    (repo / "releases").mkdir()
+    (repo / "releases" / f"v{VERSION}.md").write_text("Notes")
+    (repo / "CHANGELOG.md").write_text(f"# Changelog\n\n## {VERSION} — 2026-11-09\n\nA change.\n")
+    (repo / "site").mkdir()
+    (repo / "site/index.html").write_text("site\n")
+    for arguments in (["init", "-q", "--bare", "-b", "main", "../origin.git"], ["init", "-q", "--bare", "-b", "main", "../source.git"],
+                      ["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-qm", "release"],
+                      ["remote", "add", "origin", str(base / "origin.git")], ["push", "-q", "origin", "main"]):
+        subprocess.run(["git", *arguments], cwd=repo, env=env, check=True, capture_output=True)
+
+
 class ShipTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         base = Path(self.temporary.name)
-        self.env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-        self.env.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t",
-                        GIT_COMMITTER_EMAIL="t@example.com")
+        copy_of(main_ready_to_ship, base)
+        self.env = clean_env()
         self.origin, self.source, self.repo, tools = base / "origin.git", base / "source.git", base / "repo", base / "bin"
-        for bare in (self.origin, self.source):
-            self.git("init", "-q", "--bare", "-b", "main", str(bare), cwd=base)
-        self.repo.mkdir()
-        shutil.copytree(ROOT / "scripts", self.repo / "scripts", ignore=shutil.ignore_patterns("tests", "__pycache__"))
-        (self.repo / "scripts/publish-site.py").write_text(
-            'import json, os\nopen(os.environ["SHIP_LOG"], "a").write(json.dumps(["publish-site"]) + "\\n")\n')
-        metadata = plistlib.loads((self.repo / "scripts/Info.plist").read_bytes())
-        self.version, self.build = metadata["CFBundleShortVersionString"], metadata["CFBundleVersion"]
+        self.version, self.build = VERSION, BUILD
         self.tag = f"v{self.version}"
-        (self.repo / "releases").mkdir()
-        (self.repo / "releases" / f"{self.tag}.md").write_text("Notes")
-        (self.repo / "CHANGELOG.md").write_text(f"# Changelog\n\n## {self.version} — 2026-11-09\n\nA change.\n")
-        (self.repo / "site").mkdir()
-        (self.repo / "site/index.html").write_text("site\n")
-        self.git("init", "-q", "-b", "main")
-        self.git("add", "-A")
-        self.git("commit", "-qm", "release")
-        self.git("remote", "add", "origin", str(self.origin))
-        self.git("push", "-q", "origin", "main")
         self.head = self.git("rev-parse", "HEAD")
         tools.mkdir()
         (tools / "gh").write_text(FAKE_GH)
         (tools / "npm").write_text(LOGGED)
-        for tool in ("gh", "npm"):
+        (tools / "sleep").write_text("#!/bin/sh\n")  # ship.sh waits three seconds before it looks for the run it started
+        for tool in ("gh", "npm", "sleep"):
             (tools / tool).chmod(0o755)
         self.log, self.state = base / "calls.jsonl", base / "state.json"
         self.env.update(PATH=f"{tools}:{os.environ['PATH']}", SHIP_LOG=str(self.log), SHIP_STATE=str(self.state),
                         SOURCE_REMOTE=str(self.source))
 
-    def git(self, *arguments, cwd=None):
-        return subprocess.run(["git", *arguments], cwd=cwd or self.repo, env=self.env, check=True,
+    def git(self, *arguments):
+        return subprocess.run(["git", *arguments], cwd=self.repo, env=self.env, check=True,
                               capture_output=True, text=True).stdout.strip()
 
     def ship(self, release=None, feed_build=None, runs=(), dispatch_sha=None):
@@ -143,6 +146,44 @@ class ShipTests(unittest.TestCase):
         self.assertNotIn(["gh", "run", "watch"], [call[:3] for call in calls])
         self.assertFalse(self.remote_tag(self.origin))
         self.assertNotIn(["publish-site"], calls)
+
+    def test_finishing_a_run_reuses_its_build_and_tags_the_commit_it_was_built_from(self):
+        built = self.head
+        (self.repo / "scripts/later.sh").write_text("later\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "later")
+        self.git("push", "-q", "origin", "main")
+        self.head = self.git("rev-parse", "HEAD")
+        self.env["SIDEA_FINISH"] = built[:12]
+        result, calls = self.ship()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(["gh", "workflow", "run", "local-release.yml", "--ref", "main", "-f", f"tag={self.tag}", "-f", f"finish={built}"], calls)
+        self.assertEqual(self.remote_tag(self.origin), built)
+
+    def test_finishing_after_the_release_was_published_by_hand_still_tags_the_built_commit(self):
+        built = self.head
+        self.git("commit", "-q", "--allow-empty", "-m", "later")
+        self.git("push", "-q", "origin", "main")
+        self.env["SIDEA_FINISH"] = built
+        result, calls = self.ship(release="published", feed_build=self.build, runs=[{"id": 7, "sha": built, "ok": False}])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(["gh", "workflow"], [call[:2] for call in calls])
+        self.assertEqual(self.remote_tag(self.origin), built)
+
+    def test_finishing_refuses_a_commit_that_is_not_this_release(self):
+        built = self.head
+        plist = self.repo / "scripts/Info.plist"
+        plist.write_text(plist.read_text().replace(f"<string>{self.build}</string>", f"<string>{int(self.build) + 1}</string>"))
+        self.git("commit", "-qam", "next")
+        self.git("push", "-q", "origin", "main")
+        stray = self.git("commit-tree", "-m", "stray", "HEAD^{tree}")
+        for commit, message in ((built, "Info.plist changed"), (stray, "a commit on main"), ("nope", "names no commit")):
+            with self.subTest(commit=message):
+                self.env["SIDEA_FINISH"] = commit
+                result, calls = self.ship()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertEqual(calls, [])
 
     def test_a_failing_site_mirror_step_fails_after_saying_the_release_is_out(self):
         """`npm ci && npm run build && publish-site.py` under set -e skipped the publish on a failure and still said

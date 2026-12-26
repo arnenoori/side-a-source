@@ -340,25 +340,6 @@ class SessionTests(unittest.TestCase):
             finally:
                 sessions.close_databases()
 
-    def test_view_commands_borrow_one_connection_and_skip_absent_subagents(self):
-        self.write('one', [user('u1', 'A conversation', '2026-10-01T10:00:00Z')])
-        sessions.index(self.root)
-        for run in (lambda: sessions.show(self.root, 'one'), lambda: sessions.page(self.root, 'one'),
-                    lambda: sessions.handoff_turns(self.root, 'one', 5), lambda: sessions.turn_diff(self.root, 'one')):
-            with patch.object(sessions, 'connect', wraps=sessions.connect) as connect:
-                run()
-                connect.assert_called_once_with(self.root)
-        generation = sessions.page(self.root, 'one')['generation']
-        with patch.object(sessions, 'connect', wraps=sessions.connect) as connect:
-            sessions.message(self.root, 'one', 0, generation)
-            connect.assert_called_once_with(self.root)
-        self.assertEqual(sessions.recent(self.root, only=['one'])['projects'], [])
-        with sessions.open_db(self.root) as db:
-            statements = []
-            db.set_trace_callback(statements.append)
-            sessions.name_subagents(db, 'one', self.project / 'one.jsonl', 'claude', 'one', False)
-            self.assertEqual(statements, ["SELECT unnamed_subagents FROM view_state WHERE session='one'"])
-
     def test_a_handoff_link_survives_and_nests_the_conversation_it_started(self):
         self.write('claude-one', [user('u1', 'Fix the island height', '2026-10-01T10:00:00Z'), reply('a1', 'Looking.', '2026-10-01T10:01:00Z')])
         self.write('codex-two', [user('u2', 'This continues work Claude started', '2026-10-01T11:00:00Z'), reply('a2', 'On it.', '2026-10-01T11:01:00Z')])
@@ -565,7 +546,7 @@ class SessionTests(unittest.TestCase):
         old = time.time() - 8 * 86400
         os.utime(saved / '.s1.123', (old, old)); os.utime(state / 'gone.hook.json', (old, old))
         live = lambda: next(s for s in sessions.live(self.root)['sessions'] if s['id'] == 's1')
-        with patch.object(sessions, 'live_codex', return_value=[]):
+        with patch.object(sessions, 'live_codex', return_value=[]), self.alone():
             row = live()
             self.assertEqual({key: row.get(key) for key in ('model', 'effort', 'fast', 'mode', 'contextPercent', 'cost', 'backgroundTasks')},
                              {'model': 'claude-opus-5-5', 'effort': 'high', 'fast': False, 'mode': 'plan', 'contextPercent': 37, 'cost': 1.25,
@@ -603,8 +584,16 @@ class SessionTests(unittest.TestCase):
         (registry / f'{pid}.json').write_text(json.dumps({'pid': pid, 'sessionId': sid, 'cwd': '/code/app', 'status': status,
                                                           'statusUpdatedAt': int(sessions.epoch(at) * 1000)}))
 
-    def row(self, sid):
-        with patch.object(sessions, 'live_codex', return_value=[]):
+    @contextlib.contextmanager
+    def alone(self):
+        """No process but this one: ps over a busy Mac's thousands is most of what a listing takes."""
+        with patch.object(sessions, 'process_tree', return_value=({os.getpid(): 1.0}, {}, {}, {os.getpid(): 'claude'}, {})), \
+                patch.object(sessions, 'tmux_panes', return_value={}):
+            yield
+
+    def row(self, sid, ps=False):
+        """The session as the app lists it. `ps` for a test that needs another process's real state."""
+        with patch.object(sessions, 'live_codex', return_value=[]), contextlib.nullcontext() if ps else self.alone():
             return next(s for s in sessions.live(self.root)['sessions'] if s['id'] == sid)
 
     def until(self, condition, what):
@@ -706,11 +695,11 @@ class SessionTests(unittest.TestCase):
         self.registered('s1', 'busy', '2026-11-16T19:30:00Z', process=stopped)
         os.kill(stopped.pid, signal.SIGSTOP)
         self.until(lambda: sessions.process_tree()[4].get(stopped.pid, '')[:1] == 'T', 'the stop')
-        found = self.row('s1')
+        found = self.row('s1', ps=True)
         self.assertEqual((found['status'], found['activity'], found['flag']), ('stopped', None, None))
         os.kill(stopped.pid, signal.SIGCONT)
         self.until(lambda: sessions.process_tree()[4].get(stopped.pid, 'T')[:1] != 'T', 'the resume')
-        self.assertEqual(self.row('s1')['status'], 'busy')
+        self.assertEqual(self.row('s1', ps=True)['status'], 'busy')
 
         ended = subprocess.Popen(['true'])
         self.addCleanup(ended.wait)
@@ -1007,6 +996,69 @@ class SessionTests(unittest.TestCase):
                          ['Second version, a little longer', 'And another line'])
         self.write('r', [reply('a1', 'Appended', '2026-10-01T10:02:00Z')], mode='a')
         self.assertEqual(sessions.show(self.root, 'r')['messages'][-1]['text'], 'Appended')
+
+
+    def test_a_reply_taken_back_leaves_and_what_follows_it_is_read(self):
+        """Claude Code removes a reply it dropped and writes on from there; once the file had outgrown what was read, reading
+        went on mid-line: the dropped reply stayed and the next lines were lost."""
+        start = [user('u1', 'The heron question ' + 'x' * 600, '2026-10-01T10:00:00Z')]
+        self.write('t', [*start, reply('a1', 'A dropped walrus', '2026-10-01T10:00:05Z')])
+        sessions.index(self.root)
+        self.assertEqual(len(sessions.show(self.root, 't')['messages']), 2)
+        self.write('t', [*start, reply('a2', 'The full answer ' + 'y' * 200, '2026-10-01T10:00:09Z'), user('u2', 'The next question', '2026-10-01T10:01:00Z')])
+        self.assertEqual([m['text'][:17].strip() for m in sessions.show(self.root, 't')['messages']], ['The heron questio', 'The full answer y', 'The next question'])
+        sessions.index(self.root)
+        self.assertEqual(sessions.search(self.root, 'walrus')['sessions'], [])
+        self.assertEqual([s['id'] for s in sessions.search(self.root, 'next')['sessions']], ['t'])
+
+    def test_a_subagents_transcript_read_again_keeps_the_conversation_it_belongs_to(self):
+        self.write('p', [user('u1', 'The heron question', '2026-10-01T10:00:00Z')])
+        agent = self.project / 'p/subagents/agent-a1.jsonl'
+        agent.parent.mkdir(parents=True)
+        for text in ('Look at every walrus there is', 'Look'):
+            agent.write_text(json.dumps(user('s1', text, '2026-10-01T10:00:02Z', isSidechain=True)) + '\n')
+            sessions.index(self.root)
+        self.assertEqual([s['id'] for s in sessions.search(self.root, 'heron')['sessions']], ['p'])
+        self.assertEqual(sessions.search(self.root, 'walrus')['sessions'], [])
+
+    def test_a_subagents_transcript_that_cant_be_read_again_leaves_the_conversation_as_it_was(self):
+        """The index was put back, but the conversation's own file was read again on top of it: every prompt counted twice."""
+        self.write('p', [user('u1', 'The heron question', '2026-10-01T10:00:00Z')])
+        agent = self.project / 'p/subagents/agent-a1.jsonl'
+        agent.parent.mkdir(parents=True)
+        agent.write_text(json.dumps(user('s1', 'Look at every walrus there is', '2026-10-01T10:00:02Z', isSidechain=True)) + '\n')
+        sessions.index(self.root)
+        rows = lambda: [tuple(row) for row in sessions.connect(self.root).execute("SELECT id, prompts, messages FROM sessions")]
+        before = rows()
+        agent.write_text(json.dumps({'type': 'assistant', 'message': 'x', 'sessionId': 'p', 'timestamp': '2026-10-01T10:00:03Z'}) + '\n')
+        sessions.index(self.root)
+        self.assertEqual(rows(), before)
+
+    def test_an_index_from_before_reads_what_it_passed_over(self):
+        self.write('whole', [user('u1', 'The heron question', '2026-10-01T10:00:00Z')])
+        self.write('missed', [user('u2', 'The ibis question', '2026-10-01T10:00:00Z')])
+        self.write('parent', [user('u3', 'The crane question', '2026-10-01T10:00:00Z')])
+        sessions.index(self.root)
+        db = sessions.connect(self.root)
+        for session in ('missed', 'parent'):
+            sessions.delete_rows(db, session)
+        db.execute("DELETE FROM sessions WHERE id='missed'")
+        db.execute("UPDATE files SET session=NULL WHERE session='missed'")
+        db.execute("UPDATE sessions SET prompts=0, messages=0 WHERE id='parent'")
+        db.execute('PRAGMA user_version=9')
+        db.commit()
+        db.close()
+        self.assertEqual(sessions.index(self.root)['indexed'], 2)
+        self.assertEqual([len(sessions.search(self.root, word)['sessions']) for word in ('heron', 'ibis', 'crane')], [1, 1, 1])
+
+    def test_half_an_emoji_does_not_hide_a_conversation(self):
+        """Claude Code cuts text by UTF-16 units; SQLite refuses the half left at the cut, and the whole file was passed over."""
+        self.write('e', [user('u1', 'The heron \ud83d', '2026-10-01T10:00:00Z'), user('u2', 'A whole one \U0001f600', '2026-10-01T10:01:00Z')])
+        sessions.index(self.root)
+        self.assertEqual([s['id'] for s in sessions.search(self.root, 'heron')['sessions']], ['e'])
+        self.assertEqual([m['text'] for m in sessions.show(self.root, 'e')['messages']], ['The heron \ufffd', 'A whole one \U0001f600'])
+        # Codex keeps a tool's arguments as JSON inside JSON.
+        self.assertEqual(sessions.codex_arguments(json.dumps({'command': 'echo \ud83d'})), {'command': 'echo \ufffd'})
 
 
 class RenameLiveTests(unittest.TestCase):

@@ -58,22 +58,21 @@ extension AccountStore {
             + [activeIDs[.claude]].compactMap { $0 }.map { (slot: String?.none, id: $0) })
         var seen = Set<String>()
         return logins.compactMap { login -> NextMove? in
-            guard seen.insert(login.id).inserted, let account = accounts.first(where: { $0.id == login.id }), account.allowAuto else { return nil }
+            // A login a project keeps goes nowhere.
+            guard login.slot.map({ keptLogins[$0] == nil }) ?? true, seen.insert(login.id).inserted, let account = accounts.first(where: { $0.id == login.id }), account.allowAuto else { return nil }
             let held = login.slot.flatMap { heldMoves[$0] }
-            let planned = usageForPlanning(slot: login.slot)
+            let planned = usageForPlanning(slot: login.slot, account: login.id, now: now)
             let to = held?.to ?? Planner.next(after: account, among: accounts, usage: planned, health: health, busy: busy, full: config.moveAt, now: now)
             return NextMove(id: account.id, from: account.name, to: to.flatMap { id in config.accounts.first { $0.id == id }?.name },
                             atPercent: Int(config.moveAt.rounded()), minutes: minutesUntilSwap(account.id, now: now), held: held != nil)
         }
     }
 
-    /// As the tick plans a slot: by what its own sessions run, unknown models following the newest session.
-    func usageForPlanning(slot: String?) -> [String: AccountUsage] {
-        switch slot.flatMap({ Planner.needsFable(slotModels[$0]) }) {
-        case true?: plannable.compactMapValues { $0.forFable(now: Date().timeIntervalSince1970) }
-        case false?: plannable
-        case nil: planning(plannable)
-        }
+    /// As the tick plans a slot: by what its own sessions run. New commands (`slot` nil) follow the newest session.
+    func usageForPlanning(slot: String?, account id: String, now: Double) -> [String: AccountUsage] {
+        guard let slot else { return planning(plannable) }
+        return Planner.planned(for: id, needsFable: Planner.needsFable(slotModels[slot]), fableHit: limitHits[id]?.limit.hasPrefix("model:") == true,
+                               plain: plannable, following: planning(plannable), full: config.moveAt, now: now)
     }
 
     /// Rounded to five minutes, so a reading a minute later says the same. Nil when the 5-hour window resets first.
@@ -109,7 +108,8 @@ extension AccountStore {
         let stopped = all.filter { claude.contains($0.value.accountID) }
         guard !stopped.isEmpty else { return Self.earliest(all.values, accounts: config.accounts) }
         let theirs = Set(stopped.values.map(\.accountID))
-        let usable = config.accounts.filter { $0.provider == .claude && (theirs.contains($0.id) || (config.smartMode && $0.allowAuto)) }
+        let movable = config.smartMode && !theirs.isSubset(of: keptAccountIDs)
+        let usable = config.accounts.filter { $0.provider == .claude && (theirs.contains($0.id) || (movable && $0.allowAuto)) }
         guard let (account, at) = Planner.nextAvailable(usable, usage: plannable, full: config.moveAt, now: now) else {
             return Self.earliest(stopped.values, accounts: config.accounts)
         }

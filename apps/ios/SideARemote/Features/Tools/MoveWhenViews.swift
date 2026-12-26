@@ -40,7 +40,7 @@ struct MoveWaitingLine: View {
                 .fontWeight(.semibold)
                 .buttonStyle(.borderless)
                 .disabled(actions.isBusy(.cancelMove(record.id)))
-                .accessibilityLabel("Cancel Move to \(record.computerName)")
+                .accessibilityLabel("Cancel Move to \(record.calledComputer)")
         }
         .font(.footnote)
         .frame(maxWidth: .infinity, minHeight: 32)
@@ -84,7 +84,7 @@ struct CancelMoveButton: View {
     @Environment(SessionActions.self) private var actions
 
     var body: some View {
-        Button("Cancel Move to \(record.computerName)", systemImage: "xmark.circle") { actions.on(model).cancelMove(record) }
+        Button("Cancel Move to \(record.calledComputer)", systemImage: "xmark.circle") { actions.on(model).cancelMove(record) }
             .disabled(actions.isBusy(.cancelMove(record.id)))
     }
 }

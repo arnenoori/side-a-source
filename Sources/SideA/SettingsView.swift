@@ -55,6 +55,7 @@ struct SettingsView: View {
         .frame(width: SettingsWindow.width, height: SettingsWindow.height)
         .background { SettingsShortcuts(store: store, pick: pick) { focus += 1 } }
         .background(SettingsWindowStyle())
+        .background(DockWindow(dock: store.dock))
         .environment(store.settingsRoute)
         .onChange(of: query) { if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { preview = nil } }
         .onChange(of: selected, initial: true) { _, new in shown.insert(new) }
@@ -92,8 +93,8 @@ struct SettingsView: View {
     }
 }
 
-/// ⌘1–⌘9 pick the first nine panes, ⌘F searches and ⌘⇧S opens Sessions. Invisible buttons, because a menu-bar-only
-/// Side A has no menu bar to hold them.
+/// ⌘1–⌘9 pick the first nine panes, ⌘F searches and ⌘⇧S opens Sessions. Invisible buttons, because they belong to this
+/// window and not to a menu.
 private struct SettingsShortcuts: View {
     let store: AccountStore
     let pick: (SettingsTab) -> Void

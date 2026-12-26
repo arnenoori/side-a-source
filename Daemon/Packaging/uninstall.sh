@@ -16,9 +16,14 @@ if command -v systemctl >/dev/null && systemctl --user show-environment >/dev/nu
 fi
 rm -f "$prefix/bin/sidead"
 rm -rf "$prefix/share/side-a/bridge"
+lingers=no
+mark="$prefix/share/side-a/linger"
+if [[ -e "$mark" && "$(cat "$mark")" == on && "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null)" == yes ]]; then lingers=yes; fi
+rm -f "$mark"
 rm -f "$prefix/share/side-a/uninstall.sh"
 rmdir "$prefix/share/side-a" 2>/dev/null || true
 rm -f "$config/side-a/sidead.env"
 rmdir "$config/side-a" 2>/dev/null || true
 if [[ "${1:-}" == --purge ]]; then rm -rf "${SIDEAD_HOME:-${XDG_STATE_HOME:-$HOME/.local/state}/side-a}"; fi
 echo "sidead removed."
+if [[ "$lingers" == yes ]]; then echo "Your other services still keep running after you log out, which sidead turned on. To turn that off: loginctl disable-linger"; fi

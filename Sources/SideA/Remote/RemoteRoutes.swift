@@ -136,7 +136,7 @@ enum RemoteRoutes {
         guard let request = context.body(PairRequest.self) else { return badJSON }
         return await MainActor.run {
             guard let session = context.controller.pairing, let spki = context.controller.spki else {
-                return RemoteServer.error(404, .noPairing, "Open Settings > iPhone on the Mac and click Pair iPhone.")
+                return RemoteServer.error(404, .noPairing, "Open Settings > iPhone on the Mac and click Pair iPhone or iPad.")
             }
             let source = RemotePolicy.budget(context.caller.source)
             switch session.submit(request, spki: spki, source: source) {

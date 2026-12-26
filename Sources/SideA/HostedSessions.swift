@@ -68,6 +68,8 @@ final class HostedSessions {
         /// The `sidea use` pin for Claude; follows Side A when nil.
         var pin: String?
         var codexAccount: String?; var antigravityAccount: String?
+        /// Its binary, arguments, profile and variables from Settings › Providers. A chosen account's own win over them.
+        var provider: ProviderInstance?
         /// Checked against the model by the caller; Codex accepts any string and sends it on.
         var effort: String?
         /// The protocol's PermissionMode; one `Hosting.permissionArguments` has no flags for is refused.
@@ -104,6 +106,8 @@ final class HostedSessions {
     let environment: [String: String]
     private let bridge: @MainActor ([String]) async throws -> Data
     private let changed: @MainActor () async -> Void; private let providerEnabled: @MainActor (Hosting.Agent) -> Bool
+    /// The pin of the account the project in a folder runs on, if it has one.
+    private let projectPin: @MainActor (String) async throws -> String?
     /// A fresh `sessions.py live`: every live process, idle ones included.
     let live: @MainActor () async -> [LiveSession]?
     @ObservationIgnored var attentionListeners: [String: @MainActor (String, Attention) -> Void] = [:]
@@ -118,6 +122,10 @@ final class HostedSessions {
     private(set) var macClients: [String: Client] = [:]
     @ObservationIgnored private(set) var phoneViewers: [String: Int] = [:]
     var available: Bool { tmux != nil }
+    /// A test's own tmux server, apart from the one the person's sessions run in.
+    var privateServer: Bool { environment["SIDE_A_TMUX_SOCKET"] != nil }
+    /// Set once Side A has looked for its tmux, so "didn't start" is never said while it is starting.
+    private(set) var looked = false
     /// Each with the composer text it presses Enter for.
     @ObservationIgnored private var verifiers: [String: (task: Task<Void, Never>, expected: String)] = [:]
     @ObservationIgnored private var interrupted: [String: Date] = [:]
@@ -136,12 +144,13 @@ final class HostedSessions {
     @ObservationIgnored private var installs = 0
 
     init(root: URL, environment: [String: String] = [:], bridge: @escaping @MainActor ([String]) async throws -> Data,
-         live: @escaping @MainActor () async -> [LiveSession]? = { [] }, changed: @escaping @MainActor () async -> Void = {}, providerEnabled: @escaping @MainActor (Hosting.Agent) -> Bool = { _ in true }) {
+         live: @escaping @MainActor () async -> [LiveSession]? = { [] }, changed: @escaping @MainActor () async -> Void = {}, providerEnabled: @escaping @MainActor (Hosting.Agent) -> Bool = { _ in true },
+         projectPin: @escaping @MainActor (String) async throws -> String? = { _ in nil }) {
         self.root = root
         self.environment = environment
         self.bridge = bridge
         self.live = live
-        self.changed = changed; self.providerEnabled = providerEnabled
+        self.changed = changed; self.providerEnabled = providerEnabled; self.projectPin = projectPin
     }
 
 
@@ -177,6 +186,7 @@ final class HostedSessions {
         }
         guard current == installs else { return }
         tmux = found
+        looked = true
         // The watcher ends by itself once tmux is gone; dropping it here lets the next install start one.
         if tmux == nil {
             watcher?.cancel()
@@ -186,6 +196,13 @@ final class HostedSessions {
         await refresh()
         guard current == installs else { return }
         if tmux != nil, watcher == nil { watch(); warm() }
+    }
+
+    /// Remove Side A: its tmux goes too, unless a session still runs in it.
+    func quitIdleServer() async {
+        let listed = await run(["list-sessions"])
+        if listed.status == 0, listed.output.isEmpty { _ = await run(["kill-server"]) }
+        stop()
     }
 
     /// Nothing watches or starts in tmux until `install` runs again.
@@ -226,9 +243,21 @@ final class HostedSessions {
         var args = ["host", request.agent.rawValue, "--detach", "--cwd", request.cwd, "--origin", request.origin]
         if let base = request.worktree { args += ["--worktree", base] }
         if let id = request.mode.resumes { args += ["--session", id] }
-        if let pin = request.pin { args += ["--pin", pin] }
+        // An account picked for this one session wins over its project's.
+        var pin = request.pin
+        if pin == nil, request.agent == .claude {
+            // One that comes back after a move was stopped already: with its project's account signed out it asks to sign in
+            // rather than stay gone.
+            pin = request.origin == "move" ? try? await projectPin(request.cwd) : try await projectPin(request.cwd)
+        }
+        if let pin { args += ["--pin", pin] }
         if let key = request.key { args += ["--key", key] }
         var agentArgs: [String] = []
+        if let provider = request.provider {
+            let own = try Self.configured(provider)
+            args += own.launcher
+            agentArgs += own.agent
+        }
         if let seat = Self.launchSeat(request) {
             struct Launch: Decodable { let args: [String]; let env: [String: String] }
             let launch = try JSONDecoder().decode(Launch.self, from: try await bridge(["hosting", seat.command, seat.account]))
@@ -310,6 +339,8 @@ final class HostedSessions {
         request.origin = "continue"
         let environment = ProcessEnvironment.read(pid: pid_t(now.pid)) ?? [:]
         if agent == .claude { request.pin = environment["SIDE_A_PIN"].flatMap { $0.isEmpty ? nil : $0 } } else if agent == .codex { request.codexAccount = codexAccount(environment) }
+        // Before it's quit: a project whose account is signed out starts nothing.
+        if agent == .claude, request.pin == nil { request.pin = try await projectPin(cwd) }
 
         kill(pid_t(now.pid), SIGTERM)
         guard await Self.exited(now, registry: registry.appendingPathComponent("\(now.pid).json")) else {
@@ -576,7 +607,7 @@ final class HostedSessions {
                 guard let self, self.sessions.contains(where: { $0.name == name }) else { return }
                 if compacted() { return }
             }
-            self?.onAttention?(name, Attention(kind: .screen, text: "It may not have compacted. Look at the session."))
+            self?.onAttention?(name, Attention(kind: .screen, text: "It may not have compacted. Check the terminal."))
         }
     }
 

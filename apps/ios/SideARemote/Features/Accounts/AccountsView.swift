@@ -63,7 +63,7 @@ struct AccountsView: View {
         }
         .overlay {
             if macs.allSatisfy({ $0.accounts.accounts.isEmpty }) {
-                switch Self.emptyState(macs.map(\.mac.shown)) {
+                switch Self.emptyState(macs.map(\.mac.said)) {
                 case .noAccounts: ContentUnavailableView("No Accounts", systemImage: "person.crop.circle")
                 case .pairAgain(let reason):
                     PairAgainView(reason: reason, mac: root.current.mac.name).background(Color(.systemGroupedBackground))
@@ -97,9 +97,9 @@ struct AccountsView: View {
 }
 
 extension MacConnection {
-    /// Out of reach for longer than a blip, so what the phone shows is what the computer last sent.
+    /// Said to be out of reach, so what the phone shows is what the computer last sent, and looks it.
     var showsCached: Bool {
-        switch shown {
+        switch said {
         case .reconnecting, .offline: true
         case .connecting, .live: false
         }
@@ -111,13 +111,10 @@ private struct MacAccounts: View {
     let now: Date
     let header: Bool
     @Environment(AppModel.self) private var model
-    /// As the list's rows fade (`ListFade`), so the capsule comes when it would on Sessions.
-    @State private var faded = false
 
     var body: some View {
         content
-            .environment(\.rowsFaded, faded)
-            .modifier(FadeFollower(state: model.mac.shown, faded: $faded))
+            .environment(\.rowsFaded, model.mac.showsCached)
     }
 
     @ViewBuilder private var content: some View {
@@ -127,20 +124,20 @@ private struct MacAccounts: View {
         if header {
             Section {} header: {
                 HStack(spacing: 6) {
-                    ConnectionDot(state: model.mac.shown, tried: model.mac.lastTriedAt)
+                    ConnectionDot(state: model.mac.said, tried: model.mac.lastTriedAt)
                     Text(model.mac.name)
                 }
                 .foregroundStyle(.primary)
             }
             .headerProminence(.increased)
         }
-        if ConnectionNotice.shown(for: model, faded: faded) != nil {
+        if ConnectionNotice(model) != nil {
             Section { ConnectionCapsule().capsuleRow(grouped: true) }
         }
         // With one account per provider there is nowhere to move, so the card only shows what is waiting, if anything.
         // Past the fade, like Sessions, what the Mac said last dims (`faded`) and what needs it now is off (`needsLiveMac`).
         if !model.accounts.accounts.isEmpty {
-            AutopilotCard(now: now, canMove: boards.contains { $0.provider.supportsLegacyActions && $0.hero != nil && !$0.others.isEmpty }).faded(faded)
+            AutopilotCard(now: now, canMove: boards.contains { $0.provider.supportsLegacyActions && $0.hero != nil && !$0.others.isEmpty }).faded(cached)
         }
         ForEach(boards) { board in
             Section {
@@ -148,15 +145,15 @@ private struct MacAccounts: View {
                     link(hero.account) {
                         if hero.read { LimitHero(gauge: hero, now: now, cached: cached) } else { UnreadHero(gauge: hero, now: now) }
                     }
-                    .faded(faded)
+                    .faded(cached)
                 }
                 ForEach(board.others) { gauge in
                     link(gauge.account) { AccountRingRow(gauge: gauge, now: now, cached: cached) }
-                        .faded(faded)
+                        .faded(cached)
                         .swipeActions(edge: .leading, allowsFullSwipe: true) { if usable(gauge.account) { useButton(gauge.account).tint(.accentColor) } }
                         .contextMenu { if usable(gauge.account) { useButton(gauge.account) } }
                 }
-                if let room = board.room { PoolRow(pool: ProviderBoard.pool(room, now: now)).faded(faded) }
+                if let room = board.room { PoolRow(pool: ProviderBoard.pool(room, now: now)).faded(cached) }
             } header: {
                 Label {
                     Text(board.provider.title)

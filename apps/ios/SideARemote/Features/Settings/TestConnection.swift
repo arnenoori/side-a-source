@@ -24,9 +24,11 @@ final class ConnectionTest {
     private(set) var running = false
     let mac: PairedMac?
     let name: String
+    /// What the computer last said of itself: its version and protocol are in `about`.
+    private(set) var hello: Hello?
 
-    init(mac: PairedMac) {
-        self.mac = mac
+    init(mac: PairedMac, hello: Hello? = nil) {
+        self.mac = mac; self.hello = hello
         name = mac.displayName
         steps = Self.titles(mac.endpoint.kind)
     }
@@ -62,6 +64,7 @@ final class ConnectionTest {
         } else {
             do { hello = .success(try await client.hello()) } catch { hello = .failure(error) }
         }
+        if case .success(let answered) = hello { self.hello = answered }
         let path = await paths.current
 
         if let path {
@@ -84,13 +87,16 @@ final class ConnectionTest {
         steps[Self.notifications].outcome = await notificationsOutcome(client: live ? client : nil)
     }
 
+    private var stuck: Outcome {
+        .failed("Side A on \(name) isn't responding.", detail: "Quit it on \((mac?.endpoint.kind ?? .macos).the(name)) and open it again.")
+    }
+
     private func checkPaired(_ hello: Result<Hello, Error>, client: RemoteClient, engine: SyncEngine?) async -> Bool {
         let outcome: Outcome
         switch hello {
         case .failure(is ServerKeyChanged):
             outcome = .failed("\(name) has a new security key, so this \(ThisDevice.kind) has to pair again.", detail: nil)
-        case .failure(let failure as RemoteFailure) where failure.error.code == .busy:
-            outcome = .failed("Side A on \(name) isn't responding.", detail: "Quit it on \((mac?.endpoint.kind ?? .macos).the(name)) and open it again.")
+        case .failure(let failure as RemoteFailure) where failure.error.code == .busy: outcome = stuck
         case .failure(let failure as RemoteFailure) where failure.retryable:
             outcome = .failed(failure.error.message, detail: nil)
         case .failure(let error as URLError):
@@ -99,15 +105,17 @@ final class ConnectionTest {
             outcome = .failed("Something other than Side A answers at this address.", detail: error.localizedDescription)
         case .success(let hello) where !hello.remoteOn:
             outcome = .failed("Remote is off in Side A on \(name).", detail: nil)
-        case .success(let hello):
+        case .success:
             do {
                 _ = try await client.sessions()
                 // The Mac just answered, so an engine waiting out a backoff tries now.
                 outcome = await Self.live(engine)
-                    ? .passed("Paired as \(mac?.deviceName ?? "this \(ThisDevice.kind)"), with live updates · Side A \(hello.app)")
+                    ? .passed("Paired as \(mac?.deviceName ?? "this \(ThisDevice.kind)"), live")
                     : .failed("Connected, but live updates are blocked.", detail: "Update Side A on \(name), then try again.")
             } catch let failure as RemoteFailure where failure.status == 401 {
                 outcome = .failed("\(name) doesn't accept this \(ThisDevice.kind) any more.", detail: nil)
+            } catch let failure as RemoteFailure where failure.error.code == .busy {
+                outcome = stuck
             } catch {
                 outcome = .failed(error.localizedDescription, detail: nil)
             }
@@ -139,7 +147,7 @@ final class ConnectionTest {
         try? await Task.sleep(for: .milliseconds(600))
         steps[Self.reaching].outcome = .passed(Self.reached(.direct(URL(string: "https://192.168.1.20:47800")!), mac: name))
         steps[Self.relay].outcome = Self.relayOutcome(.answered, mac: name)
-        steps[Self.paired].outcome = .passed("Paired as \(ThisDevice.kind), with live updates · Side A 0.5.47")
+        steps[Self.paired].outcome = .passed("Paired as \(ThisDevice.kind), live")
         steps[Self.notifications].outcome = .passed("\(name) can reach this \(ThisDevice.kind)")
     }
 
@@ -240,6 +248,17 @@ final class ConnectionTest {
         }
     }
 
+    /// Which computer this is, for whoever helps: its own name and version, every address it may be at, and the first 8
+    /// characters of its key's hash; never tokens or content.
+    var about: String {
+        guard let mac else { return "Demo" }
+        let endpoint = mac.endpoint
+        let own = hello.flatMap { $0.mac.name == name ? nil : "Calls itself \(RequestText.visible($0.mac.name))" }
+        let version = hello.map { "Side A \($0.versionLine)" }
+        let addresses = endpoint.addresses.compactMap { $0.host() }.joined(separator: ", ")
+        return [own, version, addresses, "key \(endpoint.serverKeyHash.prefix(8))…"].compactMap { $0 }.joined(separator: " · ")
+    }
+
     var report: String {
         let info = ClientInfo.current
         let lines = steps.map { step -> String in
@@ -251,9 +270,8 @@ final class ConnectionTest {
             }
             return "\(step.id). \(step.title): \(result)"
         }
-        // The key hash's first 8 characters only; never tokens or content.
-        let key = mac.map { " · key \($0.endpoint.serverKeyHash.prefix(8))…" } ?? " · demo"
-        return (["Side A Remote \(info.version) (\(info.build)) · \(info.system)", "Mac \(name)\(key)"] + lines).joined(separator: "\n")
+        return (["Side A Remote \(info.version) (\(info.build)) · \(info.system)", "\(mac?.endpoint.kind.titleNoun ?? "Mac") \(name) · \(about)"] + lines)
+            .joined(separator: "\n")
     }
 }
 
@@ -264,7 +282,7 @@ struct TestConnectionView: View {
 
     init(link: LiveLink) {
         self.link = link
-        test = ConnectionTest(mac: link.mac)
+        test = ConnectionTest(mac: link.mac, hello: link.hello)
     }
 
     init(demo name: String) {
@@ -309,6 +327,7 @@ struct TestConnectionView: View {
                 }
             }
             .disabled(test.running)
+            Section {} footer: { Text(test.about).textSelection(.enabled) }
         }
         .navigationTitle("Test Connection")
         .navigationBarTitleDisplayMode(.inline)

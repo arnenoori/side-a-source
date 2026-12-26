@@ -40,10 +40,10 @@ struct StatusGlyph: View {
             .frame(width: ring - line, height: ring - line)
         case .stalled:
             ZStack {
-                Circle().stroke(Color.amber, lineWidth: line)
+                Circle().stroke(Color.limited, lineWidth: line)
                 Image(systemName: "hourglass")
                     .font(.system(size: size * 0.36, weight: .bold))
-                    .foregroundStyle(Color.amber)
+                    .foregroundStyle(Color.limited)
             }
             .frame(width: ring - line, height: ring - line)
         case .question: disc("questionmark")
@@ -62,7 +62,7 @@ struct StatusGlyph: View {
             Circle().fill(Color.amber)
             Image(systemName: name)
                 .font(.system(size: size * 0.42, weight: .bold))
-                .foregroundStyle(.black.opacity(0.82))
+                .foregroundStyle(Color(.systemBackground))
         }
         .frame(width: ring, height: ring)
     }

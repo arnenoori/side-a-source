@@ -216,18 +216,3 @@ enum RowTime {
         counts(glyph) && now.timeIntervalSince(start) < 60
     }
 }
-
-/// How long the list waits to look stale once a Mac stops answering. Every return to the app reconnects, usually within
-/// a second or two, and a list that greyed out for that would flash; a reason the Mac gave (asleep, removed) shows at once.
-enum ListFade {
-    static let reconnecting: Duration = .seconds(2)
-
-    /// Nil while the Mac answers.
-    static func delay(_ state: MacConnection.State) -> Duration? {
-        switch state {
-        case .live, .connecting: nil
-        case .reconnecting: reconnecting
-        case .offline: .zero
-        }
-    }
-}

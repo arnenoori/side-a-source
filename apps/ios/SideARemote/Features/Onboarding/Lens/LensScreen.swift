@@ -14,6 +14,7 @@ struct LensScreen: View {
     let back: () -> Void
     let finish: (PairedMac) -> Void
 
+    @Environment(AppRoot.self) private var root
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
     @AppStorage(Accent.key, store: SharedStorage.defaults) private var accent = Accent.blue
@@ -73,7 +74,7 @@ struct LensScreen: View {
     private func above(_ stage: LensStage) -> some View {
         if stage.aims {
             // Kept in the layout while locked, so the viewfinder (and the lens offset from it) doesn't move.
-            Text(LensCopy.hint)
+            Text(LensCopy.hint(root.macs.map(\.mac.kind)))
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.white)
                 .multilineTextAlignment(.center)

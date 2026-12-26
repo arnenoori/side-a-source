@@ -13,7 +13,7 @@ struct MacCard: View {
     var mixedOS = false
     let select: () -> Void
     let details: () -> Void
-    var customize: () -> Void = {}
+    var rename: () -> Void = {}
     var testConnection: () -> Void = {}
     @Environment(AppModel.self) private var model
     @Environment(AppRoot.self) private var root
@@ -21,15 +21,13 @@ struct MacCard: View {
     @State private var keepAwakeError: String?
     @State private var keepAwakeTaps = 0
     @State private var confirmsUnpair = false
-    @State private var renaming = false
-    @State private var renameText = ""
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .headline) private var tile: CGFloat = MacTile.side
     @State private var now = Date.now
 
     private var status: MacCardStatus { MacCardStatus(model, now: now) }
 
-    private var live: Bool { model.mac.shown == .live }
+    private var live: Bool { model.mac.said == .live }
     private var canUnpair: Bool { model.link != nil || (model.isDemo && !root.reviewing) }
     /// At the accessibility sizes the tile sits over the words, which take the card's whole width.
     private var stacked: Bool { typeSize.isAccessibilitySize }
@@ -65,41 +63,23 @@ struct MacCard: View {
         }
         .macCard(selected: selected)
         .contextMenu {
-            Button("Rename…", systemImage: "pencil") {
-                renameText = model.mac.name
-                renaming = true
-            }
-            Button("Label & Color…", systemImage: "tag", action: customize)
+            Button("Rename…", systemImage: "pencil", action: rename)
             Button("Test Connection", systemImage: "antenna.radiowaves.left.and.right", action: testConnection)
             if canUnpair {
                 Divider()
                 Button("Unpair…", systemImage: "trash", role: .destructive) { confirmsUnpair = true }
             }
         }
-        .modifier(ConnectionClock(state: model.mac.shown, tried: model.mac.lastTriedAt, now: $now))
+        .modifier(ConnectionClock(state: model.mac.said, tried: model.mac.lastTriedAt, now: $now))
         .sensoryFeedback(.selection, trigger: keepAwakeTaps)
-        .alert("Rename \(model.mac.reportedName)", isPresented: $renaming) {
-            TextField(model.mac.reportedName, text: $renameText)
-            Button("Save") { applyRename(renameText) }
-            if model.mac.isNicknamed {
-                Button("Use Reported Name") { applyRename(nil) }
-            }
-            Button("Cancel", role: .cancel) {}
-        }
         .confirmationDialog("Unpair \(model.mac.name)?", isPresented: $confirmsUnpair, titleVisibility: .visible) {
             Button("Unpair", role: .destructive) {
                 let macID = model.macID
                 withAnimation(Motion.smooth(reduceMotion)) { root.forget(macID) }
             }
         } message: {
-            Text("You'll need to pair again to use it.")
+            Text(MacCardStatus.unpairing)
         }
-    }
-
-    private func applyRename(_ next: String?) {
-        let before = model.mac.name
-        model.mac.rename(next, macID: model.macID, persist: !model.isDemo)
-        if model.mac.name != before { WidgetPublisher.shared.refresh() }
     }
 
     private var info: some View {
@@ -179,11 +159,7 @@ struct MacCard: View {
     }
 
     @ViewBuilder private var cardAccessibilityActions: some View {
-        Button("Rename") {
-            renameText = model.mac.name
-            renaming = true
-        }
-        Button("Label & Color", action: customize)
+        Button("Rename", action: rename)
         Button("Test Connection", action: testConnection)
         if canUnpair {
             Button("Unpair", role: .destructive) { confirmsUnpair = true }
@@ -208,6 +184,7 @@ struct MacCard: View {
             CardDivider(leading: column)
             KeepAwakeRow(error: keepAwakeError, isOn: keepAwake)
                 .padding(.vertical, Space.xs)
+                .disabled(model.mac.shown != .live)
         }
     }
 

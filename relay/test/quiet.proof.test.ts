@@ -23,7 +23,9 @@ it('checks the quiet decision for every watch state, preference, pause and send 
     expect((await putDevice(mac, phone, { notifyQuiet })).status).toBe(200);
     apns.clear();
     const due = since + 10 * minute;
-    const now = state === 'returned' ? since + minute : due;
+    // A row that says up with no socket is a relay restart: the outage runs from when it was found.
+    const found = state === 'returned' ? since + minute : due - 1;
+    const now = state === 'stale' ? found + 10 * minute : state === 'returned' ? found : due;
     const eligible = ['down', 'stale'].includes(state);
     const sends = eligible && notifyQuiet && !paused && !limited;
     await runInDurableObject(object, async (instance: Install, ctx) => {
@@ -32,16 +34,18 @@ it('checks the quiet decision for every watch state, preference, pause and send 
       await instance.watch(since); // Initializes the tunnel schema.
       sql.exec('INSERT OR REPLACE INTO tunnel_mac VALUES (1, ?, ?, ?, ?, ?, 0)',
         Number(['returned', 'stale'].includes(state)), since, Number(state !== 'never'), goodbye, goodbye ? since : null);
+      sql.exec('DROP TABLE IF EXISTS quiet_told'); // Every case is its own outage, though they all begin at `since`.
       sql.exec('INSERT OR REPLACE INTO state VALUES (1, ?)', JSON.stringify({
         nonces: {}, windows: limited ? { 'send.minute': { start: now, count: LIMITS.sendsPerMinute } } : {},
       }));
       const original = Reflect.get(instance, 'env'); // oxlint-disable-line quality/no-reflect-get -- swaps the Durable Object's private env, set back below
       Reflect.set(instance, 'env', { ...original, RELAY_PAUSED: paused ? '1' : '0' });
       try {
-        const early = eligible ? await instance.watch(due - 1) : due;
-        expect(early).toBe(due);
-        expect(await instance.watch(now)).toBe(state === 'returned' ? due :
-          eligible && (paused || notifyQuiet && limited) ? now + 5 * minute : null);
+        const early = eligible ? await instance.watch(found) : now;
+        // With nobody asking there is nothing to look again for.
+        expect(early).toBe(eligible && !notifyQuiet ? null : now);
+        expect(await instance.watch(now)).toBe(!notifyQuiet ? null : state === 'returned' ? found + 10 * minute :
+          eligible && (paused || limited) ? now + 5 * minute : null);
         await instance.watch(now);
       } finally {
         Reflect.set(instance, 'env', original);

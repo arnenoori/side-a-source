@@ -3,6 +3,7 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import MagicMock, patch
 import uuid
@@ -69,6 +70,86 @@ class MoveLoginTests(unittest.TestCase):
         self.assertEqual(self.keychain[slot], claude_login('work'))
         self.assertNotIn(move_login.held_service(self.work), self.keychain)
         self.assertEqual(self.ask('login-restore', self.work), {'restored': False})
+
+    def trading(self):
+        """A trade between the two accounts that finishes as the locks are waited for: Work's login is the computer's own then."""
+        slot, real, left = common.profile_service(self.root, self.work['id']), common.selection_lock, [1]
+
+        def lock(root, name='selection.lock'):
+            if left:
+                left.clear()
+                self.keychain[slot], self.keychain[common.GLOBAL_SERVICE] = self.keychain[common.GLOBAL_SERVICE], self.keychain[slot]
+                common.atomic_json(common.homes_path(self.root), {self.work['id']: 'mac', self.own['id']: self.work['id']})
+            return real(root, name)
+        return slot, patch.object(common, 'selection_lock', side_effect=lock)
+
+    def test_a_trade_that_finishes_first_never_costs_the_other_account_its_login(self):
+        """The slot was looked up before the locks, so the item deleted or written held the other account's login by then."""
+        for action, more in (('login-hold', {}), ('login-remove', {}), ('login-receive', {'login': claude_login('work')})):
+            with self.subTest(action):
+                common.homes_path(self.root).unlink(missing_ok=True)
+                self.keychain.update({common.GLOBAL_SERVICE: claude_login('own'), common.profile_service(self.root, self.work['id']): claude_login('work')})
+                slot, trade = self.trading()
+                with trade:
+                    self.ask(action, self.work, **more)
+                self.assertEqual((self.keychain.get(slot), self.keychain.get(common.GLOBAL_SERVICE)), (claude_login('own'), claude_login('work')))
+
+    def test_a_trade_cut_short_is_finished_before_a_login_leaves(self):
+        """Its journal still held a copy, which went back into a slot here once the login was on the other computer."""
+        slot = common.profile_service(self.root, self.work['id'])
+        spare = dict(id=str(uuid.uuid4()), name='Spare', email='spare@example.com', ready=True)
+        (self.root / 'config.json').write_text(json.dumps({'accounts': [self.work, self.own, spare]}))
+        other = common.profile_service(self.root, spare['id'])
+        self.keychain.update({other: claude_login('spare'), common.SWAP_JOURNAL: {
+            'slots': [self.work['id'], spare['id']], 'moves': {self.work['id']: spare['id'], spare['id']: self.work['id']},
+            'logins': [{'claudeAiOauth': claude_login(who)['claudeAiOauth']} for who in ('work', 'spare')]}})
+        self.assertEqual(self.ask('login-hold', self.work)['email'], 'work@example.com')
+        self.assertNotIn(common.SWAP_JOURNAL, self.keychain)
+        self.assertEqual((self.keychain.get(slot), self.keychain.get(other)), (claude_login('spare'), None))
+
+    def test_a_trade_that_waits_holds_up_only_its_own_accounts(self):
+        one, two = (dict(id=str(uuid.uuid4()), name=name, email=f'{name.lower()}@example.com', ready=True) for name in ('One', 'Two'))
+        (self.root / 'config.json').write_text(json.dumps({'accounts': [self.work, self.own, one, two]}))
+        self.keychain[common.SWAP_JOURNAL] = {'slots': [one['id'], two['id']], 'moves': {one['id']: two['id'], two['id']: one['id']},
+                                              'logins': [claude_login('one'), claude_login('two')]}
+        with patch.object(common, 'finish_swap', side_effect=common.Unconfirmed('later')):
+            self.assertEqual(self.ask('login-hold', self.work)['email'], 'work@example.com')
+            self.assertEqual(self.ask('login-restore', self.work), {'restored': True})
+            self.assertIn('refused', self.ask('login-hold', one))
+
+    def test_a_restore_after_a_hold_cut_short_keeps_the_login_renewed_since(self):
+        slot = common.profile_service(self.root, self.work['id'])
+        self.keychain[move_login.held_service(self.work)] = claude_login('work')
+        renewed = claude_login('work')
+        renewed['claudeAiOauth'].update(refreshToken='work-rt2', expiresAt=4102444900000)
+        self.keychain[slot] = renewed
+        with patch.object(common, 'token_email', return_value=self.work['email']):
+            self.assertEqual(self.ask('login-restore', self.work), {'restored': True})
+        self.assertEqual(self.keychain[slot], renewed)
+        self.assertNotIn(move_login.held_service(self.work), self.keychain)
+
+    def test_a_restore_keeps_the_held_login_until_it_knows_whose_the_one_in_place_is(self):
+        slot, held = common.profile_service(self.root, self.work['id']), move_login.held_service(self.work)
+        self.keychain[held] = claude_login('work')
+        other = claude_login('own')
+        other['claudeAiOauth']['expiresAt'] = 4102444900000
+        self.keychain[slot] = other
+        with patch.object(common, 'token_email', return_value=''):
+            self.assertIn('refused', self.ask('login-restore', self.work))
+        self.assertEqual(self.keychain[held], claude_login('work'))
+        with patch.object(common, 'token_email', return_value='own@example.com'):
+            self.assertEqual(self.ask('login-restore', self.work), {'restored': True})
+        self.assertEqual(self.keychain[slot], claude_login('work'))
+
+    def test_a_restore_outlasts_the_lock_a_killed_hold_left(self):
+        slot = common.profile_service(self.root, self.work['id'])
+        self.keychain[move_login.held_service(self.work)] = self.keychain.pop(slot)
+        lock = common.profile_dir(self.root, self.work['id']) / '.oauth_refresh.lock'
+        lock.mkdir(parents=True)
+        clock = [time.time()]
+        with patch.object(common.time, 'time', side_effect=lambda: clock[0]), patch.object(common.time, 'sleep', side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
+            self.assertEqual(self.ask('login-restore', self.work), {'restored': True})
+        self.assertEqual(self.keychain[slot], claude_login('work'))
 
     def test_a_keychain_that_wont_delete_keeps_the_login_here_and_sends_nothing(self):
         """The result of `security delete-generic-password` was ignored, so a Keychain that didn't answer left the login

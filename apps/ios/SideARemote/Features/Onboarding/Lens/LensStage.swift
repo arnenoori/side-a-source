@@ -64,7 +64,10 @@ enum LensStage: Equatable {
 }
 
 enum LensCopy {
-    static let hint = "Scan the code in Side A › Settings › iPhone."
+    /// `hosts`: the computers already paired. Linux and Windows have no Side A window: `sidead pair` shows the code there.
+    static func hint(_ hosts: [HostOS]) -> String {
+        "Scan the code in Side A › Settings › iPhone\(hosts.allSatisfy(\.isMac) ? "" : ", or the one “sidead pair” shows")."
+    }
 
     static func question(_ host: HostOS, _ mac: String) -> String { "Does \(host.your(mac)) show this code?" }
 
@@ -74,6 +77,9 @@ enum LensCopy {
 
     /// "0 3 5 2 2 3", so VoiceOver reads digits rather than a number.
     static func spelled(_ code: String) -> String { code.filter(\.isNumber).map(String.init).joined(separator: " ") }
+
+    static let notACode = "That isn't a Side A pairing code."
+    static let notALink = "That isn't a Side A pairing link."
 }
 
 /// The haptic each moment plays. Paired only follows a pairing in the keychain (`PairingRun.keep`); the scan plays

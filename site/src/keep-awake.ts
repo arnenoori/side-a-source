@@ -10,12 +10,13 @@ export function mountKeepAwake(scene: HTMLElement) {
   const lidButton = $<HTMLButtonElement>('[data-ka-lid]');
   const awakeSwitch = $<HTMLButtonElement>('[data-ka-awake]');
   const lidSwitch = $<HTMLButtonElement>('[data-ka-closed]');
+  const batteryRow = $('[data-ka-battery-row]');
+  const batterySwitch = $<HTMLButtonElement>('[data-ka-battery]');
   const status = $('[data-ka-status]');
   const count = $('[data-ka-count]');
   const again = $<HTMLButtonElement>('[data-ka-again]');
   const rows = [...scene.querySelectorAll<HTMLElement>('.ka-row')].map(el => ({
-    el, bar: el.querySelector<HTMLElement>('.mini-bar')!, sub: el.querySelector<HTMLElement>('.ka-sub')!,
-    busy: el.querySelector('.ka-sub')!.textContent, start: Number(el.dataset.start), rate: Number(el.dataset.rate), p: 0,
+    el, sub: el.querySelector<HTMLElement>('.ka-sub')!, steps: el.querySelector<HTMLElement>('.ka-sub')!.dataset.steps!.split('|'), start: Number(el.dataset.start), rate: Number(el.dataset.rate), p: 0,
   }));
 
   let closed = false, asleep = false, visible = false, touched = false, armed = false;
@@ -25,26 +26,25 @@ export function mountKeepAwake(scene: HTMLElement) {
 
   const render = () => {
     const n = working();
-    lap.style.setProperty('--f', closed ? '1' : '0');
+    if (!lap.classList.contains('dragging')) lap.style.setProperty('--f', closed ? '1' : '0');
     scene.classList.toggle('night', closed);
     scene.classList.toggle('asleep', asleep);
     scene.classList.toggle('done', !n);
     lidButton.textContent = closed ? 'Open the lid' : 'Close the lid';
     lidSwitch.disabled = !on(awakeSwitch);
+    batteryRow.hidden = !on(lidSwitch);
     for (const r of rows) {
-      r.bar.style.setProperty('--p', String(Math.min(r.p, 1) * 100));
       const done = r.p >= 1;
-      if (r.el.classList.contains('finished') !== done) {
-        r.el.classList.toggle('finished', done);
-        r.sub.textContent = done ? r.sub.dataset.done! : r.busy;
-      }
+      r.el.classList.toggle('finished', done);
+      const step = r.steps[Math.floor(((r.p - r.start) / (1 - r.start)) * r.steps.length)];
+      const text = done ? r.sub.dataset.done! : step ?? '';
+      if (r.sub.textContent !== text) r.sub.textContent = text;
     }
     count.textContent = n ? `${n} working` : 'Done';
     const text = !n ? 'All agents done · Mac can sleep'
       : asleep ? 'Mac asleep · agents paused'
       : !on(awakeSwitch) ? 'Your Mac may sleep before they finish'
-      : closed ? `Lid closed · ${n} working`
-      : 'Keeping your Mac awake';
+      : `Keeping awake · ${n === 1 ? '1 agent' : `${n} agents`} working${on(lidSwitch) ? ' · lid closed OK' : ''}`;
     if (status.textContent !== text) status.textContent = text;
     again.hidden = !!n;
   };
@@ -54,7 +54,7 @@ export function mountKeepAwake(scene: HTMLElement) {
     if (!n && !doneAt) doneAt = now;
     if (!asleep) asleep = macSleeps({ keepAwake: on(awakeSwitch), lidOption: on(lidSwitch), lidClosed: closed, working: n > 0, idleMs: doneAt ? now - doneAt : 0 }, GRACE);
     render();
-    const run = visible && !asleep && (n > 0 || on(awakeSwitch));
+    const run = visible && !asleep && (touched || !reducedMotion.matches) && (n > 0 || on(awakeSwitch));
     if (run && !frame) { last = now; frame = requestAnimationFrame(tick); }
     if (!run && frame) { cancelAnimationFrame(frame); frame = 0; }
   };
@@ -89,6 +89,8 @@ export function mountKeepAwake(scene: HTMLElement) {
     settle();
   });
 
+  batterySwitch.addEventListener('click', () => batterySwitch.setAttribute('aria-checked', String(!on(batterySwitch))));
+
   let drag: { y: number; from: number; f: number } | null = null;
   lap.addEventListener('pointerdown', e => {
     if (!e.isPrimary) return;
@@ -117,11 +119,13 @@ export function mountKeepAwake(scene: HTMLElement) {
     visible = entry.isIntersecting;
     if (visible && !touched && !armed && !reducedMotion.matches) {
       armed = true;
-      setTimeout(() => { if (!touched && visible) setLid(true); }, 2200);
+      setTimeout(() => { if (!visible) armed = false; else if (!touched) setLid(true); }, 2200);
     }
     settle();
   }, { threshold: 0.35 }).observe(scene);
 
   reset();
+  // Reduce Motion starts with the night over; Run again plays it.
+  if (reducedMotion.matches) for (const r of rows) r.p = 1;
   render();
 }

@@ -57,6 +57,16 @@ enum MacTags {
         defaults.set(all, forKey: labelKey)
     }
 
+    /// A computer that was reset answers under a new id. Paired again, it keeps what its old record was called, unless the
+    /// new one already has a name, label or colour.
+    static func carry(from old: String, to new: String, in defaults: UserDefaults = SharedStorage.defaults) {
+        if MacNicknames.nickname(for: new, in: defaults) == nil {
+            MacNicknames.set(MacNicknames.nickname(for: old, in: defaults), for: new, in: defaults)
+        }
+        if color(for: new, in: defaults) == nil { setColor(color(for: old, in: defaults), for: new, in: defaults) }
+        if label(for: new, in: defaults) == nil { setLabel(label(for: old, in: defaults), for: new, in: defaults) }
+    }
+
     static func forget(mac macID: String, in defaults: UserDefaults = SharedStorage.defaults) {
         setColor(nil, for: macID, in: defaults)
         setLabel(nil, for: macID, in: defaults)

@@ -23,6 +23,9 @@ GIT_TIMEOUT = 10
 STALE_AFTER = 7 * 86400
 REGENERABLE = {"node_modules", ".build", "build", "dist", ".venv", "__pycache__", ".next", "target", "DerivedData",
                ".cache", ".DS_Store"}
+# Whatever the user's own settings hide: an untracked file, or a submodule with changes, goes with the worktree.
+STATUS = ("status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")
+PLACEHOLDERS = {".gitkeep", ".gitignore", ".keep"}
 _IGNORED_FAILED = object()
 
 
@@ -262,7 +265,7 @@ def git(*args, cwd=None):
     """Runs git read-only by default: no optional locks, so listing never blocks a running session's git."""
     env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C", "GIT_TERMINAL_PROMPT": "0"}
     try:
-        done = subprocess.run(["git", *(["-C", str(cwd)] if cwd else []), *args], capture_output=True, text=True,
+        done = subprocess.run(["git", *(["-C", str(cwd)] if cwd else []), *args], capture_output=True, text=True, errors="surrogateescape",
                               timeout=GIT_TIMEOUT, env=env, stdin=subprocess.DEVNULL, check=False)
     except (OSError, subprocess.TimeoutExpired) as error:
         return 1, "", str(error)
@@ -362,20 +365,37 @@ def reachable(path):
 
 
 def ignored(path):
-    """Ignored files `git worktree remove` would delete, as (kept, regenerable folder names); None when git fails."""
-    code, listing, _ = git("ls-files", "-oi", "--exclude-standard", "--directory", cwd=path)
+    """Ignored and hidden files `git worktree remove` would delete, as (kept, regenerable folder names); None when git fails."""
+    code, listing, _ = git("ls-files", "-z", "-oi", "--exclude-standard", "--directory", cwd=path)
     if code != 0:
         return None
-    entries = [line for line in listing.splitlines() if line]
+    entries = [entry for entry in listing.split("\0") if entry]
+    # Files git was told to pass over (skip-worktree, assume-unchanged) show no change in its status, whatever is in them.
+    code, listing, _ = git("ls-files", "-z", "-v", cwd=path)
+    if code != 0:
+        return None
+    hidden = [line[2:] for line in listing.split("\0") if line and (line[0] == "S" or line[0].islower()) and os.path.lexists(os.path.join(path, line[2:]))]
     # git also lists a folder whose only contents are ignored folders.
     entries = [e for e in entries if not (e.endswith("/") and any(o != e and o.startswith(e) for o in entries))]
-    kept, regenerable = [], []
+    # Every folder on the way to an entry, itself included, that has the name of an output.
+    outputs = {}
     for entry in entries:
-        name = next((part for part in entry.rstrip("/").split("/") if part in REGENERABLE), None)
-        if not name:
+        parts = entry.rstrip("/").split("/")
+        outputs[entry] = ["/".join(parts[:index + 1]) for index, part in enumerate(parts) if part in REGENERABLE]
+    named = sorted({folder for folders in outputs.values() for folder in folders})
+    code, listing, _ = git("--literal-pathspecs", "ls-files", "-z", "--", *named, cwd=path) if named else (0, "", "")
+    if code != 0:
+        return None
+    # One with files of its own in git is source: a build brings back only the outputs inside it.
+    tracked = [name for name in listing.split("\0") if name and Path(name).name not in PLACEHOLDERS]
+    source = {folder for folder in named if any(name.startswith(folder + "/") for name in tracked)}
+    kept, regenerable = hidden, []
+    for entry in entries:
+        found = next((folder.rsplit("/", 1)[-1] for folder in outputs[entry] if folder not in source), None)
+        if found is None:
             kept.append(entry.rstrip("/"))
-        elif name not in regenerable:
-            regenerable.append(name)
+        elif found not in regenerable:
+            regenerable.append(found)
     return kept, regenerable
 
 
@@ -395,7 +415,7 @@ def refusal(path, cwds, found=None):
         return "Could not list its ignored files."
     if found[0]:
         names = ", ".join(found[0][:3]) + (f" and {len(found[0]) - 3} more" if len(found[0]) > 3 else "")
-        return f"Has ignored files git would delete: {names}."
+        return f"Has ignored or hidden files git would delete: {names}."
     return None
 
 
@@ -432,7 +452,7 @@ def worktree_info(repo, entry, base, now, cwds=None):
     stamps = [t for t in (int(stamp) if code == 0 and stamp.isdigit() else None, touched(path)) if t is not None]
     if stamps:
         info["age"] = now - max(stamps)
-    code, status, _ = git("status", "--porcelain", cwd=path)
+    code, status, _ = git(*STATUS, cwd=path)
     info["dirty"] = bool(status) if code == 0 else None
     if base and info["head"]:
         code, _, _ = git("merge-base", "--is-ancestor", info["head"], base, cwd=repo)
@@ -479,7 +499,7 @@ def remove_worktree(path):
     code, own, _ = git("rev-parse", "--path-format=absolute", "--git-dir", cwd=path)
     if own == common:
         return {"removed": False, "error": "That is the repository's main worktree."}
-    code, status, error = git("status", "--porcelain", cwd=path)
+    code, status, error = git(*STATUS, cwd=path)
     if code != 0 or status:
         return {"removed": False, "error": error or "The worktree has changes or untracked files."}
     reason = refusal(path, cwds_in_use())

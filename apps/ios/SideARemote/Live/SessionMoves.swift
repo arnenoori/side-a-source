@@ -56,6 +56,9 @@ final class SessionMoves {
 }
 
 extension MoveRecord {
+    /// The other computer by the name the person gave it here, else the name its host sent.
+    var calledComputer: String { MacNicknames.name(computerName, macID: computer) }
+
     func with(state: State, session: String? = nil, message: String? = nil) -> MoveRecord {
         MoveRecord(id: id, conversationID: conversationID, agent: agent, title: title, project: project, state: state, computer: computer,
                    computerName: computerName, at: at, session: session ?? self.session, message: message ?? self.message)
@@ -65,10 +68,10 @@ extension MoveRecord {
 enum MoveText {
     static func status(_ record: MoveRecord) -> String {
         switch record.state {
-        case .moving: "Moving to \(record.computerName)…"
-        case .waiting: "Moves to \(record.computerName) after this turn"
-        case .away: "On \(record.computerName)"
-        case .unknown: "May be running on \(record.computerName)"
+        case .moving: "Moving to \(record.calledComputer)…"
+        case .waiting: "Moves to \(record.calledComputer) after this turn"
+        case .away: "On \(record.calledComputer)"
+        case .unknown: "May be running on \(record.calledComputer)"
         default: record.message ?? "It didn't move."
         }
     }
@@ -76,8 +79,8 @@ enum MoveText {
     /// What happens to the account, when anything does: the login goes with it, or it runs on one the other computer has.
     static func account(_ preview: MovePreview) -> String? {
         switch preview.login {
-        case .sent?: preview.account.map { "Signs \(preview.computer.name) in to \($0)" }
-        case .other?: "Runs on \(preview.computer.name)'s own account"
+        case .sent?: preview.account.map { "Signs \(preview.computer.calledName) in to \($0)" }
+        case .other?: "Runs on \(preview.computer.calledName)'s own account"
         default: nil
         }
     }
@@ -102,6 +105,9 @@ enum MoveLanding {
 }
 
 extension RemoteComputer {
+    /// The name the person gave it here, else its own.
+    var calledName: String { MacNicknames.name(name, macID: id) }
+
     var symbol: String {
         switch os ?? .macos {
         case .macos: "desktopcomputer"

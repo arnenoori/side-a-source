@@ -204,10 +204,11 @@ nonisolated enum DeviceKeys {
 
     /// Face ID for the confirm key at the moment the app opens or returns, so a reply, a continue or a restart finds it
     /// held. Replies to a session whose mode is permissive or not yet known need the confirm key, and a prompt then
-    /// would land on the message just sent. Silent when the hold still signs; asks only when it doesn't.
-    static func prewarm(macIDs: [String], reason: String = "Confirm actions on your Mac") async {
-        guard let macID = macIDs.first(where: { has(.confirm, for: $0) }) else { return }
-        await hold.prewarm(reason: reason, stillGood: { stillSigns($0, macID: macID) }, evaluate: { await evaluate(macID: macID, reason: $0) })
+    /// would land on the message just sent. Silent when the hold still signs; asks only when it doesn't, and
+    /// says whether someone answered.
+    static func prewarm(macIDs: [String], reason: String = "Confirm actions on your Mac") async -> Bool {
+        guard let macID = macIDs.first(where: { has(.confirm, for: $0) }) else { return false }
+        return await hold.prewarm(reason: reason, stillGood: { stillSigns($0, macID: macID) }, evaluate: { await evaluate(macID: macID, reason: $0) })
     }
 
     /// A silent signature with the held context: one iOS has dropped (the phone locked) would otherwise raise its own

@@ -130,7 +130,7 @@ enum WireBuilders {
         let links = HandoffLinks.of(store)
         links.load(store)
         row.handoffFrom = links.link(conversation: live.sessionID, hosted: live.hosted)
-        row.pullRequest = store.remote.pulls.pull(live.prUrl)
+        row.pullRequest = store.remote.pulls.pull(live.prUrl, watched: store.remote.phoneConnected)
         row.failure = failure(live, status: status, account: row.accountName)
         let poolOn = store.pool != nil && accountID != nil
         let replyMoment = row.lastReplyAt ?? row.statusAt

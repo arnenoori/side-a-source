@@ -10,7 +10,7 @@ extension AccountStore {
             throw BridgeFailure(message: "Autopilot trades Claude Code logins only.")
         }
         do {
-            _ = try await bridgeOutput(["swap", slot, to] + (share ? ["--share"] : []), timeout: 90)
+            _ = try await bridgeOutput(["swap", slot, to] + (share ? ["--share"] : []) + swapFolders(slot, to), timeout: 90)
         } catch {
             guard await refreshActive(), busyLogins?[slot] == to else { throw error }
         }

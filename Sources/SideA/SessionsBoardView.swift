@@ -91,6 +91,7 @@ private struct BoardLiveCard: View {
     @Bindable var model: SessionStore
     let session: LiveSession
     let needsYou: Bool
+    @Environment(\.controlActiveState) private var window
     @State private var hovered = false
 
     var body: some View {
@@ -122,7 +123,7 @@ private struct BoardLiveCard: View {
                     if let fact = boardFact(checkpoint: meta?.checkpoint, pending: pending) {
                         Text(fact)
                             .font(.system(size: 12))
-                            .foregroundStyle(needsYou ? Ink.amber : session.flag != nil ? Color.red : .secondary)
+                            .foregroundStyle(needsYou ? Ink.amberText : session.flag != nil ? Color.red : .secondary)
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
                     }
@@ -208,10 +209,10 @@ private struct BoardLiveCard: View {
         let needsFullReview = pending.request.risk == .destructive || Self.requiresReview(pending.request.action)
         return HStack(spacing: 6) {
             if needsFullReview {
-                Button("Review…", action: openCard)
+                Button(action: openCard) { Text("Review…").foregroundStyle(onTint(pending.request.risk == .destructive ? .white : .black)) }
                     .controlSize(.small)
                     .buttonStyle(.borderedProminent)
-                    .tint(pending.request.risk == .destructive ? .red : Ink.amber)
+                    .tint(pending.request.risk == .destructive ? .red : Ink.amberFill)
             } else {
                 Button("Deny") {
                     model.store.island.answer(.deny(nil), pending.id, confirmed: false)
@@ -219,17 +220,18 @@ private struct BoardLiveCard: View {
                 .controlSize(.small)
                 .buttonStyle(.bordered)
 
-                Button("Allow") {
-                    model.store.island.answer(.allow, pending.id, confirmed: false)
-                }
+                Button { model.store.island.answer(.allow, pending.id, confirmed: false) } label: { Text("Allow").foregroundStyle(onTint(.black)) }
                 .controlSize(.small)
                 .buttonStyle(.borderedProminent)
-                .tint(Ink.amber)
+                .tint(Ink.amberFill)
             }
             Spacer()
         }
         .padding(.top, 2)
     }
+
+    /// macOS takes the tint out of a button while the window is behind another app, so a label made for the tint goes too.
+    private func onTint(_ label: Color) -> Color { window == .inactive ? .primary : label }
 
     private static func requiresReview(_ action: IslandAction) -> Bool {
         switch action {
@@ -336,7 +338,7 @@ struct BoardCacheLabel: View {
             case .expiringSoon(let secs):
                 Label(PromptCache.countdownText(remainingSeconds: secs), systemImage: "timer")
                     .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                    .foregroundStyle(Ink.amber)
+                    .foregroundStyle(Ink.amberText)
             case .cold:
                 EmptyView()
             }
@@ -351,14 +353,24 @@ struct BoardPRLabel: View {
     var body: some View {
         let color: Color = switch checks {
         case .failing: .red
-        case .passing: .green
+        case .passing: Ink.ready
         case .pending: Ink.amber
         default: .secondary
+        }
+        let state = switch checks {
+        case .failing: "Checks failing"
+        case .passing: "Checks passed"
+        case .pending: "Checks running"
+        default: ""
         }
         HStack(spacing: 3) {
             Circle().fill(color).frame(width: 5, height: 5)
             Text("#\(number)").font(.system(size: 10.5).monospacedDigit()).foregroundStyle(.secondary)
         }
+        .help(state)
+        .accessibilityElement()
+        .accessibilityLabel("Pull request \(number)")
+        .accessibilityValue(state)
     }
 }
 
@@ -412,10 +424,10 @@ struct QuietDualTopBar: View {
                             if mode == .board, needsCount > 0 {
                                 Text("\(needsCount)")
                                     .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(.black)
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 1)
-                                    .background(Ink.amber, in: Capsule())
+                                    .background(Ink.amberFill, in: Capsule())
                             }
                         }
                         .padding(.horizontal, 10)
@@ -503,7 +515,7 @@ struct LineageChildrenBlock: View {
                         .foregroundStyle(waiting > 0 ? Ink.amber : .secondary)
                     Text(summary)
                         .font(.system(size: 11))
-                        .foregroundStyle(waiting > 0 ? Ink.amber : .secondary)
+                        .foregroundStyle(waiting > 0 ? Ink.amberText : .secondary)
                     Spacer()
                 }
                 .padding(.leading, 22)

@@ -161,7 +161,7 @@ Ratings, per OS: **as is** (portable as is), **layer** (needs a platform layer: 
 | Capability | How it works on macOS | Windows equivalent | Linux equivalent | Win | Linux |
 | --- | --- | --- | --- | --- | --- |
 | HTTPS and WebSocket server | `NWListener` with TLS 1.3, own HTTP/1.1 parser and WebSocket framing (`Sources/SideA/Remote/RemoteServer.swift`, `SocketFront.swift`; pure parts in `Sources/SideACore/Remote/HTTP.swift`, `WebSocketCodec.swift`) | Network.framework does not exist. SwiftNIO with NIOSSL; NIO's Windows support **(verify)** | SwiftNIO with NIOSSL | layer (large) | layer (large) |
-| TLS identity | P-256 key made with `/usr/bin/openssl`, imported to the Keychain (`docs/remote/mac-server.md` "Listeners") | Generate in-process (swift-certificates); key in DPAPI | Same; key in Secret Service or a 0600 file | layer | layer |
+| TLS identity | P-256 key made in the Keychain, certificate encoded by `SelfSignedCertificate` (`docs/remote/mac-server.md` "Listeners") | Generate in-process (swift-certificates); key in DPAPI | Same; key in Secret Service or a 0600 file | layer | layer |
 | Device tokens, relay key, transcription key | Keychain (`DeviceStore.swift`, `RemoteKeychain.swift`) | DPAPI-protected file or Credential Manager | Secret Service or 0600 file | layer | layer |
 | Pairing, signed confirms, rate limits | Pure logic in `Sources/SideACore/Remote/` (`PairingCode.swift`, `ConfirmGate.swift`, `RemotePolicy.swift`) using CryptoKit | swift-crypto (`Crypto`, API-compatible) | swift-crypto | as is (after import swap) | as is (after import swap) |
 | Pairing UI | Pair iPhone sheet with QR and comparison code | Tray window, or QR in the terminal (`sidea pair`) | Same | layer | layer |

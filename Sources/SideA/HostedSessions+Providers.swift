@@ -22,6 +22,17 @@ extension Hosting.Agent {
 }
 
 extension HostedSessions {
+    /// What Settings › Providers says to run a built-in agent with: for the launcher, and for the agent itself.
+    nonisolated static func configured(_ provider: ProviderInstance) throws(HostedError) -> (launcher: [String], agent: [String]) {
+        guard provider.environment.allSatisfy({ $0.secretRef == nil }) else {
+            throw .refused("Side A can't start a session with a Keychain variable. Remove it from \(provider.displayName) in Settings › Providers.")
+        }
+        let command = provider.command.map { ["--command", ($0 as NSString).expandingTildeInPath] } ?? []
+        let profile = provider.profileDirectory.map { ["\(provider.profileEnvVarName)=\(($0 as NSString).expandingTildeInPath)"] } ?? []
+        let variables = profile + provider.environment.map { "\($0.name)=\($0.value)" }
+        return (command + variables.flatMap { ["--env", $0] }, provider.args)
+    }
+
     nonisolated static func validateProviderStart(_ request: Start) throws {
         guard request.agent == .antigravity else { return }
         if case .fork = request.mode, !Hosting.supportsFork(request.agent) {

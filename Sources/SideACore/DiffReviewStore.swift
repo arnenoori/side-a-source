@@ -28,8 +28,8 @@ public final class DiffReviewStore: @unchecked Sendable {
     public func save(_ incoming: DiffReviewState, for session: SessionKey,
                      now: Timestamp = Date().timeIntervalSince1970) throws -> DiffReviewState {
         let cleaned = Self.sanitize(incoming, now: now)
-        let snapshot: [SessionKey: DiffReviewState]
         lock.lock()
+        defer { lock.unlock() }
         loadIfNeeded()
         var current = entries ?? [:]
         if cleaned.viewed.isEmpty && cleaned.comments.isEmpty {
@@ -41,14 +41,11 @@ public final class DiffReviewStore: @unchecked Sendable {
             let keep = current.sorted { $0.value.updatedAt > $1.value.updatedAt }.prefix(Self.maxSessions)
             current = Dictionary(uniqueKeysWithValues: keep.map { ($0.key, $0.value) })
         }
-        entries = current
-        snapshot = current
-        lock.unlock()
-
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        let data = try encoder.encode(snapshot)
-        try PrivateFiles.writePrivate(data, to: url)
+        // Under the lock: each save writes the whole file, so one that landed late would put older reviews back.
+        try PrivateFiles.writePrivate(encoder.encode(current), to: url)
+        entries = current
         return cleaned
     }
 

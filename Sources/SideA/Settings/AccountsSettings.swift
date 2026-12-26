@@ -9,6 +9,7 @@ struct AccountsSettings: View {
 
     var body: some View {
         Form {
+            if let question = store.carryOnQuestion { Section { CarryOnView(store: store, question: question) } }
             ForEach(AgentProvider.allCases) { provider in
                 if let login = store.loginsToAdd[provider] {
                     Section {
@@ -158,7 +159,7 @@ struct AccountSettingsRow: View {
                 Text(account.name).font(.body.weight(.medium)).lineLimit(1)
                 HStack(spacing: 4) {
                     if action == .inUse {
-                        Circle().fill(.green).frame(width: 6, height: 6).accessibilityHidden(true)
+                        Circle().fill(Ink.ready).frame(width: 6, height: 6).accessibilityHidden(true)
                     }
                     Text(subtitle(inUse: action == .inUse)).lineLimit(1).truncationMode(.middle)
                 }
@@ -180,6 +181,9 @@ struct AccountSettingsRow: View {
             // A slot of one width whether or not it holds a button, so the meters beside it never move.
             ZStack(alignment: .trailing) {
                 switch action {
+                case .busy where store.logins[account.id] != nil:
+                    Button("Cancel") { store.cancelSignIn(account.id) }.help("Stop waiting for this sign-in")
+                        .accessibilityLabel("Cancel sign-in to \(account.name)")
                 case .busy:
                     ProgressView().controlSize(.small)
                 case .signIn:
@@ -188,7 +192,7 @@ struct AccountSettingsRow: View {
                     Button("Renew") { Task { await store.wake(account.id) } }
                         .help("Has Claude Code renew this login; no model runs and no quota is used")
                 case .use:
-                    Button("Use") { Task { await store.activate(account.id) } }
+                    Button("Use") { Task { await store.pick(account.id) } }
                 case .inUse, .none:
                     Color.clear.frame(width: 1, height: 1).accessibilityHidden(true)
                 }
@@ -262,7 +266,7 @@ struct AccountSheet: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(account.name).font(.title3.weight(.semibold)).lineLimit(1)
                     HStack(spacing: 5) {
-                        if isActive { Circle().fill(.green).frame(width: 7, height: 7).accessibilityHidden(true) }
+                        if isActive { Circle().fill(Ink.ready).frame(width: 7, height: 7).accessibilityHidden(true) }
                         Text(([isActive ? "In use" : nil, account.provider.title, account.email.isEmpty ? nil : account.email] as [String?])
                             .compactMap { $0 }.joined(separator: " · "))
                             .lineLimit(1).truncationMode(.middle)

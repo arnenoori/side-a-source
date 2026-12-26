@@ -18,7 +18,7 @@ struct SessionsSettings: View {
         Form {
             Section {
                 Toggle(isOn: Binding(get: { store.hostTerminal }, set: { value in Task { await store.setHostTerminal(value) } })) {
-                    Text("Host terminal sessions")
+                    Text("Keep Terminal sessions running when their window closes")
                     if needsTmux { Text("Needs tmux 3.4 or later: brew install tmux, then reopen Side A.") }
                 }
                 .disabled(needsTmux)

@@ -152,7 +152,8 @@ struct AutopilotCard: View {
 
     private func tint(_ kind: AutopilotSummary.Line.Kind) -> AnyShapeStyle {
         switch kind {
-        case .held, .waiting: AnyShapeStyle(Color.amber)
+        case .held: AnyShapeStyle(Color.amber)
+        case .waiting: AnyShapeStyle(Color.limited)
         case .stuck: AnyShapeStyle(Color.red)
         case .next: AnyShapeStyle(.tint)
         }

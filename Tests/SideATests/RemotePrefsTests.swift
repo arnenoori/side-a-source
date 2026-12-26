@@ -27,4 +27,22 @@ struct RemotePrefsTests {
         reloaded.resetEnabled()
         #expect(!reloaded.enabled)
     }
+
+    @Test func thePairingCodeOpensByItselfOnlyTheFirstTimeRemoteIsSwitchedOnWithNothingPaired() {
+        let prefs = RemotePrefs(defaults: temporaryDefaults())
+        var code = FirstCode()
+        func opens() -> Bool { code.opens(prefs: prefs) }
+        #expect(!opens())
+        code.switched(true, nothingPaired: false, prefs: prefs)
+        #expect(!code.waits)
+        // Off again before this Mac could be reached: it wasn't shown yet, so it still will be.
+        code.switched(true, nothingPaired: true, prefs: prefs)
+        code.switched(false, nothingPaired: true, prefs: prefs)
+        #expect(!opens())
+        code.switched(true, nothingPaired: true, prefs: prefs)
+        #expect(opens() && !opens())
+        code.switched(false, nothingPaired: true, prefs: prefs)
+        code.switched(true, nothingPaired: true, prefs: prefs)
+        #expect(!opens())
+    }
 }

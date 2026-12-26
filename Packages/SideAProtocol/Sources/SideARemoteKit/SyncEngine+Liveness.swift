@@ -26,6 +26,8 @@ extension SyncEngine {
 
     func keepalive(_ socket: any SocketConnection, _ generation: Int) async {
         var sincePresence = 0.0
+        // A stuck Mac opens too, from what it last saved, and says so only when asked.
+        if stored.macCan(.ping) { await pingMac() }
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(timing.ping))
             guard !Task.isCancelled else { return }
@@ -38,12 +40,23 @@ extension SyncEngine {
                 // The socket's pongs come from the Mac's server, which runs on while the main thread is stuck.
                 if stored.macCan(.ping) { await pingMac() }
             }
+            // Beside the heartbeat, not in it: a slow answer mustn't hold up noticing a dead socket.
+            if foreground { Task { await self.keepWarm() } }
         }
+    }
+
+    /// A connection nobody uses is dropped at both ends, and a tap after a while of reading would wait for a new one's
+    /// handshake. While the app is in front one is kept, by a request that goes with the heartbeat when it is needed.
+    private func keepWarm() async {
+        guard var request = try? await client.request("GET", stored.macCan(.ping) ? "/v1/ping" : "/v1/hello") else { return }
+        request.timeoutInterval = timing.pingWithin
+        await client.transport.keepWarm(request, for: timing.ping)
     }
 
     func proven(socket generation: Int? = nil) {
         guard generation == nil || generation == socketGeneration else { return }
         heardAt = now()
+        stored.heardAt = heardAt
         heard += 1
     }
 

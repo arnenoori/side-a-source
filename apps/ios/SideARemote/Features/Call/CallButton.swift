@@ -160,7 +160,7 @@ struct CallPill: View {
     private static func fill(_ state: CallPillState) -> Color {
         switch state {
         case .connecting, .live, .muted: Color(.sRGB, red: 0.1, green: 0.5, blue: 0.22)
-        case .needsYou: .amber
+        case .needsYou: .amberFill
         case .reconnecting: Color(white: 0.36)
         }
     }
