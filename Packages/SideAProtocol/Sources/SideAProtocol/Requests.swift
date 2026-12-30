@@ -75,6 +75,12 @@ public struct RemoteRequest: Codable, Hashable, Sendable, Identifiable {
     public let gate: AllowGate?
     /// What `allowMode` may switch to, best first; nil when the Mac offers none.
     public let modes: [PermissionMode]?
+    /// The key a deny with words (`RemoteAnswer.words`) must be signed with: the words reach the agent as the user's, so
+    /// they need what a reply does. A deny without words never needs one. Absent from a Mac that takes the words unsigned.
+    public let denyWords: ConfirmLevel?
+    /// What it asks for besides what `action` shows, a line each: every match in the file, commands a plan lets through.
+    /// `detail` ends in them too, for a phone that doesn't know them. Nil when there is nothing more to say.
+    public let notes: [String]?
 
     /// What the phone enforces: a Mac that doesn't say asks for an unlocked phone, and a value
     /// this phone doesn't know asks for Face ID, so nothing unknown is easier to approve.
@@ -90,13 +96,14 @@ public struct RemoteRequest: Codable, Hashable, Sendable, Identifiable {
                 headline: String? = nil, detail: String? = nil, reason: String? = nil, risk: IslandRisk, riskReason: String? = nil,
                 suggestions: [RemoteSuggestion] = [], answers: Set<AnswerKind>, title: String, project: String? = nil,
                 accountName: String? = nil, headless: Bool = false, arrivedAt: Timestamp, handBackAt: Timestamp? = nil, truncated: Bool = false,
-                gate: AllowGate? = nil, modes: [PermissionMode]? = nil) {
+                gate: AllowGate? = nil, modes: [PermissionMode]? = nil, denyWords: ConfirmLevel? = nil,
+                notes: [String]? = nil) {
         self.id = id; self.sessionID = sessionID; self.agent = agent; self.tool = tool; self.action = action
         self.headline = headline ?? action.headline; self.detail = detail ?? action.detail; self.reason = reason
         self.risk = risk; self.riskReason = riskReason; self.suggestions = suggestions; self.answers = answers
         self.title = title; self.project = project; self.accountName = accountName; self.headless = headless
         self.arrivedAt = arrivedAt; self.handBackAt = handBackAt; self.truncated = truncated; self.gate = gate
-        self.modes = modes
+        self.modes = modes; self.denyWords = denyWords; self.notes = notes
     }
 }
 
@@ -128,6 +135,14 @@ public enum RemoteAnswer: Hashable, Sendable {
         case .answers: .answers
         case .approvePlan: .approvePlan
         }
+    }
+
+    /// What a deny tells the agent, nil for a deny that says nothing. The Mac and the phone both ask here whether a deny
+    /// needs a signature.
+    public var words: String? {
+        guard case .deny(let message?) = self else { return nil }
+        let words = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        return words.isEmpty ? nil : words
     }
 }
 

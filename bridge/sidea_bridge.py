@@ -425,7 +425,11 @@ def plan_capacity(oauth):
 def usage(root, config, account):
     if provider_of(account) == "antigravity":
         import antigravity_bridge
-        return antigravity_bridge.usage(antigravity_profile(root, account))
+        profile = antigravity_profile(root, account)
+        reading = antigravity_bridge.usage(profile)
+        if profile is None:
+            antigravity_profile(root, account)  # `agy` may have changed accounts while it was read
+        return reading
     if provider_of(account) == "codex":
         import codex_bridge
         return codex_bridge.usage(root, account)
@@ -466,26 +470,38 @@ def adopt(root, account):
     return {"email": email}
 
 
+def antigravity_adopted(root, account):
+    """The email an account was adopted with, while it borrows this computer's own `agy` login. None for one with its own."""
+    adopted = read_json(profile_dir(root, account["id"]) / ".side-a-antigravity-default")
+    return str(adopted.get("email") or "") if isinstance(adopted, dict) else None
+
+
 def antigravity_profile(root, account):
-    profile = profile_dir(root, account["id"])
-    adopted = read_json(profile / ".side-a-antigravity-default")
-    return None if isinstance(adopted, dict) else profile
+    """Where the account's login is, None for `agy`'s own. That one may be somebody else's by now, whose limits aren't this account's."""
+    adopted = antigravity_adopted(root, account)
+    if adopted is None:
+        return profile_dir(root, account["id"])
+    import antigravity_bridge
+    owner = antigravity_bridge.mac_login(root)
+    if owner and adopted and owner.casefold() != adopted.casefold():
+        raise SignInAgain(f"Antigravity on this computer is signed in as {owner} now.", replaced_by=owner)
+    return None
 
 
 def antigravity_account_command(root, config, account, command):
     import antigravity_bridge
-    profile = antigravity_profile(root, account)
+    adopted = antigravity_adopted(root, account) is not None
     if command == "login":
         code = antigravity_bridge.login(profile_dir(root, account["id"]))
-        if code == 0 and profile is None:
+        if code == 0 and adopted:
             (profile_dir(root, account["id"]) / ".side-a-antigravity-default").unlink(missing_ok=True)
         return code
     if command == "logout":
-        if profile is None:
+        if adopted:
             # Adopted accounts borrow the terminal's login, which remains the user's to sign out.
             (profile_dir(root, account["id"]) / ".side-a-antigravity-default").unlink(missing_ok=True)
             return 0
-        return antigravity_bridge.logout(profile)
+        return antigravity_bridge.logout(profile_dir(root, account["id"]))
     if command == "status":
         print(json.dumps(auth_status(root, account)))
     elif command == "usage":
@@ -493,7 +509,7 @@ def antigravity_account_command(root, config, account, command):
     elif command == "adopt":
         print(json.dumps(adopt(root, account)))
     elif command == "models":
-        print(json.dumps(antigravity_bridge.models(profile)))
+        print(json.dumps(antigravity_bridge.models(antigravity_profile(root, account))))
     else:
         raise ValueError(f"Antigravity does not support the Side A {command} command.")
     return 0
@@ -849,6 +865,23 @@ def swapped_path(root):
     return root / "runtime" / "swapped.json"
 
 
+def wake_sessions(root, slots, before=None):
+    """Has the sessions running on `slots` read their login again, now that it changed. Where `.credentials.json` exists,
+    Claude Code (2.1.358, on a Mac) keeps the login it has until that file's date changes, though the login itself is in
+    the Keychain: a file left from long ago held sessions on a full account. Only the date is written, and a file that
+    isn't there isn't made: without one, a session looks again by itself. With `before`, a file dated since then is left
+    alone. Returns whether a date was changed."""
+    woken = False
+    # A session with only its login redirected still has its settings, and maybe this file, in ~/.claude.
+    for folder in {str(Path.home() / ".claude"), *(slot_selector(root, slot) for slot in slots)} - {""}:
+        path = Path(folder) / ".credentials.json"
+        with contextlib.suppress(OSError):
+            if before is None or path.stat().st_mtime < before:
+                os.utime(path)
+                woken = True
+    return woken
+
+
 def trade(login, item):
     """`login` placed in `item`: MCP logins belong to the item's sessions, so they stay."""
     moved = {k: v for k, v in login.items() if k != "mcpOAuth"}
@@ -971,6 +1004,7 @@ def undo_swap(root, slots, logins):
     for service, item, login in zip(services, items, logins):
         if item != login:
             write_secret(service, login)
+    wake_sessions(root, slots)
     subprocess.run(["security", "delete-generic-password", "-a", keychain_user(), "-s", SWAP_JOURNAL],
                    capture_output=True, timeout=15, check=False)
     read_secret.cache_clear()
@@ -1021,6 +1055,7 @@ def finish_swap(root, locked=False):
         # A statusline that was mid-write keeps its old file time, so readings from before are dropped.
         swapped = read_json(swapped_path(root), {}) or {}
         atomic_json(swapped_path(root), {**swapped, **{slot: time.time() for slot in slots}})
+        wake_sessions(root, slots)
         for slot in slots:
             (live_dir(root) / f"{slot}.json").unlink(missing_ok=True)
         if "undo" in journal:
@@ -1138,6 +1173,7 @@ def heal_trade(root, config, entry):
         atomic_json(homes_path(root), {k: v for k, v in homes.items() if v not in (k, "mac")})
         swapped = read_json(swapped_path(root), {}) or {}
         atomic_json(swapped_path(root), {**swapped, **{slot: time.time() for slot in slots}})
+        wake_sessions(root, slots)
         for slot in slots:
             (live_dir(root) / f"{slot}.json").unlink(missing_ok=True)
     forget_trade(root, entry)
@@ -1252,6 +1288,7 @@ def rehome(root, config):
         changed = {current[a["id"]] for a in moved} | {final[a["id"]] for a in moved}
         swapped = read_json(swapped_path(root), {}) or {}
         atomic_json(swapped_path(root), {**swapped, **{slot: time.time() for slot in changed}})
+        wake_sessions(root, changed)
         for slot in changed:
             (live_dir(root) / f"{slot}.json").unlink(missing_ok=True)
         read_secret.cache_clear()
@@ -1404,7 +1441,8 @@ LIMIT_PHRASES = (("model:fable", "fable limit"), ("seven_day", "weekly limit"), 
 STALL_ERRORS = ("rate_limit", "server_error", "stored_login_refused")
 
 
-ClaudeTail = namedtuple("ClaudeTail", "path mtime model model_at limit stall")
+# `resets`: when the limit in `limit` lifts, as its reply says; None when it doesn't.
+ClaudeTail = namedtuple("ClaudeTail", "path mtime model model_at limit stall resets", defaults=(None,))
 
 
 def active_tail(path, stamp, reach=8 << 20):
@@ -1429,7 +1467,7 @@ def active_tail(path, stamp, reach=8 << 20):
             with contextlib.suppress(ValueError, AttributeError, TypeError):
                 model_at = epoch(entry.get("timestamp"))
             break
-    limit, stall = None, None
+    limit, stall, resets = None, None, None
     code = (reply.get("error") or reply.get("apiError")) if reply else None
     if reply and (reply.get("isApiErrorMessage") or code == "stored_login_refused") and code in STALL_ERRORS and reply.get("timestamp"):
         with contextlib.suppress(ValueError, AttributeError, TypeError):
@@ -1437,9 +1475,10 @@ def active_tail(path, stamp, reach=8 << 20):
             window = named_limit(reply) if code == "rate_limit" else None
             if window:
                 limit = {"limit": window, "at": at}
+                resets = named_reset(reply_text(reply), at)
             else:
                 stall = {"error": code, "at": at}
-    return ClaudeTail(path, stamp.st_mtime, model, model_at, limit, stall)
+    return ClaudeTail(path, stamp.st_mtime, model, model_at, limit, stall, resets)
 
 
 def slot_folders(processes):
@@ -1476,12 +1515,45 @@ def active_sessions(processes):
     return found
 
 
+def reply_text(entry):
+    content = (entry.get("message") or {}).get("content")
+    return content if isinstance(content, str) else " ".join(part.get("text", "") for part in content or [] if isinstance(part, dict))
+
+
 def named_limit(entry):
     """The limit a rate_limit reply names, or None: another service's 429 (Side A's pool, with every account out) names none."""
-    content = (entry.get("message") or {}).get("content")
-    text = (content if isinstance(content, str) else " ".join(
-        part.get("text", "") for part in content or [] if isinstance(part, dict))).casefold()
+    text = reply_text(entry).casefold()
     return next((window for window, phrase in LIMIT_PHRASES if phrase in text), None)
+
+
+MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+RESET_TEXT = re.compile(r"\bresets (?:([a-z]{3})[a-z]* (\d{1,2}),? at )?(\d{1,2})(?::(\d{2}))? ?([ap])m\b(?: \(([^)]*)\))?", re.IGNORECASE)
+
+
+def named_reset(text, at):
+    """When a limit reply sent at `at` says its limit resets ("resets Dec 29 at 11pm (America/Los_Angeles)", or only
+    "resets 1pm" within a day), or None. Without a zone it is this computer's time."""
+    found = RESET_TEXT.search(text)
+    if not found:
+        return None
+    month, day, hour, minute, half, name = found.groups()
+    zone = None
+    try:
+        if name:
+            from zoneinfo import ZoneInfo
+            zone = ZoneInfo(name)
+        sent = datetime.datetime.fromtimestamp(at, zone)
+        reset = sent.replace(hour=int(hour) % 12 + (12 if half.lower() == "p" else 0), minute=int(minute or 0), second=0, microsecond=0)
+        if month:
+            reset = reset.replace(month=MONTHS.index(month.lower()) + 1, day=int(day))
+            if reset.timestamp() < at - 86400:
+                reset = reset.replace(year=reset.year + 1)
+        elif reset.timestamp() <= at:
+            reset += datetime.timedelta(days=1)
+        return reset.timestamp()
+    # ZoneInfoNotFoundError is a KeyError.
+    except (ImportError, KeyError, ValueError, OverflowError, OSError):
+        return None
 
 
 def session_limit(session_id):
@@ -1515,26 +1587,124 @@ def slot_quiet(processes, activity=None):
     return quiet
 
 
+# After a slot's login changes, replies in flight and Claude Code's 30 s login cache still speak for the previous one.
+LOGIN_SETTLES = 120
+# A reply gives its reset to the minute.
+RESET_SLACK = 120
+
+
+def slot_owners_path(root):
+    return root / "runtime" / "slot-owners.json"
+
+
+def note_slot_owners(root, slots):
+    """Stamps a slot whose login changed without a trade (a `/login` typed in a session) as a trade stamps its own, so
+    what its sessions said before isn't taken for the new account's. `signedIn` is that stamp."""
+    path = slot_owners_path(root)
+
+    def news():
+        """Each slot whose owner or stamp isn't as noted. An owner that can't be looked up right now says nothing."""
+        known, swapped = read_json(path, {}) or {}, read_json(swapped_path(root), {}) or {}
+        owners = {slot: token_email(root, read_secret(slot_service(root, slot))) for slot in {"mac", *slots}}
+        return known, swapped, {slot: email for slot, email in owners.items() if email
+                                and [(known.get(slot) or {}).get(key) for key in ("email", "swapped")] != [email, swapped.get(slot)]}
+
+    if not news()[2]:
+        return
+    # A trade writes its logins and then its stamp under this lock, so in here the two agree.
+    with selection_lock(root):
+        read_secret.cache_clear()
+        known, swapped, changed = news()
+        noted, stamped = dict(known), {}
+        for slot, email in changed.items():
+            before = known.get(slot) or {}
+            noted[slot] = {**before, "email": email, "swapped": swapped.get(slot)}
+            # A stamp since the last look is a trade's, which explains the new owner.
+            if before.get("email") not in (None, email) and before.get("swapped") == swapped.get(slot):
+                stamped[slot] = time.time()
+                noted[slot].update(swapped=stamped[slot], signedIn=stamped[slot])
+        if stamped:
+            atomic_json(swapped_path(root), {**swapped, **stamped})
+            wake_sessions(root, stamped)
+        if noted != known:
+            atomic_json(path, noted)
+
+
+def known_resets(root, config):
+    """When each Claude account's limits reset, by the app's last readings."""
+    usage = (read_json(root / "runtime" / "usage-cache.json", {}) or {}).get("usage") or {}
+    return {account["id"]: {window["id"]: window["resetsAt"] for window in (usage.get(account["id"]) or {}).get("windows") or []
+                            if window.get("resetsAt")}
+            for account in config.get("accounts", []) if provider_of(account) == "claude"}
+
+
+def whose_limit(tail, account, changed, resets):
+    """Whether a session's limit error is about its slot's login ("own"), the one the slot held before ("previous"), or
+    can't be told ("unsure"). The reset it names tells accounts apart however late the reply came: a session left idle
+    can wake on the login it had read long before. "own" needs that proof; the app reads the account before it believes
+    an unsure one."""
+    at = tail.limit["at"]
+    if at <= changed:
+        return "previous"
+    named = set() if tail.resets is None else {
+        other for other, windows in resets.items() if abs(windows.get(tail.limit["limit"], 0) - tail.resets) <= RESET_SLACK}
+    if named == {account}:
+        return "own"
+    if named and account not in named:
+        return "previous"
+    return "previous" if at <= changed + LOGIN_SETTLES else "unsure"
+
+
 def limit_errors(root, config, processes, activity=None):
-    """The newest named limit per account. A limit from before the slot's last trade belonged to its previous login."""
+    return session_limits(root, config, processes, activity)[0]
+
+
+def session_limits(root, config, processes, activity=None):
+    """The newest named limit per account, `unsure` when it may be the previous login's; and, per account, the sessions that stopped on the limit of the login their
+    slot held before, which that account may send on: by when they stopped, and since when they can use it. A trade
+    sends on the sessions it moved by itself, so of those only a stop that came after it is listed."""
     swapped = read_json(swapped_path(root), {}) or {}
+    noted = read_json(slot_owners_path(root), {}) or {}
+    resets = known_resets(root, config)
     activity = active_sessions(processes) if activity is None else activity
-    owners, found = {}, {}
+    owners, found, carried = {}, {}, {}
     for pid, slot in (processes or {}).items():
         if pid not in activity:
             continue
         session, tail = activity[pid]
         hit = tail.limit
-        if not hit or hit["at"] <= swapped.get(slot, 0):
+        if not hit:
             continue
         if slot not in owners:
             owners[slot] = (slot_owner(root, config, slot) or {}).get("id")
         account = owners[slot]
         if not account:
             continue
-        sessions = found.get(account, {}).get("sessions", []) + [session]
-        found[account] = {**(hit if hit["at"] > found.get(account, {}).get("at", 0) else found[account]), "sessions": sessions}
-    return found
+        changed = swapped.get(slot, 0)
+        whose = whose_limit(tail, account, changed, resets)
+        if whose == "previous":
+            if hit["at"] > changed or (noted.get(slot) or {}).get("signedIn") == changed:
+                carried.setdefault(account, {})[session] = {"at": hit["at"], "since": max(changed, hit["at"])}
+            continue
+        hit = {**hit, "unsure": True} if whose == "unsure" else hit
+        best = found.get(account)
+        # A proven one says more than a newer one that isn't.
+        if best is None or ("unsure" not in hit, hit["at"]) > ("unsure" not in best, best["at"]):
+            found[account] = hit
+        found[account] = {**found[account], "sessions": (best or {}).get("sessions", []) + [session]}
+    return found, carried
+
+
+def wake_left_behind(root, processes, carried):
+    """Once more for sessions that stopped on their slot's previous login well after it changed: they still hold it.
+    Once per stop, in words when it did something."""
+    slots = set((processes or {}).values())
+    swapped = read_json(swapped_path(root), {}) or {}
+    settled = max((swapped.get(slot, 0) for slot in slots), default=0) + LOGIN_SETTLES
+    late = max((stop["at"] for stops in carried.values() for stop in stops.values()), default=0)
+    if late > settled and wake_sessions(root, slots, before=late):
+        return ["Sessions stopped on the account they were moved off; Side A had them read their login again."]
+    return []
 
 
 def is_uuid(value):
@@ -2358,17 +2528,6 @@ def live_installed():
 
 def live_limits(root, config):
     found = {}
-    mac = mac_email(root)
-    # A file from Mac-login sessions belongs to whoever held the Mac login then; a sign-in
-    # as someone else drops it rather than credit their limits to the new account.
-    seen = live_dir(root) / "mac.email"
-    try:
-        if mac and seen.read_text() != mac:
-            (live_dir(root) / "mac.json").unlink(missing_ok=True)
-    except FileNotFoundError:
-        pass
-    if mac and live_dir(root).is_dir():
-        seen.write_text(mac)
     # A statusline Claude Code stopped mid-write leaves its temporary file behind.
     for path in live_dir(root).glob(".*.*"):
         with contextlib.suppress(OSError):
@@ -2390,9 +2549,8 @@ def live_limits(root, config):
             windows = [{"id": key, "label": label, "percent": percent(float(limits[key]["used_percentage"])),
                         "resetsAt": epoch(limits[key].get("resets_at"))}
                        for key, label in WINDOW_LABELS.items() if isinstance(limits.get(key), dict)]
-            # A fixed 2-minute quiet period after a trade covers replies in flight and Claude
-            # Code's 30 s login cache; a reply streaming longer than that can still report the old account.
-            if account and windows and at > swapped.get(name, 0) + 120 and at > found.get(account["id"], {}).get("at", 0):
+            # A reply streaming for longer than this can still report the old account.
+            if account and windows and at > swapped.get(name, 0) + LOGIN_SETTLES and at > found.get(account["id"], {}).get("at", 0):
                 found[account["id"]] = {"at": at, "windows": windows}
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             continue
@@ -2789,6 +2947,7 @@ def build_parser():
     swap_command.add_argument("--share", action="store_true")
     swap_command.add_argument("--folder", action="append")
     commands.add_parser("active")
+    commands.add_parser("antigravity-login")
     commands.add_parser("call-delegate")
     commands.add_parser("report").add_argument("--sync", type=Path)
     commands.add_parser("hook").add_argument("state", choices=["on", "off", "status"])
@@ -2914,6 +3073,10 @@ def main():
             profile = antigravity_profile(root, account)
         print(json.dumps(antigravity_bridge.hosting_launch(profile)))
         return
+    if args.command == "antigravity-login":
+        import antigravity_bridge
+        print(json.dumps({"email": antigravity_bridge.mac_login(root)}))
+        return
     if args.command == "models" and args.account is None:
         import antigravity_bridge
         print(json.dumps(antigravity_bridge.models()))
@@ -2995,13 +3158,17 @@ def main():
         processes = slot_processes(root, config)
         all_processes = {**(processes or {}), **pool_processes}
         activity = active_sessions(all_processes)
+        with contextlib.suppress(ValueError, OSError, KeyError, subprocess.TimeoutExpired):
+            note_slot_owners(root, set((processes or {}).values()))
+        limits, carried = session_limits(root, config, processes, activity)
+        healed += wake_left_behind(root, processes, carried)
         print(json.dumps({"healed": healed, "busyProblem": listing_problem if processes is None else None, "accountID": (repair_selection(root, config) or {}).get("id"),
                           "email": "" if account_for_email(config, mac) else mac, "unread": mac_unread(root),
                           "codexAccountID": (codex_bridge.global_account(config) or {}).get("id"),
                           "codexEmail": codex_bridge.global_email(), "claudeModel": recent_model(root=root, activity=activity),
                           "logins": login_stamps(root, config), "loginEnds": login_ends(root, config),
                           "live": live_limits(root, config), "busy": busy_logins(root, config, processes),
-                          "limits": limit_errors(root, config, processes, activity), "stalled": stalled_sessions(all_processes, activity),
+                          "limits": limits, "carried": carried, "stalled": stalled_sessions(all_processes, activity),
                           "models": slot_models(processes, activity), "quiet": slot_quiet(processes, activity), "folders": slot_folders(processes)}))
         return
     if args.command == "swap":

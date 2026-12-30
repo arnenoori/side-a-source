@@ -140,7 +140,7 @@ final class MacTools {
         }
     }
 
-    private func guarded<T>(_ purpose: ConfirmPurpose = .action, subject: String, level: ConfirmLevel = .unlock, reason: String,
+    func guarded<T>(_ purpose: ConfirmPurpose = .action, subject: String, level: ConfirmLevel = .unlock, reason: String,
                             mustSign: Bool = false, _ call: (String?) async throws -> T) async throws -> T {
         let live = try connection()
         if needsKeys {
@@ -577,7 +577,10 @@ final class MacTools {
         past.set(original.applying(change), renamed: change.title != nil)
         if isDemo { return original.applying(change) }
         do {
-            let updated = try await client().change(conversation, change)
+            let updated = change.title == nil ? try await client().change(conversation, change)
+                : try await guarded(subject: ConfirmMessage.subject(action: .title, target: conversation, body: change), reason: "Rename this session") {
+                    try await client().change(conversation, change, confirm: $0)
+                }
             past.set(updated, renamed: change.title != nil)
             return updated
         } catch {

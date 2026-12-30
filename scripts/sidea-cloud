@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Optional gateway dependencies stay out of the app's Python bridge.
+set -euo pipefail
+here="$(cd "$(dirname "$0")/.." && pwd -P)"
+exec uv run --project "$here/mcp_gateway" --locked --no-dev python -E -s "$here/mcp_gateway/main.py" "$@"

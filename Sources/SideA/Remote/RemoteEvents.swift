@@ -276,12 +276,10 @@ final class RemoteEvents: Island.Watcher {
             self.usageTask = nil
             let next = WireBuilders.accounts(store)
             let changed = next.filter { self.accounts[$0.id] != $0 }
-            for account in changed where account.active {
+            for account in changed {
                 for window in account.usage?.windows ?? [] {
                     let before = self.accounts[account.id]?.usage?.windows.first { $0.id == window.id }?.percent ?? 0
-                    for threshold in [90, 100] where window.percent >= Double(threshold) && before < Double(threshold) {
-                        store.remote.push.limit(account, window, threshold: threshold)
-                    }
+                    store.remote.push.limitRead(account, window, before: before)
                 }
             }
             let removed = Set(self.accounts.keys).subtracting(next.map(\.id)).sorted()

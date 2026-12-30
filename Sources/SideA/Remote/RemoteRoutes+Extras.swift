@@ -106,6 +106,8 @@ extension RemoteRoutes {
         guard IDs.safe(id) else { return RemoteServer.error(404, .sessionNotFound, "That conversation isn't on the Mac.") }
         if change.pinned == true, change.archived == true { return RemoteServer.error(400, .badRequest, "A conversation can't be pinned and archived.") }
         if let title = change.title, title.count > 200 { return RemoteServer.error(422, .invalidReply, "That title is too long.") }
+        // A running session is told its new name, and `sidea sessions` shows it to the others.
+        if change.title != nil, let refused = await refusal(context, .title, target: id, body: change, unsigned: "Update Side A Remote to rename a session.") { return refused }
 
         let found: SessionInfo
         do {

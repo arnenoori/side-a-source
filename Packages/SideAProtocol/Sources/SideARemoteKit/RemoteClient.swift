@@ -350,8 +350,8 @@ public struct RemoteClient: Sendable {
         try await get("/v1/history", query: [URLQueryItem(name: "archived", value: archived ? "1" : "0")]
                       + (project.map { [URLQueryItem(name: "project", value: $0)] } ?? []) + (cursor.map { [URLQueryItem(name: "cursor", value: $0.raw)] } ?? []))
     }
-    public func change(_ conversation: String, _ change: HistoryChange) async throws -> PastSession {
-        try await post("/v1/history/\(conversation)", json: change)
+    public func change(_ conversation: String, _ change: HistoryChange, confirm: String? = nil) async throws -> PastSession {
+        try await post("/v1/history/\(conversation)", json: change, confirm: confirm)
     }
     public func handoff(_ session: SessionKey) async throws -> Handoff {
         try await post("/v1/sessions/\(session)/handoff", json: [String: String]())

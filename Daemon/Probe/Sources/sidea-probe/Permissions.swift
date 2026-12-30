@@ -84,8 +84,17 @@ func permissions(client: RemoteClient, keys: Keys, macID: String, deviceID: Stri
 
     let denying = try StandIn(prefix: agent, command: "npm publish", session: "probe-session-2")
     guard case .requestAdd(let second) = try await next({ if case .requestAdd(let request) = $0 { return request.action == .command("npm publish") } else { return false } }) else { throw Failure(description: "the event was not the one asked for") }
-    let denied: RequestResolution = try await client.post("/v1/requests/\(second.id)/answer", json: AnswerBody(answer: .deny(message: "Not from the probe.")))
-    try require(denied.answer == .deny, "the phone's Deny needs no signature and was taken")
+    let deny = AnswerBody(answer: .deny(message: "Not from the probe."))
+    do {
+        let _: RequestResolution = try await client.post("/v1/requests/\(second.id)/answer", json: deny)
+        throw Failure(description: "an unsigned Deny's words were taken")
+    } catch let failure as RemoteFailure {
+        try require(failure.status == 401, "a Deny with words and no signature is refused (\(failure.error.code.rawValue))")
+    }
+    let spoken = try keys.sign(macID: macID, deviceID: deviceID, purpose: .allow,
+                               subject: try ConfirmMessage.subject(requestID: second.id, answer: deny.answer) ?? "", faceID: false)
+    let denied: RequestResolution = try await client.post("/v1/requests/\(second.id)/answer", json: deny, confirm: spoken)
+    try require(denied.answer == .deny, "the unlocked phone's Deny was taken")
     _ = try await next { if case .requestResolve(let resolution) = $0 { return resolution.requestID == second.id } else { return false } }
     let no = try await denying.result(within: 30)
     try require(no["outcome"] as? String == "deny" && no["message"] as? String == "Not from the probe.", "the hook gave the stand-in agent the phone's Deny and its words: \(no)")

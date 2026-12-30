@@ -1,4 +1,5 @@
 import Foundation
+import SideACore
 
 /// `sidead computers`, `unlink`, `move`, `moves` and `config`, through the running daemon's control socket.
 extension DaemonCLI {
@@ -11,7 +12,7 @@ extension DaemonCLI {
         }
         for computer in list {
             let id = (computer["id"] as? String ?? "").prefix(8)
-            out("\(id)  \(computer["name"] as? String ?? "")  \(computer["os"] as? String ?? "")  \(computer["address"] as? String ?? "")")
+            out(DisplayText.printable("\(id)  \(computer["name"] as? String ?? "")  \(computer["os"] as? String ?? "")  \(computer["address"] as? String ?? "")", line: true))
         }
         return 0
     }
@@ -59,8 +60,8 @@ extension DaemonCLI {
         if list.isEmpty { return out("No session is moving, away or unaccounted for.") }
         for move in list {
             let message = move["message"] as? String ?? ""
-            out("\(move["id"] as? String ?? "")  \(move["state"] as? String ?? "")  \(move["computer"] as? String ?? "")  \(move["title"] as? String ?? "")"
-                + (message.isEmpty ? "" : "  \(message)"))
+            out(DisplayText.printable("\(move["id"] as? String ?? "")  \(move["state"] as? String ?? "")  \(move["computer"] as? String ?? "")  \(move["title"] as? String ?? "")"
+                + (message.isEmpty ? "" : "  \(message)"), line: true))
         }
         return 0
     }
@@ -77,7 +78,7 @@ extension DaemonCLI {
             return fail(matching.isEmpty ? "This computer sent no move with that id. `sidead moves` lists them." : "More than one move starts with that. Give more of its id.")
         }
         if !yes {
-            let computer = found["computer"] as? String ?? "the other computer"
+            let computer = DisplayText.printable(found["computer"] as? String ?? "the other computer", line: true)
             FileHandle.standardOutput.write(Data("Run it here? If \(computer) did start this session, it will run on both. [y/N] ".utf8))
             let answer = (readLine() ?? "").trimmingCharacters(in: .whitespaces).lowercased()
             guard answer == "y" || answer == "yes" else { return out("Nothing was started.") }

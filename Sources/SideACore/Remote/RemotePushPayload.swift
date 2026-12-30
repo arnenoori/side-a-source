@@ -19,7 +19,8 @@ public enum RemotePushPayload {
             return (.question, fits(whole) ? whole : payload(.question, body: nil, full: false))
         case .plan(let plan):
             let whole = payload(.plan, body: nil, plan: plan, full: true)
-            return (.plan, fits(whole) ? whole : payload(.plan, body: nil, full: false))
+            // What else it lets through has no place on a notification's plan.
+            return (.plan, request.notes == nil && fits(whole) ? whole : payload(.plan, body: nil, full: false))
         default:
             let category: PushCategory = request.allowGate == .biometric ? .requestDestructive : .request
             let made = cut(request.detail) { payload(.request, body: $0) }

@@ -50,7 +50,8 @@ echo "Installed $("$prefix/bin/sidead" --version) in $prefix/bin"
 config="${XDG_CONFIG_HOME:-$HOME/.config}"
 install -d "$config/side-a"
 if [[ ! -e "$config/side-a/sidead.env" ]]; then
-  cat >"$config/side-a/sidead.env" <<'ENV'
+  # It can hold a relay's address and your folders' names, so it is yours alone whatever this shell's umask is.
+  (umask 077; cat >"$config/side-a/sidead.env") <<'ENV'
 # Options for the sidead service, one line. For example:
 #   SIDEAD_ARGS=--lan                      also listen on this network (the phone must be on it)
 #   SIDEAD_ARGS=--relay https://RELAY      reach this computer from anywhere through a Side A relay

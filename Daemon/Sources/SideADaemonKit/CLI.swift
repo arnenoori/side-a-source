@@ -1,5 +1,6 @@
 import Foundation
 import NIOCore
+import SideACore
 
 /// A blocking client for the control socket: one JSON object per line each way.
 public final class ControlClient {
@@ -23,7 +24,22 @@ public final class ControlClient {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
         guard connected == 0 else { let reason = errno; close(descriptor); throw POSIXError(POSIXErrorCode(rawValue: reason) ?? .ECONNREFUSED) }
+        // A long state path puts the socket in /tmp, where another user of this computer may have made it first.
+        guard Self.peer(of: descriptor) == getuid() else { close(descriptor); throw POSIXError(.EACCES) }
         handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+    }
+
+    /// Whose process answers; nil when it can't be read, which is no one's.
+    private static func peer(of descriptor: Int32) -> uid_t? {
+        #if os(Linux)
+        // glibc's `struct ucred`, which Swift's import doesn't declare (see `HookSocket`).
+        struct Credentials { var pid: Int32 = 0; var uid: UInt32 = 0; var gid: UInt32 = 0 }
+        var credentials = Credentials(), size = socklen_t(MemoryLayout<Credentials>.size)
+        return getsockopt(descriptor, SOL_SOCKET, SO_PEERCRED, &credentials, &size) == 0 ? credentials.uid : nil
+        #else
+        var uid = uid_t(), gid = gid_t()
+        return getpeereid(descriptor, &uid, &gid) == 0 ? uid : nil
+        #endif
     }
 
     public func send(_ object: [String: Any]) {
@@ -154,9 +170,9 @@ public enum DaemonCLI {
     }
 
     @discardableResult
-    static func out(_ text: String) -> Int32 { FileHandle.standardOutput.write(Data((text + "\n").utf8)); return 0 }
+    static func out(_ text: String) -> Int32 { FileHandle.standardOutput.write(Data((DisplayText.printable(text) + "\n").utf8)); return 0 }
 
-    static func fail(_ text: String, _ code: Int32 = 1) -> Int32 { FileHandle.standardError.write(Data((text + "\n").utf8)); return code }
+    static func fail(_ text: String, _ code: Int32 = 1) -> Int32 { FileHandle.standardError.write(Data((DisplayText.printable(text) + "\n").utf8)); return code }
 
     // MARK: run
 
@@ -321,7 +337,7 @@ public enum DaemonCLI {
                 if let qr = try? QRCode(text: link) { FileHandle.standardOutput.write(Data(qr.terminal().utf8)) }
                 out("\nCode  \(event["code"] as? String ?? "")\nLink  \(link)\n\nWaiting for the iPhone. This code lasts five minutes.")
             case "confirm":
-                let name = event["device"] as? String ?? "An iPhone"
+                let name = DisplayText.printable(event["device"] as? String ?? "An iPhone", line: true)
                 let keyMatches = event["keyMatches"] as? Bool ?? false
                 phone = ["iPhone", "iPad"].contains { (event["model"] as? String ?? "").hasPrefix($0) }
                 out("\n\(name) wants to pair.\nCheck that its screen shows  \(event["comparison"] as? String ?? "")")
@@ -334,7 +350,7 @@ public enum DaemonCLI {
                 let answer = (readLine() ?? "").trimmingCharacters(in: .whitespaces).lowercased()
                 client.send(["cmd": "decide", "decision": answer == "y" || answer == "yes" ? "pair" : answer == "m" ? "mismatch" : "cancel"])
             case "paired":
-                out("\nPaired \(event["device"] as? String ?? "the iPhone").")
+                out("\nPaired \(DisplayText.printable(event["device"] as? String ?? "the iPhone", line: true)).")
                 // Without the hook no permission request reaches the phone, and nothing on the phone says so.
                 if phone, Hooks(paths: paths).areOff { out("\nNext: sidead hooks on   (sends Claude Code's permission requests to it)") }
                 return 0
@@ -374,7 +390,7 @@ public enum DaemonCLI {
 
     /// One line of `sidead devices`. The day tells two phones of one model apart.
     static func row(_ device: [String: Any]) -> String {
-        let text = { (key: String) in device[key] as? String ?? "" }
+        let text = { (key: String) in DisplayText.printable(device[key] as? String ?? "", line: true) }
         let day = DateFormatter()
         day.locale = Locale(identifier: "en_US_POSIX")
         day.dateFormat = "yyyy-MM-dd"

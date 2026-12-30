@@ -3,6 +3,14 @@ import SideACore
 import SideAProtocol
 
 extension AccountStore {
+    func limitStep(_ id: String, _ hit: (limit: String, at: Double, sessions: [String], unsure: Bool)) -> LimitStep {
+        // The endpoint can leave out a model's cap, so its answer wouldn't settle one the last reading didn't list.
+        let settles = !hit.limit.hasPrefix("model:") || usage[id]?.windows.contains { $0.id == hit.limit } != false
+        let canAsk = shouldReadUsage(id) && Date() >= (perAccount[id]?.backoffUntil ?? .distantPast)
+        return LimitStep.next(at: hit.at, unsure: hit.unsure && settles, readAt: readAt[id]?.timeIntervalSince1970,
+                              askedAt: perAccount[id]?.usageAt?.timeIntervalSince1970, reading: reading.contains(id), canAsk: canAsk)
+    }
+
     /// Running Codex conversations whose last turn ended on the plan's limit, by when. `known` leaves out those whose
     /// account Side A can't name: with no reading to wait on, they are the user's to send on.
     func codexStops(known: Bool = false) -> [String: Double] {

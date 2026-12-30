@@ -57,10 +57,10 @@ extension IslandRequest {
         switch action {
         case .question: return nil
         // ⌘↩ allows an edit, so what it changes is here to read, not only where.
-        case .edit(_, let removed, let added): return [detail, Self.lines(removed, "−"), Self.lines(added, "+")].filter { !$0.isEmpty }.joined(separator: "\n")
-        case .write(_, let content): return [detail, Self.lines(content, "+")].filter { !$0.isEmpty }.joined(separator: "\n")
-        case .patch(_, let text): return text.isEmpty ? detail : Self.lines(text, nil)
-        default: return detail.isEmpty ? nil : detail
+        case .edit(_, let removed, let added): return [actionDetail, Self.lines(removed, "−"), Self.lines(added, "+")].filter { !$0.isEmpty }.joined(separator: "\n")
+        case .write(_, let content): return [actionDetail, Self.lines(content, "+")].filter { !$0.isEmpty }.joined(separator: "\n")
+        case .patch(_, let text): return text.isEmpty ? actionDetail : Self.lines(text, nil)
+        default: return actionDetail.isEmpty ? nil : actionDetail
         }
     }
 
@@ -111,6 +111,7 @@ private struct RequestPanel: View {
                 .padding(8)
                 .background(Ink.field, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
+            RequestNotes(notes: request.shownNotes).font(.system(size: 12, weight: .medium))
             controls
         }
         .padding(.horizontal, 20).padding(.vertical, 14)

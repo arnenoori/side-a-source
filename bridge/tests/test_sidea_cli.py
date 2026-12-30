@@ -78,6 +78,14 @@ class SideaCLITests(unittest.TestCase):
 
     # Sessions
 
+    def test_a_name_with_an_escape_sequence_is_written_out(self):
+        rows=[{**LIVE[0],'cwd':'/Users/you/code/api \x1b]52;c;aGk=\x07 \u202e Été 👩‍💻'}]
+        with patch.object(cli,'live_sessions',lambda root:[dict(row) for row in rows]):
+            text,_=self.run_cli('sessions','list')
+            self.assertIn('\u27e6U+001B\u27e7]52;c;aGk=\u27e6U+0007\u27e7',text); self.assertIn('\u27e6U+202E\u27e7 Été 👩‍💻',text)
+            for character in '\x1b\x07\u202e': self.assertNotIn(character,text)
+        _,error=self.run_cli('sessions','show','no\x1b[2Jpe',code=1); self.assertNotIn('\x1b',error)
+
     def test_list_enriches_live_sessions_with_checkpoint_and_parent(self):
         self.run_cli('session', 'checkpoint', 'aaaa1111-claude', 'Tests green')
         self.run_cli('session', 'parent', 'aaaa3333-claude', 'aaaa1111-claude')

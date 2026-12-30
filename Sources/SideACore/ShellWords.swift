@@ -285,15 +285,23 @@ enum ShellWords {
         func dropOptions(_ taking: Set<String>) {
             while let first = words.first, first.hasPrefix("-"), first.count > 1 { drop(taking.contains(first) ? 2 : 1) }
         }
-        while let first = words.first {
+        while let word = words.first {
+            let first = program(word)
+            words[0] = first
             if first.range(of: #"^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?="#, options: .regularExpression) != nil { drop(1); continue }
             switch first {
-            case "if", "then", "elif", "else", "do", "while", "until", "!", "{", "}", "time", "builtin", "nohup", "busybox", "caffeinate": drop(1)
+            case "if", "then", "elif", "else", "do", "while", "until", "!", "{", "}", "builtin": drop(1); continue
             case "command":
                 drop(1)
                 if let flag = words.first, flag == "-v" || flag == "-V" { return ([], false) }
                 dropOptions([])
-            case "exec": drop(1); dropOptions(["-a"])
+                continue
+            case "exec": drop(1); dropOptions(["-a"]); continue
+            default: break
+            }
+            switch wrapper(first) {
+            case "time", "nohup", "busybox": drop(1)
+            case "caffeinate": drop(1); dropOptions(["-t", "-w"])
             case "nice": drop(1); dropOptions(["-n"])
             case "env": drop(1); dropOptions(["-u", "-C", "-S"])
             case "timeout", "gtimeout": drop(1); dropOptions(["-k", "-s"]); drop(1)
@@ -308,6 +316,27 @@ enum ShellWords {
             }
         }
         return ([], false)
+    }
+
+    private static let systemFolders: Set<String> = ["/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"]
+
+    private static func wrapper(_ word: String) -> String {
+        guard let slash = word.lastIndex(of: "/") else { return word }
+        return systemFolders.contains(String(word[..<slash])) ? String(word[word.index(after: slash)...]) : word
+    }
+
+    /// The programs the rules know by name. A Mac's disk finds `/bin/RM` and `Sudo` as it finds `rm` and `sudo`.
+    private static let programs: Set<String> = [
+        "rm", "srm", "unlink", "shred", "truncate", "sudo", "doas", "su", "env", "nice", "nohup", "timeout", "gtimeout", "caffeinate", "xargs", "stdbuf", "arch", "setsid",
+        "unbuffer", "chronic", "busybox", "time", "find", "fd", "sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "pwsh", "powershell", "git", "gh", "curl", "wget", "ssh",
+        "scp", "rsync", "cp", "mv", "ln", "install", "ditto", "tar", "tee", "dd", "cat", "sed", "awk", "chmod", "chown", "diskutil", "security", "defaults", "osascript",
+        "launchctl", "crontab", "kill", "killall", "pkill", "shutdown", "reboot", "halt", "python", "python3", "perl", "ruby", "node", "npm", "npx", "pnpm", "yarn", "bun",
+        "deno", "docker", "claude",
+    ]
+
+    private static func program(_ word: String) -> String {
+        let name = word.split(separator: "/").last.map(String.init) ?? word, plain = name.lowercased()
+        return name != plain && programs.contains(plain) && word.hasSuffix(name) ? word.dropLast(name.count) + plain : word
     }
 
     /// `$HOME/bin/x` names a fixed place; `$RUNNER` doesn't.

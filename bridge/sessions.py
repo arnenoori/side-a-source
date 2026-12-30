@@ -3375,11 +3375,15 @@ def live_codex(root, memory, children, started, ports, pids, db):
     if not pids:
         return []
     opened = codex_open(pids)
+    folders = tuple(os.path.realpath(folder) + os.sep for folder in codex_session_folders(root))
     found = []
     for pid in pids:
         info = opened.get(pid) or {"rollouts": [], "cwd": None}
+        rollouts = [path for path in info["rollouts"] if os.path.realpath(path).startswith(folders)]
+        if info["rollouts"] and not rollouts:
+            continue
         main, subagents = None, 0
-        for path in info["rollouts"]:
+        for path in rollouts:
             if rollout_meta(path).get("parent_thread_id"):
                 subagents += 1
             elif main is None:

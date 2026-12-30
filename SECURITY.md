@@ -19,6 +19,9 @@ quiet for five minutes, because the move costs them their prompt cache.
   place, so neither session refreshes the shared login until the locks go stale a minute later,
   and finishes the trade from the journal on its next run.
 
+- **`~/.claude/.credentials.json`.** Where this file exists, a running Claude Code session on a Mac reads its login again
+  only when the file's date changes. Whenever a login changes, Side A sets the date to now, here and in the account's own
+  profile folder. It never reads, writes or creates the file.
 - **When a session undoes a trade.** A session that kept the login a trade moved away can renew
   it and save it back into its item, over the login the trade moved in. That account then has no
   login and would ask you to sign in. For an hour after each trade, Side A keeps the two logins it
@@ -183,7 +186,8 @@ quiet for five minutes, because the move costs them their prompt cache.
   with changes or untracked files. Side A also refuses, checked again at removal, one any process
   has as its working folder, one whose HEAD is on no branch, tag or remote, and one with ignored
   files other than build output (`node_modules`, `.build`, `dist` and the like). Listing worktrees
-  runs read-only git commands in the repositories your sessions ran in, and `lsof` for working folders.
+  runs read-only git commands in the repositories your sessions ran in, and `lsof` for working folders. Git's `core.fsmonitor`, a
+  program the repository can name, is off for these and wherever Side A makes worktrees or lists files or changes.
 - **Quitting sessions and servers (on request only).** Quit Session and Quit Idle send the
   session's process a quit signal (SIGTERM), which also stops what it started, as Continue in Side A
   does before resuming the session in Side A's terminal; Stop Server
@@ -197,7 +201,9 @@ quiet for five minutes, because the move costs them their prompt cache.
   `runtime/compiled` (readable only by you) and made again when a script changes. Nothing is written inside the app.
 - **Images stay in the transcripts.** The session index records where each image's base64 sits in
   a transcript (offset, length, SHA-1, size), never the bytes, and the bridge never prints them. An
-  image Codex keeps in its own file is read only if it starts with an image signature.
+  image Codex keeps in its own file is read only if it starts with an image signature. A small copy of an image a phone
+  asked for is kept in `runtime/thumbs/` (mode 0700, files 0600); during indexing, at most once an hour, Side A drops
+  copies whose transcript image is gone and removes the oldest past a 200 MB cap.
 - **Tokens are never logged, printed or uploaded.** The identity cache stores a hash prefix of
   each token, never the token. Side A saves a renewed login to the Keychain through `security`'s
   standard input, so it stays out of process lists. A login too long for that goes to `security`
@@ -212,12 +218,18 @@ quiet for five minutes, because the move costs them their prompt cache.
   and the CLI asks in the terminal as usual. No login passes through it.
 - **Destructive requests need a click.** Commands such as `rm -rf`, force pushes, `git reset
   --hard`, disk writes, database drops, reads or edits of credentials, and writes to what runs by
-  itself later (shell startup files, launch agents, git hooks, agent settings) are flagged. Neither
+  itself later (shell startup files, launch agents, git hooks, agent settings) are flagged. So is a command that leaves
+  Claude Code's sandbox, a search whose `glob` names secrets, and the same command in another tool (Monitor, PowerShell, an
+  MCP server's shell). Paths and program names count in any letters, as a Mac's disk reads them. Neither
   a shortcut nor Always approves them. Always adds the rule Claude Code itself suggests; Codex never
   receives rules. This guard is advisory: it reads commands word by word as a shell would, but a
   program can do anything once it runs, so it catches mistakes and obvious tricks and is no sandbox.
   A command it can't read rates higher, never lower. Bidi, zero-width and control characters are
   shown as `⟦U+202E⟧` and rate at least Unlock, as do many blank lines or spaces; what runs is unchanged.
+- **The card says what the call holds.** Whatever a tool's input asks for beyond its command, file or address gets a line
+  of its own: every match in the file, a deleted notebook cell, running in the background, the commands a plan lets
+  through. The agent's own description is shown as its words, never in place of the command. The menu, the board and a
+  notification offer Allow only when all of a request shows there.
 - **Notes and stops.** Sending a note or a stop to a working session writes
   `runtime/mail/<pid>.json` (folder mode 0700). The `PreToolUse`, `PostToolUse` and `PostToolUseFailure` hooks check for
   that file with one shell test per tool call and start Python only when it exists. A note is
@@ -229,7 +241,8 @@ quiet for five minutes, because the move costs them their prompt cache.
 - **Opening terminal tabs.** Go and Show in Terminal use Apple Events to bring forward the tab in
   Terminal, iTerm or Ghostty (macOS asks once). For Warp, Side A reads Warp's own session
   database read-only and, with Accessibility permission you grant, raises the window and picks
-  the tab with Warp's ⌘1–9 shortcuts.
+  the tab with Warp's ⌘1–9 shortcuts. A new tab's command is typed into Ghostty and iTerm, so a control character in a
+  folder's name is typed as `\003`, never as itself. `sidea` and `sidead` print such a character in a name as `⟦U+0003⟧`.
 - **Starting a 5-hour window** runs the CLI with one short Haiku message; the CLI refreshes
   its own login if it needs to.
 - **Network.** Side A calls the Anthropic and OpenAI endpoints the CLIs use (usage, profile,
@@ -237,7 +250,10 @@ quiet for five minutes, because the move costs them their prompt cache.
   `status.claude.com/api/v2/summary.json`, to tell you when an incident affects Claude Code or
   the API, and once a day LiteLLM's public price list on GitHub
   (`raw.githubusercontent.com/BerriAI/litellm/…/model_prices_and_context_window.json`) for
-  "Worth at API prices". Neither request carries account data. With Remote's Dictation or calls set up, it also calls
+  "Worth at API prices". Neither request carries account data. A session with a pull request on github.com has your own `gh` read
+  its state: at most once a minute while a Mac view or a connected phone is watching, every ten minutes otherwise or while
+  closed, and no longer once merged with no pending checks. Adding an agent from the ACP Registry reads its public list
+  (`cdn.agentclientprotocol.com`), and Side A Remote uses Side A's relay (`push.getsidea.com`, below). With Remote's Dictation or calls set up, it also calls
   OpenAI with your key, at the endpoints listed under Side A Remote (Dictation, calls, and setting calls up from the
   phone), among them `api.openai.com/v1/audio/speech` and `wss://api.openai.com/v1/live/sessions` for voice samples.
 - **Sync with your other Macs** also writes `preferences/<machine id>.json` to the Side A folder in your iCloud Drive: island,
@@ -272,8 +288,10 @@ launch configuration. Testing it starts the selected executable, which can inclu
 The ACP test opens a stdio connection and closes it after the handshake.
 
 The **Answer Antigravity in Side A** switch is opt-in. The bridge manages the `side-a-island` key in
-`~/.gemini/config/hooks.json`. Turning the switch off or removing Side A removes that key. Side A reads
-`~/.gemini/antigravity-cli/user_email` to find a login it can adopt.
+`~/.gemini/config/hooks.json`. Turning the switch off or removing Side A removes that key. To find
+the login `agy` uses, Side A runs `agy login --status` and keeps the email it answers in `runtime/antigravity-login.json`
+(0600). It asks again when the date of `agy`'s Keychain item changes, and reads that date only, never the login. For an `agy`
+before 1.5.28 it reads `~/.gemini/antigravity-cli/user_email`.
 
 ## Mad Max
 
@@ -285,8 +303,8 @@ lines but not whether it is on, so no program can turn it on by writing that fil
 loosen the guards there for the next time you turn it on; a request to change that file is marked as destructive.
 
 Guards stop bulk deletes, rewriting git history or discarding work, disks, sudo and shutdown, credentials files, agent settings
-(Side A's own included) and things that run later, and commands Side A can't read, such as `eval "$X"` or `curl … | sh`. Each can
-be turned off, and you can add lines of your own. A guarded call is denied, or, in Claude Code, shown to you if you choose Ask me;
+(Side A's own included) and things that run later, leaving Claude Code's sandbox, and commands Side A can't read, such as
+`eval "$X"` or `curl … | sh`. Each can be turned off, and you can add lines of your own. A guarded call is denied, or, in Claude Code, shown to you if you choose Ask me;
 Codex and Antigravity can't be made to wait for you, so theirs are always denied. Because a session
 that skips permissions may raise no request, the `PreToolUse` hooks also ask Side A before each tool call while Mad Max is on.
 
@@ -311,7 +329,8 @@ a Claude Code session is busy in its registry (`~/.claude/sessions`, read-only),
 dated folders of `~/.codex/sessions` (read by modification time only) was written in the last 90
 seconds, Side A holds one `PreventUserIdleSystemSleep` power assertion named like "Side A: 3
 agents working" (`pmset -g assertions` lists it), and releases it two minutes after the last one
-stops, or when you quit. A busy session counts as stuck, not working, once neither its transcript
+stops, or when you quit. With the switch on, a paired phone holds it too, until half an hour after it was last connected: a
+sleeping Mac can't be reached. A busy session counts as stuck, not working, once neither its transcript
 nor its subagents' transcripts have changed for three hours. While one is busy, Side A also reads the
 session list the Sessions window shows (from its session bridge, which lists the running processes and reads the end of
 each transcript, read-only), and a session that list shows stopped with Control-Z, or done with its
@@ -357,8 +376,8 @@ It never leaves sleep off without a running Side A asking for it:
   that file exists, launchd keeps it running, so a helper that crashes while it owns sleep comes
   straight back and restores it.
 
-Side A asks only while agents work (and for the same two-minute grace), on power unless **Also
-on battery** is on, and never below 20% battery. When sleep comes back while the lid is closed and
+Side A asks only while agents work (and for the same two-minute grace), or, on power only, for the phone's half hour. Agents
+count on battery too if **Also on battery** is on, and never below 20%. When sleep comes back while the lid is closed and
 no external display is in use, Side A also releases its assertion and, if the lid is still closed
 30 seconds later, runs `/usr/bin/pmset sleepnow` (no privileges needed), so a closed MacBook in a
 bag doesn't stay awake until it is opened again.
@@ -409,9 +428,9 @@ connection that presents another key, so nothing else on the network can stand i
   under "What each call needs". A phone too old to sign is told to update (426).
 - **What a phone can do** is what the Mac's island can do, within those rules. Photos from the phone are re-encoded
   without metadata (location included), stored at mode 0600 under
-  `runtime/uploads/` and deleted after 7 days. Hosted sessions start only in folders your
-  recent sessions used. A phone's terminal view is its own tmux client, and it can never resize
-  the window by itself. Replies with an idempotency key are recorded in
+  `runtime/uploads/`, and deleted after 7 days, the next time a photo is added there or on the Mac. Hosted sessions start only in folders your
+  recent sessions used. A phone's terminal view is its own tmux client. It sets the window's size
+  only while no terminal on the Mac has used that session in the last minute. Replies with an idempotency key are recorded in
   `remote/idempotency.sqlite`, so a retry never runs twice. A first prompt starting with `-` is
   refused, and prompts follow `--` on the agent's command line, so a prompt is never read as a flag.
   Model and effort must be one plain word.
@@ -421,6 +440,8 @@ connection that presents another key, so nothing else on the network can stand i
   and the like), `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, or anything under a folder named `.git`, `.ssh`,
   `.aws`, `.gnupg`, `.docker`, `.kube`, `.codex`, `.azure`, `.gcloud` or `.terraform`, nor other key and credential
   files (`*.key`, `*.p8`, `*.tfstate`, `auth.json`, `credentials*`, `service-account*`; `FileReads` holds the list).
+  The folder list names none of these, and Changes gives such a file's name without its lines, new, committed or renamed. What an
+  agent itself read or wrote is in its transcript, which that token reads too.
   Nothing under `~/Library`, `~/.claude`, `~/.config` or the home folder's own sign-in folders goes, whatever the
   session's folder, and from a session whose folder is the home folder, above it or inside one of those, nothing
   whose path has a hidden part, so sign-ins,
@@ -432,7 +453,8 @@ connection that presents another key, so nothing else on the network can stand i
   signature whose subject is the mode (`view` or `control`), so a signature to watch never lets the phone click; control
   also asks the phone's owner first, as terminal typing does. One device watches at a time; a new one replaces it.
   macOS's own Screen Recording permission gates the capture (Side A never asks for it because of a phone, only when you
-  turn the switch on at the Mac), and its recording indicator shows while a phone watches, beside a line in Side A's menu
+  turn the switch on or click Allow at the Mac; it then opens that list in System Settings and reads where its window is,
+  so a bar with Side A's icon to drag in can sit over it), and its recording indicator shows while a phone watches, beside a line in Side A's menu
   with End. Clicks and keys are posted only with Accessibility allowed, the Control switch on, the socket opened for
   control, a stream running and the Mac's screen unlocked, at most 30 a second. Capture runs only while a phone is
   connected and reporting each second; six seconds of silence, the app going to the background, the socket dropping, the
@@ -616,8 +638,8 @@ connection that presents another key, so nothing else on the network can stand i
   notification's answer or Reply relies on iOS's own unlock instead. The app switcher sees a cover, not a transcript. Requests show
   bidi, zero-width and control characters as visible escapes, whatever the Mac sent, and one with any loses its swipe and Lock
   Screen Allow.
-- **Remove Side A** deletes the paired phones, the TLS key, the relay key, the idempotency
-  records and the Mac's registration at the relay.
+- **Remove Side A** tells each linked computer to forget this Mac, and deletes the links to them, the OpenAI key, the paired
+  phones, the TLS key, the relay key, the idempotency records and the Mac's registration at the relay.
 - **Rotation from the phone.** Every route below needs a paired device's token, and a removed device's token and keys stop working at once.
   `GET /v1/usage/outlook` needs the token alone: it reads the same usage the account list does, summed, with no email, token or session in it.
   `POST /v1/accounts/{id}/priority`, `POST /v1/accounts/{id}/auto`, `POST /v1/rotation/swap-at` and `POST /v1/rotation/follow-fable` also need a signature from the
@@ -635,7 +657,8 @@ means the confirm key only.
 
 | Call | Needs |
 | --- | --- |
-| Deny a request, or hand it back to the terminal | Token |
+| Deny a request without a message, or hand it back to the terminal | Token |
+| Deny with a message, which the agent reads as yours | Unlock; Face ID if the session is permissive or didn't say its mode, over those words |
 | Allow a read inside a project of prose, a picture or source, outside hidden folders and not named for settings or secrets; a Glob, or a Grep that doesn't show matching lines, there | Token, so it can be answered from the Lock Screen |
 | Allow any other read, any edit, patch or new file, a Grep showing lines, any command, MCP tool, web fetch, unknown tool, or a request with hidden characters or padding | Unlock |
 | Allow anything flagged destructive; trust a folder; move the Mac's login; turn Autopilot or its answers on or off; open a terminal; watch the screen, or control it | Face ID |
@@ -654,10 +677,12 @@ means the confirm key only.
 | Start a voice call that sends its instructions without confirming each one | Face ID, over the session, the exact offer and the grant |
 | Reply with an instruction a call's hands-free grant covers | Unlock, only from the phone holding that call, once, for the instruction waiting on it with the same characters, never a `!` or `/` command |
 | Quit, quit idle, end a hosted session, stop a server, open a preview, compact, review, Mac settings, archive, restore, remove a worktree, move now, rekey push | Unlock |
+| Rename a conversation, set a session's checkpoint, change Quick Commands: words the `sidea` command shows to agents, and a running session is told its new name | Unlock |
 
 These need only the token, and why:
 
-- **Reads** (sessions, transcripts, images, search, usage, setup, diagnostics): a phone's Lock Screen
+- **Reads** (sessions, transcripts, images, search, usage, setup, diagnostics, a session's files, folders, Changes and pull
+  request, Quick Commands, Doctor): a phone's Lock Screen
   widgets and background refresh read them. A stolen token exposes all of it until you unpair the
   phone in Settings › iPhone.
 - **Uploads:** a photo runs nothing until a signed reply or start refers to it. Each phone holds at
@@ -672,8 +697,13 @@ These need only the token, and why:
   minutes an hour, one at a time.
 - **Interrupt and delete a queued note:** they only stop or withdraw, and must work at once. An interrupt's
   `resend` types again only what that stop took off the prompt: words a signed reply already sent.
-- **Pin, rename or archive a past conversation, draft a handoff:** bookkeeping that can be undone. A
+- **Pin or archive a past conversation, clear a checkpoint, draft a handoff:** bookkeeping that can be undone. A
   draft runs nothing until a signed restart uses it.
+- **Snooze, mute or mark a session read, set its checkpoint, mark files viewed and note lines in Changes, Show on Mac:**
+  they change what the lists and that sheet show, and Show opens a tab on a session that already runs. A session gets
+  none of it until you send those notes, as a reply. A stolen token could hide that a session waits, or word a checkpoint, until you unpair the phone.
+- **Quick Commands:** the whole list can be replaced. Choosing one puts its words in the message field, where they are read
+  and sent like any other: from a phone that is a signed reply.
 - **Read a handoff's prompt** (`GET /v1/handoffs/{id}`): it is the first prompt of a session the phone
   can already read. Only an id Side A recorded is served, from the file it named; the phone never
   sends a path.
@@ -758,8 +788,46 @@ or failed.
 
 The `sidea` command reaches the running app over a Unix socket, `~/Library/Application Support/SideA/runtime/cli/app.sock`.
 The socket is mode 0600 in a folder only you can open (0700), and Side A drops any connection from another user. It
-accepts one line, `attach <session>@<computer>` or `list`. It answers with the names, agents and folders of sessions
-on your linked computers, or the path of the socket folder for one terminal, and never with tokens, keys or logins.
+accepts one line per connection. The existing `attach <session>@<computer>` and `list` commands (1 KiB)
+return the socket folder for a terminal or the names, agents and folders of linked sessions.
+
+**MCP** uses a separate `mcp` JSON request on that socket (64 KiB). Access is off by default, stored in
+local preferences per computer and link, and checked in the app. Read Only shares computer names and IDs,
+recent project names and paths, hosted session identifiers, status, activity and checkpoints. Activity and
+checkpoints have common secret patterns removed. All these fields can still contain sensitive or untrusted
+text. The MCP client can send results to its own provider. The broker returns no account records, pairing
+credentials, transcripts, terminal contents or permission details.
+
+Start and Message lets **any process running as you** use those MCP operations on that computer. A stdio
+client must also start the server with `--allow-control` to see and use them. This flag restricts that process
+only. These settings do not restrict other local commands such as `attach`. Prompts can consume quota and
+lead to commands and file changes. Codex inherits the destination's configured permissions, which may include
+full access. Local automation and agent rules still apply. The broker does not grant folder trust, answer
+requests, send raw keys or change permissions. It refuses to message a session with an open request, unknown
+mode or a mode that requires biometric confirmation. Linked operations use the existing pinned Remote
+connection and only the unlock key for writes. Local stdio adds no port or cloud service. Switching access
+off blocks new calls and cannot recall work already sent. See [MCP setup](docs/mcp.md).
+
+**Optional HTTPS gateway.** Running `scripts/sidea-cloud serve` starts a separate process. Its launcher uses
+uv to install locked dependencies in `mcp_gateway/.venv` and may download Python. By default the listener
+binds to loopback for a dedicated HTTPS proxy. A non-loopback bind requires a certificate and key.
+`--tailscale` starts a public foreground Funnel and may make the Mac and tailnet names visible in public
+certificate records. A proxy that terminates TLS can see the authorization flow, bearer tokens, prompts
+and results. Use a trusted proxy and disable request logging. This gateway never publishes the Remote port.
+
+The provider receives tool results and sends prompts on your behalf. Only the Claude and ChatGPT callback
+URLs in `mcp_gateway/oauth.py` can register. A callback identifies the service, not the user. Begin from your
+own account and enter the five-minute Mac code only at your gateway's HTTPS origin. Before approval the
+user picks computers and access levels for this connection. The app still checks current access on every
+operation. Turning access off and back on can restore existing grants for the same link. Disconnect a grant
+to revoke it. A new link requires new consent.
+
+The gateway uses OAuth authorization codes with S256 PKCE. Access tokens last up to an hour. Offline grants
+last up to 30 days with rotating refresh tokens. Restarting drops registrations, grants and the last 100
+write records (time, grant ID, client, computer, operation and outcome). The gateway keeps no prompt log.
+The local `runtime/cloud/admin.sock` socket in Side A's data folder is private to your account. Processes
+running as you can issue pairing codes, inspect grants and activity, and revoke grants. These operations
+have no public route.
 
 Before storing a Claude login that arrives with a moved session, Side A checks whose it is with the same profile
 request sign-in uses. A login it can't check is not stored. A standby copy removes the transcript it unpacked under
@@ -842,4 +910,4 @@ Report a vulnerability privately through GitHub's security advisories on
 
 Pool mode also carries Codex when Codex accounts are included. Side A then reads each account's Codex access token (never its refresh token) from that account's own `auth.json`, sends it only to `chatgpt.com`, and leaves renewing to Codex. The pool-only `CODEX_HOME` holds no login.
 
-**Workspace upgrades and the local `sidea` CLI.** Synced diff review state (viewed file paths and inline comments), session metadata (agent checkpoints, parent lineage, read timestamps, mute flags), and Quick Commands are stored locally in `remote/diff-reviews.json`, `remote/session-meta.json`, and `quick-commands.json` inside Side A's data folder (atomic writes, mode `0600`, secrets redacted from checkpoints and review comments). The local `scripts/sidea` CLI reads live sessions and writes those same files plus `runtime/mail/<pid>.json` (mode `0600`) under advisory file locks. On-demand Pull Request inspection runs `gh pr view` (including checks, comments, and reviews) only when opened, cached per URL for 45 seconds and deduplicated in flight. The mobile File Explorer lists only directories inside the session's working folder, skips symlinks and secret filenames, and refuses `.git` and other hidden/ignored directory components.
+**Workspace upgrades and the local `sidea` CLI.** Synced diff review state (viewed file paths and inline comments), session metadata (agent checkpoints, parent lineage, read timestamps, mute flags), and Quick Commands are stored locally in `remote/diff-reviews.json`, `remote/session-meta.json`, and `quick-commands.json` inside Side A's data folder (atomic writes, mode `0600`, secrets redacted from checkpoints; a review comment is kept as written, with up to 300 characters of the line it is on). The local `scripts/sidea` CLI reads live sessions and writes those same files plus `runtime/mail/<pid>.json` (mode `0600`) under advisory file locks. Opening a pull request's page runs `gh pr view` for its checks, comments and reviews, cached per URL for 45 seconds and deduplicated in flight; its state and checks beside a session come from a smaller `gh pr view`, at most once a minute while a Mac view or a connected phone is watching, every ten minutes otherwise or while closed, and no longer once merged with no pending checks. The mobile File Explorer lists only directories inside the session's working folder, skips symlinks and secret filenames, and refuses `.git` and other hidden/ignored directory components.

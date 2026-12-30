@@ -68,6 +68,16 @@ struct DemoData {
         false
         #endif
     }
+
+    /// Debug's `--noted-request` has the sync request ask for more than its command or edit shows.
+    private static var notes: [String]? {
+        #if DEBUG
+        guard ProcessInfo.processInfo.arguments.contains("--noted-request") else { return nil }
+        return long.tool == "Edit" ? ["Replaces every match in the file"] : ["Keeps running in the background", "Runs in /Users/alex/Coding/relay"]
+        #else
+        return nil
+        #endif
+    }
     let transcripts: [SessionKey: [TranscriptMessage]]
     let earlier: [SessionKey: Int]
     let accounts: [RemoteAccount]
@@ -200,7 +210,7 @@ struct DemoData {
                           suggestions: [RemoteSuggestion(id: "9f2e4c1a7b3d5e60", title: "Always allow Bash(swift test:*) in this project", scope: .saved), RemoteSuggestion(id: "1c8a5d2f9e7b3a04", title: "Always allow Bash(swift test:*) for this session", scope: .session)],
                           answers: Self.long.tool == "Edit" ? [.allow, .allowMode, .deny, .terminal] : [.allow, .always, .deny, .terminal],
                           title: "Fix the flaky sync test", project: "side-a", accountName: "Work", arrivedAt: ago(2), truncated: Self.cut, gate: Self.riskReason == nil ? .unlock : .biometric,
-                          modes: Self.long.tool == "Edit" ? [.acceptEdits] : nil),
+                          modes: Self.long.tool == "Edit" ? [.acceptEdits] : nil, notes: Self.notes),
             RemoteRequest(id: ID.cacheQuestion, sessionID: ID.cache, agent: .claude, tool: "AskUserQuestion",
                           action: .question([
                             IslandQuestion(question: "Where should the transcript cache live?", header: "Storage", options: [

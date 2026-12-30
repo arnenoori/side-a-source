@@ -238,6 +238,43 @@ struct WorkspaceUpgradesTests {
         }
     }
 
+    /// The phone's token alone lists folders, so nothing the file viewer would refuse is named, folders included.
+    @Test func fileExplorerListsNothingTheFileViewerRefuses() throws {
+        try withWorkspace { root in
+            let files = FileManager.default
+            for name in ["src", ".ssh", ".aws", ".Codex", ".azure", ".github"] {
+                try files.createDirectory(at: root.appendingPathComponent(name), withIntermediateDirectories: false)
+            }
+            for name in ["main.swift", ".netrc", ".NPMRC", "id_ecdsa", "prod.tfvars", "secrets.yaml", ".zsh_history", "service-account.json", ".swiftlint.yml"] {
+                try Data("demo".utf8).write(to: root.appendingPathComponent(name))
+            }
+            try files.createSymbolicLink(at: root.appendingPathComponent("keys"), withDestinationURL: root.appendingPathComponent(".ssh"))
+
+            let listing = try FileExplorer.list("", in: root.path).get()
+            #expect(Set(listing.entries.map(\.name)) == [".github", "src", "main.swift", ".swiftlint.yml"])
+            for folder in [".ssh", ".aws", ".Codex", ".azure", ".Git", "keys"] {
+                #expect(throws: FileExplorer.Failure.self, "\(folder)") { try FileExplorer.list(folder, in: root.path).get() }
+            }
+        }
+    }
+
+    @Test func fileExplorerShowsNothingHiddenOfTheHomeFolder() throws {
+        try withWorkspace { base in
+            let files = FileManager.default
+            for name in ["Library/Mail", ".config/gh", ".claude", "work/.github", "Documents"] {
+                try files.createDirectory(at: base.appendingPathComponent(name), withIntermediateDirectories: true)
+            }
+            let home = try #require(FileReads.real(base.path))
+            let listing = try FileExplorer.list("", in: home, home: home).get()
+            #expect(listing.entries.map(\.name) == ["Documents", "work"])
+            #expect(try FileExplorer.list("work", in: home, home: home).get().entries.isEmpty)
+            #expect(try FileExplorer.list("", in: home + "/work", home: home).get().entries.map(\.name) == [".github"])
+            for folder in ["Library", "Library/Mail", ".config", ".claude"] {
+                #expect(FileExplorer.list(folder, in: home, home: home) == .failure(.outside), "\(folder)")
+            }
+        }
+    }
+
     @Test func pullRequestDetailsParsesChecksCommentsAndReviews() throws {
         let json = #"""
             {

@@ -60,6 +60,25 @@ private enum PushEvent: CaseIterable { case ask, destructive, advance, resolve, 
     #expect(push.scheduler.held.isEmpty && push.scheduler.due.isEmpty && push.watched.isEmpty && push.unacknowledged.isEmpty)
 }
 
+/// Every run of four readings while someone is at the Mac. A week read as full by mistake used to reach the phone once they
+/// left, though Side A had the right number by then, and the week's real warning later was taken for a repeat.
+@MainActor @Test func aHeldLimitIsWhatTheLastReadingSays() {
+    let push = AccountStore.forTest().remote.push
+    push.presence = { UserPresence(idle: 0, locked: false) }
+    let levels: [Double] = [0, 55, 89, 90, 95, 100]
+    for run in 0..<Int(pow(Double(levels.count), 4)) {
+        let trace = (0..<4).map { levels[run / Int(pow(Double(levels.count), Double($0))) % levels.count] }
+        let account = RemoteAccount(id: "alex\(run)", name: "alex", provider: .claude, ready: true, active: true)
+        var before = 0.0
+        for percent in trace {
+            push.limitRead(account, UsageWindow(id: "seven_day", label: "Weekly", percent: percent, resetsAt: 400), before: before)
+            before = percent
+            #expect(push.scheduler.held.count == (percent >= 90 ? 1 : 0), "\(trace) at \(percent)")
+        }
+        push.stopScheduling()
+    }
+}
+
 @Test func watchingAndDismissalStayScopedAndBounded() {
     let now = Date(timeIntervalSince1970: 100)
     var dismissals = PushDismissals()

@@ -155,6 +155,22 @@ final class LinkedComputers {
         }
     }
 
+    /// Side A is being removed: each computer is told, as Unlink tells it, so none keeps a way in here, but one that is off
+    /// holds that up for a few seconds only.
+    func removeAll(_ me: MacInfo) async {
+        let told = all.map { computer in
+            let peer = RemotePeer(computer, info: Self.client(me))
+            return Task {
+                do { try await peer.unlink(me.id) } catch { RemoteLog.shared("unlink: \(computer.name) couldn't be told") }
+            }
+        }
+        all = []
+        keychain.deleteComputers()
+        let late = Task { try await Task.sleep(for: .seconds(5)); told.forEach { $0.cancel() } }
+        for task in told { await task.value }
+        late.cancel()
+    }
+
     /// The other computer unlinked: forget it. True when `device` was its way in here.
     func dropped(_ id: String, by device: String) -> Bool {
         guard all.contains(where: { $0.id == id && $0.device == device }) else { return false }

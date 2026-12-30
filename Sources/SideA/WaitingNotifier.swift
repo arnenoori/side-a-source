@@ -159,26 +159,32 @@ final class WaitingNotifier {
 
     nonisolated static let requestPrefix = "request-"
 
-    /// A permission request answerable from the notification. Destructive ones, questions and plans only open
-    /// Sessions: they need a click there, or more than yes or no.
+    /// What a request's notification says, and whether it may be answered there: only when all of it shows. Changes to
+    /// files, questions and plans don't, and destructive ones need a click where they are, so those only open Sessions.
+    nonisolated static func said(_ request: IslandRequest) -> (body: String, answerable: Bool) {
+        let detail = request.detail, whole = detail.count <= bodyLimit
+        let simple = switch request.action {
+        case .question, .plan, .edit, .write, .patch: false
+        default: request.risk != .destructive && !request.hidesText
+        }
+        return (whole ? detail : "\(detail.prefix(bodyLimit))…", simple && whole)
+    }
+
+    private nonisolated static let bodyLimit = 240
+
     static func deliver(_ item: Island.Pending, ifStill asked: @escaping @MainActor @Sendable () -> Bool) {
         let request = item.request
-        let simple: Bool
-        switch request.action {
-        case .question, .plan: simple = false
-        default: simple = request.risk != .destructive
-        }
+        let (body, answerable) = said(request)
         let id = item.id.uuidString
         let title = item.title
         let subtitle = "\(request.agent.title) asks to \(request.headline.prefix(1).lowercased() + request.headline.dropFirst())"
-        let body = String(request.detail.prefix(240))
         let session = request.sessionID
         whenAllowed(ifStill: asked, post: {
             let content = UNMutableNotificationContent()
             content.title = title
             content.subtitle = subtitle
             content.body = body
-            content.categoryIdentifier = simple ? NotificationRouter.answerable : NotificationRouter.openOnly
+            content.categoryIdentifier = answerable ? NotificationRouter.answerable : NotificationRouter.openOnly
             content.userInfo = ["request": id, "session": session ?? ""]
             content.threadIdentifier = "requests"
             UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: requestPrefix + id, content: content, trigger: nil))

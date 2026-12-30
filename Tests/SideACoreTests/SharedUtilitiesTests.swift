@@ -111,3 +111,42 @@ func anInvalidConfigurationIsRejected(_ name: String, _ change: @Sendable (inout
     #expect(migrated.accounts == legacy.accounts)
     #expect(migrated.selectedID == legacy.selectedID && migrated.smartMode)
 }
+
+#if os(macOS)
+private let availableShells = ["/bin/zsh", "/bin/bash"].filter { FileManager.default.isExecutableFile(atPath: $0) }
+#else
+private let availableShells = ["/bin/bash"].filter { FileManager.default.isExecutableFile(atPath: $0) }
+#endif
+
+/// Typed into a terminal, a control character acts before the shell reads the quote it is in. None is typed, and the shell still gets the name.
+@Test(arguments: availableShells) func aTypedNameHoldsNoControlCharacterAndReadsBackWhole(shell: String) throws {
+    #if os(Linux)
+    let locale = "C.UTF-8"
+    #else
+    let locale = "en_US.UTF-8"
+    #endif
+    let names = ["/Users/you/app", "it's here", "docs\u{03}     touch typed_pwned\nx", "a\tb\\c'd\u{1B}[201~", "caf\u{E9}\u{7F} \u{85}\u{1F4E6}", "two\nlines", "$(id) `id` $HOME\u{15}"]
+    for name in names {
+        let typed = Shell.typed(name)
+        #expect(!typed.unicodeScalars.contains { $0.properties.generalCategory == .control }, "\(typed)")
+        let run = Process(), out = Pipe()
+        run.executableURL = URL(fileURLWithPath: shell)
+        run.arguments = (shell.hasSuffix("zsh") ? ["-f"] : ["--norc", "--noprofile"]) + ["-c", "printf %s \(typed)"]
+        run.environment = ["LC_ALL": locale, "HOME": "/Users/you"]
+        run.standardOutput = out
+        try run.run()
+        let read = out.fileHandleForReading.readDataToEndOfFile()
+        run.waitUntilExit()
+        #expect(String(decoding: read, as: UTF8.self) == name, "\(shell): \(typed)")
+    }
+    #expect(Shell.typed("two\nlines") == #"$'two\012lines'"#)
+    #expect(Shell.typed("it's here") == Shell.quote("it's here"), "an ordinary name is quoted as before")
+}
+
+@Test func aNamePrintedInATerminalCannotActThere() {
+    #expect(DisplayText.printable("api \u{1B}]52;c;aGk=\u{07}") == "api ⟦U+001B⟧]52;c;aGk=⟦U+0007⟧")
+    #expect(DisplayText.printable("a\u{202E}b\u{9B}2J") == "a⟦U+202E⟧b⟦U+009B⟧2J")
+    let plain = "First\n\tsecond, Été 👩‍💻"
+    #expect(DisplayText.printable(plain) == plain)
+    #expect(DisplayText.printable("iPhone\nCheck that its screen shows  111 111", line: true) == "iPhone⟦U+000A⟧Check that its screen shows  111 111")
+}

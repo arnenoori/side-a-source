@@ -218,14 +218,15 @@ See [how the island works](docs/architecture.md#dynamic-island) for the hooks it
 - **Keep awake while agents work** (off by default): while a Claude Code session is busy or
   running a background shell, or a Codex session wrote in the last 90 seconds, and for two
   minutes after, Side A holds a macOS power assertion so the Mac doesn't idle-sleep; the display
-  still can. **Also with the lid closed** adds a small helper you approve once in Login Items, no
-  password; it can only turn `pmset disablesleep` on and off, does so only while agents work and
-  on power unless you allow battery (never below 20%), and gives sleep back when they stop, when
+  still can. It does the same for half an hour after a paired iPhone was last connected, so the phone can still reach
+  the Mac. **Also with the lid closed** adds a small helper you approve once in Login Items, no
+  password; it can only turn `pmset disablesleep` on and off, does so only then and
+  on power unless you allow battery (agents only, never below 20%), and gives sleep back when they stop, when
   you quit, 30 seconds after a crash, and at restart. The menu shows "Keeping awake · 3 agents
   working" when nothing more urgent is there. See [security](SECURITY.md#keep-awake).
 - **Sync with your other Macs:** combines usage, working hours, your account list and your settings
   through iCloud Drive. Logins are never synced; sign in once on each Mac.
-- **Remove Side A**, from a right-click on Quit in the menu, undoes its shell line, statusline, hooks and keep-awake helper, deletes its caches and search
+- **Remove Side A**, from a right-click on Quit in the menu, undoes its shell line, statusline, hooks and keep-awake helper, unlinks your other computers, deletes your OpenAI key, its caches and search
   index, and moves it to the Trash. Accounts stay unless you also choose to forget them.
 - Only one copy of Side A runs at a time. Opened from Downloads or a disk image, it offers to move
   itself to Applications, where updates can install.
@@ -238,7 +239,7 @@ Anonymous app statistics are **off by default**. Opt in during setup or in Setti
 
 Optional sync shares token totals, working hours, project paths, account names and emails, and Side A's settings with your other Macs through your iCloud Drive. Logins are never synced; sign in once on each Mac.
 
-Besides the Anthropic and OpenAI endpoints the CLIs themselves use (usage, profile and login renewal), Side A contacts only the update feed (`getsidea.com/appcast.xml`), status.claude.com's public status summary (every five minutes, no account data), LiteLLM's public price list on GitHub (daily), and PostHog if you opted in to statistics. See [security and privacy](SECURITY.md).
+Besides the Anthropic and OpenAI endpoints the CLIs themselves use (usage, profile and login renewal), Side A contacts the update feed (`getsidea.com/appcast.xml`), status.claude.com's public status summary (every five minutes, no account data), LiteLLM's public price list on GitHub (daily), and PostHog if you opted in to statistics. Some features add their own: Side A Remote its relay (`push.getsidea.com`), dictation and calls OpenAI with your key, custom agents the public ACP registry (`cdn.agentclientprotocol.com`), and a session with a pull request GitHub, through your own `gh`. See [security and privacy](SECURITY.md).
 
 A local diagnostic summary is available from Settings > General > Privacy or the Help menu. It contains only app, macOS and tool versions, whether Side A is in Applications, and why the last update failed; nothing is uploaded. See [recovery](docs/recovery.md).
 
@@ -280,14 +281,24 @@ Preview mode does not authenticate or launch coding sessions.
    hand. On the optional 3D player, PLAY uses the on-deck account.
 4. Optional: turn on **Dynamic Island** in Settings > General to answer sessions from the notch.
 
+## Use Side A from an MCP client
+
+A local assistant can check progress on this Mac and linked computers, including a Linux server.
+An optional [HTTPS gateway](docs/mcp.md#connect-a-cloud-client) adds OAuth for Claude on mobile and ChatGPT on the web.
+In **Settings > Sessions > MCP Access**, choose **Read Only** or **Start and Message** for each
+computer you want to share. See [Connect an MCP client](docs/mcp.md) for setup and permissions.
+
 ## How switching works
 
-Every login lives in exactly one place: Claude Code's default Keychain item (the Mac
-login) or a profile slot. Side A never copies a login. Refresh tokens rotate, so two
-copies of one login eventually invalidate each other (Codex revokes the login outright).
+Every login in use lives in exactly one place: Claude Code's default Keychain item (the Mac
+login) or a profile slot. Refresh tokens rotate, so two copies in use would eventually
+invalidate each other (Codex revokes the login outright). Side A keeps two copies that no session
+uses, both in your Keychain: a backup of each Claude login, and for an hour after a trade the
+logins it moved. [Security](SECURITY.md) says what each is for.
 
 Running sessions move too. A session re-reads its Keychain item about every 30 seconds,
-so when an account with running sessions nears its limit, Autopilot trades its login with
+or, where `~/.claude/.credentials.json` exists, only once that file's date changes, which Side A sees to.
+So when an account with running sessions nears its limit, Autopilot trades its login with
 an account no session is using (under both logins' refresh locks). The sessions continue
 as the fresh account; `runtime/homes.json` records which slot holds which account.
 When a session's latest reply is Claude Code's limit error, Side A finds it through Claude

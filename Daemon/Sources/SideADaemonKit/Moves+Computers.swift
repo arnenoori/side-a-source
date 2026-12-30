@@ -15,13 +15,13 @@ extension DaemonMoves {
             throw MoveFailure.refused("That isn't a link this computer can keep.")
         }
         let confirm = P256.Signing.PrivateKey(), unlock = P256.Signing.PrivateKey()
-        let computer = LinkedComputer(id: link.mac.id, name: String(link.mac.name.prefix(100)), os: link.mac.os, endpoints: link.endpoints,
+        let computer = LinkedComputer(id: link.mac.id, name: DeviceName.cleaned(link.mac.name), os: link.mac.os, endpoints: link.endpoints,
                                       pin: link.serverKeyHash, token: link.token, relay: link.relay, deviceID: link.deviceID,
                                       deviceSecret: link.deviceSecret, device: device, confirm: confirm.rawRepresentation, unlock: unlock.rawRepresentation,
                                       linked: now())
         guard !computer.addresses.isEmpty || computer.route != nil else { throw MoveFailure.refused("That link names no address this computer can dial.") }
         let replaced = try await links.keep(computer)
-        try await daemon.devices.update(device) { $0.computer = link.mac.id; $0.name = String(link.mac.name.prefix(100)) }
+        try await daemon.devices.update(device) { $0.computer = link.mac.id; $0.name = DeviceName.cleaned(link.mac.name) }
         // One link per computer: the device an older one let in goes.
         for old in replaced { await daemon.revoke(old) }
         await engine.refresh(force: true)
@@ -59,7 +59,7 @@ extension DaemonMoves {
         let token = DeviceToken.make()
         let device = Data((0..<16).map { _ in UInt8.random(in: .min ... .max) }).base64URL
         let back = Data((0..<32).map { _ in UInt8.random(in: .min ... .max) })
-        let row = PairedDevice(id: device, name: String(paired.mac.name.prefix(100)), model: paired.mac.kind == .macos ? "Mac" : "Computer", system: "", app: "",
+        let row = PairedDevice(id: device, name: DeviceName.cleaned(paired.mac.name), model: paired.mac.kind == .macos ? "Mac" : "Computer", system: "", app: "",
                                build: 0, hash: DeviceToken.hash(token), secretHash: Data(SHA256.hash(data: back)).base64URL, pushKey: nil, pushKeyID: nil,
                                confirmKey: nil, unlockKey: nil, push: nil, capabilities: [.computer, .moves], created: now(), lastSeen: nil, computer: paired.mac.id)
         try await daemon.devices.add(row, replacing: nil)
@@ -67,7 +67,7 @@ extension DaemonMoves {
         let relay = daemon.relay.map { RelayInfo(url: $0.url.absoluteString, installID: $0.installID, keyID: "") }
         let link = ComputerLink(mac: daemon.me, endpoints: daemon.hello(paired: true).endpoints, serverKeyHash: daemon.identity.spkiHash, relay: relay,
                                 token: token, deviceID: device, deviceSecret: back.base64URL)
-        let computer = LinkedComputer(id: paired.mac.id, name: paired.mac.name, os: paired.mac.os, endpoints: endpoints, pin: pin, token: paired.token,
+        let computer = LinkedComputer(id: paired.mac.id, name: DeviceName.cleaned(paired.mac.name), os: paired.mac.os, endpoints: endpoints, pin: pin, token: paired.token,
                                       relay: paired.relay, deviceID: paired.deviceID, deviceSecret: secret.base64URL, device: device, confirm: confirm,
                                       unlock: unlock, linked: now())
         do {

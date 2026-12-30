@@ -543,6 +543,9 @@ def build_parser():
     parser.add_argument("--version", action="version", version=f"sidea {version()}")
     commands = parser.add_subparsers(dest="command", required=True)
 
+    mcp = commands.add_parser("mcp", parents=[common], allow_abbrev=False, help="serve Side A tools over MCP on stdin and stdout")
+    mcp.add_argument("--allow-control", action="store_true", help="also allow starting and messaging hosted sessions")
+
     skills = commands.add_parser("skills", parents=[common], help="print agent guides").add_subparsers(dest="action", required=True)
     skills.add_parser("list", parents=[common])
     get = skills.add_parser("get", parents=[common])
@@ -663,12 +666,21 @@ def run(args, root):
     return found, "\n".join([f"sidea {found['version']}", *lines])
 
 
+def printable(text):
+    """What a terminal may be given: an escape sequence in a session's or a folder's name could set the clipboard or rewrite
+    what is on screen, so control characters and changes of direction are written out. `--json` escapes them by itself."""
+    return re.sub("[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f\\u202a-\\u202e\\u2066-\\u2069]", lambda found: f"\u27e6U+{ord(found[0]):04X}\u27e7", text)
+
+
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
     as_json = getattr(args, "json", False)
     root = Path(getattr(args, "root", None) or default_root()).expanduser()
     os.umask(0o077)
+    if args.command == "mcp":
+        import sidea_mcp
+        return sidea_mcp.serve(root, version(), args.allow_control)
     try:
         result, text = run(args, root)
     except (CLIError, OSError, ValueError) as error:
@@ -676,9 +688,9 @@ def main(argv=None):
         if as_json:
             print(json.dumps({"error": message}))
         else:
-            print(f"sidea: {message}", file=sys.stderr)
+            print(f"sidea: {printable(message)}", file=sys.stderr)
         return 1
-    print(json.dumps(result) if as_json else text)
+    print(json.dumps(result) if as_json else printable(text))
     if args.command == "doctor" and not result["ok"]:
         return 1
     return 0

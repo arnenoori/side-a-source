@@ -28,6 +28,21 @@ public enum DisplayText {
         return clean ? text : String(out)
     }
 
+    /// For a terminal, where an escape sequence in a name could set the clipboard or rewrite what is on screen: control
+    /// characters and changes of direction as `⟦U+001B⟧`, the rest as it is. `line` for a name, which has no line of its own.
+    public static func printable(_ text: String, line: Bool = false) -> String {
+        guard text.unicodeScalars.contains(where: { unprintable($0, line: line) }) else { return text }
+        return text.unicodeScalars.map { unprintable($0, line: line) ? "⟦U+\(String(format: "%04X", $0.value))⟧" : String($0) }.joined()
+    }
+
+    private static func unprintable(_ scalar: Unicode.Scalar, line: Bool) -> Bool {
+        switch scalar.value {
+        case 0x09, 0x0A: line
+        case 0x00...0x1F, 0x7F...0x9F, 0x202A...0x202E, 0x2066...0x2069: true
+        default: false
+        }
+    }
+
     /// Enough blank lines, blanks or characters on a line to push the rest of a command off the card.
     static let blankLines = 6
     static let spaces = 80

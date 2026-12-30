@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Lints bridge/ and scripts/ with ruff (config: ruff.toml). It only lints; nothing here formats.
+# Lints bridge/, mcp_gateway/ and scripts/ with ruff (config: ruff.toml). It only lints; nothing here formats.
 #   scripts/lint-python.sh           what the gate runs
 #   scripts/lint-python.sh --fix     apply the safe autofixes first
 set -euo pipefail
@@ -9,7 +9,7 @@ if ! command -v ruff >/dev/null; then
   exit 1
 fi
 case "${1:-}" in
-  --fix) exec ruff check --no-cache --fix bridge scripts ;;
-  "") exec ruff check --no-cache bridge scripts ;;
+  --fix) exec ruff check --no-cache --fix bridge scripts mcp_gateway ;;
+  "") exec ruff check --no-cache bridge scripts mcp_gateway ;;
   *) echo "usage: scripts/lint-python.sh [--fix]" >&2; exit 2 ;;
 esac

@@ -58,10 +58,10 @@ extension MacTools {
     }
 
     func saveQuickCommands(_ commands: [QuickCommand]) async throws -> QuickCommandsList {
-        if isDemo { return QuickCommandsList(commands: commands) }
-        let live = try connection()
-        return try await signed {
-            try await live.engine.client.saveQuickCommands(commands)
+        let list = QuickCommandsList(commands: commands)
+        if isDemo { return list }
+        return try await guarded(subject: ConfirmMessage.subject(action: .quickCommands, body: list), reason: "Change Quick Commands") {
+            try await client().saveQuickCommands(list, confirm: $0)
         }
     }
 

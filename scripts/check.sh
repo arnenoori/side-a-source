@@ -92,7 +92,7 @@ base="${1:-origin/main}"
 # Only a run against main as GitHub has it now, or --all, covers every gate a merge needs: against any other base
 # (`check.sh HEAD` finds nothing to check) a pass would let the pre-push hook and merge-pr.sh take the commit.
 unrecordable=""
-if [[ "$base" == --all ]]; then changed=$'bridge/\nSources/\nscripts/\nsite/\nrelay/\napps/\nPackages/\nDaemon/'
+if [[ "$base" == --all ]]; then changed=$'bridge/\nmcp_gateway/\nSources/\nscripts/\nsite/\nrelay/\napps/\nPackages/\nDaemon/'
 else
   if ! git fetch -q origin main 2>/dev/null; then unrecordable="origin main could not be fetched, so the base may be out of date"
   elif [[ "$(git rev-parse -q --verify "$base^{commit}" || true)" != "$(git rev-parse origin/main)" ]]; then
@@ -153,6 +153,10 @@ partial=0
 tests() { [[ "${SIDEA_LINT_ONLY:-}" != 1 ]] || { partial=1; return 1; }; }
 if touches '\.py$|^ruff\.toml$|^scripts/lint-python\.sh$'; then ./scripts/lint-python.sh; ran=1; gates+=(ruff); fi
 if touches '\.swift$|^\.swiftlint|^scripts/lint-swift\.sh$'; then ./scripts/lint-swift.sh; ran=1; gates+=(swiftlint); fi
+if touches '^(mcp_gateway/|scripts/sidea-cloud$|bridge/sidea_mcp\.py$)' && tests; then
+  uv run --project mcp_gateway --locked --group test python -m unittest discover -s mcp_gateway
+  ran=1; gates+=(mcp-gateway)
+fi
 # The bridge tests read bridge/ and the shared fixtures, nothing else in the repository.
 if touches '^(bridge/|Packages/SideAProtocol/Sources/SideAProtocolFixtures/|scripts/test-bridge\.sh$)' && tests; then ./scripts/test-bridge.sh; ran=1; gates+=(bridge-tests); fi
 if touches '^(bridge|Sources|Tests|Packages|Package\.)' && tests; then

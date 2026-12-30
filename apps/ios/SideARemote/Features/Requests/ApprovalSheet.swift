@@ -161,7 +161,10 @@ struct ApprovalSheet: View {
 
     @ViewBuilder private func payloadText(_ request: RemoteRequest) -> some View {
         if let plan = request.plan {
-            MarkdownView(RequestText.visible(plan), sourceID: "plan-\(request.id)")
+            VStack(alignment: .leading, spacing: Space.s) {
+                MarkdownView(RequestText.visible(plan), sourceID: "plan-\(request.id)")
+                RequestNotes(request: request)
+            }
         } else {
             VStack(alignment: .leading, spacing: Space.s) {
                 if let reason = request.reason {
@@ -230,7 +233,7 @@ struct ApprovalSheet: View {
         // The row draws Allow disabled while it's held; this holds even if a tap gets through.
         if held(request), button.allows { return }
         switch button {
-        case .allowFaceID: Task { await allowDestructive(request) }
+        case .allowFaceID: Task { await confirm(.allow(confirmDestructive: true), to: request) }
         case .keepPlanning: feedback = ""
         case .review, .reviewPlan: break
         default: if let sent = button.answer { answer(request, sent.answer, mode: sent.mode) }
@@ -243,13 +246,18 @@ struct ApprovalSheet: View {
                 TextField("What should change?", text: Binding { text } set: { feedback = $0 }, axis: .vertical)
                     .lineLimit(1...4)
                     .focused($feedbackFocused)
+                    .disabled(asking)
                     .padding(.horizontal, Space.m)
                     .padding(.vertical, 14)
                     .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: 25, style: .continuous))
                 Button {
                     let reason = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    feedback = nil
-                    answer(request, .deny(message: reason.isEmpty ? nil : reason))
+                    let deny = RemoteAnswer.deny(message: reason.isEmpty ? nil : reason)
+                    guard deny.words != nil, request.wordsTakeFaceID else {
+                        feedback = nil
+                        return answer(request, deny)
+                    }
+                    Task { await confirm(deny, to: request) }
                 } label: {
                     Label("Send", systemImage: "arrow.up")
                         .labelStyle(.iconOnly)
@@ -257,6 +265,7 @@ struct ApprovalSheet: View {
                 }
                 .buttonStyle(AmberDecisionStyle())
                 .frame(width: DecisionSize.regular.height)
+                .disabled(asking)
                 .needsMac()
             }
             .onAppear { feedbackFocused = true }
@@ -291,12 +300,16 @@ struct ApprovalSheet: View {
         if open.isEmpty { dismiss() }
     }
 
-    private func allowDestructive(_ request: RemoteRequest) async {
+    /// Face ID first. Not given, nothing is sent and what was typed stays.
+    private func confirm(_ wanted: RemoteAnswer, to request: RemoteRequest) async {
         DecisionHaptics.confirming()
         asking = true
         defer { asking = false }
-        switch await FaceIDAllow.ask(for: request, on: model) {
-        case .granted(let confirm): answer(request, .allow(confirmDestructive: true), confirm: confirm)
+        switch await FaceIDAllow.ask(for: request, wanted, on: model) {
+        case .granted(let confirm):
+            guard model.requests.request(request.id) != nil else { return }
+            feedback = nil
+            answer(request, wanted, confirm: confirm)
         case .cancelled: break
         case .failed: failures += 1
         }

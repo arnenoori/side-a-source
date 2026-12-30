@@ -262,10 +262,11 @@ def restore(root):
 
 
 def git(*args, cwd=None):
-    """Runs git read-only by default: no optional locks, so listing never blocks a running session's git."""
+    """Runs git read-only by default: no optional locks, so listing never blocks a running session's git, and never the file
+    system monitor a repository names, which is a program an agent can write."""
     env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C", "GIT_TERMINAL_PROMPT": "0"}
     try:
-        done = subprocess.run(["git", *(["-C", str(cwd)] if cwd else []), *args], capture_output=True, text=True, errors="surrogateescape",
+        done = subprocess.run(["git", "-c", "core.fsmonitor=false", *(["-C", str(cwd)] if cwd else []), *args], capture_output=True, text=True, errors="surrogateescape",
                               timeout=GIT_TIMEOUT, env=env, stdin=subprocess.DEVNULL, check=False)
     except (OSError, subprocess.TimeoutExpired) as error:
         return 1, "", str(error)

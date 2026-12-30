@@ -1,5 +1,18 @@
 import Foundation
 
+/// A session that stopped on the limit of the login its account's took the place of: when, and since when it can use this one.
+public struct CarriedStop: Codable, Equatable, Sendable {
+    public let at: Double
+    public let since: Double
+    public init(at: Double, since: Double) { self.at = at; self.since = since }
+
+    /// The sessions their account can send on now, by when they stopped.
+    public static func lifted(_ stops: [String: CarriedStop], usage: AccountUsage?, full: Double, now: Double) -> [String: Double] {
+        guard let usage, !usage.stale, Planner.hasHeadroom(usage, full: full, now: now) else { return [:] }
+        return stops.filter { now - $0.value.since >= StoppedSessions.settle }.mapValues(\.at)
+    }
+}
+
 /// Conversations a limit stopped mid-turn, until each has been asked to carry on.
 public struct StoppedSessions: Codable, Equatable, Sendable {
     public static let prompt = "Please continue"

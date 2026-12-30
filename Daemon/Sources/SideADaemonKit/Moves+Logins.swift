@@ -296,6 +296,6 @@ enum PrivateFiles {
 /// One line to standard error: the daemon's log under systemd. Never a secret, a path inside a repository or a file name.
 enum DaemonLog {
     static func line(_ text: String) {
-        FileHandle.standardError.write(Data(("sidead: " + text + "\n").utf8))
+        FileHandle.standardError.write(Data(("sidead: " + DisplayText.printable(text, line: true) + "\n").utf8))
     }
 }

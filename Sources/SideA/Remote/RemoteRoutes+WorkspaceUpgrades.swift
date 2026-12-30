@@ -90,10 +90,10 @@ extension RemoteRoutes {
         do throws(GitChanges.Failure) {
             switch scope {
             case .uncommitted:
-                let files = try await GitChanges.uncommitted(in: cwd)
+                let files = await GitChanges.forPhone(try await GitChanges.uncommitted(in: cwd, forPhone: true), in: cwd)
                 return json(200, SessionChanges(scope: .uncommitted, files: files, running: target.running, review: review))
             case .branch:
-                let files = try await GitChanges.sinceBase(in: cwd)
+                let files = await GitChanges.forPhone(try await GitChanges.sinceBase(in: cwd), in: cwd)
                 return json(200, SessionChanges(scope: .branch, files: files, running: target.running, review: review))
             case .commit:
                 let commits = try await GitChanges.commits(in: cwd)
@@ -101,7 +101,7 @@ extension RemoteRoutes {
                 let chosen = (commitParam?.isEmpty == false ? commitParam : nil) ?? commits.first?.id
                 let files: [FileDiff]
                 if let chosen, IDs.safe(chosen) {
-                    files = try await GitChanges.commit(chosen, in: cwd)
+                    files = await GitChanges.forPhone(try await GitChanges.commit(chosen, in: cwd), in: cwd)
                 } else {
                     files = []
                 }
@@ -172,6 +172,8 @@ extension RemoteRoutes {
 
     @Sendable static func saveQuickCommands(_ context: Context) async -> HTTPResponse {
         guard let body = context.body(QuickCommandsList.self) else { return badJSON }
+        // `sidea quick-commands list` hands them to agents as the user's own prompts.
+        if let refused = await refusal(context, .quickCommands, body: body, unsigned: "Update Side A Remote to change Quick Commands.") { return refused }
         return await onMain(context) { _ in
             do {
                 let saved = try context.controller.upgrades.quickCommands.replace(body.commands)
@@ -203,6 +205,8 @@ extension RemoteRoutes {
     @Sendable static func setCheckpoint(_ context: Context) async -> HTTPResponse {
         guard let body = context.body(CheckpointRequest.self) else { return badJSON }
         let id = context.params["id"] ?? ""
+        // `sidea sessions` shows it to agents. Clearing it says nothing.
+        if body.text != nil, let refused = await refusal(context, .checkpoint, target: id, body: body, unsigned: "Update Side A Remote to set a checkpoint.") { return refused }
         return await onMain(context) { _ in
             guard let events = context.controller.events, let row = events.session(id) else { return noSession }
             context.controller.upgrades.sessionMeta.setCheckpoint(body.text, for: row.id)

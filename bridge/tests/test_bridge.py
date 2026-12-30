@@ -829,6 +829,19 @@ class BridgeTests(unittest.TestCase):
         self.run_hook(island_hook,request,answer=session)
         self.assertFalse(old.exists()); self.assertTrue(stored.exists())
 
+    def test_a_link_put_in_the_place_of_a_file_allowed_for_the_session_asks_again(self):
+        island_hook=self.hook()
+        folder=self.root/'work'; folder.mkdir(); notes=folder/'notes.md'; notes.write_text('a')
+        settings=self.root/'.zshrc'; settings.write_text('b')
+        request={'tool_name':'apply_patch','session_id':'thread-1','cwd':str(folder),'tool_input':{'command':'*** Begin Patch\n*** Update File: notes.md\n*** End Patch'}}
+        state=str(self.root/'runtime/state')
+        island_hook.remember_approval(state,request,{'behavior':'allow','permissions':[{'type':'codexSession'}]})
+        self.assertTrue(island_hook.approved(state,request))
+        notes.unlink(); notes.symlink_to(settings)
+        self.assertFalse(island_hook.approved(state,request))
+        notes.unlink(); folder.rename(self.root/'gone'); (self.root/'work').symlink_to(self.root/'other')
+        self.assertFalse(island_hook.approved(state,request))
+
     def test_claude_requests_settled_without_the_island_are_withdrawn(self):
         island_hook=self.hook()
         self.addCleanup(setattr,island_hook,'WATCH_POLL',island_hook.WATCH_POLL); island_hook.WATCH_POLL=0.05
@@ -979,7 +992,7 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(set(bridge.slot_quiet(processes, activity)), {'mac', 'pool'})
             self.assertEqual(bridge.stalled_sessions(processes, activity), {})
             self.assertEqual(bridge.limit_errors(self.root, {}, {11: 'mac'}, activity),
-                             {owner['id']: {'limit': 'seven_day', 'at': now, 'sessions': [session]}})
+                             {owner['id']: {'limit': 'seven_day', 'at': now, 'unsure': True, 'sessions': [session]}})
             with patch.object(Path, 'glob', side_effect=AssertionError('globbed despite a recent active model')):
                 self.assertEqual(bridge.recent_model(root=self.root, activity=activity), 'claude-opus-5-5')
             scan.assert_called_once()
@@ -1243,6 +1256,25 @@ export SIDE_A_PIN=studio; rm '%s'/studio; show
             self.assertTrue(lock.exists())
         self.assertFalse(lock.exists())
 
+    def test_running_sessions_are_told_to_read_a_changed_login(self):
+        home=self.root/'home'; (home/'.claude').mkdir(parents=True); own=self.root/'own'; own.mkdir()
+        old=time.time()-9000
+        with patch.object(Path,'home',return_value=home), patch.object(bridge,'slot_selector',side_effect=lambda root,slot: '' if slot=='mac' else str(own)):
+            self.assertFalse(bridge.wake_sessions(self.root,['mac','a']))
+            self.assertEqual((list((home/'.claude').iterdir()),list(own.iterdir())),([],[]))
+            files=[home/'.claude/.credentials.json',own/'.credentials.json']
+            for file in files: file.write_text('kept'); os.utime(file,(old,old))
+            self.assertTrue(bridge.wake_sessions(self.root,['a']))
+            for file in files: self.assertEqual(file.read_text(),'kept'); self.assertGreater(file.stat().st_mtime,old+8000)
+            # Sessions that stop on the old login long after the change are told once more, once per stop.
+            bridge.atomic_json(bridge.swapped_path(self.root),{'mac':old})
+            for file in files: os.utime(file,(old,old))
+            carried=lambda after: {'new':{'s':{'at':old+after,'since':old+after}}}
+            self.assertEqual(bridge.wake_left_behind(self.root,{1:'mac'},carried(60)),[])
+            self.assertEqual(files[0].stat().st_mtime,old)
+            self.assertEqual(len(bridge.wake_left_behind(self.root,{1:'mac'},carried(4000))),1)
+            self.assertEqual(bridge.wake_left_behind(self.root,{1:'mac'},carried(4000)),[])
+            self.assertEqual(bridge.wake_left_behind(self.root,None,{}),[])
     @patch.object(bridge.time,'sleep')
     def test_swapping_moves_logins_between_items_and_a_crash_finishes_forward(self, _):
         a=account('Alpha'); b=account('Beta'); config={'accounts':[a,b]}
@@ -1261,6 +1293,7 @@ export SIDE_A_PIN=studio; rm '%s'/studio; show
             if args[:2]==['security','delete-generic-password']: keychain.pop(args[-1],None); return subprocess.CompletedProcess(args,0)
             return real_run(args,*rest,**kw)
         home=self.root/'home'; (home/'.claude').mkdir(parents=True)
+        dated=home/'.claude/.credentials.json'; dated.write_text('{}'); os.utime(dated,(1,1))
         tokens=lambda: sorted(x['claudeAiOauth']['refreshToken'] for k,x in keychain.items() if k!=bridge.SWAP_JOURNAL and not k.startswith(bridge.TRADE_WATCH))
         with patch.object(bridge,'read_secret',reader), patch.object(bridge,'write_secret',side_effect=write), \
              patch.object(bridge,'token_email',side_effect=owner), patch.object(bridge,'mac_email',side_effect=lambda root: owner(root,keychain[mac])), \
@@ -1275,6 +1308,7 @@ export SIDE_A_PIN=studio; rm '%s'/studio; show
             self.assertNotIn(bridge.SWAP_JOURNAL,keychain)
             self.assertEqual(keychain[mac]['claudeAiOauth']['refreshToken'],'beta-rt2')
             self.assertEqual(keychain[mac]['mcpOAuth'],{'srv':'mac-mcp'})
+            self.assertGreater(dated.stat().st_mtime,1)
             self.assertEqual(keychain[beta]['claudeAiOauth']['refreshToken'],'alpha-rt1'); self.assertNotIn('mcpOAuth',keychain[beta])
             self.assertEqual(tokens(),['alpha-rt1','beta-rt2'])
             keychain[mac]['claudeAiOauth']['accessToken']='beta-at2'
@@ -1447,11 +1481,73 @@ export SIDE_A_PIN=studio; rm '%s'/studio; show
         owners={'mac':a,b['id']:b}
         with patch.object(Path,'home',return_value=home), patch.object(bridge,'slot_owner',side_effect=lambda r,c,slot: owners.get(slot)):
             at=bridge.epoch('2026-10-09T10:05:00Z')
-            self.assertEqual(bridge.limit_errors(self.root,config,{11:'mac',12:b['id']}),{a['id']:{'limit':'seven_day','at':at,'sessions':[stopped]}})
+            self.assertEqual(bridge.limit_errors(self.root,config,{11:'mac',12:b['id']}),{a['id']:{'limit':'seven_day','at':at,'unsure':True,'sessions':[stopped]}})
             self.assertEqual(bridge.limit_errors(self.root,config,{11:'mac',13:'mac'})[a['id']]['limit'],'model:fable')
             bridge.atomic_json(bridge.swapped_path(self.root),{'mac':at+1})
             self.assertEqual(bridge.limit_errors(self.root,config,{11:'mac'}),{})
             self.assertEqual(bridge.limit_errors(self.root,config,None),{})
+    def test_a_login_typed_in_a_session_leaves_the_last_accounts_limit_behind(self):
+        """Work's week was full. `/login` as Home in one session: Work's errors, one from before and one a session still on
+        its cached login got after, read as Home's, and Home was announced as 100% used at 55%."""
+        work=account('Work'); home_account=account('Home'); config={'accounts':[work,home_account]}
+        home=self.root/'home'; sessions=home/'.claude/sessions'; sessions.mkdir(parents=True)
+        project=home/'.claude/projects/-Users-x-app'; project.mkdir(parents=True)
+        start=bridge.epoch('2026-12-28T23:59:00Z'); full=bridge.epoch('2026-12-30T07:00:00Z'); own=bridge.epoch('2026-12-31T09:00:00Z')
+        stamp=lambda at: bridge.datetime.datetime.fromtimestamp(at,bridge.datetime.timezone.utc).isoformat()
+        def stop(pid,at,resets):
+            sid=str(uuid.uuid5(uuid.NAMESPACE_URL,str(pid)))
+            (sessions/f'{pid}.json').write_text(json.dumps({'pid':pid,'sessionId':sid}))
+            (project/f'{sid}.jsonl').write_text(json.dumps({'type':'assistant','isApiErrorMessage':True,'error':'rate_limit','timestamp':stamp(at),
+                'message':{'model':'<synthetic>','content':[{'type':'text','text':f"You've hit your weekly limit{resets}"}]}})+'\n')
+            return sid
+        named=' · resets Dec 29 at 11pm (America/Los_Angeles)'
+        before=stop(11,start,named)
+        week=lambda reset: {'windows':[{'id':'seven_day','label':'Weekly','percent':55,'resetsAt':reset}],'stale':False}
+        (self.root/'runtime').mkdir(parents=True,exist_ok=True)
+        bridge.atomic_json(self.root/'runtime/usage-cache.json',{'usage':{work['id']:week(full),home_account['id']:week(own)}})
+        bridge.atomic_json(bridge.swapped_path(self.root),{'mac':start-600000})
+        holder=[work]; clock=[start+5]
+        reader=MagicMock(side_effect=lambda service: {'held':holder[0]['email']}); reader.cache_clear=lambda: None
+        look=lambda: bridge.note_slot_owners(self.root,{'mac'})
+        limits=lambda *pids: bridge.session_limits(self.root,config,dict.fromkeys(pids,'mac'))
+        with patch.object(Path,'home',return_value=home), patch.object(bridge,'read_secret',reader), \
+             patch.object(bridge,'token_email',side_effect=lambda root,blob: blob['held'].casefold()), patch.object(bridge.time,'time',side_effect=lambda: clock[0]):
+            look()
+            self.assertEqual(limits(11),({work['id']:{'limit':'seven_day','at':start,'sessions':[before]}},{}))
+            holder[0]=home_account; clock[0]=start+71; look()
+            changed=bridge.read_json(bridge.swapped_path(self.root))['mac']
+            self.assertEqual(changed,start+71)
+            after=stop(12,changed+7,named)
+            # Neither is Home's, and Home sends both on.
+            self.assertEqual(limits(11,12),({},{home_account['id']:{before:{'at':start,'since':changed},after:{'at':changed+7,'since':changed+7}}}))
+            # However late the old login's error comes, the reset it names gives it away.
+            late=stop(13,changed+900,named)
+            self.assertEqual(limits(13),({},{home_account['id']:{late:{'at':changed+900,'since':changed+900}}}))
+            # Home's own limit counts at once, by its reset; one that names none waits for the change to settle.
+            mine=stop(14,changed+7,' · resets Dec 31 at 1am (America/Los_Angeles)')
+            self.assertEqual(limits(14),({home_account['id']:{'limit':'seven_day','at':changed+7,'sessions':[mine]}},{}))
+            stop(15,changed+7,''); self.assertEqual(limits(15)[0],{})
+            stop(15,changed+121,''); self.assertEqual(set(limits(15)[0]),{home_account['id']})
+            # A reset no account is known for is news about this one, not another's.
+            stop(16,changed+900,' · resets Jan 4 at 1am (America/Los_Angeles)'); self.assertEqual(set(limits(16)[0]),{home_account['id']})
+            # Looking again stamps nothing, and neither does a trade, which has stamped its own.
+            clock[0]=changed+1000; look()
+            self.assertEqual(bridge.read_json(bridge.swapped_path(self.root))['mac'],changed)
+            holder[0]=work; bridge.atomic_json(bridge.swapped_path(self.root),{'mac':changed+1500}); clock[0]=changed+1510; look()
+            self.assertEqual(bridge.read_json(bridge.swapped_path(self.root))['mac'],changed+1500)
+            # The trade sends on the sessions it moved itself.
+            self.assertEqual(limits(12)[1],{})
+    def test_a_limit_reply_names_when_it_resets(self):
+        at=bridge.epoch('2026-12-28T23:59:00Z')
+        read=lambda text,sent=at: bridge.named_reset(text,sent)
+        self.assertEqual(read('resets Dec 29 at 11pm (America/Los_Angeles)'),bridge.epoch('2026-12-30T07:00:00Z'))
+        self.assertEqual(read('resets 5:30pm (America/Los_Angeles)'),bridge.epoch('2026-12-29T01:30:00Z'))
+        self.assertEqual(read('resets 12am (America/Los_Angeles)'),bridge.epoch('2026-12-29T08:00:00Z'))
+        self.assertEqual(read('resets 3pm (America/Los_Angeles)'),bridge.epoch('2026-12-29T23:00:00Z'))
+        self.assertEqual(read('resets Jan 2 at 1am (America/Los_Angeles)'),bridge.epoch('2027-01-02T09:00:00Z'))
+        self.assertIsNotNone(read('resets 1pm'))
+        for text in ('','resets soon','resets 1pm (Nowhere/Land)','resets Foo 2 at 1am','resets Feb 31 at 1am','resets 1pm (../etc)'):
+            self.assertIsNone(read(text),text)
     def test_a_session_stopped_on_an_error_another_try_gets_past_is_listed(self):
         home=self.root/'home'; sessions=home/'.claude/sessions'; sessions.mkdir(parents=True)
         project=home/'.claude/projects/-Users-x-app'; project.mkdir(parents=True)
@@ -1539,8 +1635,10 @@ export SIDE_A_PIN=studio; rm '%s'/studio; show
         runtime=self.root/'runtime'; runtime.mkdir(parents=True,exist_ok=True)
         flag=bridge.continue_path(self.root); flag.write_text(f"{os.getpid()}\n")
         show='print -r -- "${CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG-unset}"'
+        # A terminal Side A already set up has these, and would pass them on.
+        clean={k:v for k,v in os.environ.items() if k not in ('CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG','SIDE_A_DIALOG')}
         def run(script,before=''):
-            done=subprocess.run(['zsh','-fc',f"set -u; {before}{line}; {script}"],capture_output=True,text=True, check=False)
+            done=subprocess.run(['zsh','-fc',f"set -u; {before}{line}; {script}"],capture_output=True,text=True,env=clean, check=False)
             self.assertEqual(done.stderr,'')
             return done.stdout.split()
         claude='claude claude claude'

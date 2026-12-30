@@ -1,0 +1,35 @@
+{
+  "accountName": "Work",
+  "action": {
+    "added": "attempts",
+    "kind": "edit",
+    "path": "/Users/demo/app/src/retry.ts",
+    "removed": "retries"
+  },
+  "agent": "claude",
+  "answers": [
+    "allow",
+    "allowMode",
+    "deny",
+    "terminal"
+  ],
+  "arrivedAt": 1791560003.9,
+  "detail": "/Users/demo/app/src/retry.ts\n• Replaces every match in the file",
+  "gate": "unlock",
+  "headless": false,
+  "headline": "Edit retry.ts",
+  "id": "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b",
+  "modes": [
+    "acceptEdits"
+  ],
+  "notes": [
+    "Replaces every match in the file"
+  ],
+  "project": "app",
+  "risk": "normal",
+  "sessionID": "8c1d2f3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+  "suggestions": [],
+  "title": "Fix the island layout",
+  "tool": "Edit",
+  "truncated": false
+}

@@ -77,7 +77,7 @@ struct GuardedCommand {
         paths(words, writes: segment.writes, cwd: place.cwd)
         if !segment.words.isEmpty { texts.append(segment.words.joined(separator: " ")) }
         // `env -S "…"` splits a word into the command it runs.
-        if segment.words.contains("env"), let flag = segment.words.firstIndex(where: { $0.hasPrefix("-S") || $0.hasPrefix("--split-string") }) {
+        if segment.words.contains(where: { Self.base($0).lowercased() == "env" }), let flag = segment.words.firstIndex(where: { $0.hasPrefix("-S") || $0.hasPrefix("--split-string") }) {
             let word = segment.words[flag], joined = word.hasPrefix("--split-string=") ? String(word.dropFirst(15)) : word.hasPrefix("--") ? "" : String(word.dropFirst(2))
             scripts(joined.isEmpty ? segment.words.dropFirst(flag + 1).prefix(1) : [joined], place)
         }
@@ -303,7 +303,7 @@ struct GuardedCommand {
         let written = places(GuardedPaths.written(name, words, named) + writes)
         if written.contains(where: MadMaxGuard.settings) { guards.insert(.agentSettings) }
         if ["cp", "mv", "rsync", "ln", "install", "ditto"].contains(name), written.contains(where: MadMaxGuard.settingsFolder) { guards.insert(.agentSettings) }
-        if name == "mv", places(named).contains(where: { Self.base($0) == ".git" }) { guards.insert(.history) }
+        if name == "mv", places(named).contains(where: { Self.base($0).lowercased() == ".git" }) { guards.insert(.history) }
     }
 
     static func base(_ word: String) -> String { word.split(separator: "/").last.map(String.init) ?? word }

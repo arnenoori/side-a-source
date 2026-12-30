@@ -328,6 +328,25 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(start().returncode, 0)
         self.assertEqual(exclude.read_text(), '/.sidea-worktrees/\n')
 
+    def test_a_worktree_never_runs_a_program_the_repository_names_as_its_monitor(self):
+        repo = self.project
+        git = lambda *a: subprocess.run(['git', '-C', str(repo), *a], capture_output=True, text=True, check=True).stdout
+        git('init', '-q', '-b', 'main')
+        (repo / '.gitignore').write_text('.env\n')
+        (repo / 'a.txt').write_text('a\n')
+        git('add', '-A'); git('-c', 'user.email=you@example.com', '-c', 'user.name=you', 'commit', '-qm', 'init')
+        (repo / '.env').write_text('KEY=1\n')
+        ran = Path(self.temp.name) / 'ran'
+        monitor = Path(self.temp.name) / 'monitor.sh'
+        monitor.write_text(f"#!/bin/sh\ntouch '{ran}'\n")
+        monitor.chmod(0o755)
+        git('config', 'core.fsmonitor', str(monitor))
+        started = self.run_launcher('host', 'claude', '--detach', '--cwd', str(repo), '--worktree', 'HEAD', '--')
+        self.assertEqual(started.returncode, 0, started.stderr)
+        tree = repo.resolve() / '.sidea-worktrees' / started.stdout.strip()
+        self.assertEqual((tree / '.env').read_text(), 'KEY=1\n')
+        self.assertFalse(ran.exists())
+
     def test_a_finished_agent_leaves_its_pane_with_the_status(self):
         name = self.run_launcher('host', 'claude', '--detach', '--', '--exit').stdout.strip()
         end = time.time() + 10

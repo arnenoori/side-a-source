@@ -533,6 +533,17 @@ extension RemoteRequest {
         }
     }
 
+    /// On a session's row, where a swipe allows it: then all of it, never only a file's last name.
+    var rowTitle: String {
+        guard allowsFromRow else { return accessoryTitle }
+        return switch action {
+        case .read(let path): RequestText.visible("Read \(path.abbreviatingHome)")
+        case .fetch(let url): RequestText.visible("Fetch \(url)")
+        case .search(let query): RequestText.visible("Search \(query)")
+        default: accessoryTitle
+        }
+    }
+
     private var detailFile: String { (detail as NSString).lastPathComponent }
 
     var isQuestion: Bool { if case .question = action { true } else { false } }

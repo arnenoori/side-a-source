@@ -63,6 +63,7 @@ public struct AccountBook: Sendable {
         chmod(file.path, 0o600)
         // The bridge reads sessions and transcripts from each of these folders, not only from ~/.claude.
         try JSONEncoder().encode(accounts.map(\.configDir)).write(to: foldersFile, options: .atomic)
+        chmod(foldersFile.path, 0o600)
     }
 
     /// The JSON list of every account's folder, for the bridge (`SIDEAD_CLAUDE_DIRS_FILE`).

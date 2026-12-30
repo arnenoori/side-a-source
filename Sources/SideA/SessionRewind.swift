@@ -33,7 +33,7 @@ extension SessionStore {
         guard store.hosted.available else {
             drafts[conversation] = text
             let bare = "claude --resume \(conversation)"
-            return open("cd \(Shell.quote(cwd)) && \(bare)", bare: bare, cwd: cwd, in: resumeTerminal, file: "rewind-\(conversation.prefix(8))")
+            return open("cd \(Shell.typed(cwd)) && \(bare)", bare: bare, cwd: cwd, in: resumeTerminal, file: "rewind-\(conversation.prefix(8))")
         }
         launch(StartHosted(cwd: cwd, agent: .claude, resume: conversation), terminal: desk.prefs.start.terminal)
         // The launch's own composer holds the words until the session is listed, when they become its draft.

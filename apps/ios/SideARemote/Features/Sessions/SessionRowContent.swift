@@ -78,7 +78,7 @@ struct RowFact: Equatable {
             if case .command(let command) = request.action {
                 return RowFact(text: RequestText.visible(command), tone: .needsYou, code: true, lines: 2)
             }
-            return RowFact(text: request.accessoryTitle, tone: .needsYou, lines: 2)
+            return RowFact(text: request.rowTitle, tone: .needsYou, lines: 2)
         }
         if let attention { return RowFact(text: attention.title, tone: .needsYou, symbol: attention.symbol, lines: 2) }
         if let moving { return RowFact(text: moving, tone: .move, symbol: "desktopcomputer.and.arrow.down") }

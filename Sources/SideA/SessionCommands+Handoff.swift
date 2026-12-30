@@ -10,7 +10,7 @@ extension SessionCommands {
     /// Never the reason a handoff fails: a slow or broken git gives nil.
     nonisolated static func changes(_ cwd: String) async -> String? {
         @Sendable func git(_ args: [String]) async -> String? {
-            let run = await HostedSessions.process("/usr/bin/git", ["-C", cwd] + args, environment: ["GIT_OPTIONAL_LOCKS": "0"], timeout: 3)
+            let run = await HostedSessions.process("/usr/bin/git", ["-C", cwd, "-c", "core.fsmonitor=false"] + args, environment: ["GIT_OPTIONAL_LOCKS": "0"], timeout: 3)
             return run.status == 0 ? run.output.trimmingCharacters(in: .newlines) : nil
         }
         async let statusValue = git(["status", "--short", "--untracked-files=normal"])
@@ -22,7 +22,7 @@ extension SessionCommands {
             for await (index, value) in group { if let value, !value.isEmpty { bases[index] = value } }
             return bases.keys.min().flatMap { bases[$0] }
         }
-        async let statValue = git(["diff", "--stat=100", base ?? "HEAD"])
+        async let statValue = git(["diff", "--no-ext-diff", "--no-textconv", "--stat=100", base ?? "HEAD"])
         guard let status = await statusValue else { return nil }
         let stat = await statValue ?? ""
         let (shownStatus, hiddenStatus) = withoutSecrets(status) { String($0.dropFirst(3)).components(separatedBy: " -> ") }

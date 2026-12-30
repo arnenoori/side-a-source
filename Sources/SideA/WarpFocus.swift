@@ -22,12 +22,12 @@ enum WarpFocus {
         let height: Double
     }
 
-    static func show(_ host: TerminalFocus.Host, cwd: String?, title: String?) -> String? {
+    @MainActor static func show(_ host: TerminalFocus.Host, cwd: String?, title: String?) -> String? {
         // Warp gives each shell a link to its own pane; the session inherits it, so this finds the exact tab and split.
         if let url = focusURL(host.session), NSWorkspace.shared.open(url) { return nil }
         guard AXIsProcessTrusted() else {
             _ = NSRunningApplication(processIdentifier: host.pid)?.activate()
-            AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+            PermissionGuide.shared.offer(.accessibility)
             return "To open the exact Warp tab, allow Side A in System Settings > Privacy & Security > Accessibility."
         }
         let app = AXUIElementCreateApplication(host.pid)

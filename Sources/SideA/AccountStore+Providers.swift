@@ -68,22 +68,35 @@ extension ProvidersController {
 }
 
 extension AccountStore {
-    func antigravityMacLogin(accountID: String?, email: String?) -> (account: String?, email: String?) {
-        if accountID != nil || email != nil { return (accountID, email) }
-        if isDemo { return (activeIDs[.antigravity], nil) }
-        guard isInstalled(.antigravity) else { return (nil, nil) }
-        let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini")
-        let emailFile = home.appendingPathComponent("antigravity-cli/user_email")
-        guard let handle = try? FileHandle(forReadingFrom: emailFile) else { return (nil, nil) }
-        defer { try? handle.close() }
-        guard let data = try? handle.read(upToCount: 1025), data.count <= 1024,
-              let email = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              email.contains("@"), !email.contains(where: { $0.isWhitespace }) else { return (nil, nil) }
-        let adopted = config.accounts.first {
-            $0.provider == .antigravity && $0.ready && $0.email.caseInsensitiveCompare(email) == .orderedSame
-                && FileManager.default.fileExists(atPath: antigravityHome(for: $0.id).appendingPathComponent(".side-a-antigravity-default").path)
-        }
-        return (adopted?.id, adopted == nil ? email : nil)
+    /// The account `agy` is signed in to on this Mac, or its email while the library doesn't have it.
+    var antigravityMacLogin: (account: String?, email: String?) {
+        if isDemo && testBridge == nil { return (activeIDs[.antigravity], nil) }
+        guard !antigravityEmail.isEmpty, isInstalled(.antigravity) else { return (nil, nil) }
+        let known = config.accounts.first { $0.provider == .antigravity && $0.ready && $0.email.caseInsensitiveCompare(antigravityEmail) == .orderedSame }
+        return (known?.id, known == nil ? antigravityEmail : nil)
+    }
+
+    /// Asks the bridge who `agy` is signed in as. On its own, not with the other logins: `agy` takes seconds to say, and
+    /// Autopilot waits for those.
+    func refreshAntigravityLogin() async {
+        // Kicks can run a tick every few seconds.
+        guard isInstalled(.antigravity), Date().timeIntervalSince(antigravityAskedAt) > 45 else { return }
+        antigravityAskedAt = Date()
+        struct Login: Decodable { let email: String }
+        // A failed look says nothing about who is signed in: the last answer stays.
+        guard let data = try? await bridgeOutput(["antigravity-login"]), let login = try? JSONDecoder().decode(Login.self, from: data) else { return }
+        let before = activeIDs[.antigravity]
+        antigravityEmail = login.email
+        noteAntigravityLogin()
+        // Signed back in to an account whose reads had failed: they work again now.
+        if let id = activeIDs[.antigravity], id != before, perAccount[id]?.failing == true { await readAgain(id) }
+        takeMacLogins()
+    }
+
+    func noteAntigravityLogin() {
+        let login = antigravityMacLogin
+        activeIDs[.antigravity] = login.account
+        unknownLogins[.antigravity] = login.email
     }
 }
 

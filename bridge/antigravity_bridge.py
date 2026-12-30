@@ -26,6 +26,11 @@ VERSION = re.compile(r"(?:agy\s+)?v?([0-9]+\.[0-9]+\.[0-9]+(?:-[\w.-]+)?(?:\+[\w
 TIMESTAMP = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]+)?(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])")
 CONVERSATION_ID = re.compile(r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b", re.IGNORECASE)
 AUTH_SIGN_IN = "please sign in to view account usage"
+SIGNED_IN = re.compile(r"^Signed in as ([^\s@]+@[^\s@]+)", re.MULTILINE)
+SIGNED_OUT = "not signed in"
+# `agy` takes seconds to answer, so it is asked again only once it saved a login, or after this long. Sooner while nobody
+# is known to be signed in, or when it keeps the login in a file, where a change doesn't show.
+KNOWN_LOGIN_SECONDS, UNKNOWN_LOGIN_SECONDS = 3600, 600
 ACP_TIMEOUT = 15
 ACP_READ_LIMIT = 1 << 20
 
@@ -201,7 +206,7 @@ def usage_payload(profile_dir, binary=None):
 
 
 class SignedOut(ValueError):
-    code = "sign-in-again"
+    code = "signin"
 
 
 def usage(profile_dir=None, binary=None):
@@ -245,20 +250,63 @@ def models(profile_dir=None, binary=None):
     return parse_models(result.stdout)
 
 
-def status(profile_dir=None):
+def login_email(profile_dir=None):
+    """Who a profile's `agy` is signed in as, "" for nobody. None when it can't say: before 1.5.28 it has no `login --status`."""
+    result = run_command(["login", "--status"], profile_dir)
+    if match := SIGNED_IN.search(result.stdout):
+        return match[1].rstrip(".")
+    return "" if result.returncode == 1 and SIGNED_OUT in (result.stderr + result.stdout).lower() else None
+
+
+def noted_email(profile_dir=None):
+    """The email an older `agy` left in a file, "" without one."""
+    with contextlib.suppress(OSError, UnicodeError):
+        return (gemini_directory(profile_dir) / "antigravity-cli/user_email").read_text(encoding="utf-8").strip()
+    return ""
+
+
+def login_stamp():
+    """When `agy` last saved this Mac's login, from the Keychain item's date and never its secret. "" without one."""
     try:
-        payload = usage_payload(profile_dir)
-        parse_usage(payload)
-    except SignedOut:
-        return {"loggedIn": False, "email": "", "authMethod": ""}
-    data = payload["command"]["data"]
-    email = data.get("email", "")
-    if not isinstance(email, str):
-        email = ""
-    if not email:
-        with contextlib.suppress(OSError, UnicodeError):
-            email = (gemini_directory(profile_dir) / "antigravity-cli/user_email").read_text(encoding="utf-8").strip()
-    return {"loggedIn": True, "email": email, "authMethod": "oauth-personal"}
+        result = subprocess.run(["security", "find-generic-password", "-s", "gemini", "-a", "antigravity-unified"],
+                                capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    match = re.search(r'"mdat"<timedate>=(\S+)', result.stdout)
+    return match[1] if match else ""
+
+
+def mac_login(root):
+    """The email this computer's own `agy` is signed in to, "" for none."""
+    if not find_agy():
+        return ""
+    path = Path(root) / "runtime" / "antigravity-login.json"
+    stamp = login_stamp()
+    kept = None
+    with contextlib.suppress(OSError, ValueError):
+        kept = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(kept, dict) and kept.get("stamp") == stamp and isinstance(kept.get("email"), str):
+        good_for = KNOWN_LOGIN_SECONDS if stamp and kept["email"] else UNKNOWN_LOGIN_SECONDS
+        if 0 <= time.time() - finite_number(kept.get("at")) < good_for:
+            return kept["email"]
+    email = login_email()
+    if email is None:
+        email = noted_email()
+    # The date from before asking: a login saved meanwhile is asked about again.
+    hostos.atomic_write_json(path, {"email": email, "stamp": stamp, "at": time.time()})
+    return email
+
+
+def status(profile_dir=None):
+    email = login_email(profile_dir)
+    if email is None:
+        try:
+            parse_usage(usage_payload(profile_dir))
+        except SignedOut:
+            email = ""
+        else:
+            return {"loggedIn": True, "email": noted_email(profile_dir), "authMethod": "oauth-personal"}
+    return {"loggedIn": bool(email), "email": email, "authMethod": "oauth-personal" if email else ""}
 
 
 def adopt():

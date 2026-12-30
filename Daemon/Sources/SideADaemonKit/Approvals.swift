@@ -160,7 +160,7 @@ actor Approvals {
     /// What the phone is shown. The gate it was shown is kept, so an answer signed for a lower one is told the request changed.
     private func wire(_ item: Item) -> RemoteRequest {
         let request = item.request
-        let (action, truncated) = RemoteTranscript.cutting(request.action)
+        let (action, truncated) = RemoteTranscript.cutting(request.action.escaped)
         let gate = gate(item)
         shown[item.id] = gate
         if shown.count > 512 { shown = shown.filter { id, _ in items.contains { $0.id == id } } }
@@ -171,7 +171,9 @@ actor Approvals {
                              riskReason: request.riskReason, suggestions: noAlways ? [] : request.remoteSuggestions.map(RemoteSuggestion.init),
                              answers: RemoteAnswers.accepted(request), title: item.title, project: request.project, accountName: item.account,
                              headless: request.headless, arrivedAt: item.arrived.timeIntervalSince1970,
-                             handBackAt: item.handBackAt?.timeIntervalSince1970, truncated: truncated, gate: gate, modes: modes.isEmpty ? nil : modes)
+                             handBackAt: item.handBackAt?.timeIntervalSince1970, truncated: truncated, gate: gate, modes: modes.isEmpty ? nil : modes,
+                             denyWords: RemoteAnswers.denyWords(request),
+                             notes: request.shownNotes.isEmpty ? nil : request.shownNotes)
     }
 
     private func full(_ item: Item) -> RemoteRequest {
@@ -180,7 +182,7 @@ actor Approvals {
                              headline: short.headline, detail: short.detail, reason: short.reason, risk: short.risk, riskReason: short.riskReason,
                              suggestions: short.suggestions, answers: short.answers, title: short.title, project: short.project,
                              accountName: short.accountName, headless: short.headless, arrivedAt: short.arrivedAt, handBackAt: short.handBackAt,
-                             truncated: false, gate: short.gate, modes: short.modes)
+                             truncated: false, gate: short.gate, modes: short.modes, denyWords: short.denyWords, notes: short.notes)
     }
 
     /// The gate the phone last saw for a request, and the one it needs now.

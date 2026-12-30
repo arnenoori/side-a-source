@@ -13,7 +13,7 @@ A name or color edit preserves the last connection result. A runtime edit invali
 
 The ACP layer in `SideACore` handles registry lookup, the stdio handshake, and session transport. The Settings
 connection test closes its child after the handshake. Claude Code and Codex keep their existing tmux paths.
-Antigravity uses the bridge for account usage and Notch hooks, and Side A can launch `agy` in tmux.
+Antigravity uses the bridge for account usage and Notch hooks, and Side A can launch `agy` in tmux. The account `agy` is signed in to is added on its own and borrows that login; once `agy` is signed in to another, the first asks for a sign-in instead of showing the other's limits.
 
 ## Native application
 
@@ -271,7 +271,8 @@ becomes a card, unless `MadMax.verdict` (SideACore) says otherwise: questions an
 denied, or shown with Ask me. So are a Codex request that names no command (the network) and a patch that came without its files.
 The guards read a command through `GuardedCommand`, which walks what `ShellWords` parses (wrappers,
 `sh -c`, substitutions, heredocs, `find -exec`, `xargs`) and sorts the reasons `IslandRisk` already gives the cards; a new rule there
-has to be placed under a guard or listed as unguarded in `MadMaxTests`.
+has to be placed under a guard or listed as unguarded in `MadMaxTests`. What the rest of a tool's input holds
+(`IslandInput`: no sandbox, a `glob`, another tool's shell, a second path) is read once for the card and the guards alike.
 A session that skips permissions may raise no request, so the app also keeps `runtime/mad-max` (its pid) while Mad Max is on and it
 listens. Claude Code's `PreToolUse` command tests for that file beside its mail, a second shell builtin and no process; Codex's
 launcher does the test, because a changed command would lose its trust. With the file there, the hook sends the call with
@@ -336,6 +337,8 @@ runtime/accounts/              One file per account for `sidea use <name>`
 runtime/project-accounts       Login selector per git folder of a project that chose an account
 runtime/signed-out/            Empty login folders for projects whose account is signed out
 runtime/homes.json             Which Keychain slot holds which account after trades
+runtime/swapped.json           When each slot's login last changed; what its sessions said before is the previous login's
+runtime/slot-owners.json       Whose login each slot last held, to notice a /login typed in a session
 runtime/live/                  Limits saved by the statusline wrapper; s/ holds each session's input
 runtime/state/                 Mode, effort, model switch and background tasks from each session's hooks
 runtime/statusline.sh          The statusline wrapper's fixed command; hands over to statusline.zsh, which starts no process of its own

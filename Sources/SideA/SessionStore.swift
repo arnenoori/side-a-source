@@ -549,15 +549,19 @@ final class SessionStore {
     func refreshLive() async {
         lookedAt = .now
         guard let value = try? await liveBridge?.request(["live"], as: LiveSessionsEnvelope.self) else { return }
-        guard value.sessions != live else { return }
+        applyLive(value.sessions)
+    }
+
+    func applyLive(_ fresh: [LiveSession]) {
+        guard fresh != live else { return }
         let waiting = Set(live.filter(\.status.isWaiting).map(\.pid))
-        let newlyWaiting = value.sessions.filter { $0.status.isWaiting && !waiting.contains($0.pid) }
+        let newlyWaiting = fresh.filter { $0.status.isWaiting && !waiting.contains($0.pid) }
         if liveLoaded, newlyWaiting.contains(where: { store.remote.upgrades.sessionMeta.entry(for: WireBuilders.key($0))?.muted != true }) {
             Sounds.play(.nudge)
         }
         liveLoaded = true
-        withAnimation(Ink.ease) { live = value.sessions }
-        store.waitingNotifier.syncLiveSessions(value.sessions)
+        withAnimation(Ink.ease) { live = fresh }
+        store.waitingNotifier.syncLiveSessions(fresh)
         pruneMail()
     }
 

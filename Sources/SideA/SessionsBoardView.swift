@@ -124,7 +124,8 @@ private struct BoardLiveCard: View {
                         Text(fact)
                             .font(.system(size: 12))
                             .foregroundStyle(needsYou ? Ink.amberText : session.flag != nil ? Color.red : .secondary)
-                            .lineLimit(2)
+                            // All of a command that Allow stands under.
+                            .lineLimit(pending?.request.answerableAtAGlance == true ? nil : 2)
                             .multilineTextAlignment(.leading)
                     }
                     cardFooter(project: project, accountName: accountName, cache: cache, pull: pull)
@@ -206,9 +207,8 @@ private struct BoardLiveCard: View {
     }
 
     private func approvalRow(_ pending: Island.Pending) -> some View {
-        let needsFullReview = pending.request.risk == .destructive || Self.requiresReview(pending.request.action)
-        return HStack(spacing: 6) {
-            if needsFullReview {
+        HStack(spacing: 6) {
+            if !pending.request.answerableAtAGlance {
                 Button(action: openCard) { Text("Review…").foregroundStyle(onTint(pending.request.risk == .destructive ? .white : .black)) }
                     .controlSize(.small)
                     .buttonStyle(.borderedProminent)
@@ -233,15 +233,9 @@ private struct BoardLiveCard: View {
     /// macOS takes the tint out of a button while the window is behind another app, so a label made for the tint goes too.
     private func onTint(_ label: Color) -> Color { window == .inactive ? .primary : label }
 
-    private static func requiresReview(_ action: IslandAction) -> Bool {
-        switch action {
-        case .question, .plan: true
-        default: false
-        }
-    }
-
     private func boardFact(checkpoint: String?, pending: Island.Pending?) -> String? {
-        if let pending { return pending.request.reason ?? pending.request.riskReason ?? pending.request.tool }
+        // What it asks, never the agent's own words for it: they are one click from an Allow.
+        if let pending { return pending.request.ask }
         if let flag = session.flag { return flag.text }
         if let checkpoint, !checkpoint.isEmpty { return checkpoint }
         if let waiting = session.waitingFor, !waiting.isEmpty { return waiting }

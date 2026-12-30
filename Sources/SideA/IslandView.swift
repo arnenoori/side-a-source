@@ -419,8 +419,9 @@ private struct RequestCard: View {
                     switch request.action {
                     case .question(let questions): QuestionForm(island: island, item: item, questions: questions)
                     case .plan(let plan): PlanText(plan: plan)
-                    default: if !request.detail.isEmpty { ActionDetail(action: request.action) }
+                    default: if !request.actionDetail.isEmpty { ActionDetail(action: request.action.escaped) }
                     }
+                    RequestNotes(notes: request.shownNotes).font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.92))
                     if let reason = request.reason {
                         Text(reason).font(.system(size: 12)).foregroundStyle(.white.opacity(0.6)).lineLimit(2)
                     }
@@ -567,6 +568,26 @@ private struct HandBack: View {
     }
 }
 
+/// What a request asks for besides what its card shows, beside its buttons: a long card never scrolls it away.
+struct RequestNotes: View {
+    let notes: [String]
+
+    var body: some View {
+        if !notes.isEmpty {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
+                        Label(note, systemImage: "info.circle").labelStyle(.titleAndIcon).textSelection(.enabled)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxHeight: 72).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 private struct CountdownSchedule: TimelineSchedule {
     let end: Date
     func entries(from start: Date, mode: TimelineScheduleMode) -> UnfoldFirstSequence<Date> {
@@ -597,8 +618,7 @@ private struct ActionDetail: View {
                 }
                 .frame(maxHeight: 96).fixedSize(horizontal: false, vertical: true)
             default:
-                let request = IslandRequest(agent: .claude, cwd: nil, tool: "", action: action)
-                ScrollView { Text(request.detail).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) }
+                ScrollView { Text(action.detail).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) }
                     .frame(maxHeight: 96).fixedSize(horizontal: false, vertical: true)
             }
         }

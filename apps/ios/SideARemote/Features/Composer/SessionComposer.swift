@@ -116,10 +116,7 @@ struct SessionComposer: View {
             }
             return onSent()
         }
-        if let approval {
-            withAnimation(Motion.smooth(reduceMotion)) { model.requests.answer(approval.id, .deny(message: text)) }
-            return onSent()
-        }
+        if let approval { return deny(approval, saying: text) }
         if model.needsContinue(sessionID) { return continueThenSend(text) }
         if session == nil, resumable, let last = lastSession { return resume(last, with: text) }
         withAnimation(Motion.smooth(reduceMotion)) {
@@ -127,6 +124,23 @@ struct SessionComposer: View {
             if delivery != .interrupt { _ = model.tools.attachments.take(sessionID, for: model.transcripts.outgoing[sessionID]?.last?.id) }
         }
         onSent()
+    }
+
+    private func deny(_ request: RemoteRequest, saying text: String) {
+        let answer = RemoteAnswer.deny(message: text)
+        func send(_ confirm: String?) {
+            withAnimation(Motion.smooth(reduceMotion)) { model.requests.answer(request.id, answer, confirm: confirm) }
+            onSent()
+        }
+        guard request.wordsTakeFaceID else { return send(nil) }
+        Task {
+            // Not confirmed, or answered elsewhere meanwhile: the words go back in the field.
+            if case .granted(let confirm) = await FaceIDAllow.ask(for: request, answer, on: model), model.requests.request(request.id) != nil {
+                return send(confirm)
+            }
+            let typed = draft
+            model.transcripts.drafts[sessionID] = typed.isEmpty ? text : NotificationDrafts.joined(text, typed)
+        }
     }
 
     private var unsentLine: UnsentLine? {

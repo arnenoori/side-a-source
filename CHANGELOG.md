@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.5.78 — 2026-12-30
+
+In Settings > Sessions, choose which computers a local MCP app can use. It can check progress or, with your permission, start and message hosted Claude Code and Codex sessions.
+
+From a source checkout, you can run an optional HTTPS gateway for Claude on mobile and ChatGPT on the web. Approve each connection with a one-time Mac code and choose which computers it can use.
+Denying a request from your iPhone with a message now needs the unlocked phone, or Face ID in a session that runs without asking, as a reply does. Update Side A Remote to keep sending one; a plain Deny works as before.
+Changes on your iPhone no longer shows what is in secret files such as `.env`, only that they changed, and its folder list leaves out sign-in folders such as `.ssh`.
+Starting or looking for worktrees, `@` file names and handoffs no longer run a program that a repository names as Git's file monitor or diff converter.
+Remove Side A now also unlinks your other computers and deletes your OpenAI key from the Keychain.
+A folder whose name hides terminal control characters can no longer run something when Side A opens it in Ghostty or iTerm, and project commands that hide characters are left out.
+Renaming a session or changing Quick Commands from the iPhone now needs the phone unlocked, because agents on your computer can read those words. Update Side A Remote with the Mac.
+A permission request now says everything it asks for: replacing every match in a file, deleting a notebook cell, running in the background, or the commands a plan lets through get a line of their own on the Mac and iPhone.
+Running a command outside Claude Code's sandbox, searching secret files by pattern, and dangerous commands run through Monitor, PowerShell or an MCP server now need a click, or Face ID on iPhone, as `rm -rf` does. Mad Max blocks them too, with a new guard for leaving the sandbox that you can turn off.
+After `/login` in a terminal, the previous account's limit no longer counts as the new one's, so Side A no longer says an account is at 100% when it isn't, or moves your sessions off it. Sessions the old limit stopped still go on with the new login.
+A limit notification waiting for you to leave the Mac is corrected or dropped when a newer reading says otherwise, and an account that was reset early warns you again when it fills up.
+The Antigravity account you use in `agy` is now added on its own, so its limits show in the menu and in Settings > Usage without another sign-in. If you sign `agy` in to a different account, that one is added too, and the first asks you to sign in instead of showing the other's limits.
+The Sessions board and Mac notifications now show the command itself, not the agent's description of it, and offer Allow only when all of it shows.
+When Side A needs Screen Recording or Accessibility, it opens the right list in System Settings with a bar under it: drag Side A's icon up into the list. For Screen Recording, Settings > iPhone then has a button that reopens Side A, which macOS needs before it counts.
+Autopilot moves running Claude sessions again on Macs with an old `~/.claude/.credentials.json`. The account changed in Side A, but the sessions stayed on the full one until you ran `/login`. Side A now updates that file's date, never its contents, whenever it changes a login, and tells you if sessions were left behind.
+
 ## 0.5.77 — 2026-12-25
 
 Answer Claude and Codex in the Sessions window, without the notch or a phone: press Connect on a waiting Claude session, or turn on "Answer Claude Code in Side A" or "Answer Codex in Side A" with Configure… in Settings > Providers. ⌘↩, ⌘⌫ and 1 to 4 answer too, and "Always" names what it allows.

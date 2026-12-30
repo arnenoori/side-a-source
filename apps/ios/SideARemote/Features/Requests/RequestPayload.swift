@@ -41,12 +41,18 @@ struct RequestPayload: View {
                 }
                 block(Self.patch(text))
             default:
-                block(Self.styled(request.detail, mark: "", unbroken: selectable ? nil : perLine ?? InlineCodeBreaks.longest))
+                if !said.isEmpty {
+                    block(Self.styled(said, mark: "", unbroken: selectable ? nil : perLine ?? InlineCodeBreaks.longest))
+                }
             }
+            RequestNotes(request: request)
         }
         .privacySensitive()
         .onChange(of: allShows, initial: true) { _, shows in whole?.wrappedValue = shows }
     }
+
+    /// `detail` ends in the notes, for a phone that doesn't know them. Here they stand apart from what runs.
+    private var said: String { request.notes?.isEmpty == false ? request.action.detail : request.detail }
 
     /// The Mac cut it short, or `lines` does: either way, not all of it is on screen.
     private var cut: Bool { request.truncated || !allShows }
@@ -159,17 +165,39 @@ struct RequestPayload: View {
     }
 }
 
+/// What a request asks for besides what its card shows: every match in the file, commands a plan lets through.
+struct RequestNotes: View {
+    let request: RemoteRequest
+
+    var body: some View {
+        if let notes = request.notes, !notes.isEmpty {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
+                    Label(RequestText.visible(note), systemImage: "info.circle")
+                }
+            }
+            .font(.subheadline.weight(.medium))
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
 extension RemoteRequest {
     var allowsFromRow: Bool { !isQuestion && allowGate != .biometric && fitsRow }
 
     func allowsOnCard(whole: Bool) -> Bool { whole && !truncated && plan == nil }
 
+    /// Words sent with a deny steer the session, so in one that runs without asking they take Face ID, as a reply there does.
+    var wordsTakeFaceID: Bool { denyWords != nil && denyWords != .unlock }
+
+    /// All of it reads on a session's row (`rowTitle`), so a swipe there allows nothing it doesn't show.
     var fitsRow: Bool {
-        if truncated || [headline, detail, reason ?? ""].contains(where: RequestText.hasEscapes) { return false }
+        if truncated || notes != nil || [headline, detail, reason ?? ""].contains(where: RequestText.hasEscapes) { return false }
         // Any line break: `\r\n` is one Character, so looking for "\n" misses it.
         return switch action {
         case .command(let text), .fetch(let text), .search(let text): text.count <= 36 && !text.contains(where: \.isNewline)
-        case .read(let path): !path.contains(where: \.isNewline)
+        case .read(let path): path.abbreviatingHome.count <= 48 && !path.contains(where: \.isNewline)
         default: false
         }
     }

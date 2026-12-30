@@ -24,6 +24,15 @@ struct SessionsSettings: View {
                 .disabled(needsTmux)
                 .settingsRow(.hostTerminal)
             }
+            Section("MCP Access") {
+                MCPAccessPicker(name: "This Mac", key: MCPAccess.localKey)
+                    .settingsRow(.mcpAccess)
+                ForEach(store.remote.computers.all) { link in
+                    MCPAccessPicker(name: link.name, key: MCPAccess.key(link))
+                        .id(MCPAccess.key(link))
+                }
+            }
+            .disabled(store.isDemo)
             Section("Session Search") {
                 LabeledContent {
                     if rebuilding { ProgressView().controlSize(.small) }
@@ -61,5 +70,32 @@ struct SessionsSettings: View {
             }
         }.value
         if !Task.isCancelled { indexBytes = bytes }
+    }
+}
+
+private struct MCPAccessPicker: View {
+    let name: String
+    @AppStorage private var access: MCPAccess
+    @State private var confirming = false
+
+    init(name: String, key: String) {
+        self.name = name
+        _access = AppStorage(wrappedValue: .off, key)
+    }
+
+    var body: some View {
+        Picker(name, selection: Binding(get: { access }, set: { choice in
+            if choice == .control { confirming = true } else { access = choice }
+        })) {
+            Text("Off").tag(MCPAccess.off)
+            Text("Read Only").tag(MCPAccess.read)
+            Text("Start and Message").tag(MCPAccess.control)
+        }
+        .alert("Let local apps start and message agents on \(name)?", isPresented: $confirming) {
+            Button("Allow") { access = .control }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Any app running as you can give agents work in recent projects. They can spend your usage and change files. Codex starts with that computer’s configured permissions.")
+        }
     }
 }

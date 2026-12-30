@@ -30,8 +30,13 @@ public struct IslandRequest: Sendable, Equatable {
     public let hosted: String?
     /// Codex's `CODEX_HOME`, which names the account it runs on.
     public let home: String?
+    /// The session's permission mode as the CLI sent it with the request; nil when it didn't say.
+    public let mode: PermissionMode?
     /// The tool's input as it arrived: questions and plans are answered by sending it back with the answer.
     public let input: Data
+    /// What the input asks for besides what `action` shows, a line each and as the agent wrote it: every place in the
+    /// file, no sandbox, commands a plan lets through. `shownNotes` is what may be looked at.
+    public let notes: [String]
     public let risk: IslandRisk
     public let riskReason: String?
 
@@ -51,16 +56,23 @@ public struct IslandRequest: Sendable, Equatable {
         subagent = agent == .claude && (request["agent_id"] as? String).map { !$0.isEmpty } == true
         hosted = (message["hosted"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         home = (message["home"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        mode = (request["permission_mode"] as? String).flatMap { $0.isEmpty ? nil : PermissionMode(rawValue: $0) }
         self.input = (try? JSONSerialization.data(withJSONObject: input, options: [.sortedKeys])) ?? Data("{}".utf8)
+        let given = IslandInput(tool: tool, given: input)
         action = Self.action(tool, input, mcp: request["mcp_server"] as? [String: Any])
+        notes = given.notes(action, cwd: cwd)
         reason = (input["description"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        suggestions = agent == .claude ? (request["permission_suggestions"] as? [Any] ?? []).compactMap(Self.suggestion)
+        let folder = cwd
+        suggestions = agent == .claude ? (request["permission_suggestions"] as? [Any] ?? []).compactMap { Self.suggestion($0, cwd: folder) }
             : Self.codexSession(tool, action)
-        (risk, riskReason) = Self.assess(tool, action, cwd: cwd)
+        (risk, riskReason) = Self.assess(agent, given, action, cwd: cwd)
     }
 
+    /// The input as it arrived, read again.
+    var given: IslandInput { IslandInput(tool: tool, given: (try? JSONSerialization.jsonObject(with: input)) as? [String: Any] ?? [:]) }
+
     /// The risk judged afresh, as it would be if the request arrived now: links in its paths may have changed since.
-    public var currentRisk: IslandRisk { Self.assess(tool, action, cwd: cwd).0 }
+    public var currentRisk: IslandRisk { Self.assess(agent, given, action, cwd: cwd).0 }
 
     /// An Always button's words: what it lets through from now on, short enough for a button. The suggestion's own title says
     /// all of it, with where it applies.
@@ -100,36 +112,37 @@ public struct IslandRequest: Sendable, Equatable {
     /// whose effect can't be read off it.
     public var offersAlways: Bool {
         guard !suggestions.isEmpty, risk != .destructive, !hidesText else { return false }
-        if case .command(let command) = action { return !IslandRisk.opaque(command) }
-        return true
+        switch action {
+        case .command(let command): return !IslandRisk.opaque(command)
+        case .mcp, .other: return !given.commands.contains(where: IslandRisk.opaque)
+        default: return true
+        }
     }
 
     /// A web search's query is words, not paths: ".env" in one is a question, not a read of a secret.
-    static func assess(_ tool: String, _ action: IslandAction, cwd: String?) -> (IslandRisk, String?) {
-        tool == "WebSearch" ? (.low, nil) : IslandRisk.assess(action, cwd: cwd)
+    static func assess(_ agent: IslandAgent, _ given: IslandInput, _ action: IslandAction, cwd: String?) -> (IslandRisk, String?) {
+        guard given.tool != "WebSearch" else { return (.low, nil) }
+        let own = IslandRisk.assess(action, cwd: cwd)
+        guard own.0 != .destructive, let reason = IslandRisk.reason(given, action, codex: agent == .codex, cwd: cwd) else { return own }
+        return (.destructive, reason)
     }
 
     public init(agent: IslandAgent, sessionID: String? = nil, cwd: String?, tool: String, action: IslandAction, reason: String? = nil,
                 suggestions: [IslandSuggestion] = [], pid: Int? = nil, slot: String? = nil, headless: Bool = false,
-                subagent: Bool = false, hosted: String? = nil, home: String? = nil) {
+                subagent: Bool = false, hosted: String? = nil, home: String? = nil, mode: PermissionMode? = nil) {
         self.agent = agent; self.sessionID = sessionID; self.cwd = cwd; self.tool = tool; self.action = action
         self.reason = reason; self.suggestions = suggestions; self.pid = pid; self.slot = slot; self.headless = headless
         self.subagent = subagent
-        self.hosted = hosted; self.home = home
+        self.hosted = hosted; self.home = home; self.mode = mode
         input = Data("{}".utf8)
-        (risk, riskReason) = Self.assess(tool, action, cwd: cwd)
+        notes = []
+        (risk, riskReason) = Self.assess(agent, IslandInput(tool: tool, given: [:]), action, cwd: cwd)
     }
     static func action(_ tool: String, _ input: [String: Any], mcp: [String: Any]?) -> IslandAction {
         if let action = antigravityAction(tool, input, mcp: mcp) { return action }
         func text(_ key: String) -> String { input[key] as? String ?? "" }
         switch tool {
-        case "Bash", "shell", "exec_command", "local_shell":
-            let command = input["command"]
-            if let parts = command as? [String] {
-                // Codex hands over argv, usually ["bash", "-lc", "<script>"].
-                return .command(parts.count == 3 && parts[1].hasPrefix("-") && parts[1].hasSuffix("c") ? parts[2] : parts.joined(separator: " "))
-            }
-            return .command(command as? String ?? "")
+        case "Bash", "shell", "exec_command", "local_shell": return .command(IslandInput(tool: tool, given: input).shell)
         case "Edit":
             return .edit(path: text("file_path"), removed: text("old_string"), added: text("new_string"))
         case "MultiEdit":
@@ -162,13 +175,13 @@ public struct IslandRequest: Sendable, Equatable {
         case "WebSearch":
             return .search(text("query"))
         case "Glob", "Grep":
-            return .search([text("pattern"), text("path")].filter { !$0.isEmpty }.joined(separator: " in "))
+            return .search([text("pattern"), IslandInput(tool: tool, given: input).place].filter { !$0.isEmpty }.joined(separator: " in "))
         default:
             if tool.hasPrefix("mcp__") {
-                let parts = tool.split(separator: "_", omittingEmptySubsequences: true)
-                let server = mcp?["name"] as? String ?? (parts.count > 1 ? String(parts[1]) : "MCP")
-                let name = tool.components(separatedBy: "__").last ?? tool
-                return .mcp(server: server, tool: name, arguments: compact(input))
+                // `mcp__github_evil__create_issue`: the server is all that stands before the next `__`.
+                let parts = tool.dropFirst(5).components(separatedBy: "__"), named = parts.count > 1 && !parts[0].isEmpty
+                return .mcp(server: mcp?["name"] as? String ?? (named ? parts[0] : "MCP"), tool: named ? parts.dropFirst().joined(separator: "__") : tool,
+                            arguments: compact(input))
             }
             return .other(tool: tool, arguments: compact(input))
         }
@@ -179,7 +192,7 @@ public struct IslandRequest: Sendable, Equatable {
         return String(decoding: data, as: UTF8.self)
     }
 
-    static func suggestion(_ value: Any) -> IslandSuggestion? {
+    static func suggestion(_ value: Any, cwd: String? = nil) -> IslandSuggestion? {
         guard let entry = value as? [String: Any], let type = entry["type"] as? String,
               let json = try? JSONSerialization.data(withJSONObject: entry, options: [.sortedKeys]) else { return nil }
         let place: String = switch entry["destination"] as? String {
@@ -202,13 +215,21 @@ public struct IslandRequest: Sendable, Equatable {
             guard let mode = entry["mode"] as? String, mode != "bypassPermissions" else { return nil }
             title = mode == "acceptEdits" ? "Accept all edits" : "Switch to \(mode) mode"
         case "addDirectories":
-            let directories = (entry["directories"] as? [String] ?? []).map { URL(fileURLWithPath: $0).lastPathComponent }
+            let directories = (entry["directories"] as? [String] ?? []).map { folderName($0, in: cwd) }
             guard !directories.isEmpty else { return nil }
             title = "Always allow \(directories.joined(separator: ", "))"
         default:
             return nil
         }
         return IslandSuggestion(json: json, title: place.isEmpty ? title : "\(title) \(place)")
+    }
+
+    /// A folder as a rule names it: from the session's folder when it is in there, else whole, so another project's `app`
+    /// never reads as this one's.
+    private static func folderName(_ folder: String, in cwd: String?) -> String {
+        if let cwd, !cwd.isEmpty, cwd != "/", folder.hasPrefix(cwd + "/"), !folder.contains("/..") { return String(folder.dropFirst(cwd.count + 1)) }
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        return home != "/" && folder.hasPrefix(home + "/") ? "~" + folder.dropFirst(home.count) : folder
     }
 
     /// Codex's own "for this session" for edits, which a hook can't send back: the hook keeps it and allows later
@@ -222,10 +243,15 @@ public struct IslandRequest: Sendable, Equatable {
     }
 
     public var headline: String { DisplayText.escaped(action.headline) }
-    public var detail: String { DisplayText.escaped(action.detail) }
+    /// All a line or two of plain text has room for, `shownNotes` after what it works on.
+    public var detail: String { ([actionDetail] + shownNotes.map { "• \($0)" }).filter { !$0.isEmpty }.joined(separator: "\n") }
+    /// What it works on alone, for a card with a place of its own for `shownNotes`.
+    public var actionDetail: String { DisplayText.escaped(action.detail) }
+    /// Without the one the card already gives as the reason for its risk.
+    public var shownNotes: [String] { notes.filter { $0 != riskReason }.map(DisplayText.escaped) }
 
     public var hidesText: Bool {
-        action.shownText.contains { DisplayText.suspicious($0, longLines: action.isOneLiner) } || DisplayText.suspicious(reason ?? "", longLines: false)
+        (action.shownText + notes).contains { DisplayText.suspicious($0, longLines: action.isOneLiner) } || DisplayText.suspicious(reason ?? "", longLines: false)
     }
 
     public var announcement: String {
@@ -238,7 +264,7 @@ public struct IslandRequest: Sendable, Equatable {
             return "\(agent.title) wants approval for its plan\(place): \(IslandFinish.summary(plan))"
         default: break
         }
-        let text = String(detail.prefix(140))
+        let text = detail.count > 140 ? "\(detail.prefix(140))…, and more to read" : detail
         let keys = risk == .destructive ? "This one needs a click." : "Control Option Y allows, Control Option N denies."
         return "\(agent.title) asks to \(headline.prefix(1).lowercased() + headline.dropFirst())\(place): \(text). \(keys)"
     }
@@ -305,21 +331,26 @@ extension IslandRisk {
          "Runs a script straight from the internet"),
         (regex(#"\bosascript\b"#), "Scripts other apps"),
         (regex(#"\bcrontab\s|\blaunchctl\s+(load|bootstrap|enable|submit)\b"#), "Schedules something to run later"),
+        // PowerShell, whose names and flags go in any letters.
+        (regex(#"(?i)\bRemove-Item\b[^\n;|]*\s-r"#), "Deletes files and folders"),
+        (regex(#"(?i)\bRemove-Item\s"#), "Deletes files"),
+        (regex(#"(?i)\b(irm|iwr|Invoke-RestMethod|Invoke-WebRequest|DownloadString)\b[^\n]*\|\s*(iex|Invoke-Expression)\b|\b(iex|Invoke-Expression)\b[^\n]*\b(irm|iwr|Invoke-RestMethod|Invoke-WebRequest|DownloadString)\b"#),
+         "Runs a script straight from the internet"),
     ]
-    private static let agentConfig = regex(#"(^|/)\.claude/(settings(\.local)?\.json$|hooks/)|(^|/)\.codex/(hooks\.json|config\.toml)$|(^|/)\.claude\.json$|(^|/)\.gemini/(config/hooks\.json|settings\.json)$|(^|/)SideA/mad-max\.json$"#)
-    private static let secretPaths = regex(#"(^|/)(\.ssh/|\.aws/|\.gnupg/|\.netrc$|\.env(\.|$)|id_(rsa|ed25519|ecdsa)|\.npmrc$|\.pypirc$|Keychains/|credentials(\.json)?$)"#)
+    private static let agentConfig = regex(#"(?i)(^|/)\.claude/(settings(\.local)?\.json$|hooks/)|(^|/)\.codex/(hooks\.json|config\.toml)$|(^|/)\.claude\.json$|(^|/)\.gemini/(config/hooks\.json|settings\.json)$|(^|/)SideA/mad-max\.json$"#)
+    private static let secretPaths = regex(#"(?i)(^|/)(\.ssh/|\.aws/|\.gnupg/|\.netrc$|\.env(\.|$)|id_(rsa|ed25519|ecdsa)|\.npmrc$|\.pypirc$|Keychains/|credentials(\.json)?$)"#)
     /// Logins the request card doesn't know, for Mad Max's guard: the agents' own, a whole folder of keys, and `.env*`.
-    private static let loginPaths = regex(#"(^|/)(\.credentials\.json|\.git-credentials|\.pgpass|application_default_credentials\.json|\.env[*{?]|\.envrc$|\.dev\.vars|\.vault-token$|oauth_creds\.json$|credentials\.toml$)|(^|/)\.(codex|gemini)/auth\.json$|/profiles/[^/]+/auth\.json$|(^|/)\.(ssh|aws|gnupg)/?$|(^|/)\.kube(/config|/?$)|(^|/)\.docker/config\.json$|(^|/)gh/hosts\.yml$"#)
-    private static let publicKeys = regex(#"(^|/)\.ssh/(.*\.pub|known_hosts)$"#)
-    private static let secretTemplates = regex(#"\.env\.(example|sample|template|dist)$"#)
-    private static let runsLater = regex(#"(^|/)\.(zshrc|zshenv|zprofile|zlogin|bashrc|bash_profile|profile)$|(^|/)Library/Launch(Agents|Daemons)(/|$)|(^|/)\.git/(hooks(/|$)|config$)"#)
+    private static let loginPaths = regex(#"(?i)(^|/)(\.credentials\.json|\.git-credentials|\.pgpass|application_default_credentials\.json|\.env[*{?]|\.envrc$|\.dev\.vars|\.vault-token$|oauth_creds\.json$|credentials\.toml$)|(^|/)\.(codex|gemini)/auth\.json$|/profiles/[^/]+/auth\.json$|(^|/)\.(ssh|aws|gnupg)/?$|(^|/)\.kube(/config|/?$)|(^|/)\.docker/config\.json$|(^|/)gh/hosts\.yml$"#)
+    private static let publicKeys = regex(#"(?i)(^|/)\.ssh/(.*\.pub|known_hosts)$"#)
+    private static let secretTemplates = regex(#"(?i)\.env\.(example|sample|template|dist)$"#)
+    private static let runsLater = regex(#"(?i)(^|/)\.(zshrc|zshenv|zprofile|zlogin|bashrc|bash_profile|profile)$|(^|/)Library/Launch(Agents|Daemons)(/|$)|(^|/)\.git/(hooks(/|$)|config$)"#)
 
     private static let opaqueCommand = regex(
         #"\b(python[0-9.]*|perl|ruby|node|deno|bun|php|osascript|lua|(ba|z|da|fi)?sh)\s+(-[a-zA-Z]*[ce]\b|-\s|-$)|<\(|\b(eval|exec|source)\s|(^|[;&|]\s*)\.\s+\S"#,
         options: []
     )
-    private static let credentialSearch = regex(#"(^|[\s/])\.(ssh|aws|gnupg|kube)(/|\s|$)"#)
-    private static let credentialArgument = regex(#"\s(~/)?\.(ssh|aws|gnupg)/"#)
+    private static let credentialSearch = regex(#"(?i)(^|[\s/])\.(ssh|aws|gnupg|kube)(/|\s|$)"#)
+    private static let credentialArgument = regex(#"(?i)\s(~/)?\.(ssh|aws|gnupg)/"#)
 
     private static func regex(_ pattern: String, options: NSRegularExpression.Options = .anchorsMatchLines) -> NSRegularExpression {
         do { return try NSRegularExpression(pattern: pattern, options: options) }
@@ -330,7 +361,7 @@ extension IslandRisk {
         pattern.firstMatch(in: text, range: NSRange(location: 0, length: text.utf16.count)) != nil
     }
 
-    private static func commandRisk(_ text: String) -> String? {
+    static func commandRisk(_ text: String) -> String? {
         let range = NSRange(location: 0, length: text.utf16.count)
         return commandRules.first { $0.0.firstMatch(in: text, range: range) != nil }?.1
     }
@@ -361,28 +392,68 @@ extension IslandRisk {
         matches(opaqueCommand, command)
     }
 
-    /// File paths are judged as written and where they lead, so `notes.txt -> .claude/settings.json` is a settings edit.
-    static func assess(_ action: IslandAction, cwd: String? = nil) -> (IslandRisk, String?) {
-        func matchesPath(_ pattern: NSRegularExpression, _ path: String) -> Bool {
-            matches(pattern, path) || matches(pattern, destination(path, cwd: cwd))
-        }
+    /// A path is judged as written and where it leads, so `notes.txt -> .claude/settings.json` is a settings edit.
+    private static func leads(_ path: String, to pattern: NSRegularExpression, cwd: String?) -> Bool {
+        matches(pattern, path) || matches(pattern, destination(path, cwd: cwd))
+    }
+
+    /// `.env.example` holds no secret, wherever it stands; a link of that name may lead to one.
+    private static func secret(_ path: String, cwd: String?) -> Bool {
+        [path, destination(path, cwd: cwd)].contains { matches(secretPaths, $0) && !matches(secretTemplates, $0) }
+    }
+
+    private static func changes(_ path: String, cwd: String?) -> String? {
+        if leads(path, to: agentConfig, cwd: cwd) { return "Changes agent settings" }
+        if leads(path, to: runsLater, cwd: cwd) { return "Changes what runs by itself later" }
+        return secret(path, cwd: cwd) ? "Changes a credentials file" : nil
+    }
+
+    /// Why the rest of an input makes a request dangerous when what its card is named for (`assess`) doesn't: no sandbox, a
+    /// `glob` for secrets, another tool's shell. `codex`: a command it names none for is its question to reach the network.
+    static func reason(_ given: IslandInput, _ action: IslandAction, codex: Bool, cwd: String?) -> String? {
+        if given.leavesSandbox { return IslandInput.leavesSandbox }
         switch action {
         case .command(let command):
-            return judged(command, depth: 0).map { (.destructive, $0) } ?? (.normal, nil)
+            guard command.isEmpty else { return given.folder.flatMap { judged(command, depth: 0, cwd: $0) } }
+            return codex && given.nothingToRun ? nil : IslandInput.unreadable
+        case .edit, .write: return given.filePaths.lazy.compactMap { changes($0, cwd: cwd) }.first
+        case .read: return given.filePaths.contains { secret($0, cwd: cwd) } ? "Reads a credentials file" : nil
+        case .fetch(let url): return url.lowercased().hasPrefix("file:") && secret(url, cwd: nil) ? "Reads a credentials file" : nil
+        case .search: return given.reach == .secrets ? "Searches credentials" : nil
+        case .mcp(_, let tool, _): return other(given, name: tool, cwd: cwd)
+        case .other(let tool, _): return other(given, name: tool, cwd: cwd)
+        case .question, .plan, .patch: return nil
+        }
+    }
+
+    /// A tool known only by name runs what it is given as its command, and works on the files its paths name.
+    private static func other(_ given: IslandInput, name: String, cwd: String?) -> String? {
+        // PowerShell isn't read word by word: `$x = …` and `{ … }` are ordinary there.
+        let shell = !name.lowercased().contains("powershell")
+        for command in given.commands {
+            if let reason = shell ? judged(command, depth: 0, cwd: given.folder ?? cwd) : commandRisk(command) ?? (matches(credentialArgument, command) ? "Touches credentials" : nil) { return reason }
+        }
+        for text in [given.script, given.code].compactMap({ $0 }) { if let reason = commandRisk(text) { return reason } }
+        let paths = given.paths
+        guard !IslandInput.onlyReads(name) else { return paths.contains { secret($0, cwd: cwd) } ? "Reads a credentials file" : nil }
+        return paths.lazy.compactMap { changes($0, cwd: cwd) }.first
+    }
+
+    /// What an action itself says it does.
+    static func assess(_ action: IslandAction, cwd: String? = nil) -> (IslandRisk, String?) {
+        switch action {
+        case .command(let command):
+            return judged(command, depth: 0, cwd: cwd).map { (.destructive, $0) } ?? (.normal, nil)
         case .edit(let path, _, _), .write(let path, _):
-            if matchesPath(agentConfig, path) { return (.destructive, "Changes agent settings") }
-            if matchesPath(runsLater, path) { return (.destructive, "Changes what runs by itself later") }
-            return matchesPath(secretPaths, path) ? (.destructive, "Changes a credentials file") : (.normal, nil)
+            return changes(path, cwd: cwd).map { (.destructive, $0) } ?? (.normal, nil)
         case .patch(let files, let text):
-            if files.contains(where: { matchesPath(secretPaths, $0) }) { return (.destructive, "Changes a credentials file") }
-            if files.contains(where: { matchesPath(agentConfig, $0) }) { return (.destructive, "Changes agent settings") }
-            if files.contains(where: { matchesPath(runsLater, $0) }) { return (.destructive, "Changes what runs by itself later") }
+            if let reason = files.lazy.compactMap({ changes($0, cwd: cwd) }).first { return (.destructive, reason) }
             return text.contains("*** Delete File: ") ? (.destructive, "Deletes files") : (.normal, nil)
         case .read(let path):
-            return matchesPath(secretPaths, path) ? (.destructive, "Reads a credentials file") : (.low, nil)
+            return secret(path, cwd: cwd) ? (.destructive, "Reads a credentials file") : (.low, nil)
         case .search(let text):
             // Grep and Glob read what they match: "aws_secret in ~/.aws" is a read of credentials.
-            if matches(secretPaths, text.replacingOccurrences(of: " ", with: "\n")) || matches(credentialSearch, text) {
+            if text.split(separator: " ").contains(where: { matches(secretPaths, String($0)) && !matches(secretTemplates, String($0)) }) || matches(credentialSearch, text) {
                 return (.destructive, "Searches credentials")
             }
             return (.low, nil)
@@ -401,7 +472,7 @@ extension IslandRisk {
         if let risk = commandRisk(command) { return risk }
         if matches(credentialArgument, command) { return "Touches credentials" }
         let parsed = ShellWords.parse(command)
-        if parsed.unreadable { return "Side A can't read this command" }
+        if parsed.unreadable { return IslandInput.unreadable }
         var cwd = start, inCase = false
 
         func segmentRisk(_ segment: ShellWords.Segment) -> String? {
@@ -409,7 +480,7 @@ extension IslandRisk {
             if run.dynamic { return "Side A can't tell what this runs" }
             let name = run.words.first ?? ""
             if name == "case" { inCase = true } else if name == "esac" { inCase = false }
-            if !inCase, ShellWords.expands(name) { return "Side A can't read this command" }
+            if !inCase, ShellWords.expands(name) { return IslandInput.unreadable }
             if ShellWords.shells.contains(name), segment.piped || segment.hereInput { return "Runs a script Side A can't read" }
             if !name.isEmpty {
                 let text = run.words.joined(separator: " ")

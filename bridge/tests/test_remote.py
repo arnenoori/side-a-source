@@ -871,6 +871,19 @@ class RemoteTests(unittest.TestCase):
             found = sessions.live(self.root)['sessions']
         self.assertEqual([(s['id'], s['status'], s['hosted']) for s in found], [('thread-9', 'idle', 'side-a-1')])
 
+    def test_live_codex_ignores_rollouts_outside_this_homes_codex_folders(self):
+        other = Path(self.temp.name) / 'other/.codex/sessions/2026/10/09'
+        other.mkdir(parents=True, exist_ok=True)
+        outside = self.write('rollout-2026-10-09-foreign', [
+            {'type': 'session_meta', 'payload': {'id': 'foreign', 'cwd': '/code/other'}},
+            {'type': 'event_msg', 'payload': {'type': 'task_complete', 'turn_id': 't', 'completed_at': 1791560100}},
+        ], folder=other)
+        tree = ({100: 1.0}, {}, {100: 1791559000}, {100: 'codex'})
+        with patch.object(sessions, 'process_tree', return_value=tree), patch.object(sessions, 'listening', return_value={}), \
+                patch.object(sessions, 'tmux_panes', return_value={}), \
+                patch.object(sessions, 'codex_open', return_value={100: {'rollouts': [str(outside)], 'cwd': '/code/other'}}):
+            self.assertEqual(sessions.live(self.root)['sessions'], [])
+
     def test_codex_health_reads_commands(self):
         command = lambda n, code: {'payload': {'type': 'item_completed', 'item': {'type': 'CommandExecution', 'command': ['bash', '-c', f'make {n}'], 'exit_code': code}}}
         found = sessions.codex_health([command(n, 2) for n in range(4)] + [{'payload': {'type': 'token_count', 'info': {'last_token_usage': {'input_tokens': 80_000, 'cached_input_tokens': 75_000}}}}], 'busy', 0)

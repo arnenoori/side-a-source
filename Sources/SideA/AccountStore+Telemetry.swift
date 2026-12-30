@@ -60,6 +60,16 @@ extension AccountStore {
         pricesUpdated = Date()
     }
 
+    /// Whether the week just passed the line. `sent` is the reset of the week last alerted for. Below the line it is
+    /// forgotten: the week was reset early or that alert's reading was wrong, so passing the line later is news again.
+    nonisolated static func passesWeekly(_ weekly: UsageWindow, threshold: Double, sent: inout Double?, now: Double) -> Bool {
+        guard let reset = weekly.resetsAt, reset > now else { return false }
+        guard weekly.percent >= threshold else { sent = nil; return false }
+        guard sent != reset else { return false }
+        sent = reset
+        return true
+    }
+
     /// The user's own line: one notification per account and week when weekly use passes it.
     private func alertWeekly() {
         let threshold: Double = PreferencesMirror.value(Self.weeklyAlertKey)
@@ -68,9 +78,8 @@ extension AccountStore {
         var sent = before
         let now = Date().timeIntervalSince1970
         for account in config.accounts where account.ready {
-            guard let weekly = usage[account.id]?.weekly, weekly.percent >= threshold, let reset = weekly.resetsAt,
-                  reset > now, sent[account.id] != reset else { continue }
-            sent[account.id] = reset
+            guard let weekly = usage[account.id]?.weekly, let reset = weekly.resetsAt,
+                  Self.passesWeekly(weekly, threshold: threshold, sent: &sent[account.id], now: now) else { continue }
             notify("\(account.name) passed \(Int(threshold))% of its week", "\(weekly.text(at: now)) used; it resets \(UsageBar.format(reset)).")
         }
         if sent != before { UserDefaults.standard.set(sent, forKey: "weeklyAlerted") }

@@ -543,15 +543,18 @@ actor SessionEngine {
 
 extension SideADaemon {
     /// Nil when the request carries a signature for at least `needs`; otherwise the 401 to answer with.
-    public func confirm(_ request: HTTPRequest, device: String, purpose: ConfirmPurpose, subject: String, needs: ConfirmProof) async -> HTTPResponse? {
+    /// `unsigned` is said in place of the usual line to a device that has keys and sent no signature.
+    public func confirm(_ request: HTTPRequest, device: String, purpose: ConfirmPurpose, subject: String, needs: ConfirmProof,
+                        unsigned: String? = nil) async -> HTTPResponse? {
         guard needs > .none else { return nil }
         let keys = await devices.confirmKeys[device] ?? ConfirmGate.Keys(confirm: nil, unlock: nil)
         var details = APIError.confirmDetails(level: needs.level ?? .unlock, pairAgain: keys.isEmpty)
         let what = needs == .biometric ? "Confirm with Face ID or Touch ID." : "Unlock this device to do this."
-        switch ConfirmGate.verify(request.headers[ConfirmSignature.header], macID: config.hostID, deviceID: device, purpose: purpose, subject: subject, keys: keys, replay: replay) {
+        let header = request.headers[ConfirmSignature.header]
+        switch ConfirmGate.verify(header, macID: config.hostID, deviceID: device, purpose: purpose, subject: subject, keys: keys, replay: replay) {
         case .success(let level) where level >= needs: return nil
         case .success, .failure(.missing):
-            return .apiError(401, .confirmRequired, keys.isEmpty ? "Pair this device again to do this from it." : what, details: details)
+            return .apiError(401, .confirmRequired, keys.isEmpty ? "Pair this device again to do this from it." : header == nil ? unsigned ?? what : what, details: details)
         case .failure(let failure):
             details["reason"] = failure.rawValue
             return .apiError(401, .confirmInvalid, Self.clocksApart(request, now: Date().timeIntervalSince1970) ?? what, details: details)

@@ -10,14 +10,14 @@ enum FaceIDAllow {
         case failed
     }
 
+    /// `answer`: an allow, or a deny whose words need Face ID (`RemoteRequest.wordsTakeFaceID`).
     @MainActor
-    static func ask(for request: RemoteRequest, on model: AppModel) async -> Outcome {
-        let allow = RemoteAnswer.allow(confirmDestructive: true)
+    static func ask(for request: RemoteRequest, _ answer: RemoteAnswer = .allow(confirmDestructive: true), on model: AppModel) async -> Outcome {
         // Face ID can't sign anything this Mac accepts; the answer's line says to pair again.
         if model.tools.needsKeys { return .granted(confirm: nil) }
-        let reason = "Allow \(RequestText.visible(request.detail))"
+        let reason = reason(for: request, answer)
         if let mac = model.link?.mac, DeviceKeys.has(.confirm, for: mac.endpoint.macID),
-           let subject = try? ConfirmMessage.subject(requestID: request.id, answer: allow) {
+           let subject = try? ConfirmMessage.subject(requestID: request.id, answer: answer) {
             guard let confirm = await mac.sign(.confirm, purpose: .allow, subject: subject, reason: reason) else { return .failed }
             return .granted(confirm: confirm)
         }
@@ -29,6 +29,10 @@ enum FaceIDAllow {
         } catch {
             return .failed
         }
+    }
+
+    static func reason(for request: RemoteRequest, _ answer: RemoteAnswer) -> String {
+        answer.words == nil ? "Allow \(RequestText.visible(request.detail))" : "Send this reply"
     }
 
     /// Allow behind Face ID, as every card answers it. False when Face ID failed, for the card's error haptic.

@@ -5,7 +5,7 @@ extension IslandRequest {
         func text(_ keys: String...) -> String { keys.lazy.compactMap { input[$0] as? String }.first ?? "" }
         let path = text("path", "file_path", "FilePath", "TargetFile")
         switch tool {
-        case "run_command": return .command(text("command", "CommandLine"))
+        case "run_command": return .command(IslandInput(tool: tool, given: input).shell)
         case "write_file", "write_to_file": return .write(path: path, content: text("content", "CodeContent"))
         case "edit_file": return .edit(path: path, removed: text("old_string", "oldText"), added: text("new_string", "newText"))
         case "read_file": return .read(path: path)

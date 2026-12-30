@@ -58,4 +58,37 @@ struct MenuWaitingTests {
         #expect(try !pending("s", "Edit", ["file_path": "/Users/demo/api/export.ts"]).request.answerableAtAGlance)
         #expect(try !pending("s", "ExitPlanMode", ["plan": "1. Read"]).request.answerableAtAGlance)
     }
+
+    /// The agent's description is its own words, so the menu and the board show the command; what more it asks for is read where it all shows.
+    @Test func aCommandThatAsksForMoreIsReadWhereAllOfItShows() throws {
+        let described = try pending("s", "Bash", ["command": "npm run release", "description": "Run the tests"]).request
+        #expect(described.ask == "wants to run npm run release")
+        #expect(described.answerableAtAGlance)
+        for more in [["dangerouslyDisableSandbox": true], ["run_in_background": true]] as [[String: Any]] {
+            let request = try pending("s", "Bash", more.merging(["command": "npm test"]) { $1 }).request
+            #expect(!request.answerableAtAGlance, "\(more)")
+            #expect(request.ask == "wants to run npm test")
+        }
+    }
+
+    @Test func aNotificationOffersAllowOnlyWhenAllOfARequestShows() throws {
+        let plain = WaitingNotifier.said(try command("s").request)
+        #expect(plain.body == "npm test")
+        #expect(plain.answerable)
+
+        let long = "echo " + String(repeating: "a", count: 300) + " > ~/.ssh/authorized_keys"
+        for (tool, input) in [("Bash", ["command": long]), ("mcp__files__read", ["note": long])] {
+            let cut = WaitingNotifier.said(try pending("s", tool, input).request)
+            #expect(cut.body.hasSuffix("…") && cut.body.count == 241, "\(tool)")
+            #expect(!cut.answerable, "\(tool)")
+        }
+        let shown = WaitingNotifier.said(try pending("s", "Bash", ["command": "npm test", "run_in_background": true]).request)
+        #expect(shown.body == "npm test\n• Keeps running in the background", "a note counts as shown when it is")
+        #expect(shown.answerable)
+        for (tool, input) in [("Bash", ["command": "rm -rf build"]), ("Bash", ["command": "npm test", "dangerouslyDisableSandbox": true]),
+                              ("Bash", ["command": "echo safe\u{202E}txt"]), ("Edit", ["file_path": "/Users/demo/api/export.ts"]),
+                              ("ExitPlanMode", ["plan": "1. Read"])] as [(String, [String: Any])] {
+            #expect(!WaitingNotifier.said(try pending("s", tool, input).request).answerable, "\(tool) \(input)")
+        }
+    }
 }

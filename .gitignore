@@ -27,3 +27,5 @@ relay/worker-configuration.d.ts
 
 # Xcode per-user state
 xcuserdata/
+
+mcp_gateway/.venv/

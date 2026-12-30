@@ -40,7 +40,9 @@ enum WireBuilders {
                              answers: RemoteAnswers.accepted(request), title: item.title, project: request.project, accountName: item.account,
                              headless: request.headless, arrivedAt: item.arrived.timeIntervalSince1970,
                              handBackAt: item.handBackAt?.timeIntervalSince1970, truncated: truncated,
-                             gate: gate, modes: RemoteAnswers.modes(request).isEmpty ? nil : RemoteAnswers.modes(request))
+                             gate: gate, modes: RemoteAnswers.modes(request).isEmpty ? nil : RemoteAnswers.modes(request),
+                             denyWords: RemoteAnswers.denyWords(request),
+                             notes: request.shownNotes.isEmpty ? nil : request.shownNotes)
     }
 
     static func fullRequest(_ item: Island.Pending) -> RemoteRequest {
@@ -49,7 +51,7 @@ enum WireBuilders {
                              headline: short.headline, detail: short.detail, reason: short.reason, risk: short.risk, riskReason: short.riskReason,
                              suggestions: short.suggestions, answers: short.answers, title: short.title, project: short.project,
                              accountName: short.accountName, headless: short.headless, arrivedAt: short.arrivedAt, handBackAt: short.handBackAt,
-                             truncated: false, gate: short.gate, modes: short.modes)
+                             truncated: false, gate: short.gate, modes: short.modes, denyWords: short.denyWords, notes: short.notes)
     }
 
     static func cut(_ action: IslandAction) -> (IslandAction, Bool) { RemoteTranscript.cutting(action) }
@@ -119,6 +121,7 @@ enum WireBuilders {
                              openRequests: open.map { $0.id.uuidString.lowercased() },
                              mail: sessions.mail[live.pid].map { MailState(kind: .init(rawValue: $0.rawValue), at: sessions.mailAt[live.pid] ?? Date().timeIntervalSince1970) },
                              hosted: live.hosted, abilities: commands.abilities(live, status: status),
+                             headless: live.kind.map { $0 != "interactive" } ?? false,
                              ports: live.ports.map { $0.map { ListeningPort(port: $0.port, process: $0.command ?? "", previewURL: store.remote.previews.url(session: WireBuilders.key(live), port: $0.port)) } },
                              memoryBytes: live.memory.map { MemorySize.bytes(mebibytes: $0) }, contextPercent: daemon?.contextPercent ?? live.contextPercent,
                              abilityReasons: commands.reasons(live, status: status), settings: daemon?.settings ?? settings(live),

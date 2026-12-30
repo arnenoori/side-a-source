@@ -107,14 +107,12 @@ extension RemoteRoutes {
         } catch { return noRequest }
         // The Mac's own gate, judged now, decides what the phone must prove; the phone's confirmDestructive is ignored.
         var proven = ConfirmProof.none
-        if let subject, let (gate, needs, server) = await MainActor.run(body: { () -> (AllowGate, ConfirmProof, RemoteServer?)? in
-            guard let judged = context.controller.store?.island.remoteNeeds(rid, body.answer, mode: body.mode) else { return nil }
-            return (judged.gate, judged.needs, context.controller.server)
-        }) {
+        if let subject, let (gate, needs) = await MainActor.run(body: { context.controller.store?.island.remoteNeeds(rid, body.answer, mode: body.mode) }) {
             if needs > .none {
-                guard let server else { return notReady }
-                if let refusal = server.confirm(context.request, device: context.device, purpose: .allow, subject: subject, needs: needs) {
-                    if let shown = ShownGates.shared[UUID(uuidString: rid) ?? UUID()], ConfirmProof(shown) < needs {
+                let speaks = body.answer.words != nil
+                if let refusal = await refusal(context, .allow, subject: subject, needs: needs, unsigned: speaks ? RemoteAnswers.unsignedWords : nil) {
+                    // What a deny's words need is the session's, not the gate the phone was shown.
+                    if !speaks, let shown = ShownGates.shared[UUID(uuidString: rid) ?? UUID()], ConfirmProof(shown) < needs {
                         return RemoteServer.error(409, .gateChanged, "This request needs more now than when you saw it. Look again.",
                                                   details: ["gate": gate.rawValue])
                     }

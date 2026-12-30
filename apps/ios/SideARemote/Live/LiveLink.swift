@@ -314,7 +314,7 @@ final class LiveLink {
             // A signature is good for its moment only, so the retry is signed again by the same key: Face ID asks again.
             var confirm: String?
             if let subject = try? Self.subject(answered.id, entry.answer, mode: entry.mode) {
-                confirm = await mac.sign(entry.signer, purpose: .allow, subject: subject, reason: "Allow \(RequestText.visible(answered.request.detail))")
+                confirm = await mac.sign(entry.signer, purpose: .allow, subject: subject, reason: FaceIDAllow.reason(for: answered.request, entry.answer))
                 guard confirm != nil || entry.signer == .unlock else {
                     if case .retrying = sent[answered.id]?.attempt { sent[answered.id]?.attempt = .unknown(item: item) }
                     return model?.transcripts.deliver(answered.id, in: entry.session, .unknown) ?? ()
@@ -348,7 +348,11 @@ final class LiveLink {
         guard let transcripts = model?.transcripts else { return }
         settleDropped(state, in: transcripts)
         for (id, entry) in sent {
-            if case .sending(let item, _) = entry.attempt, case .failed(let error)? = state.outcomes[item] { model?.tools.noteRefusal(error) }
+            if case .sending(let item, _) = entry.attempt, case .failed(let error)? = state.outcomes[item] {
+                model?.tools.noteRefusal(error)
+                // A deny the Mac refused leaves its words where they can be sent again.
+                if let words = entry.answer.words { transcripts.drafts[entry.session] = NotificationDrafts.joined(transcripts.drafts[entry.session], words) }
+            }
             let (delivery, next) = entry.attempt.advanced(in: state, request: id)
             let resolution = state.resolved[id]
             if let delivery {

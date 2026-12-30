@@ -21,21 +21,22 @@ enum RemoteRoutes {
 
     /// Nil when the request proves `needs`; otherwise what to answer. Every route that needs a signature asks here before
     /// it has any effect.
-    static func refusal(_ context: Context, _ purpose: ConfirmPurpose, subject: String, needs: ConfirmProof) async -> HTTPResponse? {
+    static func refusal(_ context: Context, _ purpose: ConfirmPurpose, subject: String, needs: ConfirmProof, unsigned: String? = nil) async -> HTTPResponse? {
         #if DEBUG
         if let check = await MainActor.run(body: { context.controller.confirmCheck }) { return check(context.request, context.device, purpose, subject, needs) }
         #endif
         guard let server = await MainActor.run(body: { context.controller.server }) else { return notReady }
-        return server.confirm(context.request, device: context.device, purpose: purpose, subject: subject, needs: needs)
+        return server.confirm(context.request, device: context.device, purpose: purpose, subject: subject, needs: needs, unsigned: unsigned)
     }
 
     static func refusal(_ context: Context, _ action: ConfirmAction, target: String = "", needs: ConfirmProof = .unlock) async -> HTTPResponse? {
         await refusal(context, .action, subject: ConfirmMessage.subject(action: action, target: target), needs: needs)
     }
 
-    static func refusal(_ context: Context, _ action: ConfirmAction, target: String = "", body: some Encodable, needs: ConfirmProof = .unlock) async -> HTTPResponse? {
+    static func refusal(_ context: Context, _ action: ConfirmAction, target: String = "", body: some Encodable, needs: ConfirmProof = .unlock,
+                        unsigned: String? = nil) async -> HTTPResponse? {
         guard let subject = try? ConfirmMessage.subject(action: action, target: target, body: body) else { return badJSON }
-        return await refusal(context, .action, subject: subject, needs: needs)
+        return await refusal(context, .action, subject: subject, needs: needs, unsigned: unsigned)
     }
 
     /// What a session's own mode asks for, or the answer when there's no session to ask: nothing goes on unsigned.

@@ -32,6 +32,9 @@ final class AccountStore {
     var error: String? { didSet { errorSubject = nil } }; var errorSubject: ErrorSubject?
     var activeIDs: [AgentProvider: String] = [:] { didSet { remoteUsageChanged() } }
     var unknownLogins: [AgentProvider: String] = [:]
+    /// Who `agy` was last seen signed in as on this Mac, "" for nobody.
+    @ObservationIgnored var antigravityEmail = ""
+    @ObservationIgnored var antigravityAskedAt = Date.distantPast
     private(set) var adopting: Set<AgentProvider> = []
     /// When adding a Mac login on its own last failed, by "provider:email"; it waits ten minutes to try again.
     @ObservationIgnored private var adoptFailedAt: [String: Date] = [:]
@@ -79,7 +82,9 @@ final class AccountStore {
     @ObservationIgnored var folderRepositories: [String: String] = [:]
     @ObservationIgnored private(set) var slotModels: [String: [String?]] = [:]
     @ObservationIgnored var slotQuiet: [String: Double] = [:]
-    @ObservationIgnored var limitHits: [String: (limit: String, at: Double, sessions: [String])] = [:]
+    @ObservationIgnored var limitHits: [String: (limit: String, at: Double, sessions: [String], unsure: Bool)] = [:]
+    /// Per account, the sessions on its login that stopped on the limit of the login before it.
+    @ObservationIgnored var carriedStops: [String: [String: CarriedStop]] = [:]
     @ObservationIgnored var stalls: [String: (error: String, at: Double)] = [:]
     @ObservationIgnored lazy var stoppedSessions = (try? PrivateFile.read(StoppedSessions.self, from: stoppedURL)) ?? StoppedSessions()
     @ObservationIgnored private var reportAt = Date.distantPast
@@ -98,7 +103,7 @@ final class AccountStore {
     @ObservationIgnored lazy var rotationRecords = RotationRecords(url: isDemo ? nil : root.appendingPathComponent("runtime/rotation.json"))
     @ObservationIgnored lazy var autopilotLog = AutopilotLog(url: root.appendingPathComponent("runtime/autopilot.log"))
     @ObservationIgnored var swapFailures: Set<String> = []
-    @ObservationIgnored private var reading: Set<String> = []
+    @ObservationIgnored private(set) var reading: Set<String> = []
     @ObservationIgnored private var stepAt = ""
     @ObservationIgnored private var kicked = false
     /// Bumped by every switch, so an "active" answer that started earlier cannot overwrite it.
@@ -578,7 +583,7 @@ final class AccountStore {
     }
     @discardableResult func signIn(_ id: String) async -> Bool {
         guard !isDemo || checksLogins else { return await verify(id) }
-        guard let account = config.accounts.first(where: { $0.id == id }), !isActive(account) else {
+        guard let account = config.accounts.first(where: { $0.id == id }), !lockAccountActions(account) else {
             error = "Switch to another account before signing in to this one again."; return false
         }
         guard !signingIn.contains(id) else { return false }
@@ -791,7 +796,7 @@ final class AccountStore {
     private func addsOnItsOwn(_ provider: AgentProvider, _ email: String) -> Bool {
         !config.wasRemoved(email, provider) && Date().timeIntervalSince(adoptFailedAt[Self.loginKey(provider, email)] ?? .distantPast) > 600
     }
-    private func takeMacLogins() {
+    func takeMacLogins() {
         for (provider, email) in unknownLogins where addsOnItsOwn(provider, email) && !adopting.contains(provider) {
             Task { await adoptMacLogin(provider, quietly: true) }
         }
@@ -818,7 +823,7 @@ final class AccountStore {
                     if let index = value.windows.firstIndex(where: { $0.id == window.id }) { value.windows[index] = window }
                 }
             }
-            if let hit = limitHits[id], hit.at > started.timeIntervalSince1970 { value = value.hitting(hit.limit, at: hit.at) }
+            if let hit = limitHits[id], !hit.unsure, hit.at > started.timeIntervalSince1970 { value = value.hitting(hit.limit, at: hit.at) }
             warnAboutPaidUsage(id, before: usage[id], after: value)
             poolTookReading(id, value, at: started.timeIntervalSince1970); usage[id] = value
             readAt[id] = max(started, readAt[id] ?? started)
@@ -881,9 +886,14 @@ final class AccountStore {
         perAccount[id, default: PerAccount()].samples.append((now, five.percent))
         perAccount[id]?.samples.removeAll { now - $0.0 > 1200 }
     }
+    func readAgain(_ id: String) async {
+        perAccount[id]?.backoffUntil = nil
+        await refreshUsage(id)
+    }
     func refreshAll(force: Bool = false) async {
         if config.pool == true, !isDemo { checkPoolHelper() }
         await refreshActive()
+        Task { await refreshAntigravityLogin() }
         Task { await refreshReport() }
         await refresh(config.accounts.filter { $0.ready
             && (dueForRead($0) || (force && Date().timeIntervalSince(perAccount[$0.id]?.usageAt ?? .distantPast) > 60)) }.map(\.id))
@@ -1040,8 +1050,8 @@ final class AccountStore {
     }
     @discardableResult func refreshActive() async -> Bool {
         let generation = selectionGeneration
-        struct Active: Decodable { let busyProblem: String?; let healed: [String]?; let accountID: String?; let email: String; let unread: Bool?; let codexAccountID: String?; let codexEmail: String; let antigravityAccountID: String?; let antigravityEmail: String?; let claudeModel: String?; let logins: [String: Double]?; let loginEnds: [String: Double]?; let live: [String: Live]?; let busy: [Busy]?; let limits: [String: Hit]?; let stalled: [String: Stall]?; let models: [String: [String?]]?; let quiet: [String: Double]?; let folders: [String: [String]]? }
-        struct Hit: Decodable { let limit: String; let at: Double; let sessions: [String]? }
+        struct Active: Decodable { let busyProblem: String?; let healed: [String]?; let accountID: String?; let email: String; let unread: Bool?; let codexAccountID: String?; let codexEmail: String; let claudeModel: String?; let logins: [String: Double]?; let loginEnds: [String: Double]?; let live: [String: Live]?; let busy: [Busy]?; let limits: [String: Hit]?; let carried: [String: [String: CarriedStop]]?; let stalled: [String: Stall]?; let models: [String: [String?]]?; let quiet: [String: Double]?; let folders: [String: [String]]? }
+        struct Hit: Decodable { let limit: String; let at: Double; let sessions: [String]?; let unsure: Bool? }
         struct Stall: Decodable { let error: String; let at: Double }
         struct Busy: Decodable { let slot: String; let account: String? }
         struct Live: Decodable { let at: Double; let windows: [UsageWindow] }
@@ -1060,7 +1070,8 @@ final class AccountStore {
             autopilotLog.write(line)
             notify("Side A fixed a login", line)
         }
-        guard generation == selectionGeneration else { return false }; let antigravity = antigravityMacLogin(accountID: value.antigravityAccountID, email: value.antigravityEmail)
+        guard generation == selectionGeneration else { return false }
+        let antigravity = antigravityMacLogin
         activeIDs = [.claude: value.accountID, .codex: value.codexAccountID, .antigravity: antigravity.account].compactMapValues { $0 }
         claudeModel = value.claudeModel
         claudeLoginUnread = value.accountID == nil && value.unread == true
@@ -1085,10 +1096,16 @@ final class AccountStore {
         // A running session's own limit error is proof the account is out, even while the usage
         // endpoint answers 429 for it: that limit counts as full until a newer reading.
         let stopped = limitHits.mapValues(\.sessions)
-        limitHits = (value.limits ?? [:]).mapValues { ($0.limit, $0.at, $0.sessions ?? []) }
+        limitHits = (value.limits ?? [:]).mapValues { ($0.limit, $0.at, $0.sessions ?? [], $0.unsure == true) }
+        carriedStops = value.carried ?? [:]
         stalls = (value.stalled ?? [:]).mapValues { ($0.error, $0.at) }
         if limitHits.mapValues(\.sessions) != stopped { remote.events?.liveChanged() }
-        for (id, hit) in value.limits ?? [:] where hit.at > (readAt[id]?.timeIntervalSince1970 ?? 0) {
+        for (id, hit) in limitHits {
+            switch limitStep(id, hit) {
+            case .ignore: continue
+            case .ask: Task { await refreshUsage(id) }; continue
+            case .take: break
+            }
             if let account = config.accounts.first(where: { $0.id == id }), Date().timeIntervalSince1970 - hit.at < 300 {
                 let limit = hit.limit == "seven_day" ? "weekly" : UsageWindow.label(of: hit.limit).replacingOccurrences(of: "Weekly ", with: "")
                 island.show(.limit, "\(account.name) hit its \(limit) limit",
@@ -1157,6 +1174,7 @@ final class AccountStore {
             return
         }
         autopilotLog.note("active", nil)
+        Task { await refreshAntigravityLogin() }
         guard at("reading usage") else { return }
         await refresh(config.accounts.filter { $0.ready && dueForRead($0) }.map(\.id))
         guard at("after reading usage") else { return }

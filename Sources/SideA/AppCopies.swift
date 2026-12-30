@@ -229,20 +229,8 @@ enum AppCopies {
             defaults.set(customFolder.resolvingSymlinksInPath().path, forKey: customFolderKey)
         }
 
-        let myPID = ProcessInfo.processInfo.processIdentifier
-        let myStart = processStartMicros(myPID) ?? 0
-        markRelaunching(targetBuild: String(build(destination)))
         beforeLaunch?()
-
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.createsNewApplicationInstance = true
-        configuration.arguments = ["--relaunch-replacing-pid", "\(myPID):\(myStart)"]
-        do {
-            _ = try await NSWorkspace.shared.openApplication(at: destination, configuration: configuration)
-        } catch {
-            clearRelaunchMarker()
-            throw RelocationError.launchFailed(error.localizedDescription)
-        }
+        try await openReplacement(at: destination)
 
         // Only trash the original AFTER the relocated bundle has launched cleanly.
         let path = here.path
@@ -252,6 +240,31 @@ enum AppCopies {
             try? fm.trashItem(at: here, resultingItemURL: nil)
         }
         NSApp.terminate(nil)
+    }
+
+    /// Quits and opens again, for a permission macOS only tells an app about when it opens.
+    @MainActor
+    static func reopen() async throws {
+        try await openReplacement(at: Bundle.main.bundleURL)
+        NSApp.terminate(nil)
+    }
+
+    /// Opens a copy that waits for this one to quit.
+    @MainActor
+    private static func openReplacement(at app: URL) async throws {
+        let myPID = ProcessInfo.processInfo.processIdentifier
+        let myStart = processStartMicros(myPID) ?? 0
+        markRelaunching(targetBuild: String(build(app)))
+
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        configuration.arguments = ["--relaunch-replacing-pid", "\(myPID):\(myStart)"] + CommandLine.arguments.filter { $0 == "--demo" }
+        do {
+            _ = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
+        } catch {
+            clearRelaunchMarker()
+            throw RelocationError.launchFailed(error.localizedDescription)
+        }
     }
 
     private static func chooseWritableApplicationsFolder(preferUserApplications: Bool, customFolder: URL?) throws -> URL {

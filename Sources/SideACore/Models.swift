@@ -677,4 +677,19 @@ public enum Shell {
     public static func quote(_ string: String) -> String {
         "'" + string.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
+
+    /// For text typed into a terminal: there Ctrl-C ends a quote, Enter submits it, and Tab completes it, so a folder's
+    /// name could run something. One with control characters is written `$'\003'`, which zsh and bash read back as they were
+    /// and any other shell refuses.
+    public static func typed(_ string: String) -> String {
+        guard string.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else { return quote(string) }
+        let bytes = string.unicodeScalars.map { scalar in
+            switch scalar {
+            case "'", "\\": "\\" + String(scalar)
+            case _ where scalar.properties.generalCategory == .control: String(scalar).utf8.map { String(format: "\\%03o", $0) }.joined()
+            default: String(scalar)
+            }
+        }
+        return "$'" + bytes.joined() + "'"
+    }
 }

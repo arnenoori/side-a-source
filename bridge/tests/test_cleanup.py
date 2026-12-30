@@ -349,6 +349,16 @@ class WorktreeTests(unittest.TestCase):
         self.assertTrue((self.dirty / "scratch.txt").exists())
         self.assertTrue(self.listing()["dirty"]["dirty"])
 
+    def test_a_program_the_repository_names_as_its_monitor_never_runs(self):
+        ran = self.base / "ran"
+        monitor = self.base / "monitor.sh"
+        monitor.write_text(f"#!/bin/sh\ntouch '{ran}'\n")
+        monitor.chmod(0o755)
+        git(self.repo, "config", "core.fsmonitor", str(monitor))
+        self.listing()
+        cleanup.remove_worktree(str(self.dirty))
+        self.assertFalse(ran.exists())
+
     def test_a_file_git_was_told_to_pass_over_is_kept(self):
         for flag in ("--skip-worktree", "--assume-unchanged"):
             tree = self.base / flag.strip("-")

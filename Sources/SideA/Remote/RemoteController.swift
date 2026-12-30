@@ -766,6 +766,8 @@ final class RemoteController {
     func uninstall() async {
         tearDown()
         if (try? keychain.installKey(create: false)) != nil { await push.deleteInstall() }
+        await computers.removeAll(mac)
+        keychain.deleteTranscriptionKey()
         keychain.deleteInstallKey()
         keychain.deleteDevices()
         keychain.deleteIdentity()

@@ -43,7 +43,7 @@ actor FileMentions {
 
     static func gitListed(_ folder: String, timeout: TimeInterval) async -> [String]? {
         // -z: names as they are, NUL between them, so one with a newline or a quote is still one name.
-        let git = await ProcessRunner.run("/usr/bin/git", ["-C", folder, "ls-files", "-z", "--cached", "--others", "--exclude-standard"], timeout: timeout)
+        let git = await ProcessRunner.run("/usr/bin/git", ["-C", folder, "-c", "core.fsmonitor=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], timeout: timeout)
         guard git.launchError == nil, git.status == 0 else { return nil }
         return Array(String(decoding: git.output, as: UTF8.self).split(separator: "\0").prefix(most).map(String.init))
     }

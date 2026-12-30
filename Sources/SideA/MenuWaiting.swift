@@ -33,18 +33,18 @@ extension IslandRequest {
     /// What a session wants, to read after its name: "wants to run npm test".
     var ask: String {
         switch action {
-        case .command: "wants to run \(detail.trimmingCharacters(in: .whitespacesAndNewlines))"
+        case .command: "wants to run \(actionDetail.trimmingCharacters(in: .whitespacesAndNewlines))"
         case .question(let questions): questions.count == 1 ? "asks: \(headline)" : "has \(questions.count) questions for you"
         case .plan: "has a plan for you to approve"
-        case .search: "wants to search for \(detail)"
+        case .search: "wants to search for \(actionDetail)"
         default: "wants to \(headline.prefix(1).lowercased() + headline.dropFirst())"
         }
     }
 
     /// Whether Allow may sit in a menu: a command short enough to be read there in full, that does what it says and
-    /// destroys nothing. Everything else is answered where all of it shows.
+    /// destroys nothing, with nothing more to say about it. Everything else is answered where all of it shows.
     var answerableAtAGlance: Bool {
-        guard case .command(let command) = action, risk != .destructive, !hidesText, !IslandRisk.opaque(command) else { return false }
+        guard case .command(let command) = action, risk != .destructive, notes.isEmpty, !hidesText, !IslandRisk.opaque(command) else { return false }
         let text = command.trimmingCharacters(in: .whitespacesAndNewlines)
         return !text.isEmpty && text.count <= 80 && !text.contains(where: \.isNewline)
     }

@@ -55,6 +55,8 @@ private func level(_ response: HTTPResponse) -> String? {
     try scene.live(id: "s1", mode: "default")
     let restart = RestartRequest(handoff: Handoff(goal: "g", failed: "", next: "", lastMessages: "", cwd: "/tmp/app", project: "app"))
     let idle = QuitIdleRequest(olderThanMinutes: 30), archive = ArchiveRequest(olderThanDays: 30), mac = MacSettings(keepAwake: true), review = ReviewRequest()
+    let title = HistoryChange(title: "Release"), checkpoint = CheckpointRequest(text: "Tests pass")
+    let quick = QuickCommandsList(commands: [QuickCommand(id: "q", label: "Test", text: "Run the tests")])
     let encoder = JSONEncoder()
     let rows: [(String, String, Data, String)] = [
         ("POST", "v1/sessions/s1/quit", Data(), ConfirmMessage.subject(action: .quit, target: "s1")),
@@ -71,6 +73,9 @@ private func level(_ response: HTTPResponse) -> String? {
         ("POST", "v1/cleanup/restore", Data("{}".utf8), ConfirmMessage.subject(action: .restore)),
         ("DELETE", "v1/worktrees/abc", Data(), ConfirmMessage.subject(action: .removeWorktree, target: "abc")),
         ("POST", "v1/autopilot/move", Data("{}".utf8), ConfirmMessage.subject(action: .moveNow)),
+        ("POST", "v1/history/c1", try encoder.encode(title), try ConfirmMessage.subject(action: .title, target: "c1", body: title)),
+        ("POST", "v1/sessions/s1/checkpoint", try encoder.encode(checkpoint), try ConfirmMessage.subject(action: .checkpoint, target: "s1", body: checkpoint)),
+        ("POST", "v1/quick-commands", try encoder.encode(quick), try ConfirmMessage.subject(action: .quickCommands, body: quick)),
     ]
     for (method, path, body, subject) in rows {
         let bare = try await scene.call(method, path, data: body)
@@ -111,6 +116,35 @@ private func level(_ response: HTTPResponse) -> String? {
     #expect(swapped.status == 401)
     let elsewhere = try await scene.call("POST", "v1/sessions/open/reply", reply, confirm: try scene.header(.confirm, try subject("plain", reply)))
     #expect(elsewhere.status == 401)
+}
+
+@MainActor @Test func theWordsOfADenyAreSignedAsAReplyIs() async throws {
+    let scene = Signed()
+    func ask(_ mode: String) throws -> Island.Pending {
+        let asked: [String: Any] = ["hook_event_name": "PermissionRequest", "session_id": "s1", "cwd": "/tmp/app", "permission_mode": mode,
+                                    "tool_name": "Bash", "tool_input": ["command": "npm test"]]
+        let request = try #require(IslandRequest(message: JSONSerialization.data(withJSONObject: ["agent": "claude", "pid": 1, "request": asked])))
+        return Island.Pending(connection: nil, request: request, title: "Fix the login test", account: nil, handBackAt: nil)
+    }
+    let words = AnswerBody(answer: .deny(message: "Use pnpm"))
+    for (mode, needed, signer) in [("default", "unlock", ConfirmSignature.Signer.unlock), ("auto", "biometric", .confirm)] {
+        let item = try ask(mode), id = item.id.uuidString.lowercased()
+        scene.store.island.pending = [item]
+        #expect(WireBuilders.request(item).denyWords?.rawValue == needed)
+        #expect(WireBuilders.fullRequest(item).denyWords?.rawValue == needed)
+        let bare = try await scene.call("POST", "v1/requests/\(id)/answer", words)
+        #expect(bare.status == 401 && level(bare) == needed && scene.store.island.pending.count == 1)
+        let subject = try #require(try ConfirmMessage.subject(requestID: id, answer: words.answer))
+        if signer == .confirm {
+            let short = try await scene.call("POST", "v1/requests/\(id)/answer", words, confirm: try scene.header(.unlock, purpose: .allow, subject))
+            #expect(short.status == 401 && level(short) == needed)
+        }
+        let signed = try await scene.call("POST", "v1/requests/\(id)/answer", words, confirm: try scene.header(signer, purpose: .allow, subject))
+        #expect(signed.status == 200 && scene.store.island.pending.isEmpty)
+    }
+    let plain = try ask("auto")
+    scene.store.island.pending = [plain]
+    #expect(try await scene.call("POST", "v1/requests/\(plain.id.uuidString.lowercased())/answer", AnswerBody(answer: .deny(message: nil))).status == 200)
 }
 
 @MainActor @Test func continuingStoppedSessionsChangesOnlyWithItsOwnSignature() async throws {

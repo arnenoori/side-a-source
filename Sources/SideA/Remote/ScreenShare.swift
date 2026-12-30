@@ -1,6 +1,4 @@
 import AppKit
-import ApplicationServices
-import CoreGraphics
 import Observation
 import SideAProtocol
 
@@ -15,9 +13,6 @@ final class ScreenShare {
     // swiftlint:disable:next user_defaults_standard -- ScreenShare owns the two screen switches; nothing else reads them
     nonisolated static var controlEnabled: Bool { UserDefaults.standard.bool(forKey: controlKey) }
 
-    static let recordingSettings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!
-    static let accessibilitySettings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
-
     struct Watcher: Equatable {
         let device: String
         let name: String
@@ -28,8 +23,10 @@ final class ScreenShare {
 
     private(set) var on = ScreenShare.enabled
     private(set) var control = ScreenShare.controlEnabled
-    private(set) var recording = CGPreflightScreenCaptureAccess()
-    private(set) var accessibility = AXIsProcessTrusted()
+    private(set) var recording = MacPermission.screenRecording.granted
+    private(set) var accessibility = MacPermission.accessibility.granted
+    /// Screen Recording was asked for since Side A opened, and only counts from the next time it opens.
+    private(set) var askedToRecord = false
     private(set) var watcher: Watcher?
     /// Each hub counts its reports from 1 (`order`), so a new one starts over: what the last one said is over with it.
     @ObservationIgnored weak var hub: ScreenHub? {
@@ -42,8 +39,7 @@ final class ScreenShare {
         // swiftlint:disable:next user_defaults_standard -- ScreenShare owns the two screen switches; nothing else reads them
         UserDefaults.standard.set(value, forKey: Self.enabledKey)
         RemoteLog.shared("screen sharing turned \(value ? "on" : "off")")
-        if value, ScreenStandIn.current == nil, !CGPreflightScreenCaptureAccess() { CGRequestScreenCaptureAccess() }
-        if !value { end(.off) }
+        if value { ask(.screenRecording) } else { end(.off); PermissionGuide.shared.end() }
         refresh()
     }
 
@@ -52,14 +48,20 @@ final class ScreenShare {
         // swiftlint:disable:next user_defaults_standard -- ScreenShare owns the two screen switches; nothing else reads them
         UserDefaults.standard.set(value, forKey: Self.controlKey)
         RemoteLog.shared("screen control turned \(value ? "on" : "off")")
-        if value, ScreenStandIn.current == nil, !AXIsProcessTrusted() { AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary) }
+        if value { ask(.accessibility) } else { PermissionGuide.shared.end(.accessibility) }
         hub.map { hub in hub.queue.async { hub.controlChanged() } }
         refresh()
     }
 
+    func ask(_ permission: MacPermission) {
+        guard ScreenStandIn.current == nil, !permission.granted else { return }
+        if permission == .screenRecording { askedToRecord = true }
+        PermissionGuide.shared.ask(permission)
+    }
+
     func refresh() {
-        recording = CGPreflightScreenCaptureAccess()
-        accessibility = AXIsProcessTrusted()
+        recording = MacPermission.screenRecording.granted
+        accessibility = MacPermission.accessibility.granted
     }
 
     func end(_ reason: ScreenRefusal = .ended) {

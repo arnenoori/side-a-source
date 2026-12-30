@@ -11,7 +11,7 @@ enum SettingsRow: Hashable {
     case autopilot, moveAt, followFable, answerRecommended, continueStopped, upNext, yourDay
     case poolMode, testPool, poolShare
     case totals, thisWeek, paidUsage, tokensPerDay, whenYouWork
-    case hostTerminal, searchIndex, storage
+    case hostTerminal, mcpAccess, searchIndex, storage
     case tools, switchInTerminal, liveLimits, limitHook, terminalMessages, claudeSetup
     case island, claudeRequests, codexRequests, antigravityRequests, madMax, sessionsFinish, automatedRuns, clearFinished, islandEvents, islandWaiting, showOn,
          islandShortcuts, islandSample
@@ -27,7 +27,7 @@ enum SettingsRow: Hashable {
         .autopilot, .moveAt, .followFable, .answerRecommended, .continueStopped, .upNext, .yourDay,
         .poolMode, .testPool, .poolShare,
         .totals, .thisWeek, .paidUsage, .tokensPerDay, .whenYouWork,
-        .hostTerminal, .searchIndex, .storage,
+        .hostTerminal, .mcpAccess, .searchIndex, .storage,
         .tools, .switchInTerminal, .liveLimits, .limitHook, .terminalMessages, .claudeSetup,
         .island, .claudeRequests, .codexRequests, .antigravityRequests, .madMax, .sessionsFinish, .automatedRuns, .clearFinished, .islandEvents, .islandWaiting, .showOn,
         .islandShortcuts, .islandSample,
@@ -60,7 +60,7 @@ enum SettingsRow: Hashable {
         case .autopilot, .moveAt, .followFable, .answerRecommended, .continueStopped, .upNext, .yourDay: .autopilot
         case .poolMode, .testPool, .poolShare: .pool
         case .totals, .thisWeek, .paidUsage, .tokensPerDay, .whenYouWork: .usage
-        case .hostTerminal, .searchIndex, .storage: .sessions
+        case .hostTerminal, .mcpAccess, .searchIndex, .storage: .sessions
         case .tools, .switchInTerminal, .liveLimits, .limitHook, .terminalMessages, .claudeSetup: .terminal
         case .island, .madMax, .sessionsFinish, .automatedRuns, .clearFinished, .islandEvents, .islandWaiting, .showOn,
              .islandShortcuts, .islandSample: .notch

@@ -560,22 +560,23 @@ final class RemoteServer: @unchecked Sendable {
     }
 
     /// Nil when the request carries a signature for at least `needs`; otherwise the 401 to answer with. Off the queue only.
-    func confirm(_ request: HTTPRequest, device: String, purpose: ConfirmPurpose, subject: String, needs: ConfirmProof) -> HTTPResponse? {
+    /// `unsigned` is said in place of the usual line to a device that has keys and sent no signature.
+    func confirm(_ request: HTTPRequest, device: String, purpose: ConfirmPurpose, subject: String, needs: ConfirmProof, unsigned: String? = nil) -> HTTPResponse? {
         guard needs > .none else { return nil }
         let keys = queue.sync { confirmKeys[device] } ?? ConfirmGate.Keys(confirm: nil, unlock: nil)
         return Self.confirm(request.headers[ConfirmSignature.header], macID: macID, device: device, purpose: purpose, subject: subject,
-                            needs: needs, keys: keys, replay: replay)
+                            needs: needs, keys: keys, replay: replay, unsigned: unsigned)
     }
 
     static func confirm(_ header: String?, macID: String, device: String, purpose: ConfirmPurpose, subject: String, needs: ConfirmProof,
-                        keys: ConfirmGate.Keys, replay: ConfirmGate.ReplayCache) -> HTTPResponse? {
+                        keys: ConfirmGate.Keys, replay: ConfirmGate.ReplayCache, unsigned: String? = nil) -> HTTPResponse? {
         guard needs > .none else { return nil }
         var details = APIError.confirmDetails(level: needs.level ?? .unlock, pairAgain: keys.isEmpty)
         let what = needs == .biometric ? "Confirm with Face ID or Touch ID." : "Unlock this device to do this."
         switch ConfirmGate.verify(header, macID: macID, deviceID: device, purpose: purpose, subject: subject, keys: keys, replay: replay) {
         case .success(let level) where level >= needs: return nil
         case .success, .failure(.missing):
-            return error(401, .confirmRequired, keys.isEmpty ? "Pair this device again to do this from it." : what, details: details)
+            return error(401, .confirmRequired, keys.isEmpty ? "Pair this device again to do this from it." : header == nil ? unsigned ?? what : what, details: details)
         case .failure(let failure):
             details["reason"] = failure.rawValue
             return error(401, .confirmInvalid, what, details: details)

@@ -68,7 +68,7 @@ class Fixture(unittest.TestCase):
         self.env.pop("SIDEA_IOS_TESTS", None)
         self.env.pop("SIDEA_IOS_SIMULATOR", None)
         stub(self.tools, "sleep", "exit 0")
-        for name in ("swift", "xcodegen", "xcodebuild", "swiftlint", "ruff", "shellcheck", "actionlint", "npm"):
+        for name in ("swift", "xcodegen", "xcodebuild", "swiftlint", "ruff", "shellcheck", "actionlint", "npm", "uv"):
             stub(self.tools, name, f'echo "{name} $*" >> "{self.calls}"')
         stub(self.tools, "xcrun", 'echo "{}"')
         self.gh("exit 0")
@@ -735,6 +735,11 @@ class RoutingTests(Fixture):
     def test_python_outside_the_bridge_runs_ruff_on_scripts(self):
         self.assertIn("ruff check", self.calls_for("scripts/tool.py", ""))
 
+    def test_gateway_change_runs_its_locked_tests(self):
+        calls = self.calls_for("mcp_gateway/gateway.py")
+        self.assertIn("uv run --project mcp_gateway --locked --group test python -m unittest discover -s mcp_gateway", calls)
+        self.assertNotIn("swift test", calls)
+
     def test_shell_and_workflow_changes_run_shellcheck_and_actionlint(self):
         calls = self.calls_for("scripts/tool.sh", "#!/bin/sh\n")
         self.assertIn("shellcheck scripts/", calls)
@@ -773,6 +778,7 @@ class RoutingTests(Fixture):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("swift test --package-path Daemon --disable-build-manifest-caching", self.calls.read_text().splitlines())
         self.assertIn("daemon-tests", self.posts()[0])
+        self.assertIn("mcp-gateway", self.posts()[0])
 
     def test_every_build_of_the_daemon_looks_for_new_files(self):
         for name in ("check.sh", "linux-check.sh", "linux-e2e.sh", "package-sidead.sh"):

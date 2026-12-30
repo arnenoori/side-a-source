@@ -67,6 +67,15 @@ private struct Home {
 private let start = 1_800_000_000.0
 private let hour = 3600.0
 
+@Test func whatTheAccountBookWritesIsTheUsersAlone() throws {
+    let home = try Home()
+    defer { home.cleanUp() }
+    for file in [home.book.file, home.book.foldersFile] {
+        let mode = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int
+        #expect(mode == 0o600, "\(file.lastPathComponent)")
+    }
+}
+
 /// The report this came from: "sign in" on the phone that never went away. The access token lasts hours and only a session
 /// renews it, but the phone was told the login had ended and wouldn't start a session on it.
 @Test func anAccountNobodyUsedForADayCanStillStartTheSessionThatRenewsIt() async throws {

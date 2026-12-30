@@ -316,11 +316,20 @@ private let wrappers: [@Sendable (String, Int) -> String] = [
     }
 }
 
+private func threadSeconds() -> Double {
+    var time = timespec()
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time)
+    return Double(time.tv_sec) + Double(time.tv_nsec) / 1e9
+}
+
 /// It is read on the main actor, before each tool call: a long command may not hold the app up.
 @Test func aLongCommandIsReadQuickly() {
     let long = [String(repeating: "(", count: 20_000), String(repeating: "(", count: 10_000) + String(repeating: ")", count: 10_000), "echo " + String(repeating: "a/prod b", count: 5_000), String(repeating: "sudo ", count: 2_000) + "ls"]
-    let took = ContinuousClock().measure { for command in long { _ = MadMax(on: true, patterns: "*/prod/*\na*zz\n*a*b*zz*").verdict(for: bash(command)) } }
-    #expect(took < .seconds(10), "\(took)")
+    // This thread's processor time: by the clock, a busy computer fails it without the reading being any slower.
+    let started = threadSeconds()
+    for command in long { _ = MadMax(on: true, patterns: "*/prod/*\na*zz\n*a*b*zz*").verdict(for: bash(command)) }
+    let took = threadSeconds() - started
+    #expect(took > 0 && took < 10, "\(took) s")
 }
 
 @Test func anyTextCanBeReadWithoutACrash() {

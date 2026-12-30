@@ -134,6 +134,18 @@ final class LiveTests: XCTestCase {
         XCTAssertTrue(request(.read(path: "/a.txt")).fitsRow)
     }
 
+    /// Words sent with a deny steer the session, so they take the key its Mac names; a key this phone doesn't know takes Face ID.
+    func testTheWordsOfADenyTakeTheKeyTheMacNames() {
+        func request(_ words: ConfirmLevel?) -> RemoteRequest {
+            RemoteRequest(id: "r", agent: .claude, tool: "Bash", action: .command("npm test"), risk: .normal, answers: [.allow, .deny], title: "t", arrivedAt: 0,
+                          denyWords: words)
+        }
+        XCTAssertFalse(request(nil).wordsTakeFaceID)
+        XCTAssertFalse(request(.unlock).wordsTakeFaceID)
+        XCTAssertTrue(request(.biometric).wordsTakeFaceID)
+        XCTAssertTrue(request(ConfirmLevel(rawValue: "later")).wordsTakeFaceID)
+    }
+
     func testALockedAppSignsAndAnswersNothing() async {
         let store = RequestsStore([RemoteRequest(id: "r", sessionID: "s", agent: .claude, tool: "Bash", action: .command("ls"), headline: "Allow Bash",
                                                  risk: .normal, answers: [.allow, .deny], title: "t", arrivedAt: 0)])
@@ -189,5 +201,11 @@ final class LiveTests: XCTestCase {
         XCTAssertFalse(request(.edit(path: "/a.swift", removed: "x", added: "y")).fitsRow)
         XCTAssertFalse(RemoteRequest(id: "r", agent: .claude, tool: "Bash", action: .command("ls"), risk: .normal, answers: [.allow],
                                      title: "t", arrivedAt: 0, truncated: true).fitsRow)
+        XCTAssertFalse(RemoteRequest(id: "r", agent: .claude, tool: "Bash", action: .command("ls"), risk: .normal, answers: [.allow],
+                                     title: "t", arrivedAt: 0, notes: ["Keeps running in the background"]).fitsRow)
+        XCTAssertFalse(request(.read(path: "/Users/you/clients/acme/private/contracts/2026/signed/README.md")).fitsRow)
+        XCTAssertEqual(request(.read(path: "/Users/you/side-a/docs/README.md")).rowTitle, "Read ~/side-a/docs/README.md")
+        XCTAssertEqual(request(.search("TODO in src/app")).rowTitle, "Search TODO in src/app")
+        XCTAssertEqual(request(.fetch("https://example.com/a")).rowTitle, "Fetch https://example.com/a")
     }
 }

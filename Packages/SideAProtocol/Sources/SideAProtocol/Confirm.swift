@@ -9,7 +9,7 @@ import Foundation
 public struct ConfirmPurpose: OpenEnum {
     public let rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
-    /// Answering a request the Mac rates destructive or gates.
+    /// Answering a request the Mac rates destructive or gates, and a deny with words.
     public static let allow = Self(rawValue: "allow")
     /// Opening `/v1/ws/term` on a session.
     public static let terminal = Self(rawValue: "terminal")
@@ -39,6 +39,10 @@ public enum ConfirmAction: String, Sendable, CaseIterable {
     case moveSession
     /// `POST /v1/standby/{conversationID}/copy`: target is the conversation id. Face ID only.
     case copyStandby
+    /// Words that stay on the computer and that an agent there can read: a conversation's title (`POST /v1/history/{id}` with
+    /// one), a session's checkpoint (`POST /v1/sessions/{id}/checkpoint` with text) and the Quick Commands
+    /// (`POST /v1/quick-commands`). Target is the conversation, the session, or empty; the body is the call's.
+    case title, checkpoint, quickCommands
 }
 
 /// What each signed call must prove, read the same way on the Mac (which enforces it) and the phone (which picks the
@@ -86,8 +90,9 @@ public enum ConfirmMessage {
     }
 
     /// The `.allow` subject, binding exactly what the user saw: `<requestID>:allow`, `<requestID>:always:<suggestionID>`,
-    /// `<requestID>:approvePlan:acceptEdits` or `:askEdits`, or `<requestID>:answers:<base64url SHA-256 of the answers
-    /// re-encoded as sorted-key JSON>` (the Mac hashes the answers it decoded, never the raw body). Nil for deny and
+    /// `<requestID>:approvePlan:acceptEdits` or `:askEdits`, `<requestID>:answers:<base64url SHA-256 of the answers
+    /// re-encoded as sorted-key JSON>` (the Mac hashes the answers it decoded, never the raw body), or, for a deny with
+    /// words, `<requestID>:deny:<base64url SHA-256 of the message's UTF-8, as sent>`. Nil for a deny without words and for
     /// terminal, which never need a signature.
     public static func subject(requestID: RequestID, answer: RemoteAnswer) throws -> String? {
         guard !requestID.holds(":") else { throw Invalid.separator("requestID") }
@@ -97,7 +102,10 @@ public enum ConfirmMessage {
         case .always(let suggestionID): part = "always:\(suggestionID)"
         case .approvePlan(let acceptEdits): part = acceptEdits ? "approvePlan:acceptEdits" : "approvePlan:askEdits"
         case .answers(let answers): part = "answers:\(digest(try canonicalJSON.encode(answers)))"
-        case .deny, .terminal: return nil
+        case .deny(let message):
+            guard answer.words != nil, let message else { return nil }
+            part = "deny:\(digest(Data(message.utf8)))"
+        case .terminal: return nil
         }
         return "\(requestID):\(part)"
     }

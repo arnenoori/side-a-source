@@ -23,7 +23,7 @@ enum GitChanges {
         var files: [FileDiff] = []
         var file: Draft?
         func close() { if let done = file?.finished() { files.append(done) }; file = nil }
-        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+        for line in lines(text) {
             if line.hasPrefix("diff --git ") {
                 close()
                 file = Draft(header: String(line), cap: cap)
@@ -33,6 +33,12 @@ enum GitChanges {
         }
         close()
         return files
+    }
+
+    /// Split on the byte: "\r\n" is one Character, so splitting a file with Windows line endings on "\n" would run its lines, and
+    /// the next file, a secret one too, together. The carriage return itself isn't shown.
+    private static func lines(_ text: String) -> [Substring] {
+        text.utf8.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false).map { Substring($0.last == UInt8(ascii: "\r") ? $0.dropLast() : $0) }
     }
 
     private struct Draft {
@@ -115,8 +121,8 @@ enum GitChanges {
     /// A file Git doesn't track yet, whole, as an added one. Nil for one that isn't text.
     static func added(_ path: String, contents: Data, cap: Int = lineCap) -> FileDiff? {
         guard !contents.contains(0), let text = String(data: contents, encoding: .utf8) else { return nil }
-        var lines = text.isEmpty ? [] : text.split(separator: "\n", omittingEmptySubsequences: false).map { "+" + $0 }
-        if text.hasSuffix("\n") { lines.removeLast() }
+        var lines = text.isEmpty ? [] : lines(text).map { "+" + $0 }
+        if text.utf8.last == UInt8(ascii: "\n") { lines.removeLast() }
         let shown = Array(lines.prefix(cap))
         return FileDiff(path: path, change: .added, additions: lines.count, deletions: 0,
                         hunks: lines.isEmpty ? [] : [DiffHunk(oldStart: 0, oldCount: 0, newStart: 1, newCount: lines.count, lines: shown)],
@@ -150,11 +156,13 @@ enum GitChanges {
         return String(decoding: result.output, as: UTF8.self)
     }
 
-    private static let plain = ["--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "-M"]
+    /// `--no-relative`: whole names, whatever the user's own settings say, since `forPhone` judges a file by its folders.
+    private static let plain = ["--no-color", "--no-ext-diff", "--no-textconv", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/", "-M"]
     private static let diff = ["diff"] + plain
 
-    /// The working tree against the last commit, with the files Git doesn't track yet.
-    static func uncommitted(in folder: String) async throws(Failure) -> [FileDiff] {
+    /// The working tree against the last commit, with the files Git doesn't track yet. `forPhone` reads those as the file
+    /// viewer does (`FileReads`), so one it refuses is a name without lines.
+    static func uncommitted(in folder: String, forPhone: Bool = false, home: String? = FileReads.real(NSHomeDirectory())) async throws(Failure) -> [FileDiff] {
         let top = try await run(["rev-parse", "--show-toplevel"], in: folder).trimmingCharacters(in: .whitespacesAndNewlines)
         // A repository with no commit yet has nothing to compare with: everything in it is untracked.
         let born = (try? await run(["rev-parse", "--verify", "--quiet", "HEAD"], in: folder)) != nil
@@ -162,6 +170,7 @@ enum GitChanges {
         // A folder Git tracks nothing in is one entry, so a new `node_modules` isn't listed file by file.
         let untracked = try await run(["ls-files", "--others", "--exclude-standard", "--directory", "--full-name", "-z", "--", ":/"], in: folder)
         let names = untracked.split(separator: "\0").map(String.init).prefix(untrackedShown)
+        if forPhone { return files + (await untrackedForPhone(Array(names), top: top, folder: folder, home: home)) }
         files += await Task.detached { () -> [FileDiff] in
             names.compactMap { name in
                 if name.hasSuffix("/") { return FileDiff(path: name, change: .added, additions: 0, deletions: 0, hunks: []) }
@@ -174,6 +183,39 @@ enum GitChanges {
             }
         }.value
         return files
+    }
+
+    private static func untrackedForPhone(_ names: [String], top: String, folder: String, home: String?) async -> [FileDiff] {
+        let wide = FileReads.real(top).map { FileReads.wide($0, home: home) } ?? true, inside = (FileReads.real(folder) ?? folder) + "/"
+        var files: [FileDiff] = []
+        for name in names {
+            let path = (top as NSString).appendingPathComponent(name)
+            // Dotfiles kept in a repository over the home folder: what lies around in it isn't this session's.
+            if wide, FileReads.real(path).map({ ($0 + "/").hasPrefix(inside) }) != true { continue }
+            let bare = FileDiff(path: name, change: .added, additions: 0, deletions: 0, hunks: [])
+            if name.hasSuffix("/") { files.append(bare); continue }
+            switch await FileReads.read(path, in: wide ? folder : top) {
+            case .success(let data): if data.count <= untrackedLargest, let diff = added(name, contents: data) { files.append(diff) }
+            case .failure(.refused): files.append(bare)
+            case .failure: break
+            }
+        }
+        return files
+    }
+
+    /// What a phone may see of a diff. Its token alone reads this, and the file viewer refuses it a secret's text, so here
+    /// such a file, also one renamed from one, is a name without lines.
+    static func forPhone(_ files: [FileDiff], in folder: String, home: String? = FileReads.real(NSHomeDirectory())) async -> [FileDiff] {
+        guard !files.isEmpty else { return files }
+        // Git that can't say where it stands leaves the whole folder to the widest rule.
+        let top = (try? await run(["rev-parse", "--show-toplevel"], in: folder)).flatMap { FileReads.real($0.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? "/"
+        let wide = FileReads.wide(top, home: home)
+        return files.map { file in
+            let withheld = [file.path, file.oldPath].compactMap { $0 }.contains { path in
+                !FileReads.listable(path, root: top == "/" ? "" : top, home: home) || (wide && path.split(separator: "/").contains { $0.hasPrefix(".") })
+            }
+            return withheld ? FileDiff(path: file.path, oldPath: file.oldPath, change: file.change, additions: 0, deletions: 0, hunks: []) : file
+        }
     }
 
     /// Where the branch left the main one: the remote's default branch, else `main`, else `master`.

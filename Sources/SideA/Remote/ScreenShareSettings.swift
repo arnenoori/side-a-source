@@ -6,6 +6,7 @@ struct ScreenShareSection: View {
     let share: ScreenShare
 
     @Environment(\.settingsPaneActive) private var paneActive
+    @State private var reopenFailure: String?
 
     var body: some View {
         Section {
@@ -16,17 +17,19 @@ struct ScreenShareSection: View {
             if share.on {
                 if !share.recording {
                     LabeledContent {
-                        Button("Open Settings") { NSWorkspace.shared.open(ScreenShare.recordingSettings) }
+                        if share.askedToRecord { Button("Reopen Side A") { Task { await reopen() } } }
+                        Button("Allow…") { share.ask(.screenRecording) }
                     } label: {
                         warning("Allow Side A in Screen Recording")
-                        Text("Then quit and reopen Side A.")
+                        if let reopenFailure { Text(reopenFailure) }
+                        else if share.askedToRecord { Text("Then reopen Side A.") }
                     }
                 }
                 Toggle("Allow clicks and typing from iPhone", isOn: Binding(get: { share.control }, set: { share.setControl($0) }))
                 .settingsRow(.screenControl)
                 if share.control, !share.accessibility {
                     LabeledContent {
-                        Button("Open Settings") { NSWorkspace.shared.open(ScreenShare.accessibilitySettings) }
+                        Button("Allow…") { share.ask(.accessibility) }
                     } label: {
                         warning("Allow Side A in Accessibility")
                     }
@@ -57,6 +60,10 @@ struct ScreenShareSection: View {
                 try? await Task.sleep(for: .seconds(2))
             }
         }
+    }
+
+    private func reopen() async {
+        do { try await AppCopies.reopen() } catch { reopenFailure = "Side A couldn't reopen. Quit it and open it again." }
     }
 
     private func warning(_ text: String) -> some View {

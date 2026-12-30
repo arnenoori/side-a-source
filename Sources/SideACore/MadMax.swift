@@ -2,7 +2,7 @@ import Foundation
 
 /// What Mad Max still stops. Each starts on, one a later version adds included.
 public enum MadMaxGuard: String, Codable, CaseIterable, Sendable {
-    case deleting, history, system, credentials, agentSettings, unreadable
+    case deleting, history, system, credentials, agentSettings, sandbox, unreadable
 
     public var title: String {
         switch self {
@@ -11,6 +11,7 @@ public enum MadMaxGuard: String, Codable, CaseIterable, Sendable {
         case .system: "Disks, sudo and shutting down"
         case .credentials: "Credentials files"
         case .agentSettings: "Agent settings and things that run later"
+        case .sandbox: "Leaving the agent's sandbox"
         case .unreadable: "Commands Side A can't read"
         }
     }
@@ -23,6 +24,7 @@ public enum MadMaxGuard: String, Codable, CaseIterable, Sendable {
         case .system: "changes disks, runs as administrator or stops the system"
         case .credentials: "touches a credentials file"
         case .agentSettings: "changes agent settings or something that runs by itself later"
+        case .sandbox: "runs outside the sandbox"
         case .unreadable: "hides what it runs"
         }
     }
@@ -37,6 +39,7 @@ public enum MadMaxGuard: String, Codable, CaseIterable, Sendable {
         case "Runs as administrator", "Writes to a disk", Self.stopsServices: self = .system
         case "Reads or removes system secrets": self = .credentials
         case "Schedules something to run later": self = .agentSettings
+        case IslandInput.leavesSandbox: self = .sandbox
         case "Runs a script straight from the internet": self = .unreadable
         default: return nil
         }
@@ -44,13 +47,13 @@ public enum MadMaxGuard: String, Codable, CaseIterable, Sendable {
 
     /// Agent settings, what runs later, and Side A's own files, where Mad Max and its guards are kept.
     static func settings(_ path: String) -> Bool {
-        let kinds = IslandRisk.kinds(of: path)
-        return path.hasSuffix("/.gitconfig") || path == ".mcp.json" || path.hasSuffix("/.mcp.json") || kinds.contains(.agentSettings) || kinds.contains(.runsLater) || path.contains("/Application Support/SideA/") || path.hasSuffix("/Application Support/SideA")
+        let kinds = IslandRisk.kinds(of: path), path = path.lowercased()
+        return path.hasSuffix("/.gitconfig") || path == ".mcp.json" || path.hasSuffix("/.mcp.json") || kinds.contains(.agentSettings) || kinds.contains(.runsLater) || path.contains("/application support/sidea/") || path.hasSuffix("/application support/sidea")
     }
 
     /// A folder that settings or hooks are copied into, or moved away with.
     static func settingsFolder(_ path: String) -> Bool {
-        path.range(of: #"(^|/)\.(claude|codex|gemini)(/hooks)?/?$"#, options: .regularExpression) != nil
+        path.range(of: #"(^|/)\.(claude|codex|gemini)(/hooks)?/?$"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 }
 
@@ -79,8 +82,11 @@ public enum MadMaxHit: Equatable, Sendable {
         case .guarded(let kind): kind.refusal
         case .pattern(let line): "matches \"\(line)\", which the user doesn't allow"
         }
-        let next = self == .guarded(.unreadable) ? "Write out the commands it would run and run those instead."
-            : "Don't try the same thing another way. Do the work without it, or tell the user what you need and why."
+        let next = switch self {
+        case .guarded(.unreadable): "Write out the commands it would run and run those instead."
+        case .guarded(.sandbox): "Run it in the sandbox, or tell the user what you need outside it and why."
+        default: "Don't try the same thing another way. Do the work without it, or tell the user what you need and why."
+        }
         return "Side A blocked this because it \(why). \(next)"
     }
 }
@@ -164,7 +170,8 @@ public struct MadMax: Codable, Equatable, Sendable {
 
     /// The guards a request is under, and the texts a pattern is matched against.
     private static func read(_ request: IslandRequest) -> (Set<MadMaxGuard>, [String]) {
-        var guards: Set<MadMaxGuard> = []
+        let given = request.given
+        var guards: Set<MadMaxGuard> = given.leavesSandbox ? [.sandbox] : []
         var texts = [request.tool]
         func file(_ path: String, written: Bool) {
             texts.append(path)
@@ -174,67 +181,59 @@ public struct MadMax: Codable, Equatable, Sendable {
             }
         }
         switch request.action {
-        case .edit(let path, _, _) where !path.isEmpty, .write(let path, _) where !path.isEmpty: file(path, written: true)
+        case .edit(let path, _, _) where !path.isEmpty, .write(let path, _) where !path.isEmpty:
+            for path in Set(given.filePaths + [path]) { file(path, written: true) }
         case .patch(let files, _): for path in files { file(path, written: true) }
-        case .read(let path) where !path.isEmpty: file(path, written: false)
+        case .read(let path) where !path.isEmpty: for path in Set(given.filePaths + [path]) { file(path, written: false) }
         // A file tool whose path goes by a name of its own: any of its texts may be it.
-        case .edit, .write: for text in strings(input(request)) where isPath(text) { file(text, written: true) }
-        case .read: for text in strings(input(request)) where isPath(text) { file(text, written: false) }
+        case .edit, .write: for text in strings(given.given) where isPath(text) { file(text, written: true) }
+        case .read: for text in strings(given.given) where isPath(text) { file(text, written: false) }
         case .search(let text):
             texts.append(text)
             if request.risk == .destructive { guards.insert(.credentials) }
-        case .fetch(let url): texts.append(url)
+        case .fetch(let url):
+            texts.append(url)
+            if url.lowercased().hasPrefix("file:") { file(url, written: false) }
         case .mcp, .other:
-            let given = strings(input(request))
-            if case .mcp(let server, let tool, _) = request.action { texts.append("\(server) \(tool)") }
-            texts += given
-            if !Self.namesNoFiles.contains(request.tool) { for text in given where isPath(text) { file(text, written: !onlyReads(request)) } }
+            let words = strings(given.given)
+            var name = request.tool
+            if case .mcp(let server, let tool, _) = request.action { texts.append("\(server) \(tool)"); name = tool }
+            texts += words
+            for path in given.paths { file(path, written: !IslandInput.onlyReads(name)) }
+            if !IslandInput.namesNoFiles.contains(request.tool) {
+                for text in words where isPath(text) && (text.contains("/") || text.hasPrefix(".") || text.hasPrefix("~") || text.lowercased().hasPrefix("file:")) {
+                    file(text, written: !IslandInput.onlyReads(name))
+                }
+            }
         case .command, .question, .plan: break
         }
-        for command in commands(request) {
-            let judged = GuardedCommand(command, cwd: request.cwd)
-            guards.formUnion(judged.guards)
-            texts += [command] + judged.texts
+        let powerShell = request.tool.lowercased().contains("powershell")
+        for command in commands(request.action, given) {
+            if powerShell {
+                guards.formUnion(IslandRisk.reasons(command).compactMap(MadMaxGuard.init(reason:)))
+                for word in command.split(whereSeparator: { $0.isWhitespace || "\"'".contains($0) }) where IslandRisk.kinds(of: String(word)).contains(.credentials) {
+                    guards.insert(.credentials)
+                }
+                texts.append(command)
+            } else {
+                let judged = GuardedCommand(command, cwd: given.folder ?? request.cwd)
+                guards.formUnion(judged.guards)
+                texts += [command] + judged.texts
+            }
         }
         return (guards, texts)
     }
 
     /// The shell commands a request runs: its own, or what a tool without a card of its own (Monitor, PowerShell, an MCP
     /// server's shell) takes as its command.
-    private static func commands(_ request: IslandRequest) -> [String] {
-        switch request.action {
+    private static func commands(_ action: IslandAction, _ given: IslandInput) -> [String] {
+        switch action {
         case .command(let command) where !command.isEmpty: return [command]
-        case .command, .mcp, .other: break
+        // A shell call with nothing to read is judged as one that can't be read.
+        case .command: return ["$"]
+        case .mcp, .other: return given.commands + [given.script, given.code.map { "python3 -c " + IslandInput.quoted($0) }].compactMap { $0 }
         default: return []
         }
-        let input = input(request)
-        var found = ["command", "cmd", "script", "shell_command", "shellCommand", "commandLine", "CommandLine"].compactMap { key -> String? in
-            (input[key] as? [String])?.joined(separator: " ") ?? input[key] as? String
-        }
-        found += input["commands"] as? [String] ?? []
-        // `{"command": "rm", "args": ["-rf", "x"]}`: the words are already apart, so each stays one.
-        if let first = found.first, let args = (input["args"] ?? input["arguments"]) as? [String] {
-            found.append(([first] + args.map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }).joined(separator: " "))
-        }
-        // A shell call with nothing to read is judged as one that can't be read.
-        if found.isEmpty, case .command = request.action { return ["$"] }
-        return found
-    }
-
-    /// Their texts are prose for another agent or a search, not files.
-    private static let namesNoFiles: Set<String> = ["Agent", "Task", "WebSearch", "Skill", "TodoWrite", "TaskCreate", "TaskUpdate", "SendMessage"]
-
-    /// Whether a tool this knows only by name just looks at what it is given. `read_file` does; `readAndReplace` doesn't.
-    private static func onlyReads(_ request: IslandRequest) -> Bool {
-        var name = request.tool
-        if case .mcp(_, let tool, _) = request.action { name = tool }
-        let words = Set(name.replacingOccurrences(of: "([a-z0-9])([A-Z])", with: "$1_$2", options: .regularExpression).lowercased().split { !$0.isLetter }.map(String.init))
-        guard words.isDisjoint(with: ["write", "edit", "create", "delete", "remove", "move", "rename", "update", "replace", "append", "patch", "put", "set", "save", "copy", "insert"]) else { return false }
-        return !words.isDisjoint(with: ["read", "get", "list", "search", "find", "view", "stat", "info", "fetch", "grep", "glob", "show", "describe", "query", "cat", "open", "tree", "directory"])
-    }
-
-    private static func input(_ request: IslandRequest) -> [String: Any] {
-        (try? JSONSerialization.jsonObject(with: request.input)) as? [String: Any] ?? [:]
     }
 
     /// Every text in a tool's arguments, however deep.

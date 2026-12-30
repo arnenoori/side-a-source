@@ -147,6 +147,7 @@ struct SettingsEntry: Hashable {
         .init(title: "Paid Usage", row: .paidUsage, words: "extra credits billing cost money spend"),
         .init(title: "Tokens per Day", row: .tokensPerDay, words: "chart history"),
         .init(title: "When You Work", row: .whenYouWork, words: "hours activity"),
+        .init(title: "MCP access", row: .mcpAccess, words: "agent model context protocol sessions launch linked computers"),
         .init(title: "Keep Terminal sessions running when their window closes", row: .hostTerminal, words: "host hosting tmux shell"),
         .init(title: "Search index", row: .searchIndex, words: "session rebuild"),
         .init(title: "Old conversations and worktrees", row: .storage, words: "storage disk cleanup archive space"),

@@ -166,7 +166,7 @@ enum TerminalFocus {
         let pane: String
         let clients: [pid_t]
 
-        var attach: String { [tmux, "-u", "-S", socket, "attach-session", "-t", session].map(Shell.quote).joined(separator: " ") }
+        var attach: String { [tmux, "-u", "-S", socket, "attach-session", "-t", session].map(Shell.typed).joined(separator: " ") }
 
         /// A window linked into several sessions is selected in this one.
         func select() async {

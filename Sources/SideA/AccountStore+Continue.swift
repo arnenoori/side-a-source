@@ -46,6 +46,9 @@ extension AccountStore {
             guard let value = usage[id], !value.stale, !hit.limit.hasPrefix("model:") || value.windows.contains(where: { $0.id == hit.limit }) else { continue }
             for session in hit.sessions where limited[session] == nil { lifted[session] = hit.at }
         }
+        for (id, stops) in carriedStops {
+            lifted.merge(CarriedStop.lifted(stops, usage: usage[id], full: config.moveAt, now: now)) { own, _ in own }
+        }
         for (session, at) in codexStops(known: true) where limited[session] == nil { lifted[session] = at }
         for (session, stall) in stalls {
             switch stall.error {

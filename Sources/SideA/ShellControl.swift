@@ -6,11 +6,11 @@ import SideARemoteKit
 
 /// The `sidea` command's way into the running app: one Unix socket, `runtime/cli/app.sock`, in a folder only this user
 /// can open (0700, the socket 0600), with any other peer turned away. A connection carries one request line of at most
-/// 1 KiB and gets one reply, then closes. What a request may be, and what an answer holds, is `ShellControl`'s.
+/// 64 KiB and gets one reply, then closes. What a request may be, and what an answer holds, is `ShellControl`'s.
 final class ShellSocket: @unchecked Sendable {
     typealias Answer = @Sendable (String) async -> String
 
-    static let maxLine = 1024
+    static let maxLine = 64 * 1024
     /// How long a connection has to say what it wants.
     static let headWithin: TimeInterval = 5
     static let maxOpen = 8
@@ -120,7 +120,8 @@ final class ShellSocket: @unchecked Sendable {
 /// What the `sidea` command may ask the running app, and nothing else: `attach NAME@COMPUTER` makes the sockets for a
 /// terminal on that linked computer's session, as a tab here gets them, and answers with their folder; `list` answers
 /// with every live hosted session on the linked computers as `NAME@COMPUTER  AGENT  FOLDER`. A reply is "ok" with
-/// those lines, or "no" and one sentence. Tokens, keys and logins stay in the app.
+/// those lines, or "no" and one sentence. The separate `mcp <json>` request gets one JSON line from MCPBroker.
+/// Tokens, keys and logins stay in the app.
 @MainActor
 final class ShellControl {
     let root: URL
@@ -129,6 +130,7 @@ final class ShellControl {
     /// The colours the session there is told the terminal has.
     var theme: @MainActor () -> TermTheme? = { nil }
     private var socket: ShellSocket?
+    var mcp: MCPBroker?
 
     init(root: URL, computers: @escaping @MainActor () -> [LinkedComputer], peer: @escaping @MainActor (LinkedComputer) -> RemotePeer?) {
         self.root = root; self.computers = computers; self.peer = peer
@@ -154,6 +156,8 @@ final class ShellControl {
     }
 
     func answer(_ line: String) async -> String {
+        if line.hasPrefix("mcp "), let mcp { return await mcp.answer(String(line.dropFirst(4))) }
+        guard line.utf8.count <= 1024 else { return Self.no("That request is too long.") }
         if line == "list" { return await list() }
         if line.hasPrefix("attach ") { return await attach(String(line.dropFirst("attach ".count))) }
         return Self.no("Side A doesn't take that request.")
@@ -239,6 +243,7 @@ extension ShellControl {
     static func forApp(_ store: AccountStore) -> ShellControl {
         let control = ShellControl(root: store.root, computers: { [weak store] in store?.remote.computers.all ?? [] },
                                    peer: { [weak store] computer in store.flatMap { $0.remote.computers.peer(computer.id, me: $0.remote.mac) } })
+        control.mcp = .forApp(store)
         control.theme = {
             let dark = NSApplication.shared.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             return TermTheme(appearance: dark ? .dark : .light)

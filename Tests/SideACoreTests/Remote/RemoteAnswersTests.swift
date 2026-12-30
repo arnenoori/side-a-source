@@ -32,8 +32,8 @@ nonisolated(unsafe) private let rule: [String: Any] = ["type": "addRules", "rule
     #expect(throws: RemoteAnswers.Refusal.notAllowed) { try RemoteAnswers.resolve(rm, .always(suggestionID: id), gate: .biometric, proven: .biometric).get() }
 
     let long = String(repeating: "x", count: 3_000)
-    #expect(try RemoteAnswers.resolve(bash, .deny(message: "  " + long), gate: .unlock, proven: .unlock).get().answer == .deny(String(repeating: "x", count: 2_000)))
-    #expect(try RemoteAnswers.resolve(bash, .deny(message: " "), gate: .unlock, proven: .unlock).get().answer == .deny(nil))
+    #expect(try RemoteAnswers.resolve(bash, .deny(message: "  " + long), gate: .unlock, proven: .biometric).get().answer == .deny(String(repeating: "x", count: 2_000)))
+    #expect(try RemoteAnswers.resolve(bash, .deny(message: " "), gate: .unlock, proven: .none).get().answer == .deny(nil))
 }
 
 @Test func questionAnswersAreCheckedAgainstTheRequestsOwnOptions() throws {
@@ -164,4 +164,31 @@ func onlyReadsSearchesAndProjectEditsAreAllowedFromALockedPhone(row: (tool: Stri
     let bash = try request(["tool_name": "Bash", "cwd": "/r/app", "tool_input": ["command": "npm test"]])
     let plan = try request(["tool_name": "ExitPlanMode", "tool_input": ["plan": "Do it"]])
     #expect([codexEdit, bash, plan].allSatisfy { RemoteAnswers.modes($0).isEmpty })
+}
+
+/// The words of a deny reach the agent as the user's, so a token alone sends none, whatever the request, and a session
+/// that runs without asking (or doesn't say) takes Face ID for them, as it does for a reply.
+@Test(arguments: [("default", ConfirmProof.unlock), ("plan", .unlock), ("acceptEdits", .unlock), ("auto", .biometric), ("dontAsk", .biometric),
+                  ("bypassPermissions", .biometric), ("somethingNew", .biometric), ("", .biometric), (nil, .biometric)] as [(String?, ConfirmProof)])
+func aDenyWithWordsNeedsWhatAReplyDoes(mode: String?, needed: ConfirmProof) throws {
+    let asks: [[String: Any]] = [
+        ["tool_name": "Read", "cwd": "/r/app", "tool_input": ["file_path": "/r/app/README.md"]],
+        ["tool_name": "Bash", "cwd": "/r/app", "tool_input": ["command": "npm test"]],
+        ["tool_name": "Bash", "cwd": "/r/app", "tool_input": ["command": "rm -rf build"]],
+        ["tool_name": "ExitPlanMode", "cwd": "/r/app", "tool_input": ["plan": "Do it"]],
+        ["tool_name": "AskUserQuestion", "tool_input": ["questions": [["question": "Which?", "options": [["label": "A"]]]]]],
+    ]
+    for var object in asks {
+        object["permission_mode"] = mode
+        let asked = try request(object), gate = AllowGate.of(asked, projects: ["/r/app"])
+        for proof in [ConfirmProof.none, .unlock, .biometric] {
+            let spoken = RemoteAnswers.resolve(asked, .deny(message: "Edit package.json instead"), gate: gate, proven: proof)
+            if proof < needed {
+                #expect(throws: RemoteAnswers.Refusal.needsConfirm) { try spoken.get() }
+            } else {
+                #expect(try spoken.get().answer == .deny("Edit package.json instead"))
+            }
+            #expect(try RemoteAnswers.resolve(asked, .deny(message: nil), gate: gate, proven: proof).get().answer == .deny(nil))
+        }
+    }
 }

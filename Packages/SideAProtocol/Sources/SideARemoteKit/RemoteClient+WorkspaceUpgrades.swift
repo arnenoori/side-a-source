@@ -26,8 +26,8 @@ extension RemoteClient {
     }
 
     /// Replace synced Quick Commands on the Mac.
-    public func saveQuickCommands(_ commands: [QuickCommand]) async throws -> QuickCommandsList {
-        try await post("/v1/quick-commands", json: QuickCommandsList(commands: commands))
+    public func saveQuickCommands(_ list: QuickCommandsList, confirm: String? = nil) async throws -> QuickCommandsList {
+        try await post("/v1/quick-commands", json: list, confirm: confirm)
     }
 
     /// Browse a directory inside a session's project folder (relative `dir`, empty for project root).
@@ -37,8 +37,8 @@ extension RemoteClient {
     }
 
     /// Set or clear an agent/user status checkpoint shown on the session card.
-    public func setCheckpoint(_ session: SessionKey, text: String?) async throws -> RemoteSession {
-        try await post("/v1/sessions/\(session)/checkpoint", json: CheckpointRequest(text: text))
+    public func setCheckpoint(_ session: SessionKey, text: String?, confirm: String? = nil) async throws -> RemoteSession {
+        try await post("/v1/sessions/\(session)/checkpoint", json: CheckpointRequest(text: text), confirm: confirm)
     }
 
     /// Acknowledge unread state for a session when visibly viewed on-screen.

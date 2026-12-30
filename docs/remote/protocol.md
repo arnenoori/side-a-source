@@ -531,6 +531,9 @@ public struct RemoteRequest: Codable, Hashable, Sendable, Identifiable {
     public let handBackAt: Timestamp?        // Codex and headless: handed back to the terminal then
     public let truncated: Bool               // some string in `action` was cut; GET /v1/requests/{id} has it whole
     public let modes: [PermissionMode]?      // what .allowMode may switch to, best first (capability answers.mode)
+    public let denyWords: ConfirmLevel?      // the key a deny with a message is signed with; absent from a Mac that takes it unsigned
+    public let notes: [String]?              // what the input asks for besides what `action` shows, a line each: "Replaces every match in the file".
+                                             // `detail` ends in them too ("• …"), for a phone that doesn't know them; absent when there are none
 }
 ```
 
@@ -555,13 +558,15 @@ SideACore), not derived from `IslandRisk`, whose rules are heuristics for the la
 | Request | Gate |
 |---|---|
 | `IslandRisk` destructive (any kind) | `.biometric` |
-| `.read` of a path inside the session's project (cwd or its git root), not a secret path | `.lockScreen` |
-| `.search` | `.lockScreen` |
-| `.edit`, `.write`, `.patch` whose every path is inside the project and none is a secret path or agent configuration | `.lockScreen` |
-| `.command` (any shell), `.mcp`, `.fetch`, `.other`, an unknown kind | `.unlock` |
+| anything with `notes`, or with hidden characters or padding | `.unlock` |
+| `.read` of prose, a picture or source inside the session's project (cwd or its git root), outside hidden folders and not named for settings or secrets | `.lockScreen` |
+| `.search` inside the project: a Glob, or a Grep that doesn't show matching lines and whose `glob` can't match a secret's name | `.lockScreen` |
+| `.edit`, `.write`, `.patch`, `.command` (any shell), `.mcp`, `.fetch`, `.other`, any other read or search, an unknown kind | `.unlock` |
 | any answer that widens permissions: `.always`, `approvePlan(acceptEdits: true)` | `.unlock` (never offered for `.biometric`) |
 | `.approvePlan(acceptEdits: false)` | `.unlock` |
-| `.answers` (questions), `.deny`, `.terminal` | no gate |
+| `.answers` (questions) | `.unlock` |
+| `.deny` with a message | no gate: `denyWords`, what a reply to the session needs (`ConfirmPolicy.session` of the mode the CLI sent with the request) |
+| `.deny` without one, `.terminal` | no gate |
 | `.allow` with `AnswerBody.mode` | the request's gate, and `.biometric` when the mode `raises` |
 
 With `confirm.signed`, the Mac enforces gates by signature ([Signed confirms](#signed-confirms)):
@@ -604,7 +609,7 @@ stored input. The phone never sends tool input back. This is the only answer sch
 |---|---|---|
 | `allow` | `.allow` | not in `answers` (`not_allowed`, e.g. a question or a plan); gate `.biometric` without `confirmDestructive: true` (`needs_confirm`); with `confirm.signed`, a missing or bad `X-SideA-Confirm` is 401 `confirm_required` / `confirm_invalid` instead, and a risen gate is 409 `gate_changed` |
 | `always{suggestionID}` | `.always(suggestion)` | not in `answers` (`not_allowed`); unknown id (`unknown_suggestion`) |
-| `deny{message?}` | `.deny(message)`, trimmed to 2,000 characters | never |
+| `deny{message?}` | `.deny(message)`, trimmed to 2,000 characters | never; a message (more than whitespace) with a missing or bad `X-SideA-Confirm` is 401 `confirm_required` / `confirm_invalid`, and the request stays open |
 | `terminal` | `.terminal` | never |
 | `answers[…]` | `.answers([question: answerText], input:)` | not a question (`not_allowed`); a `question` that isn't one of the request's, a label that isn't one of its options, or two labels on a single-select question (`unknown_option`); a question with no answer (`incomplete`); `other` over 2,000 characters (`too_long`) |
 | `approvePlan{acceptEdits}` | `.approvePlan(input:, acceptEdits:)` | not a plan (`not_allowed`) |
@@ -1256,6 +1261,7 @@ field may hold a newline, and request and session ids may not hold `:`.
 | purpose | sent on | subject |
 |---|---|---|
 | `allow` | `POST /v1/requests/{rid}/answer` for a gated or destructive request (the phone may sign any allow; the Mac requires it for `.unlock` and `.biometric` gates) | `<rid>:allow`, `<rid>:always:<suggestionID>`, `<rid>:approvePlan:acceptEdits` or `:askEdits`, or `<rid>:answers:<base64url SHA-256 of the answers re-encoded as sorted-key JSON>` (the Mac hashes the answers it decoded, not the raw body) |
+| `allow` (deny with a message) | the same, with a `deny` whose `message` is more than whitespace | `<rid>:deny:<base64url SHA-256 of the message's UTF-8, as sent>` |
 | `allow` (switching mode) | the same, with `AnswerBody.mode` | `<rid>:allowMode:<mode>` |
 | `settings` | `POST /v1/sessions/{id}/settings`, always; `POST /v1/hosted` when `permissionMode` raises | `<sessionID>:<base64url SHA-256 of the SettingsChange as sorted-key JSON>`; for a start, `start:<base64url SHA-256 of the StartHosted as sorted-key JSON>` (the Mac hashes what it decoded) |
 | `terminal` | the `/v1/ws/term` upgrade | the session's terminal name |
@@ -1290,6 +1296,9 @@ field may hold a newline, and request and session ids may not hold `:`.
 | `archive`, `restore` | `POST /v1/cleanup/archive`, `/restore` | empty | unlock |
 | `removeWorktree` | `DELETE /v1/worktrees/{id}` | id | unlock |
 | `moveNow` | `POST /v1/autopilot/move` | empty | unlock |
+| `title` | `POST /v1/history/{id}` with a `title` | conversation id | unlock |
+| `checkpoint` | `POST /v1/sessions/{id}/checkpoint` with a `text` | session id | unlock |
+| `quickCommands` | `POST /v1/quick-commands` | empty | unlock |
 
 `Hello.capabilities` has `confirm.actions` once a Mac requires these. A phone seeing it asks for
 Face ID before sending a call that needs the confirm key. A Mac without it ignores the extra header.
@@ -1299,7 +1308,9 @@ state. That header is a courtesy to old phones; the signatures are the enforceme
 A 401 is not recorded under its Idempotency-Key, so re-signing and resending runs the call.
 `POST /v1/hosted` with a prompt starting with `-` (after whitespace) gets 422 `leading_dash`.
 
-A `deny` answer and a `terminal` answer (handing the request back to the CLI) are never signed.
+A `deny` without a message and a `terminal` answer (handing the request back to the CLI) are never signed. A deny's
+message reaches the agent as the user's words, so it is signed as a reply is; a phone from before that is told to update
+or to deny without one.
 A settings change is signed by the unlock key, or by the confirm key after Face ID when it enters a
 mode that `raises` (`confirm_required` `details.level = biometric` otherwise). The phone never
 offers a raise from the Lock Screen, a notification action or a widget.
@@ -1552,7 +1563,7 @@ Notes per endpoint:
   session; the `RemoteSession` follows by event. A `resume` of a conversation that is already
   live is 409 `alreadyLive` (hosted: the phone opens it instead).
 - **Uploads** are stored by the Mac (hosting, Images: downscaled, EXIF dropped) under
-  `runtime/uploads/` (0600) and deleted after 7 days. MIME is sniffed from the bytes (HEIC, JPEG,
+  `runtime/uploads/` (0600) and deleted after 7 days, when the next one is stored. MIME is sniffed from the bytes (HEIC, JPEG,
   PNG, GIF, WebP), not trusted from the header. The response is always an `Upload`; replies and
   `StartHosted` refer to it by `id`, and the Mac resolves ids to paths.
 - **Transcribe** is the phone's dictation. The pairing is enough, as for a file read; no Face ID,
@@ -2910,10 +2921,10 @@ A scripted `Transport` fake plays REST responses and socket frames.
 
 Each capability below is advertised in `Hello.capabilities` and gates its routes and optional `RemoteSession` fields (omitted when absent, never `null`):
 
-- `sessions.changes`: `GET /v1/sessions/{id}/changes?scope=turn|uncommitted|branch|commit[&commit=<sha>]` and `POST /v1/sessions/{id}/review-state` (`SessionChanges`, `DiffReviewState`).
+- `sessions.changes`: `GET /v1/sessions/{id}/changes?scope=turn|uncommitted|branch|commit[&commit=<sha>]` and `POST /v1/sessions/{id}/review-state` (`SessionChanges`, `DiffReviewState`). In the last three scopes a file `FileReads` would refuse has no `hunks` and 0 `additions` and `deletions`.
 - `pullRequests.details`: `GET /v1/sessions/{id}/pr` (`PullRequestDetails`, cached 45 s per PR URL).
 - `quickCommands`: `GET /v1/quick-commands[?session=<id>]` and `POST /v1/quick-commands` (`QuickCommandsList`).
-- `sessions.tree`: `GET /v1/sessions/{id}/tree[?dir=<rel>]` (`DirectoryListing`, sandboxed to the session's folder).
+- `sessions.tree`: `GET /v1/sessions/{id}/tree[?dir=<rel>]` (`DirectoryListing`, sandboxed to the session's folder; what `FileReads` would refuse is not listed, and asking for such a folder is 403 `file_refused`).
 - `sessions.cache`: optional `RemoteSession.cache` (`PromptCacheInfo`).
 - `sessions.lineage`: optional `RemoteSession.parentSessionID` and `RemoteSession.subagents`.
 - `sessions.checkpoints`: optional `RemoteSession.checkpoint` and `POST /v1/sessions/{id}/checkpoint`.

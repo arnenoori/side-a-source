@@ -624,7 +624,8 @@ PATCH_FILE = ("*** Update File: ", "*** Add File: ", "*** Delete File: ", "*** M
 
 
 def approval_keys(request):
-    """What Codex's own "for this session" remembers for a patch: each file it touches, resolved in the turn's folder.
+    """What Codex's own "for this session" remembers for a patch: each file it touches, where it really is, so a link put
+    in its place later asks again.
     Commands aren't kept: the hook gets the turn's folder, not the command's workdir or sandbox permissions, and a
     network approval arrives as the same command, so a kept command could pass where Codex would ask again. A patch
     that deletes a file, or whose headers aren't written plainly (Codex trims them, so an indented one still
@@ -643,7 +644,7 @@ def approval_keys(request):
     files = [line[len(prefix):] for line in lines for prefix in PATCH_FILE if line.startswith(prefix)]
     if not files or any(not file or file != file.strip() for file in files):
         return []
-    return [["patch", os.path.normpath(os.path.join(cwd, file))] for file in files]
+    return [["patch", os.path.realpath(os.path.join(cwd, file))] for file in files]
 
 
 def approvals_path(state, request):

@@ -54,8 +54,11 @@ extension Approvals {
         // The daemon's own gate, judged now, decides what the phone must prove; the phone's confirmDestructive is ignored.
         var proven = ConfirmProof.none
         if let subject, let judged = needs(rid, body.answer, mode: body.mode), judged.needs > .none {
-            if let refusal = await context.daemon.confirm(context.request, device: context.device, purpose: .allow, subject: subject, needs: judged.needs) {
-                if let seen = shownGate(rid), ConfirmProof(seen) < judged.needs {
+            let speaks = body.answer.words != nil
+            if let refusal = await context.daemon.confirm(context.request, device: context.device, purpose: .allow, subject: subject, needs: judged.needs,
+                                                          unsigned: speaks ? RemoteAnswers.unsignedWords : nil) {
+                // What a deny's words need is the session's, not the gate the phone was shown.
+                if !speaks, let seen = shownGate(rid), ConfirmProof(seen) < judged.needs {
                     return .apiError(409, .gateChanged, "This request needs more now than when you saw it. Look again.", details: ["gate": judged.gate.rawValue])
                 }
                 return refusal

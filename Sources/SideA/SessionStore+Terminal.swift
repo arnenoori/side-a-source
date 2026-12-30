@@ -6,7 +6,7 @@ extension SessionStore {
     static func command(_ session: SessionInfo, fork: Bool) -> String {
         guard let agent = Hosting.Agent(provider: session.provider), !fork || Hosting.supportsFork(agent) else { return "" }
         let resume = HostedSessions.resumeCommand(agent, id: session.id, fork: fork)
-        return session.cwd.map { "cd \(Shell.quote($0)) && \(resume)" } ?? resume
+        return session.cwd.map { "cd \(Shell.typed($0)) && \(resume)" } ?? resume
     }
 
     func resume(_ session: SessionInfo, fork: Bool, in app: TerminalApp) {
@@ -50,7 +50,7 @@ extension SessionStore {
         guard store.hosted.available else {
             Sounds.play(.spinUp)
             let bare = HostedSessions.resumeCommand(agent, id: id, fork: true)
-            return open("cd \(Shell.quote(cwd)) && \(bare)", bare: bare, cwd: cwd, in: app, file: "fork-\(id.prefix(8))")
+            return open("cd \(Shell.typed(cwd)) && \(bare)", bare: bare, cwd: cwd, in: app, file: "fork-\(id.prefix(8))")
         }
         Sounds.play(.spinUp)
         command { commands throws(SessionCommands.Failure) in
@@ -81,9 +81,9 @@ extension SessionStore {
             args += Hosting.arguments(agent, mode)
             if agent != .codex, let effort = start.effort { args += ["--effort", effort] }
             if let prompt = start.prompt?.trimmingCharacters(in: .whitespacesAndNewlines), !prompt.isEmpty { args += Hosting.promptFlags(agent, prompt: prompt) }
-            let bare = args.map(Shell.quote).joined(separator: " ")
+            let bare = args.map(Shell.typed).joined(separator: " ")
             Sounds.play(.spinUp)
-            open("cd \(Shell.quote(start.cwd)) && \(bare)", bare: bare, cwd: start.cwd, in: app, file: "new-\(UUID().uuidString.prefix(8))")
+            open("cd \(Shell.typed(start.cwd)) && \(bare)", bare: bare, cwd: start.cwd, in: app, file: "new-\(UUID().uuidString.prefix(8))")
             return done(nil)
         }
         let commands = SessionCommands(store: store)
@@ -111,7 +111,7 @@ extension SessionStore {
     func attach(_ name: String, cwd: String?, in app: TerminalApp) {
         let attach = store.hosted.attachCommand(name)
         let folder = cwd.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }
-        open(folder.map { "cd \(Shell.quote($0)) && \(attach)" } ?? attach, bare: attach, cwd: folder, in: app, file: "attach-\(name)")
+        open(folder.map { "cd \(Shell.typed($0)) && \(attach)" } ?? attach, bare: attach, cwd: folder, in: app, file: "attach-\(name)")
     }
 
     private func legacyResume(_ session: SessionInfo, fork: Bool, in app: TerminalApp) {

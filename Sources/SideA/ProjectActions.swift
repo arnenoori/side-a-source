@@ -47,9 +47,12 @@ enum ProjectActions {
         var seen: Set<String> = []
         let kept = actions.compactMap { action -> ProjectAction? in
             let name = action.name.trimmingCharacters(in: .whitespacesAndNewlines), command = action.command.trimmingCharacters(in: .whitespacesAndNewlines)
-            // A command is one line: a control character has no place in what is typed into a terminal.
+            // A command is one line: a control character has no place in what is typed into a terminal, nor one that hides or
+            // reorders what the question before it shows. An emoji in a name may be joined with one.
             guard !name.isEmpty, !command.isEmpty, name.count <= 60, command.count <= 2000, seen.insert(name).inserted,
-                  !(name + command).unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else { return nil }
+                  name.unicodeScalars.contains(where: { $0 != "\u{200D}" }),
+                  !name.unicodeScalars.contains(where: { $0 != "\u{200D}" && ($0.properties.generalCategory == .control || DisplayText.hidden($0)) }),
+                  !command.unicodeScalars.contains(where: { $0.properties.generalCategory == .control || DisplayText.hidden($0) }) else { return nil }
             return ProjectAction(name: name, command: command)
         }
         return Array(kept.prefix(most))
@@ -122,7 +125,7 @@ extension SessionStore {
             approved = Array((approved + [mark]).suffix(ProjectActions.approvedKept))
             desk.prefs.defaults.set(approved, forKey: ProjectActions.approvedKey)
         }
-        open("cd \(Shell.quote(found.folder)) && \(now.command)", bare: now.command, cwd: found.folder, in: resumeTerminal, file: "run-\(mark.prefix(10))")
+        open("cd \(Shell.typed(found.folder)) && \(now.command)", bare: now.command, cwd: found.folder, in: resumeTerminal, file: "run-\(mark.prefix(10))")
     }
 }
 

@@ -179,7 +179,7 @@ private func launch(_ rig: HooksRig, _ input: Data) async -> (output: String, st
         async let denied = launch(rig, publish)
         #expect(await eventually { (try? await phone.requests().count) == 1 })
         let second = try #require(try await phone.requests().first)
-        #expect(try await phone.answer(second.id, .deny(message: "Not from this machine.")).status == 200)
+        #expect(try await phone.answer(second.id, .deny(message: "Not from this machine."), signer: .unlock).status == 200)
         let no = await denied
         let refusal = try #require((try JSONSerialization.jsonObject(with: Data(no.output.utf8)) as? [String: Any])?["hookSpecificOutput"] as? [String: Any])
         let verdict = try #require(refusal["decision"] as? [String: Any])
@@ -226,7 +226,7 @@ private func launch(_ rig: HooksRig, _ input: Data) async -> (output: String, st
         async let denied = run("npm publish")
         #expect(await eventually { (try? await phone.requests().count) == 1 })
         let second = try #require(try await phone.requests().first)
-        #expect(try await phone.answer(second.id, .deny(message: "Not from here.")).status == 200)
+        #expect(try await phone.answer(second.id, .deny(message: "Not from here."), signer: .unlock).status == 200)
         let no = await denied
         #expect(no["outcome"] as? String == "deny" && no["message"] as? String == "Not from here.")
     }

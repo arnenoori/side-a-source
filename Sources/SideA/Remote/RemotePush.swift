@@ -385,11 +385,40 @@ final class RemotePush {
         send(PushSpec(payload: payload, category: .health, collapse: Self.opaque("dropped-" + session), wanted: \.health, level: "active"))
     }
 
+    /// A new reading of a window that stood at `before`. Only the account in use is worth a notification.
+    func limitRead(_ account: RemoteAccount, _ window: UsageWindow, before: Double) {
+        if window.percent < before { limitFell(account, window) }
+        guard account.active else { return }
+        for threshold in Self.limitThresholds where window.percent >= Double(threshold) && before < Double(threshold) {
+            limit(account, window, threshold: threshold)
+        }
+    }
+
     func limit(_ account: RemoteAccount, _ window: UsageWindow, threshold: Int) {
-        let key = "\(account.id)|\(window.id)|\(threshold)|\(Int(window.resetsAt ?? 0))"
-        guard limitSent.insert(key).inserted else {
+        guard limitSent.insert(Self.limitKey(account, window, threshold)).inserted else {
             return skipped("limit", Self.opaque("limit-" + account.id + "-" + window.id), "already-sent-for-this-threshold")
         }
+        holdLimit(account, window)
+    }
+
+    /// A window reads lower than before: reset early, or its last reading was wrong. A notification still held says
+    /// what is true now or isn't sent, and passing the threshold again is news again.
+    private func limitFell(_ account: RemoteAccount, _ window: UsageWindow) {
+        for threshold in Self.limitThresholds where window.percent < Double(threshold) {
+            limitSent.remove(Self.limitKey(account, window, threshold))
+        }
+        let id = "limit:" + Self.opaque("limit-" + account.id + "-" + window.id)
+        guard held[id] != nil else { return }
+        if window.percent < Double(Self.limitThresholds[0]) { resolve(id) } else { holdLimit(account, window) }
+    }
+
+    private nonisolated static let limitThresholds = [90, 100]
+
+    private static func limitKey(_ account: RemoteAccount, _ window: UsageWindow, _ threshold: Int) -> String {
+        "\(account.id)|\(window.id)|\(threshold)|\(Int(window.resetsAt ?? 0))"
+    }
+
+    private func holdLimit(_ account: RemoteAccount, _ window: UsageWindow) {
         let collapse = Self.opaque("limit-" + account.id + "-" + window.id)
         notice("limit:" + collapse) { [weak self] in
             guard let self else { return }

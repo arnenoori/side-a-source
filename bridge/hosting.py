@@ -123,17 +123,17 @@ make_worktree() {
   top=$(git -C $cwd rev-parse --show-toplevel) || return 1
   [[ ${common:t} == .git ]] || { print -u2 "Side A makes worktrees only for repositories with a .git folder."; return 1; }
   repo=${common:h} branch=sidea/$name tree=${common:h}/.sidea-worktrees/$name
-  git -C $cwd worktree add --quiet --no-track -b $branch $tree $worktree >&2 || return 1
+  git -C $cwd -c core.fsmonitor=false worktree add --quiet --no-track -b $branch $tree $worktree >&2 || return 1
   # On a line of its own: a file that doesn't end in a newline would join it to the user's last pattern.
   if ! grep -qxF '/.sidea-worktrees/' $common/info/exclude 2>/dev/null; then
     mkdir -p -- $common/info
     [[ -s $common/info/exclude && -n $(tail -c 1 -- $common/info/exclude) ]] && print >> $common/info/exclude
     print -r -- '/.sidea-worktrees/' >> $common/info/exclude
   fi
-  git -C $top ls-files --others --ignored --exclude-standard --directory -z 2>/dev/null | while IFS= read -r -d '' f; do
+  git -C $top -c core.fsmonitor=false ls-files --others --ignored --exclude-standard --directory -z 2>/dev/null | while IFS= read -r -d '' f; do
     [[ ${f:t} == .env* && $f != */ && -f $top/$f ]] || continue
     # The commit the worktree is cut from may not ignore it yet: `git add -A` there would then commit the keys.
-    git -C $tree check-ignore -q -- ./$f </dev/null || { print -u2 -r -- "Not copied, because this commit doesn't ignore it: $f"; continue; }
+    git -C $tree -c core.fsmonitor=false check-ignore -q -- ./$f </dev/null || { print -u2 -r -- "Not copied, because this commit doesn't ignore it: $f"; continue; }
     mkdir -p -- ${tree}/${f:h} && cp -p -- $top/$f $tree/$f && print -r -- $f >> $dir/copied.txt
   done
   [[ -s $dir/copied.txt ]] && print -r -- $top > $dir/copied-from

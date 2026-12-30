@@ -41,11 +41,19 @@ public enum RemoteAnswers {
         case unknownOption = "unknown_option", incomplete = "incomplete", tooLong = "too_long"
     }
 
-    /// What the phone must prove for this answer, from the Mac's own view of the request. Denying or handing back needs
-    /// nothing; a mode switch or a rule that outlives the answer takes at least an unlocked phone; a permissive mode Face ID.
+    /// What a deny with words must be signed with: the agent takes them as the user's, so they need what a reply to that
+    /// session does, whatever the request.
+    public static func denyWords(_ request: IslandRequest) -> ConfirmLevel { ConfirmPolicy.session(mode: request.mode) }
+
+    /// Said to a phone that sent words with a deny and no signature: one from before they needed it.
+    public static let unsignedWords = "Update Side A Remote to deny with a message, or deny without one."
+
+    /// What the phone must prove for this answer, from the Mac's own view of the request. A deny without words and handing
+    /// back need nothing; a mode switch or a rule that outlives the answer takes at least an unlocked phone; a permissive mode Face ID.
     public static func needs(_ request: IslandRequest, _ answer: RemoteAnswer, mode: PermissionMode? = nil, gate: AllowGate) -> ConfirmProof {
         switch answer {
-        case .deny, .terminal: return .none
+        case .deny: return answer.words == nil ? .none : ConfirmProof(denyWords(request))
+        case .terminal: return .none
         case .allow, .answers, .approvePlan, .always: break
         }
         var needs = ConfirmProof(gate)
@@ -66,7 +74,7 @@ public enum RemoteAnswers {
 
     /// The island answer and whether a destructive Allow was confirmed, which `Island.answer(confirmed:)` takes.
     /// `proven` is what the phone's signature showed (ConfirmGate); the phone's own `confirmDestructive` is ignored.
-    /// Anything that lets the agent go on needs the gate's level; denying or handing back needs none.
+    /// Anything that lets the agent go on needs the gate's level, and words for it a reply's; a bare deny or handing back needs none.
     /// `mode` comes with `.allow` only, and must be one of the request's `modes`; one that `raises` needs Face ID.
     public static func resolve(_ request: IslandRequest, _ answer: RemoteAnswer, mode: PermissionMode? = nil, gate: AllowGate,
                                proven: ConfirmProof) -> Result<(answer: IslandAnswer, confirmed: Bool), Refusal> {
@@ -84,9 +92,8 @@ public enum RemoteAnswers {
             guard gate != .biometric else { return .failure(.notAllowed) }
             guard let suggestion = request.remoteSuggestions.first(where: { suggestionID($0) == id }) else { return .failure(.unknownSuggestion) }
             return .success((.always(suggestion), false))
-        case .deny(let message):
-            let trimmed = message.map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(maxText)) }
-            return .success((.deny(trimmed?.isEmpty == false ? trimmed : nil), false))
+        case .deny:
+            return .success((.deny(answer.words.map { String($0.prefix(maxText)) }), false))
         case .terminal:
             return .success((.terminal, false))
         case .approvePlan(let acceptEdits):
@@ -117,7 +124,8 @@ extension AllowGate {
     /// allowed from a locked phone. `projects` are the session's folder and its git root. Every edit, and everything unknown, takes unlock.
     public static func of(_ request: IslandRequest, projects: [String]) -> AllowGate {
         if request.risk == .destructive || request.currentRisk == .destructive { return .biometric }
-        if request.hidesText { return .unlock }
+        // A line on the card says it does more than what it is named for.
+        if request.hidesText || !request.notes.isEmpty { return .unlock }
         let inside = { (path: String) in safe(path, projects: projects, cwd: request.cwd) }
         switch request.action {
         case .search:
@@ -128,6 +136,9 @@ extension AllowGate {
             let pattern = input["pattern"] as? String ?? ""
             // Grep showing matching lines reads whatever holds them, credentials included.
             if request.tool == "Grep", input["output_mode"] as? String == "content" { return .unlock }
+            // So does one whose `glob` names files .gitignore would have left out.
+            let glob = input["glob"] as? String ?? ""
+            if request.tool == "Grep", request.given.reach != .ordinary || secret(glob) { return .unlock }
             let rooted = request.tool == "Glob" && (pattern.hasPrefix("/") || pattern.hasPrefix("~") || pattern.contains(".."))
             return inside(path) && !rooted ? .lockScreen : .unlock
         case .read(let path):

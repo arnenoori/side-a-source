@@ -1,4 +1,4 @@
-"""Sanitized agy 1.5.24 fixtures. Every CLI child is a local stand-in."""
+"""Sanitized agy fixtures. Every CLI child is a local stand-in."""
 from __future__ import annotations
 
 import contextlib
@@ -62,7 +62,18 @@ profile = os.environ.get("GEMINI_HOME")
 if profile and args[0] != "-i":
     assert (pathlib.Path(os.environ["HOME"]) / ".gemini").resolve() == pathlib.Path(profile).resolve()
     assert os.environ["SSH_CONNECTION"]
-if args == ["usage", "--json"]:
+folder = pathlib.Path(profile or pathlib.Path(os.environ["HOME"]) / ".gemini") / "antigravity-cli"
+noted, saved = folder / "user_email", folder / "login"
+older = (pathlib.Path(sys.argv[0]).parent / "agy-is-older").exists()
+if args == ["login", "--status"]:
+    with open(pathlib.Path(sys.argv[0]).parent / "asked", "a") as asked:
+        asked.write("x")
+    if older:
+        sys.exit("Error: unexpected argument \"login\".")
+    if not saved.exists():
+        sys.exit("Error: not signed in; run 'agy login' to sign in")
+    print(f"Signed in as {saved.read_text()} (Google OAuth).")
+elif args == ["usage", "--json"]:
     print(USAGE)
 elif args == ["models"]:
     print(MODELS)
@@ -72,7 +83,7 @@ elif args == ["conversations", "list", "--limit", "0"]:
 elif args[0] == "acp":
     assert pathlib.Path(args[2]).resolve() == pathlib.Path(profile).resolve()
     assert args[1] == "--gemini-dir"
-    email = pathlib.Path(profile) / "antigravity-cli/user_email"
+    email = noted if older else saved
     if args[3:] == ["--login"]:
         email.parent.mkdir(parents=True, exist_ok=True)
         email.write_text("alex@example.com")
@@ -107,11 +118,28 @@ class AntigravityBridgeTests(unittest.TestCase):
         self.root.mkdir()
         self.binary.write_text(f"#!{sys.executable}\nUSAGE = {USAGE!r}\nMODELS = {MODELS!r}\nCONVERSATION = {ACCOUNT_ID!r}\n"+FAKE_AGY)
         self.binary.chmod(0o700)
-        self.env = {**os.environ, "HOME": str(self.home), "GEMINI_HOME": str(self.base / "unrelated"), "GEMINI_API_KEY": "fixture-key"}
+        # Stands in for the Keychain, which only says when a login was saved.
+        tools = self.base / "tools"
+        tools.mkdir()
+        self.keychain = self.base / "keychain"
+        (tools / "security").write_text(f"#!/bin/sh\ncat '{self.keychain}' 2>/dev/null || exit 44\n")
+        (tools / "security").chmod(0o700)
+        self.env = {**os.environ, "HOME": str(self.home), "PATH": f"{tools}:{os.environ['PATH']}", "GEMINI_HOME": str(self.base / "unrelated"), "GEMINI_API_KEY": "fixture-key"}
         environment = patch.dict(os.environ, self.env, clear=True)
         environment.start()
         self.addCleanup(environment.stop)
         (self.root / "config.json").write_text(json.dumps({"accounts": [{"id": ACCOUNT_ID, "provider": "antigravity"}]}))
+
+    def signs_in(self, email, saved="20261229175204Z"):
+        """`agy login`, typed in a terminal."""
+        login = self.home / ".gemini/antigravity-cli/login"
+        login.parent.mkdir(parents=True, exist_ok=True)
+        login.write_text(email)
+        self.keychain.write_text(f'    "mdat"<timedate>=0x00  "{saved}"\n'.replace("0x00", f"0x{saved.encode().hex()}"))
+
+    def times_asked(self):
+        asked = self.binary.parent / "asked"
+        return len(asked.read_text()) if asked.exists() else 0
 
     def started(self, *args):
         """What a command of the bridge prints, started as the app starts it."""
@@ -179,16 +207,72 @@ class AntigravityBridgeTests(unittest.TestCase):
         self.assertEqual((Path(launch["env"]["SIDE_A_AGY_HOME"]) / ".gemini").resolve(), self.profile.resolve())
         self.assertEqual(self.cli("hosting", "antigravity-env", ACCOUNT_ID), launch)
         self.assertIsNone(self.cli("logout", ACCOUNT_ID))
-        self.assertFalse((self.profile / "antigravity-cli/user_email").exists())
+        self.assertFalse((self.profile / "antigravity-cli/login").exists())
 
-        email_file = self.home / ".gemini/antigravity-cli/user_email"
-        email_file.parent.mkdir(parents=True)
-        email_file.write_text("alex@example.com")
+        self.signs_in("alex@example.com")
         self.assertEqual(self.cli("adopt", ACCOUNT_ID), {"email": "alex@example.com"})
         self.assertEqual(self.cli("status", ACCOUNT_ID)["email"], "alex@example.com")
         self.assertEqual(self.cli("hosting", "antigravity-env", ACCOUNT_ID), {"args": [], "env": {"GEMINI_HOME": str(self.home / ".gemini")}})
         self.assertIsNone(self.cli("logout", ACCOUNT_ID))
-        self.assertEqual(email_file.read_text(), "alex@example.com")
+        self.assertEqual((self.home / ".gemini/antigravity-cli/login").read_text(), "alex@example.com")
+
+    def test_the_login_agy_uses_is_found_and_asked_about_only_when_it_changed(self):
+        self.assertEqual(self.started("antigravity-login"), {"email": ""})
+        # Signing in shows at once, though nobody was there a moment ago.
+        self.signs_in("alex@example.com")
+        for _ in range(3):
+            self.assertEqual(self.cli("antigravity-login"), {"email": "alex@example.com"})
+        self.assertEqual(self.times_asked(), 2)
+        self.signs_in("sam@example.com", saved="20261229180000Z")
+        self.assertEqual(self.cli("antigravity-login"), {"email": "sam@example.com"})
+        self.assertEqual(self.times_asked(), 3)
+        # A login kept in a file shows no date, so it is asked about again after a while.
+        kept = self.root / "runtime/antigravity-login.json"
+        self.assertEqual(kept.stat().st_mode & 0o777, 0o600)
+        for seconds, asked in ((3000, 3), (3700, 4)):
+            kept.write_text(json.dumps({**json.loads(kept.read_text()), "at": agy.time.time() - seconds}))
+            self.cli("antigravity-login")
+            self.assertEqual(self.times_asked(), asked)
+        self.binary.unlink()
+        with patch.object(agy, "find_agy", return_value=None):
+            self.assertEqual(self.cli("antigravity-login"), {"email": ""})
+
+    def test_an_older_agy_is_known_by_the_email_it_notes(self):
+        (self.binary.parent / "agy-is-older").touch()
+        noted = self.home / ".gemini/antigravity-cli/user_email"
+        noted.parent.mkdir(parents=True)
+        noted.write_text("alex@example.com\n")
+        self.assertEqual(self.cli("antigravity-login"), {"email": "alex@example.com"})
+        self.assertEqual(self.cli("adopt", ACCOUNT_ID), {"email": "alex@example.com"})
+        self.assertTrue(self.cli("status", ACCOUNT_ID)["loggedIn"])
+
+    def test_an_adopted_account_never_shows_the_limits_of_the_account_agy_changed_to(self):
+        self.signs_in("alex@example.com")
+        self.cli("adopt", ACCOUNT_ID)
+        self.assertEqual(self.cli("usage", ACCOUNT_ID), agy.parse_usage(USAGE))
+        self.signs_in("sam@example.com", saved="20261229180000Z")
+        for command in (("usage", ACCOUNT_ID), ("status", ACCOUNT_ID), ("models", ACCOUNT_ID), ("hosting", "antigravity-env", ACCOUNT_ID)):
+            with self.subTest(command=command), self.assertRaises(bridge.SignInAgain) as refused:
+                self.cli(*command)
+            self.assertEqual(refused.exception.replaced_by, "sam@example.com")
+        # Changed back, it reads again; changed while it is read, that reading is dropped.
+        self.signs_in("Alex@example.com", saved="20261229190000Z")
+        self.assertEqual(self.cli("usage", ACCOUNT_ID), agy.parse_usage(USAGE))
+        read = agy.usage
+
+        def changed_meanwhile(profile):
+            self.signs_in("sam@example.com", saved="20261229200000Z")
+            return read(profile)
+        with patch.object(agy, "usage", changed_meanwhile), self.assertRaises(bridge.SignInAgain):
+            self.cli("usage", ACCOUNT_ID)
+        # Signing in to it again gives it a login of its own.
+        self.assertIsNone(self.started("login", ACCOUNT_ID))
+        self.assertEqual(self.cli("usage", ACCOUNT_ID), agy.parse_usage(USAGE))
+        self.assertTrue(self.cli("status", ACCOUNT_ID)["loggedIn"])
+
+    def test_a_signed_out_account_asks_for_a_sign_in(self):
+        self.assertEqual(self.cli("status", ACCOUNT_ID), {"loggedIn": False, "email": "", "authMethod": ""})
+        self.assertEqual(bridge.failure_line(agy.SignedOut("Sign in.")), "Side A[signin]: Sign in.")
 
     def test_merges_cli_and_brain_conversations_without_reading_transcripts(self):
         brain = self.profile / "antigravity/brain"

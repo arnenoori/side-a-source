@@ -76,8 +76,8 @@ func aSeparatorJoinedToAnotherCharacterIsRefusedToo(newline: String, colon: Stri
     #expect(throws: ConfirmMessage.Invalid.separator("name")) { try ConfirmMessage.subject(trust: "a\(colon)b", cwd: "/x") }
 }
 
-@Test func denyAndTerminalNeedNoSignature() throws {
-    #expect(try ConfirmMessage.subject(requestID: "r1", answer: .deny(message: nil)) == nil)
+@Test func aDenyThatSaysNothingAndTerminalNeedNoSignature() throws {
+    for nothing in [nil, "", " \n\t"] { #expect(try ConfirmMessage.subject(requestID: "r1", answer: .deny(message: nothing)) == nil) }
     #expect(try ConfirmMessage.subject(requestID: "r1", answer: .terminal) == nil)
 }
 
@@ -103,6 +103,10 @@ private let knownSubjects: [(String, @Sendable () throws -> String, String)] = [
     ("answers off", { ConfirmMessage.subject(autopilotAnswers: AutopilotChange(enabled: false)) }, "answers:enabled:false"),
     ("continues on", { ConfirmMessage.subject(autopilotContinues: AutopilotChange(enabled: true)) }, "continues:enabled:true"),
     ("continues off", { ConfirmMessage.subject(autopilotContinues: AutopilotChange(enabled: false)) }, "continues:enabled:false"),
+    ("deny with words", { try ConfirmMessage.subject(requestID: "r1", answer: .deny(message: "Use pnpm, not npm")) ?? "" },
+     "r1:deny:DGt2dugTIA0Qy5ptkS06U_JbHiOVoSatsPn1zLQG8B4"),
+    ("deny with the same words, spaced", { try ConfirmMessage.subject(requestID: "r1", answer: .deny(message: " Use pnpm, not npm\n")) ?? "" },
+     "r1:deny:C_OnGpslootz3Cizwho4Wk-IdzKihuVAQiI-aCtqWIo"),
     ("allow and switch mode", { try ConfirmMessage.subject(requestID: "r1", allowMode: .acceptEdits) }, "r1:allowMode:acceptEdits"),
     ("settings", { try ConfirmMessage.subject(sessionID: "s1", settings: SettingsChange(mode: .plan)) }, "s1:D1aWkmhvzkfb4ehLzkd0M8fM8tk_GBqeAV7pNf_68kE"),
     ("settings as sent", {
